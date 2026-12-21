@@ -509,7 +509,7 @@ impl Module {
                 Ty::Ref(t) if !mutable => (&**t, true),
                 Ty::Mut(t) => (&**t, true),
                 Ty::Ref(_) => continue,
-                t if mutable && !l.mutable => { let _ = t; continue; }
+                _ if mutable && !l.mutable => continue,
                 t => (t, false),
             };
             if inner == want {
@@ -1189,7 +1189,6 @@ impl Module {
         let vs: Vec<(String, Shape, Vec<(String, Ty)>)> = self.adts[a].variants.iter()
             .map(|v| (v.name.clone(), v.shape, v.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect())).collect();
         let nv = vs.len();
-        self.cost = 4;
         // make
         let mut s = if is_enum { format!("match n % {nv} {{\n") } else { String::new() };
         let mut cost = 5;
