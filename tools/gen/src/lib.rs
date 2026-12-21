@@ -4,6 +4,7 @@ pub mod ast;
 pub mod body;
 pub mod emit;
 pub mod fuzz;
+pub mod generics;
 pub mod kinds;
 pub mod names;
 pub mod rng;

@@ -2,10 +2,18 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
+       minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
-  --profile  normal huge_fn tiny_fns types wide_match imports one_module";
+  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics
+ generics only (--lines counts the generic items, not their uses):
+  --instances    distinct type arguments each generic item is used with, 1 to 16 (default 4)
+  --uses         uses of each item, cycling through the type arguments (default: as --instances). With U fixed,
+                 K changes only type arguments, so time differences are due to instances alone
+  --handwritten  the same program with every instance written out as non-generic items
+  --paren-commas also emit `(x as *const P<T, U>)`, which core rejects for now (tests/known_failures);
+                 without it such expressions are written `({ .. })`";
 
 fn die(m: &str) -> ! {
     eprintln!("minigen: {m}\n{USAGE}");
@@ -15,6 +23,7 @@ fn die(m: &str) -> ! {
 fn main() {
     let (mut lines, mut seed, mut out, mut profile) = (None, 1u64, None, "normal".to_string());
     let (mut fuzz, mut panics) = (false, false);
+    let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
@@ -31,15 +40,32 @@ fn main() {
                 print!("{}", minigen::stats::report(&s));
                 return;
             }
+            "--instances" => instances = Some(val().parse().unwrap_or_else(|_| die("bad --instances"))),
+            "--uses" => uses = Some(val().parse().unwrap_or_else(|_| die("bad --uses"))),
+            "--handwritten" => handwritten = true,
+            "--paren-commas" => paren_commas = true,
             "--panics" => panics = true,
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics"].contains(&profile.as_str()) {
         die("unknown profile");
+    }
+    let generics = profile == "generics" && !fuzz;
+    if !generics && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
+        die("--instances, --uses, --handwritten and --paren-commas need --profile generics");
     }
     let text = if fuzz {
         minigen::fuzz(seed, lines.unwrap_or(300), panics)
+    } else if generics {
+        // Without --instances, few uses mean few instances.
+        let instances = instances.unwrap_or(uses.unwrap_or(4).clamp(1, 4));
+        let uses = uses.unwrap_or(instances);
+        if !(1..=minigen::generics::MAX_INSTANCES).contains(&instances) || uses < instances {
+            die(&format!("--instances must be 1 to {} and at most --uses", minigen::generics::MAX_INSTANCES));
+        }
+        let lines = lines.unwrap_or_else(|| die("--lines is required"));
+        minigen::generics::program(&minigen::generics::Cfg { seed, lines, instances, uses, handwritten, paren_commas })
     } else {
         program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), profile: Box::leak(profile.into_boxed_str()) })
     };

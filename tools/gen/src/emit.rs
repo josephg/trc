@@ -6,7 +6,7 @@ use crate::world::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
-const SUPPORT: &str = r#"
+pub(crate) const SUPPORT: &str = r#"
 extern "C" {
     fn putchar(c: i32) -> i32;
     fn exit(code: i32) -> !;
