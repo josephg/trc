@@ -1,0 +1,701 @@
+# Mini language specification
+
+Mini is the first target of the derust compiler: a strict subset of Rust 2021, small enough for a full compiler in a few
+thousand lines, but with the compile-time profile of ordinary Rust.
+
+**The subset rule.** Every valid Mini program compiles with `rustc --edition 2021` and behaves identically (§9). Where
+this document is silent, valid Mini means what Rust means. Where this document and rustc disagree about a program both
+accept, this document is wrong.
+- **Tier 0** (§1–§10): the whole non-generic language. Implement first.
+- **Tier 1** (§11): generics, traits, closures, `Drop`.
+- §12: what is left out and why. §13: measured Rust statistics and the workload generator.
+- Tests: `tests/run/*.rs` (Tier 0), `tests/run_tier1/*.rs`, `tests/panic/*.rs`.
+
+"Error" means a compile error. "Unchecked" means rustc rejects it but Mini need not; compiling such a program has no
+defined result, except that the compiler itself must not crash or hang.
+
+## 1. Program
+
+A program is one UTF-8 file: the crate root module. It must contain `fn main()` with no parameters and no return type.
+There is no standard library, no macros and no prelude. IO and allocation go through `extern "C"` libc functions.
+
+```rust
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+fn main() {
+    let msg = b"hi\n";
+    for i in 0..msg.len() {
+        unsafe { putchar(msg[i] as i32); }
+    }
+}
+```
+
+The only names known without declaration are the primitive types, `Clone`/`Copy` inside `derive`, the builtin methods
+and constants of §6.6, and the path `core::mem::size_of`.
+
+## 2. Lexical grammar
+
+- **Whitespace**: space, `\t`, `\r`, `\n`. **Comments**: `//` to end of line; `/* */`, nesting. Doc comments (`///`,
+  `//!`, `/** */`, `/*! */`) are ordinary comments.
+- **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, except `_` alone. ASCII only. No raw identifiers.
+- **Keywords** (never identifiers): `as async await break const continue crate dyn else enum extern false fn for if impl
+  in let loop match mod move mut pub ref return Self self static struct super trait true type unsafe use where while`,
+  and reserved: `abstract become box do final macro override priv try typeof unsized virtual yield`.
+- **Lifetimes / labels**: `'` identifier, not followed by `'`. `'a'` is a char literal; `'a` is a lifetime.
+- **Integer literals**: decimal, `0x`, `0o`, `0b`; `_` allowed between digits; optional suffix `i8 i16 i32 i64 isize u8
+  u16 u32 u64 usize`. The value must fit in 64 unsigned bits. There are no floats, so `1..2` is `1` `..` `2` and `t.1.0`
+  is `t` `.` `1` `.` `0`.
+- **Char** `'x'`: one Unicode scalar. **Byte** `b'x'`: ASCII, type `u8`.
+- **String** `"…"`: type `&'static str`, UTF-8, may contain newlines. **Byte string** `b"…"`: ASCII source characters,
+  type `&'static [u8; N]`.
+- **Escapes**: `\n \r \t \\ \0 \' \"`; `\xHH` (≤ `7F` in char and string; any in byte forms); `\u{H…}` with 1–6 hex
+  digits (char and string only). No line-continuation escape. No raw strings.
+- **Punctuation**, longest match first: `<<= >>= ..= && || == != <= >= += -= *= /= %= ^= &= |= << >> -> => :: .. + - * /
+  % ^ & | ! = < > @ . , ; : # ( ) [ ] { }`. The parser splits `&&` where it expects `&`, and `>>`, `>=`, `>>=` where it
+  expects a closing `>`.
+
+## 3. Grammar
+
+Notation: `x?` optional, `x*` repeated, `x,*` comma-separated with optional trailing comma. Upper-case names are tokens.
+Productions tagged *[T1]* belong to Tier 1.
+
+### 3.1 Items
+
+```ebnf
+Crate       = InnerAttr* Item*
+InnerAttr   = "#" "!" "[" AttrBody "]"
+OuterAttr   = "#" "[" AttrBody "]"              (* any balanced token sequence; see 4.5 *)
+Vis         = "pub" ( "(" ( "crate" | "self" | "super" | "in" SimplePath ) ")" )?
+Item        = OuterAttr* Vis? ( Mod | Use | Fn | Struct | Enum | Impl | Const | Static
+                              | TypeAlias | ExternBlock | Trait[T1] )
+Mod         = "mod" IDENT "{" InnerAttr* Item* "}"
+Use         = "use" UseTree ";"
+UseTree     = SimplePath ( "as" ( IDENT | "_"[T1] ) )?
+            | ( SimplePath "::" )? ( "*" | "{" UseTree,* "}" )
+SimplePath  = PathSeg ( "::" PathSeg )*
+PathSeg     = IDENT | "crate" | "self" | "super"
+Fn          = "unsafe"? "fn" IDENT Generics? "(" Params ")" ( "->" ( Type | "!" ) )? Where?[T1] Block
+Params      = ( SelfParam ( "," Param )* ","? )? | Param,*
+SelfParam   = "mut"? "self" | "&" LIFETIME? "mut"? "self"
+Param       = PatNoAlt ":" Type
+Struct      = "struct" IDENT Generics? ( "{" ( OuterAttr* Vis? IDENT ":" Type ),* "}"
+                                       | "(" ( OuterAttr* Vis? Type ),* ")" ";" | ";" )
+Enum        = "enum" IDENT Generics? "{" Variant,* "}"
+Variant     = OuterAttr* IDENT ( "(" Type,* ")" | "{" ( IDENT ":" Type ),* "}" )? ( "=" Expr )?
+Impl        = "impl" Generics? Type "{" ( OuterAttr* Vis? ( Fn | Const ) )* "}"
+Const       = "const" IDENT ":" Type "=" Expr ";"
+Static      = "static" "mut"? IDENT ":" Type "=" Expr ";"
+TypeAlias   = "type" IDENT Generics? "=" Type ";"
+ExternBlock = "unsafe"? "extern" STRING "{" ExternFn* "}"
+ExternFn    = OuterAttr* Vis? "fn" IDENT "(" ( ( IDENT | "_" ) ":" Type ),* ")" ( "->" ( Type | "!" ) )? ";"
+Generics    = "<" LIFETIME,* ">"                (* Tier 0: lifetimes only; extended in 11.1 *)
+```
+
+`Fn` and `Const` in an `Impl` are the associated forms; only an associated `Fn` may have a `SelfParam`. The impl type
+must resolve to a struct or enum.
+
+### 3.2 Types
+
+```ebnf
+Type      = TypePath
+          | "&" LIFETIME? "mut"? Type
+          | "*" ( "const" | "mut" ) Type
+          | "[" Type ";" Expr "]"               (* length: constant expression of type usize *)
+          | "[" Type "]"                        (* only directly behind "&" or "&mut" *)
+          | "str"                               (* only directly behind "&" *)
+          | "(" ")" | "(" Type ")" | "(" Type "," Type,* ")"
+TypePath  = ( PathSeg | "Self" ) GenericArgs? ( "::" PathSeg GenericArgs? )*
+GenericArgs = "<" LIFETIME,* ">"                (* extended in 11.1 *)
+```
+
+`str` is lexically an identifier. Lifetimes are parsed and discarded everywhere. They exist because rustc requires them,
+for example on `fn pick<'a>(a: &'a T, b: &'a T) -> &'a T` and `struct P<'a> { s: &'a str }`.
+
+### 3.3 Patterns
+
+```ebnf
+Pattern   = "|"? PatNoAlt ( "|" PatNoAlt )*
+PatNoAlt  = "_"
+          | LitPat
+          | RangeEnd "..=" RangeEnd
+          | "ref"? "mut"? IDENT ( "@" PatNoAlt )?
+          | PathExpr                            (* const, unit struct or unit variant *)
+          | PathExpr "(" PatList ")"
+          | PathExpr "{" ( FieldPat ( "," FieldPat )* ( "," ".."? )? | ".."? ) "}"
+          | "(" PatList ")"                     (* one Pattern without a comma = parentheses *)
+          | ( "&" | "&&" ) "mut"? PatNoAlt      (* operand may not be a bare range *)
+PatList   = ( Pattern ( "," Pattern )* ( "," ".."? )? | ".."? )
+FieldPat  = IDENT ":" Pattern | "ref"? "mut"? IDENT
+LitPat    = "-"? INT | CHAR | BYTE | "true" | "false"
+RangeEnd  = "-"? INT | CHAR | BYTE | PathExpr
+```
+
+`..` is allowed only in last position. In `let`, `for` and parameters a top-level `|` needs parentheses.
+
+### 3.4 Statements and blocks
+
+```ebnf
+Block     = "{" Stmt* Expr? "}"
+Stmt      = ";"
+          | "let" PatNoAlt ( ":" Type )? ( "=" Expr )? ";"
+          | BlockLike                           (* no ";" needed *)
+          | Expr ";"
+BlockLike = Block | "unsafe" Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
+```
+
+**Block-like statement rule.** When a statement starts with a `BlockLike`:
+1. Parse the block-like expression.
+2. If the next token is `.`, it is an ordinary postfix chain: continue parsing a full expression (`match x {…}.f() +
+   1;`).
+3. Otherwise the statement ends there. A following `-`, `*`, `&`, `(`, `[`, `||` … starts a *new* statement. So `if c
+   {…} else {…} -x;` is two statements.
+4. If it is immediately followed by `}`, it is the block's tail expression and gives the block its value. Otherwise,
+   without a `;`, its type must be `()` (or it diverges).
+
+### 3.5 Expressions
+
+From tightest to loosest:
+
+| Level | Operators | Associativity |
+|---|---|---|
+| 1 | postfix: `e.f` `e.0` `e.m(…)` `e(…)` `e[…]` | left |
+| 2 | prefix: `-` `!` `*` `&` `&mut` | – |
+| 3 | `as Type` | left |
+| 4 | `*` `/` `%` | left |
+| 5 | `+` `-` | left |
+| 6 | `<<` `>>` | left |
+| 7 | `&` | left |
+| 8 | `^` | left |
+| 9 | `\|` | left |
+| 10 | `==` `!=` `<` `>` `<=` `>=` | none: `a < b < c` is an error |
+| 11 | `&&` | left |
+| 12 | `\|\|` | left |
+| 13 | `=` and `op=` | right |
+| 14 | `return` `break` (and closures *[T1]*) | operand extends as far right as possible |
+
+```ebnf
+Primary   = INT | CHAR | BYTE | STRING | BYTESTRING | "true" | "false"
+          | PathExpr
+          | PathExpr "{" StructBody "}"         (* not in a no-struct context *)
+          | "(" ")" | "(" Expr ")" | "(" Expr "," Expr,* ")"
+          | "[" Expr,* "]" | "[" Expr ";" Expr "]"
+          | BlockLike
+          | "return" Expr? | "break" LIFETIME? Expr? | "continue" LIFETIME?
+StructBody = FieldInit,* | ( FieldInit "," )* ".." Expr
+FieldInit = IDENT ( ":" Expr )? | INT ":" Expr
+PathExpr  = ( PathSeg | "Self" ) ( "::" PathSeg )* ( "::" "<" Type ">" )?   (* turbofish: size_of only *)
+Postfix   = Primary ( "." ( IDENT | INT ) | "." IDENT "(" Expr,* ")" | "(" Expr,* ")" | "[" Index "]" )*
+Index     = Expr | Expr? ".." Expr? | Expr? "..=" Expr
+If        = "if" Cond Block ( "else" ( If | Block ) )?
+Cond      = ExprNS | "let" Pattern "=" ExprNS   (* no let chains: && and || need parentheses here *)
+While     = "while" Cond Block
+Loop      = "loop" Block
+For       = "for" PatNoAlt "in" ( ExprNS ( ".." | "..=" ) ExprNS | "(" Range ")" ) Block
+Match     = "match" ExprNS "{" InnerAttr* Arm* "}"
+Arm       = Pattern ( "if" Expr )? "=>" ( BlockLike ","? | Expr "," )       (* last "," optional *)
+```
+
+- **No-struct context** (`ExprNS`): in the head of `if`, `while`, `match` and `for`, a path followed by `{` is *not* a
+  struct literal; the `{` starts the body. The restriction is lifted inside any `()`, `[]` or `{}`.
+- After `as Type`, a `<` belongs to the type, so `a as usize < b` is an error; write `(a as usize) < b`.
+- A match arm body follows the block-like statement rule (§3.4): a block-like body ends at its `}` unless `.` follows,
+  and then needs no comma. `1 => if c { 1 } else { 2 } + 1,` is therefore an error.
+- Ranges are not values: they occur only in `for` heads and in index position (§6.5).
+
+## 4. Names
+
+### 4.1 Modules and namespaces
+Items are visible throughout their module regardless of order. Each module has a **type** namespace (modules, structs,
+enums, aliases, primitive types, traits) and a **value** namespace (fns, consts, statics, tuple- and unit-struct
+constructors). A tuple or unit struct is in both. Enum variants live in their enum, in both namespaces. Two definitions
+of one name in one namespace of a module: error. Functions contain no items.
+
+### 4.2 Path resolution
+`crate` is the root, `self` the current module, `super` the parent (repeatable). `Self` is the impl's type. Otherwise
+the first segment is looked up as in §4.3; each later segment is looked up in the module, enum or type named so far.
+`Type::name` finds a variant first, then an associated fn or const from any inherent impl. For a multi-segment path the
+first segment uses the type namespace.
+
+### 4.3 Lookup order for a single name
+1. Value namespace only: local bindings, innermost scope first.
+2. The enclosing module's own items and explicit `use` imports (a clash between these is an error).
+3. The module's glob imports. Two globs supplying *different* items: error only if the name is used.
+4. Primitive types, and `core`. Lookup does **not** continue into the parent module.
+
+### 4.4 `use`
+Paths in `use` resolve like other paths, including through other imports, so resolution is a fixpoint over the crate. An
+import binds the name in every namespace in which the target exists. `use a::b::{self}` imports only the type-namespace
+`b`. An import is itself an item with its own visibility: `pub use` re-exports, plain `use` is private to the module and
+its descendants. `use Enum::*` and `use Enum::{A, B}` import variants. Globs form cycles legally (`mod a { pub use
+crate::b::*; }` and vice versa).
+
+### 4.5 Visibility and attributes
+Unchecked, with one exception that affects meaning: a glob import brings in only names *visible* from the importing
+module (`pub`, `pub(crate)`, `pub(super)`/`pub(in …)` as applicable, or private items of an ancestor-or-self module).
+Accepted and ignored attributes: `allow warn deny expect inline cold must_use repr doc`. `derive(...)` accepts `Clone`
+and `Copy`. Any other attribute, including `cfg`, is an error, since ignoring it could change meaning.
+
+### 4.6 Patterns and locals
+An identifier pattern without `ref`, `mut` or `@` that resolves in the value namespace (§4.3 steps 2–3) to a const, unit
+struct or unit variant is a path pattern, not a binding. So each such identifier costs one module-scope lookup. A
+binding may shadow a fn. Shadowing a static or tuple struct is an error (unchecked). `let` bindings are in scope from
+the *end* of the `let` statement. All alternatives of an or-pattern bind the same names with the same types.
+
+## 5. Types and layout
+
+- `i8 i16 i32 i64 isize u8 u16 u32 u64 usize` (`isize`/`usize` are 64-bit but distinct types), `bool` (1 byte), `char`
+  (4 bytes).
+- `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
+- `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
+- `!` occurs only as a fn return type; it is also the type of diverging expressions.
+- Field order, padding, enum tag size and niche use are the implementation's choice, as in rustc. Programs must not
+  observe them: `size_of` results may be used for allocation but not printed. `size_of::<T>()` must be a multiple of the
+  alignment, and an array has no extra padding. Suggested: declaration order with C alignment; enum = tag (1/2/4 bytes)
+  + union of payloads. Zero-sized types are ordinary values.
+- A type containing itself without indirection is an error and must be detected, not looped on. Same for cycles among
+  type aliases and among consts.
+- Enum discriminants count up from 0, or from the previous explicit `= constant` plus 1. Explicit discriminants are
+  allowed only if every variant is a unit variant.
+
+## 6. Typing
+
+### 6.1 Inference requirements
+Signatures, fields, consts and statics are fully annotated, so **each fn body is checked independently**. Inside a body
+only local variable types and literal types are inferred.
+
+One forward pass over the body in source order with unification suffices:
+- Type variables come in two kinds: *general* (from `let x;`, `let x = …`, `[]`) and *integer* (from unsuffixed
+  literals). Union-find over variables is enough. An integer variable unifies only with integer types and integer
+  variables.
+- Expected types are pushed down: `let` annotations, parameter types, field types, return type, the other operand. This
+  matters for coercions (§6.3) and lets most literals be typed at once.
+- These operations need the type to be known **at that point**, else error: field access, method call, deref, indexing
+  (base), calling. `let x = 5; x.wrapping_add(1)` is therefore an error, as in rustc.
+- At the end of the body, unresolved integer variables become `i32`. Unresolved general variables: error.
+- Checks that depend on final types are deferred to the end: cast validity, and negation of unsigned (error).
+- `let x;` with later assignment is allowed. (`tests/run/11_inference.rs` covers all of this.)
+
+### 6.2 Expression types
+- `if` without `else`: `()`. `if`/`match` arms: a common type; diverging arms are ignored.
+- `loop`: type of its `break` values (`()` for a bare `break`, `!` if there is none). `while`, `for`, `=`, `op=`: `()`.
+- `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block whose end is unreachable
+  and which has no tail expression has type `!`.
+- `[e; N]`: `e` is a constant or has a `Copy` type; `N` is a constant expression.
+- Fn names and tuple constructors appear only in call position (or as patterns); they are not values in Tier 0.
+- Struct update `S { a: e, ..base }`: `base` has the same type `S`; remaining fields are copied from it.
+
+### 6.3 Coercions
+At `let` with annotation, call arguments, struct/variant fields, array elements, assignment right-hand sides,
+const/static initialisers, fn results and `return`, and through the tails of blocks, `if` and `match` in those
+positions, when the expected type is known:
+- `&mut T` → `&T`; `&[T; N]` → `&[T]`; `&mut [T; N]` → `&mut [T]` or `&[T]`
+- `&T` → `*const T`; `&mut T` → `*mut T` or `*const T`; `*mut T` → `*const T`
+- `!` → any type
+
+Nothing else is implicit. In particular Mini does not accept Rust's `&&T` → `&T` deref coercion; write `*r`.
+
+### 6.4 Operators
+Operands are never references (rustc accepts `&i32 + i32`; Mini does not).
+
+| Operator | Operand types | Result |
+|---|---|---|
+| `+ - * / %` | same integer type | that type |
+| `& \| ^` | same integer type, or `bool` | that type |
+| `<< >>` | any two integer types, independent | left type |
+| `-` / `!` | signed integer / integer or `bool` | same |
+| `== != < <= > >=` | same integer type, `bool`, `char`, same raw pointer type | `bool` |
+| `&& \|\|` | `bool` | `bool` |
+| `op=` | place on the left; as `op` | `()` |
+
+Casts `e as T`:
+
+| From | To | Meaning |
+|---|---|---|
+| integer | integer | truncate, or extend by the *source's* signedness |
+| `bool`, `char`, all-unit enum | integer | 0/1, code point, discriminant; then as integer |
+| `u8` | `char` | |
+| integer ↔ thin raw pointer | | address |
+| raw pointer | raw pointer | address unchanged, any pointee |
+| `&T` / `&mut T` | `*const T` / `*mut T` (or `*const T`) | same `T` |
+
+If the operand is an unsuffixed literal and the target is an integer type, the literal takes the target type
+(`3000000000 as i64`); for `char` it is `u8`, for pointers `usize`. `-1 as u32` is an error (negation of unsigned);
+write `-1i32 as u32`.
+
+### 6.5 Places, fields, indexing
+Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other value.
+- `&e` / `&mut e` of a non-place stores the value in a fresh temporary that lives to the end of the enclosing block, or
+  at least as long as rustc's; without `Drop` the difference is invisible, so function-long slots work.
+- `e.f` and `e[i]` dereference `e` automatically through any number of `&`/`&mut`, never raw pointers.
+- `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
+- `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
+  directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
+- `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
+
+### 6.6 Method calls
+To resolve `e.m(args)` with `e: T`, build the candidate types: `T`, then repeatedly strip one `&`/`&mut` (not raw
+pointers); if the last one is an array `[U; N]`, append `[U]`. For each candidate `C` in order, find a method `m` of `C`
+whose receiver type is, in this order, `C`, `&C`, `&mut C`. The first hit wins; the receiver is dereferenced and
+re-referenced accordingly. Inherent methods come from all impls of the type anywhere in the crate. Two inherent
+associated items of the same name on one type: error.
+
+Builtin methods and constants:
+
+| On | Members |
+|---|---|
+| `[T]` (hence arrays) | `len(&self) -> usize` |
+| `str` | `len(&self) -> usize`, `as_bytes(&self) -> &[u8]` |
+| integers | `wrapping_add`, `wrapping_sub`, `wrapping_mul` `(self, Self) -> Self`; `wrapping_neg(self)`; `MIN`, `MAX` |
+| `*const T`, `*mut T` | `is_null(self) -> bool`; `add(self, usize) -> Self` (scaled, unchecked, `unsafe`) |
+
+`core::mem::size_of::<T>() -> usize` is a constant expression.
+
+### 6.7 Patterns
+Matching uses Rust's **default binding modes**. The mode starts as *move*. When a non-reference pattern (struct, tuple,
+variant, literal, range, path) meets a value of type `&U` or `&mut U`, the reference is stripped (repeatedly) and the
+mode becomes *ref* or *ref mut*; once *ref*, it stays *ref*. A plain binding then has type `U`, `&U` or `&mut U`
+according to the mode. Under a non-move mode, explicit `ref`, `mut` and `&` patterns are an error (unchecked). `_`,
+bindings and `&p` do not strip references.
+- Literal and range patterns take the type of the scrutinee. Range ends are inclusive, ordered per that type.
+- Const patterns are allowed for integer, `bool` and `char` consts.
+- Arms are tried top to bottom, first match wins; guards are evaluated after their pattern matches.
+- Non-exhaustive `match`, and refutable patterns in `let`/`for`/parameters, are unchecked. Emitting a trap for the "no
+  arm matched" edge is recommended.
+
+## 7. Constants and statics
+
+A constant expression consists of: literals, other consts, unary and binary operators, casts between non-pointer types,
+`size_of`, array/tuple/struct/variant constructors, field access and indexing of constants, parentheses, and `&` of a
+constant expression. `if`, blocks, `match`, calls, and struct update are excluded.
+- A const is substituted at each use: every use is a fresh value. A static is one object with a stable address.
+- `&constexpr` within a const or static initialiser refers to anonymous read-only static data, so statics may contain
+  pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
+- Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
+- Static promotion in fn bodies (`return &5;`) is **not** required and Mini programs must not rely on it. Literals
+  (`"…"`, `b"…"`) are always static.
+- Statics cannot contain raw pointers (rustc: not `Sync`). Mini initialisers do not mention other statics.
+
+## 8. Evaluation
+
+### 8.1 Order
+All of these are exercised by `tests/run/12_eval_order.rs`.
+1. Operands, call arguments, tuple/array elements: left to right. Struct literal fields: **source** order, then the
+   `..base` expression.
+2. Method calls: receiver (with auto-ref), then arguments.
+3. `lhs = rhs`: **rhs first**, then the place `lhs` (its index expressions, derefs and bounds checks), then the store.
+   `a[i()] = r()` calls `r` before `i`.
+4. `lhs op= rhs`: the same, rhs first; then the place, load, operation (may panic), store.
+5. `a[i]`: `a`, then `i`, then the bounds check, before anything to its right.
+6. `&&`, `||` short-circuit. `for` bounds are evaluated once, start then end.
+7. An operand's **value is read when the operand is evaluated**. In `x + { x = 5; x }` the left operand is the old `x`.
+   An implementation that keeps `x` as a register reference in its operand stack must copy it if a later operand can
+   assign it.
+8. An aggregate right-hand side is complete before the store: `p = P { x: p.y, y: p.x }` swaps. Building in place needs
+   an alias check.
+9. The `match`/`if let` scrutinee, if a place, is matched in place, not copied first.
+
+`for i in a..b` binds a fresh `i` per iteration; `a..=b` must terminate when `b` is the type's maximum. Whether a guard
+on an or-pattern arm runs once per matching alternative is unspecified.
+
+### 8.2 Values and process
+Passing, assigning and returning copy bytes. Without `Drop`, move and copy are the same operation. The 8 MiB main-thread
+stack limits recursion; overflow is undefined. When `main` returns, the process exits with status 0 after flushing stdio
+(return 0 from C `main`, or call `exit(0)`). Executables link only against libSystem.
+
+### 8.3 Panics
+These conditions panic, checked at run time:
+
+| Condition | Operation |
+|---|---|
+| result not representable | `+ - *`, unary `-`, and their `op=` forms, at the operand width (including 8/16-bit) |
+| divisor is 0, or `MIN / -1`, `MIN % -1` | `/ %` |
+| amount negative or ≥ bit width of the left type | `<< >>` (bits shifted out are fine) |
+| `i >= len` | `e[i]` |
+| `start > end`, or `end > len` | range indexing (`..=e`: also `e == usize::MAX`) |
+
+Casts and `wrapping_*` never panic. A program must also avoid undefined behaviour as Rust defines it (invalid raw
+pointer access and so on).
+
+**Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
+all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding; no destructors. A
+message on stderr is optional. Each check site should pass a reason and a source position (say, a 32-bit packed value),
+because rustc also materialises a location per site, and it keeps code size honest. Sites with identical arguments may
+be merged.
+
+### 8.4 Foreign functions
+C ABI, not variadic. Rustc handles variadics, but arm64 macOS passes variadic arguments on the stack, so `printf`
+declared non-variadic prints garbage; Mini excludes them. Parameter and return types are integers, `bool`, thin raw
+pointers, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
+arguments are packed at natural alignment. The internal calling convention between Mini fns is free.
+
+## 9. Conformance and differential testing
+
+Oracle build:
+
+```sh
+rustc --edition 2021 -A warnings -C opt-level=0 -C debug-assertions=on -C overflow-checks=on -C panic=abort t.rs -o t
+```
+
+Run both executables with stdout captured to a file and a timeout, then compare:
+- Oracle exits 0: Mini must exit 0 with byte-identical stdout.
+- Oracle is killed by SIGABRT (shell: 134) and its stderr contains `panicked at`: Mini must exit 101 with byte-identical
+  stdout. Do not compare stderr.
+- Anything else: the test is invalid (UB, stack overflow, …).
+
+`panic=abort` is needed because an unwinding oracle runs destructors, which may print. macOS `abort` was observed to
+flush stdio here (rustc 1.100.1, macOS 27); glibc's does not, so on Linux the oracle's stdout may be only a prefix of
+Mini's.
+
+**rustc rejects some programs through deny-by-default lints.** They are not valid Mini, so tests and the generator must
+avoid them:
+- `arithmetic_overflow`, `unconditional_panic`: overflow or out-of-bounds that rustc can see by local constant
+  propagation, even through `let`. Route values through a fn call (`hide(x)` in `tests/panic`).
+- `overflowing_literals`: `300 as u8`, `let x: i8 = 200`.
+- `dangerous_implicit_autorefs`: `(*raw).field.len()` or `(*raw)[1..]` on arrays. Write `(&(*raw).field).len()`. Calling
+  a user method, `(*raw).method()`, is fine.
+
+**Diagnostics.** On an error, print at least one message with line number to stderr, produce no output file, and exit
+with status 1. Recovery and message quality are out of scope.
+
+## 10. Accepted but not checked
+
+A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
+- Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
+  initialisation, mutability, `unsafe`, visibility (except §4.5).
+- Exhaustiveness and reachability of patterns; refutable patterns where irrefutable ones are required.
+- `derive(Copy)` without `Clone` or with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
+  the deny-by-default lints of §9.
+
+Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
+return value, duplicate definitions) **is** checked. It costs what a real compiler's checking costs, and skipping it
+would flatter the benchmark.
+
+## 11. Tier 1
+
+All of Tier 0, plus the following. Tier 1 is monomorphised: no run-time generic representation.
+
+### 11.1 Syntax
+
+```ebnf
+Generics    = "<" ( LIFETIME | IDENT ( ":" Bounds )? ),* ">"        (* lifetimes first *)
+Bounds      = Bound ( "+" Bound )*
+Bound       = TypePath | FnBound
+FnBound     = ( "Fn" | "FnMut" | "FnOnce" ) "(" Type,* ")" ( "->" Type )?
+Where       = "where" ( Type ":" Bounds ),*                         (* on fn, struct, enum, impl, trait *)
+GenericArgs = "<" ( LIFETIME | Type ),* ">"
+Type        = … | "<" Type "as" TypePath ">" "::" IDENT | "fn" "(" Type,* ")" ( "->" Type )?
+PathExpr    = … each segment may carry "::" GenericArgs; prefix "<" Type ( "as" TypePath )? ">" "::"
+Trait       = "unsafe"? "trait" IDENT Generics? ( ":" Bounds )? Where? "{" TraitItem* "}"
+TraitItem   = "type" IDENT ( ":" Bounds )? ";" | "const" IDENT ":" Type ( "=" Expr )? ";"
+            | fn signature followed by ";" or Block
+Impl        = "impl" Generics? ( TypePath "for" )? Type Where? "{" ImplItem* "}"   (* adds "type" IDENT "=" Type ";" *)
+Closure     = "move"? ( "||" | "|" ( PatNoAlt ( ":" Type )? ),* "|" ) ( Expr | "->" Type Block )
+MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
+```
+
+### 11.2 Generics
+- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics and no defaults. Impls may
+  target one instantiation (`impl Pair<u8, u8>`), and methods are selected by unification.
+- Bodies are type-checked **once**, generically: a value of parameter type `T` supports only what its bounds provide.
+  Moving, taking references and `size_of::<T>()` need no bound. Operators do not work on `T`.
+- At each use, generic arguments are fresh inference variables, fixed by arguments, expected type, turbofish or *later*
+  use. They may still be open when a method is called on the value, as in `let mut b = Buf::with_capacity(3);
+  b.push(1u8);`, as long as the head constructor is known.
+- Instantiation is keyed by (item, concrete type arguments), collected transitively from `main`. Non-generic fns
+  unreachable from `main` need type checking but not code. Polymorphic recursion without bound: error at a depth limit
+  (rustc's is 128), not a hang.
+
+### 11.3 Traits
+- Required and provided methods, static methods, associated types, associated consts, supertraits, type parameters on
+  traits (`Conv<T>`). Impls for any type, including primitives, references, tuples and blanket `impl<T: A> B for T`.
+  `Self`, `Self::Item`, `T::Item` and `<T as Tr>::Item` denote what they do in Rust.
+- No `dyn`, no `impl Trait`, no GATs, no higher-ranked bounds, no specialisation, no operator overloading.
+- **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
+  bounds), else find the unique impl whose header unifies with it, then prove that impl's own bounds recursively. If
+  inference variables leave more than one impl possible, defer and retry as types become known; error if still ambiguous
+  at the end of the body. Overlap between impls is unchecked.
+- **Projections** `<T as Tr>::Item` normalise to the impl's type once an impl is selected; under a where-clause they
+  stay opaque.
+- **Method lookup** extends §6.6: at each candidate and receiver step, inherent methods are tried first, then trait
+  methods from bounds (for parameters) and traits **in scope** in the module (defined, imported, glob-imported or
+  imported `as _`). The scope rule cannot be skipped, since an out-of-scope trait must not cause ambiguity.
+- Builtin traits: `Copy` (a bound; holds structurally for primitives, `&T`, raw pointers, fn items/pointers and
+  tuples/arrays/closures of `Copy`; via `derive` for nominal types if the type arguments are `Copy`); `Clone`
+  (`clone(&self)`, bitwise for `Copy` types, field-wise when derived); `Drop`; `Fn*`. User impls of `Copy`, `Clone`,
+  `Fn*` are excluded.
+- Raw pointers gain `read(self) -> T` and `write(self, T)`: bitwise, no drop of the old value.
+
+### 11.4 Closures and fn values
+- Each closure expression has its own type, implementing `FnOnce`, plus `FnMut` if it does not move out of captures,
+  plus `Fn` if it also does not mutate them. It is `Copy` if it captures only `Copy` values and shared references.
+- Capture mode per variable, from its uses in the body: moved → by value; mutated or `&mut` → by unique reference;
+  otherwise by shared reference. With `move`, all by value. Rust 2021 captures disjoint *fields*; Mini may capture whole
+  variables, and programs must not depend on the difference.
+- Parameter types come from annotations, or from an `Fn*` bound on the callee's type parameter, which must be consulted
+  *before* checking the closure body, or from later use. `return` inside a closure returns from it.
+- `f(x)` works on closures, `F: Fn*(..)` parameters, `&F`, fn names and `fn(A) -> B` pointers. Named fns and
+  non-capturing closures coerce to `fn` pointers. Named fns satisfy `Fn*` bounds as zero-sized types.
+
+### 11.5 Drop
+`impl Drop for S { fn drop(&mut self) {…} }`. A type *needs drop* if it implements `Drop` or contains one that does.
+Dropping a value runs its own `drop`, then its fields in declaration order (elements in index order, the active
+variant's fields for enums). References and raw pointers never drop.
+- Locals drop at scope exit in reverse declaration order; parameters after all other locals, also in reverse. Every exit
+  path (`break`, `continue`, `return`, fallthrough) drops what it leaves. The return value is computed first.
+- A moved-from place is not dropped. If moved or initialised on only some paths, a run-time **drop flag** decides. Moves
+  are tracked per *move path*: a local, or a field path of one through structs and tuples (not through references or out
+  of a type implementing `Drop`). Matching by value moves only what is bound; `_` moves nothing.
+- `x = v`: evaluate `v`, drop the old `x` if initialised, then store. `*p = v` always drops the old `*p`.
+- Temporaries drop at the end of their statement, in reverse creation order; those in a block's **tail expression** drop
+  after the block's locals (edition 2021). `if` and `while` conditions drop temporaries before the body; `match` and `if
+  let` scrutinee temporaries live to the end of the whole expression. `let x = &temp;` extends the temporary to the
+  block. `let _ = value();` drops at once.
+- A panic runs no destructors (§8.3).
+
+## 12. Left out, and why
+
+| Omitted | Why it is safe to omit, or what it costs |
+|---|---|
+| Floats, `i128`/`u128` | Floats add a second register class and more encodings, but no new phase. The register allocator should take the class as a parameter from the start. |
+| Macros | 27 call sites per kLOC, but their arguments are under 3% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
+| `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
+| `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
+| Borrow checking, exhaustiveness checking | Per-fn analyses on an IR that parallelise trivially. They will add time to a real compiler; benchmark conclusions should allow for that. |
+| Items in fn bodies, `const fn`, `let … else`, let chains, slice patterns, string patterns, exclusive range patterns, nested-tuple assignment | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
+| Multiple files and crates, incremental builds, debug info | Concern the driver, not the core. Splitting the file at top-level `mod` boundaries simulates multiple files. |
+
+## 13. Representativeness
+
+### 13.1 Corpus and method
+Measured with a `syn`-based tool over the `src/` trees of 36 crates from crates.io, latest cached version of each:
+regex-automata, regex-syntax, syn, hashbrown, indexmap, petgraph, serde_json, clap_builder, cranelift-codegen,
+regalloc2, wasmparser, wasmi, wast, datafusion-physical-plan, datafusion-optimizer, polars-core, sqlparser, parquet,
+tokio, hyper, h2, rustls, quinn-proto, reqwest, oxc_parser, oxc_transformer, oxc_semantic, toml_edit, jiff, gimli,
+goblin, ruzstd, ropey, sysinfo, tower-http, pulley-interpreter.
+
+Excluded: `tests`, `benches` and `examples` directories, `cfg(test)` items, `@generated` files and Unicode tables.
+Result: 2,702 files, 790,072 code lines, 5.56 M tokens, 52,046 fns, 1.16 M expression nodes. A **code line** has at
+least one token that is not a comment. Multi-character operators count as one token, each delimiter as one. Arguments of
+macros that parse as expression lists (92% of calls) are counted as expressions; other macro bodies, `macro_rules!`
+bodies and items inside item-position macros are not analysed. Averages are weighted by size, so large crates dominate.
+
+### 13.2 Measurements
+
+**Text.** Per code line: 7.04 tokens (crate range 6.4–9.8), 35.5 bytes including newline, of which 9.0 are indentation;
+1.47 expression nodes. In addition, per code line, about 0.43 comment lines (mean 47 bytes) and 0.17 blank lines. Token
+mix: punctuation 32%, identifiers 30%, delimiters 25%, keywords 10%, literals 2.1%, lifetimes 0.5%. Identifiers average
+7.2 bytes; 72 k distinct in 1.67 M occurrences (23 uses each).
+
+**Items per 1000 code lines (kLOC).**
+
+| fn | with `self` | with return type | generic fn | trait impl | inherent impl | struct | enum | trait | const | static | alias | `use` | files |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 65.9 | 48.5 | 58.5 | 6.1 | 13.5 | 6.3 | 6.9 | 2.0 | 0.9 | 4.6 | 0.4 | 0.8 | 22.6 | 3.4 |
+
+Only 10% of fns are free fns; 89% are in impls; 28% of impls are generic. About 78% of code lines are inside fns.
+
+**Distributions.**
+
+| | mean | p10 | p25 | p50 | p75 | p90 | p95 | p99 | p99.9 | max |
+|---|---|---|---|---|---|---|---|---|---|---|
+| code lines per fn | 11.8 | 3 | 3 | 6 | 11 | 24 | 38 | 88 | 287 | 2824 |
+| tokens per fn | 84 | 18 | 26 | 44 | 84 | 169 | 263 | 621 | 1865 | 19328 |
+| expression nodes per fn | 22.3 | 3 | 4 | 8 | 21 | 49 | 82 | 202 | 615 | 6207 |
+| calls per fn | 5.0 | 0 | 1 | 2 | 5 | 11 | 18 | 46 | 150 | 1019 |
+| statements per fn | 4.1 | 1 | 1 | 1 | 4 | 9 | 15 | 36 | 104 | 914 |
+| bindings per fn | 3.1 | 0 | 0 | 1 | 3 | 7 | 11 | 25 | 74 | 1888 |
+| block nesting per fn | 1.5 | 1 | 1 | 1 | 2 | 3 | 3 | 5 | 7 | 10 |
+| parameters per fn | 1.7 | 1 | 1 | 2 | 2 | 3 | 4 | 5 | | 19 |
+| fields per struct | 3.0 | 1 | 1 | 2 | 3 | 6 | 9 | 19 | 37 | 89 |
+| variants per enum | 5.2 | 2 | 2 | 3 | 4 | 10 | 16 | 39 | 105 | 135 |
+| arms per match | 4.3 | 2 | 2 | 2 | 3 | 6 | 10 | 34 | 129 | 725 |
+| items per impl | 3.2 | 1 | 1 | 1 | 3 | 6 | 11 | 30 | 83 | 574 |
+| code lines per file | 292 | 21 | 58 | 141 | 326 | 710 | 1039 | 2046 | 4178 | 17180 |
+
+Small fns dominate by count, large ones by volume: fns of ≤ 10 lines hold 31% of fn lines, > 50 lines 27%, > 200 lines 7%. **Expression nodes** are given per 1000 in the "Rust" column below. Calls of all kinds are 23% of nodes and arithmetic
+under 1%: real Rust is mostly paths, calls and field accesses, so argument passing, method lookup and aggregate copies
+matter far more than arithmetic selection. Variant payloads: 51% unit, 35% tuple, 14% struct-like. Only 4% of `let`s
+have a type annotation.
+
+### 13.3 Generator parameters (Tier 0 target)
+
+"Rust" is measured. "Target" is a design choice: features Mini lacks are replaced by what they desugar to, and iterator
+chains by loops and indexing.
+
+| Node, per 1000 | Rust | Target | | Node, per 1000 | Rust | Target |
+|---|---|---|---|---|---|---|
+| local/one-segment path | 352 | 336 | | `match` | 9.4 | 20 |
+| multi-segment path | 64 | 60 | | `return` | 7.9 | 16 |
+| method call | 148 | 135 | | `?` | 19 | 0 (→ `match` + `return`) |
+| call of a fn | 45 | 60 | | macro call | 12 | 0 (→ fn call) |
+| call of a constructor | 33 | 30 | | closure | 9.6 | 0 |
+| field access | 72 | 80 | | struct literal | 9.0 | 10 |
+| literal | 56 | 60 | | tuple | 8.5 | 7 |
+| block | 23 | 22 | | index | 7.4 | 14 |
+| `&` / `&mut` | 21 | 24 | | unary `*` | 6.2 | 8 |
+| `if` | 17 | 18 | | cast | 5.8 | 8 |
+| `if let` | 4.4 | 6 | | `&&` `\|\|` | 5.1 | 6 |
+| comparison | 12 | 15 | | bit operators and shifts | 4.4 | 6 |
+| `=` | 9.9 | 12 | | `for` / `while` / `loop` | 3.4 / 0.8 / 0.5 | 5 / 1.5 / 0.5 |
+| `op=` | 2.5 | 4 | | everything else | rest | rest |
+| `+ - * / %` | 6.9 | 12 | | | | |
+
+Structure, per kLOC of code lines:
+
+| Parameter | Value |
+|---|---|
+| Modules | 3.4; code lines per module drawn from the "per file" row, clipped to 10–4000; nesting depth 1–4, fan-out ≈ 8 |
+| `use` declarations | 22 (≈ 6.5 per module): 70% single, 25% group, 5% glob |
+| Fns | 66: 10% free, 90% in impls; 74% with `self` (`&self` 60, `&mut self` 30, `self` 10 — assumed); 89% return a value |
+| Fn size | inverse-CDF sampling from the "code lines per fn" row, log-linear between points, minimum 1, cap 1000 |
+| Body | ≈ 0.35 statements, 0.26 bindings and 1.9 expression nodes per fn line; block nesting from its row; 4% of `let`s annotated |
+| Impls | 17, inherent only, mean 3.5 fns; 20% in a different module from their type |
+| Structs / enums | 7 / 2; sizes from their rows; 51/35/14% unit/tuple/struct variants, 1.35 fields per non-unit variant |
+| Field and parameter types | 45% primitives, 30% user struct/enum, 17% references (incl. slices and `&str`), 5% arrays/tuples, 3% raw pointers |
+| Consts / statics / aliases | 5 / 1 / 1; one static in 10 is a table of 16–256 elements |
+| Matches | arms from their row; 60% on enums, 25% on integers/chars, 15% on tuples; 3% of arms guarded, 5% with or-patterns; pattern depth 1 (75%), 2 (20%), 3 (5%) |
+| Callee | 60% same module, 30% imported, 10% by qualified path; Zipf (s ≈ 1) popularity within each |
+| Identifiers | mean 7.2 bytes, ≈ 90 new distinct names per kLOC; locals, fields and methods reuse a shared Zipf vocabulary |
+| Text | 7.0 ± 0.3 tokens and 35 ± 3 bytes per code line, rustfmt-like layout; 0.43 comment and 0.17 blank lines per code line |
+
+Not measured, so treat as assumptions: receiver kinds, `use` shapes, type mix, call locality, match subjects, pattern
+depth.
+
+**Validity and termination.** The output must compile with rustc and terminate quickly.
+- Compute types while generating. Mark structs without reference or `&mut` fields `Copy` and pass `&mut` only to
+  distinct locals; this avoids borrow and move errors.
+- Keep the call graph acyclic: assign each fn a level 0–5 and call only lower levels. Bound loops by small constants, for a total run time under 1 s.
+- Everything must be **reachable from `main`**, since rustc emits no code for unreachable private fns, which would make
+  the comparison unfair. Each module gets a `touch_all()` calling otherwise uncalled fns, called from `main` behind `if
+  hide(0) != 0`, so it is compiled but not executed. `main` executes about 100 roots and prints a checksum.
+- Avoid run-time panics by using `wrapping_*` for half the arithmetic, small operands, masked indexes and `| 1`
+  divisors. Avoid the lints of §9.
+- Output is a pure function of (seed, size, profile).
+
+**Sizes** (code lines): 10 k, 100 k, 1 M; optionally 5 M. 1 M code lines are ≈ 1.6 M raw lines, 56 MB, 7.0 M tokens, 66
+k fns, 1.5 M expression nodes and 3.4 k modules. Always state whether a lines/s figure uses code or raw lines.
+
+**Stress profiles**, to expose designs that only suit the average (100 k code lines each):
+
+| Profile | Change |
+|---|---|
+| `huge_fn` | 10 fns of 5,000 lines with 1,500 bindings each, rest normal: superlinear register allocation or inference |
+| `tiny_fns` | all fns ≤ 3 lines, 250 per kLOC: per-fn fixed costs |
+| `types` | 5 × structs and enums, fields 60% by-value aggregates, 8 levels deep: layout and copies |
+| `wide_match` | matches with 100–700 arms, pattern depth 3: match lowering |
+| `imports` | 5 × `use`, 50% globs, re-export chains of length 10: resolver fixpoint |
+| `one_module` | everything in the root module: hash table scaling, no parallelism from modules |
+| `deep_expr` | expression nesting of 200, blocks of 50: recursion and spilling |
+
+**Acceptance.** Run the same measurements on the generated program. Each item density and expression frequency above 5
+per 1000 must be within 15% of its target, and tokens per line within 0.3.
+
+**Tier 1 additions**: 9% of fns and 28% of impls generic (mostly one parameter, one or two bounds); 68% of impls are
+trait impls; 0.9 traits per kLOC with a mean of 3.8 items; 10 closures per 1000 nodes. The instantiation ratio
+(instances per generic fn) was not measured; sweep 1, 3 and 10.
+
+**Baselines.** Compile the same file with the flags of §9 plus `-C debuginfo=0`, and separately with `--emit=metadata`
+(front end only) and `--emit=obj` (no link). Record the default `codegen-units` and `-C codegen-units=1`. Report wall
+and total CPU time, peak RSS, output size, and per-phase times and counts (tokens, nodes, fns, instructions), so that
+results can be extrapolated to Rust.

@@ -1,0 +1,5 @@
+# build outputs, frozen bench inputs, saved compilers
+target/
+# third-party compiler checkouts, each its own git repo (374 MB)
+/reference/
+.DS_Store

@@ -1,0 +1,15 @@
+//! Generator of synthetic Mini programs (docs/SPEC.md §13.3).
+
+pub mod ast;
+pub mod body;
+pub mod emit;
+pub mod fuzz;
+pub mod kinds;
+pub mod names;
+pub mod rng;
+pub mod stats;
+pub mod world;
+
+pub use emit::program;
+pub use fuzz::{fuzz, fuzz_batch};
+pub use world::Cfg;

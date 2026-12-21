@@ -1,0 +1,128 @@
+//! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
+//! fold on the way is run by this small IR interpreter.
+use crate::{fx::*, glob::*, ir::*, lex::*};
+use std::cell::RefCell;
+
+thread_local! { static POOL: RefCell<Vec<Fx<'static>>> = const { RefCell::new(Vec::new()) }; }
+
+/// Forgets evaluators that belong to an earlier compilation.
+pub fn reset() { POOL.with(|p| p.borrow_mut().clear()) }
+
+#[derive(Clone, Copy, Default)]
+struct Cv { v: i64, obj: u32 } // obj: 0 none, else local object + 1; objects >= GLOB are global
+const GLOB: u32 = 1 << 30;
+#[derive(Default)]
+struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
+
+pub fn eval(g: &G, c: usize) {
+    let kc = g.consts.at(c);
+    if kc.state == 1 { fail(kc.tok, format!("cycle while evaluating constant `{}`", g.name(kc.name))); }
+    if kc.state == 2 { return; }
+    kc.state = 1;
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| Fx::new(g));
+    fx.reset();
+    (fx.p, fx.module, fx.self_ty) = (kc.tok, kc.module, kc.self_ty);
+    if g.tok(fx.p) != k::COLON { fail(fx.p, "expected `:`"); }
+    fx.p += 1;
+    let ty = fx.ty();
+    kc.ty = ty;
+    if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
+    fx.p += 1;
+    fx.cmode = true;
+    let v = fx.const_init(ty);
+    if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
+    fx.finish();
+    let kd = g.layout(ty).kind;
+    if let (Some(v), true) = (v, kd != 0) {
+        kc.scalar = true; kc.val = v;
+        if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, zero: 0 }); }
+    } else {
+        fx.store_init(ty);
+        kc.obj = run(g, &mut fx, kc.tok);
+    }
+    kc.state = 2;
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
+
+/// Interprets the body; local 0 holds the result. Returns the global object.
+fn run(g: &G, fx: &mut Fx, tk: u32) -> u32 {
+    let b = &fx.b;
+    let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
+    let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
+    let mut loc = vec![Cv::default(); b.locals.len()];
+    let mut tmp = vec![Cv::default(); b.insts.len()];
+    let lab = |mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } b.insts.iter().position(|i| i.op == op::LABEL && i.a == l).unwrap() };
+    macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => loc[ri(r)], ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
+    let get = |mem: &[Mem], p: Cv, off: usize, n: usize, signed: bool| -> Cv {
+        let at = p.v as usize + off;
+        let (bytes, rel) = if p.obj >= GLOB { let o = unsafe { &*g.objs[(p.obj - GLOB) as usize] }; (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
+            else if p.obj != 0 { let m = &mem[p.obj as usize - 1]; (&m.bytes, m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1)) } else { fail(tk, "invalid constant expression") };
+        if n == 8 { if let Some(r) = rel { return r; } }
+        let mut x = [0u8; 8];
+        for i in 0..n { x[i] = *bytes.get(at + i).unwrap_or(&0); }
+        Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
+    };
+    fn putv(mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
+        let at = p.v as usize + off;
+        let m = &mut mem[p.obj as usize - 1];
+        if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
+        m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
+        m.relocs.retain(|r| r.0 as usize != at);
+        if v.obj != 0 { m.relocs.push((at as u32, v)); }
+    }
+    let mut pc = 0;
+    let mut steps = 0u64;
+    while pc < b.insts.len() {
+        let i = b.insts[pc];
+        let ty = rt(i.ty);
+        let kd = |t: Ty| g.layout(t).kind;
+        steps += 1;
+        if steps > 50_000_000 { fail(tk, "constant evaluation takes too long"); }
+        match i.op {
+            op::MUL..=op::GE => { let (x, y) = (val!(i.a), val!(i.b)); tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows or panics")), obj: 0 } }
+            op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows")), obj: 0 },
+            op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
+            op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
+            op::SET => loc[i.a as usize] = val!(i.b),
+            op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
+            op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
+            op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
+            op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
+            op::SIZEOF => tmp[pc] = Cv { v: g.layout(ty).size as i64, obj: 0 },
+            op::ELEM => { let mut p = val!(i.a); p.v += val!(i.b).v * g.layout(ty).size as i64; tmp[pc] = p; }
+            op::COPY | op::FILL => {
+                let x = &b.extra[i.a as usize..i.a as usize + 4];
+                let l = g.layout(ty);
+                let (mut d, scalar) = (val!(x[0]), l.kind != 0);
+                d.v += x[1] as i64;
+                let src = val!(x[2]);
+                let n = if i.op == op::FILL { x[3] } else { 1 };
+                let so = if i.op == op::FILL { 0 } else { x[3] as usize };
+                if i.op == op::FILL && scalar { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
+                else {
+                    let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align == 8 && l.size as usize - o >= 8 { 8 } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
+                    for _ in 0..n { for &(o, st, v) in &words { putv(&mut mem, d, o, st, v); } d.v += l.size as i64; }
+                }
+            }
+            op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { fail(tk, "index out of bounds in constant"); },
+            op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { fail(tk, "slice out of bounds in constant"); },
+            op::LABEL => {}
+            op::JMP => { pc = lab(i.a); continue; }
+            op::BRT | op::BRF => if (val!(i.a).v != 0) == (i.op == op::BRT) { pc = lab(i.b); continue; },
+            _ => fail(tk, "unsupported operation in constant"),
+        }
+        pc += 1;
+    }
+    publish(g, &mut mem, 0)
+}
+/// Moves an interpreter object, and everything it points to, into the global object list.
+fn publish(g: &G, mem: &mut [Mem], i: usize) -> u32 {
+    if mem[i].id != 0 { return mem[i].id; }
+    let rel = std::mem::take(&mut mem[i].relocs);
+    let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1) }, c.v as u32)).collect();
+    relocs.sort_unstable();
+    let bytes = std::mem::take(&mut mem[i].bytes);
+    mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), zero: 0 });
+    mem[i].id
+}

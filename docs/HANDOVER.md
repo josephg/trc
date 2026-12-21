@@ -1,0 +1,98 @@
+# Handover (2026-12-22)
+
+## What the user asked for
+- Explore the design space for a much faster Rust compiler, written from scratch in Rust: start with a small toy language,
+  optimise it aggressively with tricks from systems engineering and existing fast compilers, then slowly fold in Rust's
+  features. Goal: a fast, powerful core design and implementation that extends to Rust without losing much speed.
+- Be creative and try lots of different design ideas while profiling and optimising.
+- Sub-agents were requested for the language spec and for downloading and researching existing fast compilers (both done).
+- Targets are eventually arm64 (this laptop) and x86_64. Later correction: focus on the performant core; no x86 emission
+  for now. Copying all of rustc's optimisations is not of interest yet.
+- Latest request: stop at a good point and write this report for an agent that will supervise the next step.
+
+## Where things stand
+`core/` (crate `derust`, ~4,800 lines) compiles all of Tier 0 of "Mini", a strict subset of Rust 2021, to signed arm64
+Mach-O executables with no external linker, plus the first part of Tier 1: generic fns, structs, enums, inherent impls,
+turbofish, `size_of::<T>()`, raw pointer `read`/`write`.
+
+Speed on `target/bench/m1.rs` (1.57M lines, 55 MB), source file to executable, machine under load:
+
+| | 1 thread | 8 threads |
+|---|---|---|
+| first working version | 332 ms | 182 ms |
+| build `d7` (before generics) | ~302-312 ms | 68 ms best seen, 80-88 in later runs |
+| `baseline/` (conventional AST compiler) | 626 ms | single-threaded only |
+
+So 2.1x the baseline on one thread, about 7.8x on eight (80 ms vs 626 ms, same interleaved run).
+
+Checks at the stopping point, all on the current build:
+- 24/24 of `tests/run` + `tests/panic` + the 10k workload, 2/2 `tests/run_generics`, and the 100k workload match rustc.
+- 120/120 random minigen programs match rustc.
+- Output is byte-identical across `-j 1,2,3,8` for k10, k100, m1 (and `-j 1,8` for one generic test).
+- `m1` output was only checked for determinism, not against rustc.
+
+## Files
+- `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
+  every experiment with numbers and verdicts. Read the last one first.
+- `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `glob.rs` types, names, item pass; `fx.rs` fused parse + check + IR
+  pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `main.rs` driver.
+- `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
+- `tools/check.sh` build + tests + determinism (~12 s). `tests/quick.sh COMPILER files..` differential run against rustc.
+- `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
+- `target/bench/`: frozen inputs `k10.rs`, `k100.rs`, `m1.rs`; saved builds `d1`..`d7`; `src_before_generics/`.
+- Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `LEXDBG=1`.
+- Not a git repository; nothing has been committed.
+
+## How the design works (details in the code comments)
+- Tokens are the AST: u32 each, open brackets hold the distance to their partner. Bodies are parsed, checked, lowered and
+  code-generated per function in one go, in parallel batches.
+- Generics: a generic body is checked once with `T` opaque and always in memory. `Body::instantiate` copies the IR and
+  substitutes types; codegen adapts parameters (`PM_*`), `T`-typed call operands (`CALLG`, `GRET`) and returns (`RETG`).
+  Instances come from a concurrent worklist (`instances` in `main.rs`) and are laid out in first-reference order.
+
+## Findings worth keeping
+- Repeating the front end costs ~2x repeating codegen, so shared IR should make an extra instance ~3x cheaper than
+  recompiling from tokens. Predicted from a proxy, not yet measured on generic code.
+- About a third of body time is first-pass cost (cold branches/caches); ~340 instructions per token at IPC ~2.4.
+- One contended atomic next to hot read-only pointers made parallel signature resolution 3.5x slower.
+- Last measured serial phases at 8T on m1: item walk ~8 ms, imports ~4, impls ~2.4, discriminants ~2.5, consts ~2.3.
+
+## Known gaps and bugs
+- Not implemented: traits, bounds-based method lookup, associated types, closures, fn pointers, Drop, generic aliases,
+  generic associated consts. `tests/run_tier1/02..04` need these; `01` needs fn pointers only.
+- Two inherent impls of one generic type for different arguments cannot share a method name (reported as a duplicate).
+- Or-patterns *nested* inside a pattern do not retry later alternatives after a failed guard (top-level ones do).
+- Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
+  or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
+- Diagnostics are minimal and there is no borrow checking.
+- 8-thread timing after generics is unresolved (97 vs 88 ms, noisy machine).
+
+## In flight
+- No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
+  - `minigen --lines N --seed S [--profile normal|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
+    `minigen --fuzz [--panics] --seed S --lines 300 -o F`, `minigen --stats F`. `deep_expr` is not implemented.
+  - `difftest --cc PATH files..` or `--fuzz N --seed S [--panics] [--batch K]`; larger K is much faster. It links minigen,
+    so rebuild it after changing minigen.
+  - Plain and panic fuzz programs were accepted by rustc (2,500 and 500). The 1M file was only type/borrow checked.
+  - The generator misses the spec's 15% tolerance (13.3): ~36% more expression nodes per line than real Rust, too many
+    literals and casts, too few method calls and matches. Lines/s is therefore probably somewhat pessimistic.
+  - `target/workloads/gen_*.rs` were regenerated several times. Timings in the logs used the frozen `target/bench/*.rs`
+    copies; `k10/k100/m1.rs` come from an earlier generator, so do not compare across the two sets.
+  - It appended `target/` to `.gitignore`.
+- **`difftest --fuzz` works now and `core` fails it.** `--fuzz 40 --seed 9000`: core 7 passed / 33 failed, baseline 40/40, rustc
+  accepts all 40. All 33 are compile errors "mismatched types: expected `[T]`, found `[T; N]`" (array-to-slice coercion).
+  The pre-generics build `d7` fails the same number the same way, so generics did not cause it. Fix this first, then fuzz
+  more seeds and `--panics`: it is probably hiding other bugs. Failing programs are in `target/fuzz-failures/`.
+- PGO: not measured. `tools/pgo.sh` was never created: the command that would have written and run it was denied by the auto
+  mode permission classifier. Matching `llvm-profdata` is unpacked in `target/llvm-tools` (official archive, checksum matched).
+
+## Ideas not yet tried
+- Generic-heavy workload from minigen, to test the 3x prediction; then dedup of instances with equal layouts.
+- Traits next (static dispatch through the same instance mechanism), as the next test of the "extends to Rust" goal.
+- Item pass per lexer chunk while tokens are still in cache (estimated ~5 ms of ~70 at 8T).
+- Forward vs backward codegen; registers vs all-in-memory; in-process `MAP_JIT` run mode (avoids the ~240 ms first-run OS
+  check on new executables); prebuilt std blob; persistent worker threads.
+
+## Side effects outside the repo
+- Cargo's automatic cache cleanup removed ~550 unpacked crates from `~/.cargo/registry/src` during a sub-agent's work. The
+  `.crate` archives it checked are still there and cargo re-extracts on demand. The user has not been told yet.
