@@ -484,7 +484,7 @@ impl<'g> Fx<'g> {
     /// The place of a field for what is derived: of a copy, if the type is packed.
     fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
         let (ft, q, o) = self.fplace(ty, p, off, fi);
-        if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, self.part_v(ft, q, o, m)); }
+        if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, self.part_v(ty, ft, q, o, m)); }
         let d = self.memlocal(ft);
         self.put(d, E::new(ft, L(q, o)));
         (ft, L(d.p, d.off))

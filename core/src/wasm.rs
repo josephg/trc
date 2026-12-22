@@ -653,6 +653,7 @@ impl Wasm {
                 return self.out(b, i, ty, 0);
             }
             op::PICK => { let k = b.insts[ri(x)]; let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0; self.take2(b, x, y, I32); self.i32(own as i32 ^ 1); self.op(0x1b); return self.out(b, i, I32, 0); }
+            op::FNADDR if x != 0 => { let (t, o) = g.pair(res(g, b.ltres, y)); let o = g.vtable(t, o, self.depth + 1); self.op(0x41); self.rel(ROBJ | o, 5); return self.out(b, i, I32, 0); }
             op::FNADDR => { let t = RADDR | g.code_of(res(g, b.ltres, y), self.depth + 1); self.op(0x41); self.rel(t, 5); return self.out(b, i, I32, 0); }
             _ => {}
         }
@@ -825,6 +826,9 @@ impl Wasm {
             for &(r, off, load) in &self.fl { ops.push(Opd { r, ty: I32, load, more: 0, off }); }
             if more != 0 { ops[0].more = more as u8; }
         } else { for j in 0..n { ops.push(od(b.extra[x + 2 + j], I32)); } }
+        let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        // See `Cg::call`.
+        let virt = if target & !SLOT == RVIRT { Some(ops.remove(1)) } else { None };
         let mut s = (result(g, rt), vec![]);
         let (mut c, mut one) = (self.csig.take(), None);
         if let Some(c) = &mut c { if c.2 != NONE { self.c_rest(g, b, c, &mut ops); } }
@@ -839,10 +843,11 @@ impl Wasm {
         if agg(g, rt) && c.is_none() { add(&mut s, ops.len(), I32); ops.push(od(sret, I32)); }
         let sig = sig(s);
         if ptr.0 != NOREF { ops.push(Opd { r: ptr.0, ty: I32, load: if ptr.1 != 0 { g.pk } else { 0 }, more: (ptr.1 as u8).saturating_sub(1), off: 0 }); }
+        ops.extend(virt);
         let o = self.take(b, &ops);
         if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
         self.ops = ops;
-        let target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        if virt.is_some() { self.mem(false, g.pk, ((target & SLOT) * g.pw) as i32); target = NONE; }
         if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target & RINST == 0 && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
         let r = result(g, rt);
@@ -882,10 +887,13 @@ impl Wasm {
         let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
         let (mut t, rest) = (l[0], &l[1..]);
         let a = self.fl[0].0;
-        let mut d = 0;
+        let (mut d, me) = (0, t);
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
+        if f == FCALLM && !(d == 0 && g.is_dyn(t)) { let m = self.fl.remove(1).0; self.drop1(b, m); }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
+            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
+            Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
+            Tk::Dyn(..) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
             Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
@@ -897,7 +905,7 @@ impl Wasm {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF == 0 && g.fns[f as usize].vari { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF == 0 && g.fns[f as usize].vari { g.plain_fn(f) } else if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }
