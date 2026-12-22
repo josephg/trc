@@ -457,6 +457,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
 - Static promotion: `&` before a constant expression in a body refers to a static of its own (`return &5;`, `&[N, 1]`, `&None`). The expression may consist of literals, consts, constructors and operators on numbers
+  The same holds where such an expression is borrowed without `&`: by a method (`[1, 2].iter()`) or by a `ref` in the pattern of a `let`, `if let` or `match`. Not yet: an operator without parentheses before `ref` (`let ref x = 1 + 2;`).
   (`/` and `%` only by a literal that is not 0), not of statics, calls or anything with `Drop`. `&mut` only extends the life of a temporary.
 - `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
 - A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.

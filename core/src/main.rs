@@ -1043,6 +1043,8 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) {
     let mut bad = ((u32::MAX, "", u32::MAX), String::new(), NONE);
     for &(owner, n, x) in clash {
         let old = g.names.get(TYOWN | owner, n).val;
+        // A variant hides all others of its name.
+        if dk(old) == d::VARIANT { continue; }
         let mut c = if dk(old) == d::CANDS { di(old) as u32 } else { let c = g.cands.push(Cand { def: old, next: 0 }); g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c)); c };
         let of = |x: Def| match dk(x) { d::FN => { let f = &g.fns[di(x)]; (f.self_ty, f.sig) } d::CONST => { let c = &g.consts[di(x)]; (c.self_ty, c.tok) } _ => (owner, 1) };
         let at = |tok: u32| g.srcpos(tok - 1); // the name, if it is not generic
@@ -1050,8 +1052,7 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) {
         loop {
             let Cand { def, next } = g.cands[c as usize];
             let o = of(def);
-            // Another definition of the same type itself, as a variant is, always overlaps.
-            if dk(def) == d::VARIANT || fx.overlap(o.0, ty) { let q = [at(o.1), at(tok)].into_iter().max_by_key(|q| g.order(*q)).unwrap(); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
+            if fx.overlap(o.0, ty) { let q = [at(o.1), at(tok)].into_iter().max_by_key(|q| g.order(*q)).unwrap(); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
             if next == 0 { break; }
             c = next - 1;
         }

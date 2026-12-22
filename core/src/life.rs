@@ -67,23 +67,31 @@ impl W<'_> {
         end
     }
     /// How many lifetimes the type or trait has whose path ends at `q`.
-    fn lifes(&self, q: u32) -> u32 {
+    fn lifes(&self, q: u32) -> u32 { let sym = self.t(q) >> 6; if self.long[sym as usize / 64] >> (sym % 64) & 1 == 0 { 0 } else { self.takes(q).unwrap_or(0) } }
+    /// The same, `None` if it is not one of them, or unknown.
+    fn takes(&self, q: u32) -> Option<u32> {
         let (g, sym) = (self.g, self.t(q) >> 6);
-        if self.long[sym as usize / 64] >> (sym % 64) & 1 == 0 { return 0; }
         let mut p = q;
         while self.t(p - 1) == k::PATH && matches!(self.t(p - 2) & 63, k::IDENT | k::KW) { p -= 2; }
-        if self.t(p - 1) == k::PATH || p == q && self.names.contains(&(TYPE | sym)) { return 0; }
+        if self.t(p - 1) == k::PATH || p == q && self.names.contains(&(TYPE | sym)) { return None; }
         let mut x = match self.t(p) >> 6 {
-            s::SELFTY => return 0,
+            s::SELFTY => return None,
             s::CRATE => mkdef(d::MOD, *g.root), s::SELF => mkdef(d::MOD, g.real(self.module)), s::SUPER => mkdef(d::MOD, g.real(g.modules[g.real(self.module) as usize].parent)),
             n => match g.lexical(self.module, n, 0) { 0 => g.outside(self.module, n), x => x }
         };
-        while p < q { if dk(x) != d::MOD { return 0; } p += 2; x = g.lookup(di(x) as u32, self.t(p) >> 6, 0); }
-        let p = match dk(x) { d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt), d::ALIAS => g.aliases[di(x)].lt, d::TRAIT => g.traits[di(x)].lt, _ => 0 };
-        if p == 0 { return 0; }
+        while p < q { if dk(x) != d::MOD { return None; } p += 2; x = g.lookup(di(x) as u32, self.t(p) >> 6, 0); }
+        let p = match dk(x) { d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt), d::ALIAS => g.aliases[di(x)].lt, d::TRAIT => g.traits[di(x)].lt, _ => return None };
+        if p == 0 { return Some(0); }
         let mut n = 0;
         self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
-        n
+        Some(n)
+    }
+    /// The path that ends at `q` has the arguments at `i`: are there as many lifetimes as it takes?
+    fn count(&self, q: u32, i: u32) {
+        let mut n = 0;
+        let e = self.heads(i, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
+        if matches!(self.t(e), k::EQ | k::COLON) { return; } // `Item<'a> = T`
+        if let Some(c) = self.takes(q) { if c != n { fail(q, format!("`{}` takes {c} lifetime arguments but {n} were supplied", self.g.name(self.t(q) >> 6))); } }
     }
     fn left(&mut self, q: u32, m: M, path: u32) {
         match m {
@@ -201,7 +209,7 @@ impl W<'_> {
                     if n & 63 == k::LP { q = self.nested(q + 1, b, m); continue; }
                     if !matches!(n, k::COLON | k::PATH | k::EQ) || n == k::PATH && self.t(q + 2) == k::LT {
                         let i = if n == k::PATH { q + 2 } else { q + 1 };
-                        if !(self.t(i) == k::LT && self.t(i + 1) & 63 == k::LIFE) { let c = self.lifes(q); if c != 0 { self.left(q, m, c); } }
+                        if self.t(i) == k::LT && self.t(i + 1) & 63 == k::LIFE { self.count(q, i); } else { let c = self.lifes(q); if c != 0 { self.left(q, m, c); } }
                     }
                 }
                 _ => {}

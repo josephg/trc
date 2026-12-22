@@ -35,6 +35,7 @@ impl<'g> Fx<'g> {
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
+        let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };
         let base = self.args.len();
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
@@ -87,8 +88,10 @@ impl<'g> Fx<'g> {
         let tag = self.cmp_tag(o, lt);
         let l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
-        let r = self.binary(4, lt, ND);
-        let r = if self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        // What is on the right need not be the same type.
+        let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
+        let r = self.binary(4, if own { lt } else { NONE }, ND);
+        let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)

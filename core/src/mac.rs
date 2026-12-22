@@ -268,7 +268,8 @@ impl Skim<'_> {
     fn closure(&mut self, mut q: u32, ns: bool) -> u32 {
         if self.t(q) == k::OROR { q += 1; } else {
             q = self.want(q, k::OR, "`|`");
-            while self.t(q) != k::OR { q = self.pat(q, false); if self.t(q) == k::COLON { q = self.ty(q + 1, false); } if self.t(q) != k::OR { q = self.want(q, k::COMMA, "`,` or `|`"); } }
+            let mut first = true;
+            while self.t(q) != k::OR { if first { first = false; } else if self.t(q) == k::OROR { q += 1; } q = self.pat(q, false); if self.t(q) == k::COLON { q = self.ty(q + 1, false); } if !matches!(self.t(q), k::OR | k::OROR) { q = self.want(q, k::COMMA, "`,` or `|`"); } }
             q += 1;
         }
         if self.t(q) == k::ARROW { q = self.ty(q + 1, false); return self.body(q); }

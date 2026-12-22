@@ -12,13 +12,78 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         let e = if matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
-        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: true, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         // Eight bytes do for any size it may turn out to have.
-        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         e
     }
     /// The same for `&&expr`, the cursor at the `&&`.
     pub(super) fn promoted2(&mut self, want: Ty) -> E { let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 { want } else { NONE }; let e = self.apart(want, true); if let L(..) = e.v() { self.pre(e) } else { e } }
+    /// Is there a `ref`, and no `ref mut`, in the pattern `a..b`?
+    pub(super) fn refs(&self, a: u32, b: u32) -> bool { let g = self.g; let mut r = false; for q in a..b { if g.tok(q) == kw(s::REF) { if g.tok(q + 1) == kw(s::MUT) { return false; } r = true; } } r }
+    /// Is a method called on, or something taken by `[..]` out of, the primary at the cursor, which looks constant? What borrows it then may live on, as in `[1, 2].iter()`.
+    #[inline]
+    pub(super) fn may_hold(&self) -> bool {
+        let g = self.g;
+        let mut q = self.p;
+        if self.t() & 63 == k::IDENT {
+            if self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH { return false; }
+            q += 1;
+            while g.tok(q) == k::PATH { if matches!(g.tok(q + 1), k::LT | k::SHL) { q = g.skip_angles(q + 1); } else { q += 2; } }
+            if g.tok(q) == k::DOT { return !self.cmode; }
+            if g.tok(q) & 63 != k::LP && (g.tok(q) & 63 != k::LC || self.nostruct) { return false; }
+        }
+        let e = q + (g.tok(q) >> 6) + 1;
+        if !matches!(g.tok(e) & 63, k::DOT | k::LB) || g.tok(e) & 63 == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT) { return false; }
+        // Most have a variable in them.
+        let t = g.tok(q + 1);
+        !(t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH) && t != kw(s::SELF) && !self.cmode && self.mutp != self.p
+    }
+    /// That primary, if it is constant.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn held_prim(&mut self) -> Option<E> {
+        let p = self.p;
+        let end = self.prom_primary(p, false);
+        self.p = p;
+        let end = end?;
+        // A const does all this itself, and what has no fields is in no memory.
+        self.hold(end)
+    }
+    /// A scrutinee that is constant and ends at the token `t`, if the patterns have a `ref`.
+    pub(super) fn held_all(&mut self, t: u32) -> Option<E> {
+        if self.cmode || !matches!(self.t() & 63, k::INT..=k::BSTR | k::LP | k::LB | k::IDENT | k::LT | k::NTO) || self.t() & 63 == k::IDENT && self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH { return None; }
+        let p = self.p;
+        let end = self.prom_unary(p, false);
+        self.p = p;
+        let q = end.filter(|q| self.g.tok(*q) & 63 == t || t == k::SEMI && self.g.tok(*q) == kw(s::ELSE))?;
+        if t == k::LC && self.g.tok(p - 1) == kw(s::MATCH) {
+            if !self.refs(q + 1, q + (self.g.tok(q) >> 6)) { return None; }
+        }
+        self.hold(NONE)
+    }
+    fn hold(&mut self, end: u32) -> Option<E> {
+        let old = std::mem::replace(&mut self.stop, end);
+        let e = self.promoted(NONE);
+        self.stop = old;
+        // What may need drop, or change behind a `&`, is a value of its own.
+        if !matches!(e.v(), L(..)) || self.settled(e.ty()) { return Some(e); }
+        if self.cls(e.ty()) != Cls::Agg { return Some(self.pre(e)); }
+        let L(p, o) = self.temp(e).v() else { unreachable!() };
+        Some(E::new(e.ty(), M(p, o)))
+    }
+    fn settled(&self, t: Ty) -> bool {
+        let t = self.sh(t);
+        if t & LOCAL == 0 { return !self.nd(t) && !self.g.cells(t); }
+        if mods(t) != 0 { return true; }
+        match self.lk(t) { Lt::IntVar | Lt::FloatVar => true, Lt::Array(e, _) => self.settled(e), Lt::Tuple(a, n) | Lt::App(_, a, n) => !self.nd(t) && (a..a + n).all(|i| self.settled(self.telem(t, i, 0))), _ => false }
+    }
+    /// A constant number that is borrowed gets an address.
+    #[inline]
+    pub(super) fn fixed(&mut self, e: E) -> E { if let S(r) = e.v() { if matches!(rk(r), IMM | BIG) && !self.cmode && mods(self.sh(e.ty())) == 0 { return self.pinned(e, r); } } e }
+    #[cold]
+    #[inline(never)]
+    fn pinned(&mut self, e: E, r: Ref) -> E { let v = self.b.cval(r).unwrap(); let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }); E::new(e.ty(), L(mk(OBJ, o), 0)) }
     /// May the operand of `&` at the cursor be promoted?
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
@@ -154,6 +219,7 @@ impl Fx<'_> {
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
         let r = self.raw(op::ACADDR, 0, t::USIZE, c, a);
+        self.roots.push((r, ty));
         E::new(ty, L(r, 0))
     }
     /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
