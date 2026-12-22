@@ -208,7 +208,7 @@ impl Fx<'_> {
                 if let Some(v) = self.wval((a, b)) { return E { ty: to, v: S(self.imm(native(r, &[v]).unwrap() as i64)) }; }
                 return self.wrt(r, &[E { ty: from, v: F(a, b) }], to);
             }
-            if !(is_int(to) || mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar || to == t::CHAR && from == t::U8) || self.cmode && mods(to) != 0 { return self.bad_cast(from, to); }
+            if !(is_int(to) || mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar || to == t::CHAR && from == t::U8) || self.kctx && mods(to) != 0 { return self.bad_cast(from, to); }
             let kt = self.kind(to);
             if let Some(v) = self.b.cval(a) { return E { ty: to, v: S(self.imm(wrap(v, kt))) }; }
             return E { ty: to, v: S(if kt & 3 == 3 { a } else { self.e1(op::CAST, to, a, W) }) };
@@ -223,7 +223,7 @@ impl Fx<'_> {
         let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty), Lt::FnPtr(_));
         if self.is_var(from) { self.narrow_(from); self.later.push((from, self.p - 1)); }
         else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !ptr { return self.bad_cast(from, to); }
-        if self.cmode && ptr { self.err("pointers cannot be cast to integers in constants"); }
+        if self.kctx && ptr { self.err("pointers cannot be cast to integers in constants"); }
         let r = self.s(e);
         if let Some(v) = self.b.cval(r) { let v = if is_signed(from) || !is_int(from) { v as i128 as u128 } else { v as u64 as u128 }; return self.wlit(to, v); }
         let (lo, z) = (self.e1(op::CAST, W, r, if ptr { t::USIZE } else { from }), self.imm(0));

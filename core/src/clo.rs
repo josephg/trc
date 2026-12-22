@@ -251,7 +251,7 @@ impl Fx<'_> {
             if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E { ty, v: S(v) }, to); }
         }
         let e = self.decay(e);
-        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.cmode { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
+        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
         self.bad_cast(from, to)
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
@@ -266,7 +266,7 @@ impl Fx<'_> {
         let ty = self.sh(e.ty);
 
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
-        if self.cmode { fail(tk, "calls are not allowed in constants"); }
+        if self.kctx && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
@@ -461,11 +461,11 @@ impl Fx<'_> {
         inner.clear();
         self.whalf.0 = NOREF;
         let outer = replace(&mut self.b, inner);
-        let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base);
+        let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
-        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, (NOREF, 0, NOREF));
+        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
@@ -496,7 +496,7 @@ impl Fx<'_> {
         self.whalf.0 = NOREF;
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);

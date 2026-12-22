@@ -89,14 +89,20 @@ All threads must take part even if the program is one line, since the work is in
 3. *Moving an image when it is loaded*: touches every entry, 10 ms and more for std [I]. Only as a tool to make (1).
 
 **As built** (`image.rs`)
-- An image is written from memory after `signatures`: all tables, tokens, text, and the three hash tables merged with those of the image below. So it contains every crate it stands on. Sections up to 32 KB are copied when loading, larger ones mapped.
-- A compilation stands on one image. `stand` in `main.rs` takes the one that has all crates wanted, else makes `derust-set-<hash>.img` beside the libraries (or in the temporary directory) by compiling the missing ones again from the text in their images.
+- An image is written from memory after `signatures`. It holds one crate and names the image it stands on (path and sum of the content), so images form a row down to core. What is new in each table is a section; the few words that a crate changes below (lengths, chains of names,
+  a few flags; about 60 places, 7 KB) are a list of changes against the sections as they are in their files, so only that of the last image is applied. Sections up to 32 KB are copied when loading, larger ones mapped, except for the page that they share with the image below.
+- *Tables to look in*: number n of the row has the symbols, names and types of the last lowbit(n) crates in its hash tables (1 2 1 4 1 2 1 8 ..), so a name that is nowhere asks log2(n) tables, and each crate is stored log2(n) times at most, of these tables only.
+- *Versions*: the image below is looked for at its old path, next to the one that needs it, and in the directories of `-L`; it must have the sum noted. Else it is an error ("it needs `x`, which has changed or is missing: compile it again"), also if it was made from the same text but got other
+  numbers. For cargo that is no case: it compiles what depends on a crate again. Core and sets, which anybody may make again, are always made on one thread up to the signatures, so they come out the same.
+- `--reproducible`: the same for any library, and no time of the file in the head, so its bytes depend only on what it is made from. Costs 2 of 10 ms for 30K lines, 100 of 200 ms for 1M lines (Mac, `-j 8`), and whoever uses it must read it whole for the sum. Programs are always the same, however the
+  images were made (`tests/damage.py`).
+- A compilation stands on one row. `stand` in `main.rs` takes one that has all crates wanted, else makes `derust-set-<hash>.img` beside the libraries (or in the temporary directory) by compiling the missing ones again, one on top of the other, from the text in their images.
 - `Info` holds what is not a table: crates, files, cuts, macro scopes, C names, the lang items and the prelude of our core.
 - Bodies: `G::plain_fn` turns a reference to a fn of another crate, or to one that a derive made, into an instance; `dep_body` checks a generic one for all threads. Constants with IR and scalars are treated the same (`ceval::need`).
 - Damage: head and `Info` are always checked; the whole file (hash over parts of 1 MB, by all threads) if its time is not the one noted in it. A library of another version of the compiler or for another target is an error that says so.
 - **Our core** is an ordinary crate below all others. Its image is inside the compiler (`tools/embed.sh OUT`), or made on first use as `derust-core-<hash of the compiler>-<target>.img` next to it (or in the temporary directory, if it belongs to the user). `--no-core` goes without.
 - What it costs when nothing of it is used: a program must not pay for what core contains. Whether there are destructors is asked of all crates together, and bounds of structs outside of bodies are only checked if a type that has some is applied.
-- **Weak points:** size grows with depth, since each image has all below it; a set is made one crate after the other; symbols are numbered by schedule, so images (not programs) differ in bytes from run to run above `-j 1`.
+- **Weak points:** a set is made one crate after the other (64 crates of 600 lines: 160 ms, once); to find what a crate changed below, `save` compares all tables below with their files.
 
 **Validity.** The head holds version of the format, target, pointer width, cfgs, hash of the inputs. The name of a cached file contains the hash; written under another name and renamed, never changed afterwards. Symbol ids depend on the schedule: programs do not [M], but two images of one source differ
 in bytes. Images that are shipped get symbols numbered by first use (`cratelab toks` does that).

@@ -18,8 +18,9 @@ struct Name { m: u32, sym: u32, ty: Def, val: Def, vis: u32, tok: u32 }
 /// What the walk knows of a fn and of a const: a third of `Func` and `Konst`, as writing to fresh memory is most of the work here.
 #[derive(Clone, Copy)]
 struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32 }
-/// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block.
-const CDEF: u32 = 1 << 31;
+const NOCONST: &str = "functions in traits and their impls cannot be declared const";
+/// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`.
+const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29;
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
@@ -75,10 +76,12 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub c
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, exports: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)> }
+pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* from `lex`, and how far it is read */ inner: Vec<u32>, at: usize, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)> }
 /// Lists the items in the chunk at `p..end`.
-pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> {
+/// `cand`: what may be items in bodies, see `lex`.
+pub fn walk(g: &G, p: u32, end: u32, start: u8, cand: Vec<u32>) -> Vec<Chunk> {
     let mut c = Collect::new(g, p, UP, None);
+    c.inner = cand;
     c.o = Piece::new((end - p) as usize / 128);
     if start != MIDDLE {
         let r;
@@ -173,7 +176,7 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
 
 const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
-    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), exports: vec![], order: 0, ended: vec![], paths: vec![] } }
+    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), exports: vec![], order: 0, ended: vec![], paths: vec![], inner: vec![], at: 0, bodies: vec![] } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -187,10 +190,10 @@ impl<'g> Collect<'g> {
     fn attrs(&mut self) -> u32 { if self.t() != k::HASH { return 0; } let r; (self.p, r) = attrs(self.g, self.p); r }
     /// Returns the module within which the item is visible.
     fn vis(&mut self) -> u32 {
-        if !self.eat(kw(s::PUB)) { return self.m; }
+        if !self.eat(kw(s::PUB)) { return self.real(); }
         if self.t() & 63 != k::LP { return AT; }
         let (a, one) = (self.g.tok(self.p + 1), self.t() >> 6 == 2);
-        let r = if (a == kw(s::CRATE) || self.g.is_root(a)) && one { AT | *self.g.root } else if a == kw(s::SELF) && one { self.m } else if a == kw(s::SUPER) && one { IN | self.p + 1 } else if a == kw(s::IN) { IN | self.p + 2 } else { fail(self.p + 1, "incorrect visibility restriction") };
+        let r = if (a == kw(s::CRATE) || self.g.is_root(a)) && one { AT | *self.g.root } else if a == kw(s::SELF) && one { self.real() } else if a == kw(s::SUPER) && one { IN | self.p + 1 } else if a == kw(s::IN) { IN | self.p + 2 } else { fail(self.p + 1, "incorrect visibility restriction") };
         self.skip_group();
         r
     }
@@ -215,6 +218,10 @@ impl<'g> Collect<'g> {
         if self.x.is_none() { self.marks.push(Mark::Close(self.p)); } else { self.sc.leave(self.p); }
     }
     fn item(&mut self) {
+        self.item1();
+        if !self.bodies.is_empty() { self.nested(); }
+    }
+    fn item1(&mut self) {
         let first = self.p;
         let flags = self.attrs();
         let start = self.p;
@@ -226,6 +233,9 @@ impl<'g> Collect<'g> {
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
+        // `const fn` and the like: the same without the `const`.
+        let konst = self.g.const_fn(self.p);
+        if konst { self.p += 1; t = self.t(); }
         self.p += 1;
         let at = self.p;
         if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs and enums"); }
@@ -250,6 +260,7 @@ impl<'g> Collect<'g> {
             s::USE => { self.use_tree(0, vis); self.want(k::SEMI, "`;`"); }
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
                 self.eat(kw(s::EXTERN)); self.p = g.abi(self.p);
+                if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
                 if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e)); }
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(0); if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
@@ -314,6 +325,8 @@ impl<'g> Collect<'g> {
             s::TYPE => { let n = self.ident(); let (gt, np) = self.skip_generics(); self.want(k::EQ, "`=`"); self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
         }
+        // The fns in its body come before it.
+        if konst { self.o.fns.last_mut().unwrap().tr |= KONST; }
     }
     /// `extern crate name as other;`, with the cursor at `crate`.
     #[cold]
@@ -389,11 +402,12 @@ impl<'g> Collect<'g> {
     fn block(&mut self, first: u32, f: impl FnOnce(&mut Self, u32) -> bool) -> bool {
         if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
         let end = self.p + (self.t() >> 6);
+        let nb = self.bodies.len();
         let l = (self.o.names.len(), self.o.fns.len(), self.o.consts.len(), self.o.atys.len(), self.o.titems.len(), self.o.assoc.len());
         let known = (self.x.is_none() || !self.waits()) && { self.p += 1; if self.t() == k::HASH { let r; (self.p, r) = inner(self.g, self.p); if r & OFF != 0 { fail(self.p - 1, "unsupported: `#![cfg]` here"); } } f(self, end) };
         self.p = end + 1;
         if !known {
-            self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5);
+            self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5); self.bodies.truncate(nb);
             self.hole(first, false);
         }
         known
@@ -426,11 +440,14 @@ impl<'g> Collect<'g> {
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
             let vis = self.vis();
+            let konst = self.g.const_fn(self.p);
+            if konst { if tr { fail(self.p, NOCONST); } self.p += 1; }
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); self.want(k::EQ, "`=`"); let q = self.p; self.skip_to_semi(); (n, mkdef(d::ATYPE, q)) }
                 else if self.eat(kw(s::CONST)) { self.konst(0) }
                 else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.impl_items(e, tr); }); continue; }
                 else { self.qualified(0) };
+            if konst { self.o.fns[di(x.1)].tr |= KONST; }
             if flags & attr::SYMBOL != 0 && dk(x.1) == d::FN { self.symbol(first, start, x.1, false); }
             self.o.assoc.push((x.0, x.1, vis));
         }
@@ -443,6 +460,7 @@ impl<'g> Collect<'g> {
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             let (nm, x);
+            if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.eat(kw(s::TYPE)) {
                 nm = self.ident(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0 });
                 if !matches!(self.t(), k::COLON | k::SEMI) { fail(self.p, "expected `:` or `;`"); }
@@ -461,13 +479,90 @@ impl<'g> Collect<'g> {
         let c = self.eat(kw(s::EXTERN)); if c { self.p = self.g.abi(self.p); }
         self.want(kw(s::FN), "`fn`");
         let r = self.func(kind);
-        if c { self.o.fns[di(r.1)].tr = CDEF; }
+        if c { self.o.fns[di(r.1)].tr |= CDEF; }
         r
+    }
+    /// The module around the cursor that is not a block.
+    fn real(&self) -> u32 { let mut m = self.m; if self.x.is_some() { return self.g.real(m); } while m & UP == 0 && self.mods[m as usize].block { m = self.mods[m as usize].parent; } m }
+    /// Notes the body from `b` to the cursor, of fn `f` - 1 if not 0, if there may be items in it.
+    #[inline]
+    fn body(&mut self, b: u32, f: u32) {
+        if self.x.is_none() {
+            while self.inner.get(self.at).is_some_and(|q| *q <= b) { self.at += 1; }
+            if self.inner.get(self.at).is_none_or(|q| *q >= self.p) { return; }
+        }
+        self.body1(b, f);
+    }
+    #[cold]
+    #[inline(never)]
+    fn body1(&mut self, b: u32, f: u32) {
+        let (g, end) = (self.g, self.p);
+        // Not `*const T`, `fn(T)`.
+        let good = |q: u32| { let t = g.tok(q); t & 63 == k::KW && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { g.tok(q - 1) != k::STAR && g.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || g.tok(q + 1) & 63 != k::LP } };
+        let any = if self.x.is_none() { self.inner[self.at..].iter().take_while(|q| **q < end).any(|q| good(*q)) } else { (b..end).any(good) };
+        if any { self.bodies.push((b, end, f)); }
+    }
+    /// Lists the items in the bodies of the item just read. A block with items is a module without a name, in which names are looked up before those in the
+    /// module around it. What a macro in a body makes is not known here.
+    #[cold]
+    #[inline(never)]
+    fn nested(&mut self) {
+        let (g, m, after) = (self.g, self.m, self.p);
+        for (b, end, f) in std::mem::take(&mut self.bodies) {
+            // Statements that are items, or define macros, each with the `{` around it.
+            let (mut l, mut open, mut q) = (vec![], vec![], b);
+            while q < end {
+                while open.last().is_some_and(|o| o + (g.tok(*o) >> 6) <= q) { open.pop(); }
+                let t = g.tok(q);
+                if q != b && matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) && !open.is_empty() {
+                    let mut a = q;
+                    while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a += (g.tok(a + 1) >> 6) + 2; }
+                    if g.item_at(a) { l.push((*open.last().unwrap(), q, true)); q = g.skip_item(a); continue; }
+                    if g.tok(a) == tok(k::MACID, s::MACRO_RULES) { l.push((*open.last().unwrap(), q, false)); }
+                }
+                if t & 63 == k::MACID && g.tok(q + 1) == k::BANG { q += 2; if g.tok(q) & 63 == k::IDENT { q += 1; } if opens(g.tok(q)) { q += g.tok(q) >> 6; } q += 1; continue; }
+                if t & 63 == k::LC { open.push(q); }
+                q += 1;
+            }
+            if !l.iter().any(|x| x.2) { continue; }
+            if f != 0 { self.o.fns[f as usize - 1].tr |= INNER; }
+            // The blocks that this opens: where it ends, the module around it.
+            let mut open: Vec<(u32, u32)> = vec![];
+            let mut blocks: Vec<u32> = l.iter().map(|x| x.0).collect();
+            blocks.sort_unstable(); blocks.dedup();
+            let mut blocks = blocks.into_iter().peekable();
+            let mut l = l.iter().peekable();
+            loop {
+                let at = l.peek().map_or(NONE, |x| x.1).min(blocks.peek().copied().unwrap_or(NONE));
+                while open.last().is_some_and(|o| o.0 < at) {
+                    let o = open.pop().unwrap();
+                    self.m = o.1;
+                    if self.x.is_none() { self.marks.push(Mark::Close(o.0 + 1)); } else { self.sc.leave(o.0 + 1); }
+                }
+                if at == NONE { break; }
+                if blocks.peek() == Some(&at) {
+                    blocks.next();
+                    let new = Module { block: true, parent: self.m, ..Default::default() };
+                    let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
+                    self.o.names.push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
+                    open.push((at + (g.tok(at) >> 6), self.m));
+                    self.m = id;
+                    if self.x.is_none() { self.marks.push(Mark::Open(false)); } else { self.sc.enter(false); }
+                    continue;
+                }
+                l.next();
+                self.p = at;
+                self.item();
+                // The items in a module that has begun.
+                if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
+            }
+        }
+        (self.m, self.p) = (m, after);
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
-        self.skip_to_semi();
+        let q = self.p; self.skip_to_semi(); self.body(q, 0);
         (name, mkdef(d::CONST, self.o.consts.len() as u32 - 1))
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait.
@@ -478,7 +573,7 @@ impl<'g> Collect<'g> {
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
-            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); b } };
+            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: 0 });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
     }
@@ -590,9 +685,9 @@ impl Mods {
 }
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 fn within(g: &G, m: u32, mut q: u32) -> u32 {
-    if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && m != *g.root { return g.modules[m as usize].parent; }
-    let mut up = vec![m];
-    while *up.last().unwrap() != *g.root { up.push(g.modules[*up.last().unwrap() as usize].parent); }
+    if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && g.real(m) != *g.root { return g.real(g.modules[g.real(m) as usize].parent); }
+    let mut up = vec![g.real(m)];
+    while *up.last().unwrap() != *g.root { up.push(g.real(g.modules[*up.last().unwrap() as usize].parent)); }
     let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ if g.is_root(g.tok(q)) => up.len() - 1, _ => fail(q, "relative paths are not supported in visibilities") };
     while g.tok(q + 1) == k::PATH {
         q += 2;
@@ -801,8 +896,8 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
     for (i, x) in p.fns.iter().enumerate() {
         let c = x.tr & CDEF != 0;
-        let (tr, self_ty, igt, _) = of(x.tr & !CDEF);
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
+        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST));
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + b.fns, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {

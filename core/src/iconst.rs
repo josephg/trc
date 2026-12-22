@@ -123,10 +123,10 @@ impl Fx<'_> {
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         let outer = replace(&mut self.b, inner);
-        let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes, std::mem::replace(&mut self.cold, NONE), std::mem::take(&mut self.cmut));
+        let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, std::mem::replace(&mut self.cold, NONE), std::mem::take(&mut self.cmut));
         let saved = (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.unal.len());
-        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode) = (0, 0, 0, false, false, one && flow.5, true);
+        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx)) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, (NOREF, 0, NOREF), false, 0, *g.dr);
         self.whalf.0 = NOREF;
         if self.dr { self.reset_drops(); }
@@ -144,7 +144,7 @@ impl Fx<'_> {
         self.whalf.0 = NOREF;
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, self.tagc, self.bind_base) = saved;
         let cmut = self.cmut;
-        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes, self.cold, self.cmut) = flow;
+        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if let Some(v) = plain { self.pool.push(body); return E { ty, v: S(self.imm(v)) }; }
