@@ -37,11 +37,25 @@ Checks at the stopping point, all on the current build:
 - `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `glob.rs` types, names, item pass; `fx.rs` fused parse + check + IR
   pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
-- `tools/check.sh` build + tests + determinism (~12 s). `tests/quick.sh COMPILER files..` differential run against rustc.
+- `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
+  run against rustc.
+- `tools/pgo.sh` profile-guided release build (~20-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
+- `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
 - `target/bench/`: frozen inputs `k10.rs`, `k100.rs`, `m1.rs`; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `LEXDBG=1`.
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored, so the frozen inputs are not in git.
+
+## Benchmarking
+**Compare PGO with PGO.** Release builds are profile-guided, so that is what speed claims and before/after comparisons use, on `leaf`,
+with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; never compare a plain build with a PGO one.
+- Compared commits must be trained on the same programs. `leaf.sh` uses the recipe of HEAD for all of them, leaves out programs that any of
+  them rejects, and prints the set. A program that crashes or hangs an old commit stops the build: pass `--skip run/16_many_symbols`.
+- Rebuilding a commit gives the same binary, but a small change to the profile alone moves results by up to 1% on k100 and m1 and 2% on
+  the generic files (EXPERIMENTS 18). Treat smaller differences between commits as nothing.
+- To train on a new feature, add a line to `programs()` or a directory to `TESTS` in `tools/pgo.sh`, for example
+  `traits --profile traits --lines 6000`. Never train on the benchmark files or their seeds (1-3).
+- `bench.lock` on leaf is shared: hold it per timing run, not for a whole batch.
 
 ## How the design works (details in the code comments)
 - Tokens are the AST: u32 each, open brackets hold the distance to their partner. Bodies are parsed, checked, lowered and
@@ -81,8 +95,7 @@ Checks at the stopping point, all on the current build:
   - It appended `target/` to `.gitignore`.
 - `core` passes `difftest --fuzz` since bdf1af5 (seven root causes, see EXPERIMENTS 13). The earlier note here that all 33 failures were
   array-to-slice coercions was wrong. Keep some long programs (`--lines 600` or more) in fuzz runs: several bugs only showed there.
-- PGO: not measured. `tools/pgo.sh` was never created: the command that would have written and run it was denied by the auto
-  mode permission classifier. Matching `llvm-profdata` is unpacked in `target/llvm-tools` (official archive, checksum matched).
+- PGO: approved by the owner on 2026-12-22 and what will ship; built by `tools/pgo.sh` (see Benchmarking). The earlier denied command is history.
 
 ## Ideas not yet tried
 - Generic-heavy workload from minigen, to test the 3x prediction; then dedup of instances with equal layouts.
