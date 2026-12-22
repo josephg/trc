@@ -142,13 +142,14 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let macs = syms.macs.load(Relaxed);
     let cap = nt + if macs { 1 << 22 } else { 1024 }; // macros make more than there is in the source
     let nsym = syms.count();
-    let (side, offsets) = if macs { (unsafe { (reserve((mac::XMAX - x0) * 4) as *mut u32).wrapping_sub(x0) }, chunks.iter().map(|_| Default::default()).collect()) } else { (std::ptr::null_mut(), chunks.iter().map(|_| Default::default()).collect()) };
+    let mac = Box::new(mac::Shared::new(x0, mac::text0(src.len()) + mac::PRELUDE.len() + 128, chunks.len()));
+    let side = if macs { (reserve((mac::XMAX - x0) * 4) as *mut u32).wrapping_sub(x0) } else { std::ptr::null_mut() };
     let g = G {
         src, toks, syms, path: input.to_string(), chunks,
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(nsym + 1), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
-        nsym, x0: x0 as u32, side, xnext: Alone(AtomicUsize::new(x0)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(mac::text0(src.len()) + mac::PRELUDE.len() + 128)), macs: Phase::new(Default::default()), offsets, lines: Default::default(),
+        nsym, x0: x0 as u32, side, mac,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {

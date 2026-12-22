@@ -267,11 +267,11 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
 #[rustfmt::skip]
-static PUNCT: [[u8; 4]; 128] = { // [single, with '=', doubled, special handling]
+static PUNCT: [[u8; 4]; 128] = { // without `!`: [single, with '=', doubled, special handling]
     let mut t = [[0u8; 4]; 128];
     macro_rules! p { ($c:literal, $a:ident) => { t[$c as usize] = [k::$a as u8, 0, 0, 0] }; ($c:literal, $a:ident, $e:ident) => { t[$c as usize] = [k::$a as u8, k::$e as u8, 0, 0] }; ($c:literal, $a:ident, $e:ident, $d:ident) => { t[$c as usize] = [k::$a as u8, k::$e as u8, k::$d as u8, 0] }; }
     p!(b',', COMMA); p!(b';', SEMI); p!(b'#', HASH); p!(b'@', AT);
-    p!(b'=', EQ, EQEQ); p!(b'!', BANG, NE); p!(b'+', PLUS, ADDEQ); p!(b'*', STAR, MULEQ); p!(b'%', PCT, REMEQ); p!(b'^', XOR, XOREQ);
+    p!(b'=', EQ, EQEQ); p!(b'+', PLUS, ADDEQ); p!(b'*', STAR, MULEQ); p!(b'%', PCT, REMEQ); p!(b'^', XOR, XOREQ);
     p!(b'&', AND, ANDEQ, ANDAND); p!(b'|', OR, OREQ, OROR); p!(b'-', MINUS, SUBEQ); p!(b'<', LT, LE, SHL); p!(b'>', GT, GE, SHR);
     p!(b':', COLON); t[b':' as usize][2] = k::PATH as u8; p!(b'.', DOT); t[b'.' as usize][2] = k::DOT2 as u8;
     t };
@@ -378,14 +378,13 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut
                 }
                 tail = p; seek!(p);
             }
-            b'!' if d != b'=' => {
-                if n > 0 { let t = unsafe { &mut *out.add(n - 1) }; if *t & 63 == k::IDENT { *t += k::MACID - k::IDENT; if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); } } }
-                push!(k::BANG, st)
-            }
             _ => {
                 if c >= 128 { return Err(LexErr(st, "unexpected character")); }
                 let t = PUNCT[c as usize];
-                if t[0] == 0 { push!(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }, st); continue; }
+                if t[0] == 0 {
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
+                    continue;
+                }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
                 else if d == c && t[2] != 0 {
                     let e = at!(st + 2);
@@ -405,6 +404,18 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut
     Ok(n)
 }
 
+/// Notes that the last token is directly before a `!`.
+#[cold]
+#[inline(never)]
+fn bang(out: *mut u32, n: usize, syms: &Syms) {
+    if n == 0 { return; }
+    let t = unsafe { &mut *out.add(n - 1) };
+    if *t & 63 == k::IDENT { *t += k::MACID - k::IDENT; if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); } }
+}
+/// The token for a character that only macros use.
+#[cold]
+#[inline(never)]
+fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }) }
 fn skip_str(src: &[u8], open: usize) -> Result<usize, LexErr> {
     let mut p = open + 1;
     loop {

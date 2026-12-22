@@ -3,8 +3,8 @@
 use crate::{lex::*, mac::*, util::*};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::Mutex;
 
 // ---------------------------------------------------------------- types
 /// Type = 23-bit base index, bit 23 = body-local (inference) base, then two inline pointer levels
@@ -219,17 +219,10 @@ pub struct G {
     pub nstr1: Phase<u32>,
     /// Number of symbols in the source.
     pub nsym: usize,
-    /// Macros. Tokens from position `x0` on are expansions, each with a `side` word: see `mac`. `xnext`: the end of what is taken;
-    /// `xitems`: of what holds items, all else is private to one worker. `text`: the end of the text of literals made by macros.
+    /// Macros: tokens from position `x0` on are expansions, each with a `side` word. See `mac`.
     pub x0: u32,
     pub side: *mut u32,
-    pub xnext: Alone<AtomicUsize>,
-    pub xitems: AtomicU32,
-    pub text: Alone<AtomicUsize>,
-    pub macs: Phase<Macs>,
-    /// Computed on demand: byte offsets of the tokens of each chunk, and of the lines.
-    pub offsets: Vec<OnceLock<Vec<u32>>>,
-    pub lines: OnceLock<Vec<u32>>,
+    pub mac: Box<Shared>,
 }
 unsafe impl Sync for G {}
 unsafe impl Send for G {}

@@ -8,9 +8,9 @@ impl<'g> Fx<'g> {
     // A variable bound by a token of a macro's body gets a symbol of its own, one per name and context. All else in here works
     // with symbols, and tokens from the source keep theirs.
 
-    /// The symbol to bind for the identifier at `q`.
-    #[inline]
-    pub(super) fn bsym(&mut self, q: u32) -> u32 { if q < self.x0 { self.g.tok(q) >> 6 } else { self.own_sym(q) } }
+    /// The symbol to bind for the identifier `sym` at `q`.
+    #[inline(always)]
+    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if q < self.x0 { sym } else { self.own_sym(q) } }
     #[inline(never)]
     fn own_sym(&mut self, q: u32) -> u32 {
         let (sym, w) = (self.g.tok(q) >> 6, self.g.ctx(q));
@@ -56,6 +56,7 @@ impl<'g> Fx<'g> {
             if w & CTX == 0 { w = 0; }
         }
     }
+    #[inline(never)]
     pub(super) fn reset_mac(&mut self) {
         self.x.reset();
         if self.hy.len() > 1 << 12 { self.hy.clear(); self.scope.truncate(self.g.nsym + 1); }
@@ -130,11 +131,28 @@ impl<'g> Fx<'g> {
         self.p = after;
     }
     /// Is the path at the cursor one to a macro?
+    fn at_mac_path(&self) -> bool { let mut q = self.p; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
+    /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
+    /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
-    pub(super) fn at_mac_path(&self) -> bool { let mut q = self.p; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
-    /// Is the macro call at the cursor a statement of its own, in a block that ends at `end`? If so: the position after it and the `;`,
-    /// and whether there is a `;`. `up`: the expansions that the block is within.
-    pub(super) fn mac_stmt(&self, end: u32, up: &[Frame]) -> Option<(u32, bool)> {
+    pub(super) fn mac_stmt(&mut self, end: u32, up: u32, want: Ty, dst: Dst) -> u32 {
+        let t = self.t();
+        if t & 63 != k::MACID && !(matches!(t & 63, k::IDENT | k::KW) && self.peek(1) == k::PATH && self.at_mac_path()) { return 0; }
+        if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
+        let outer = if up == 0 { None } else { self.up.last().copied() };
+        let Some((after, semi)) = self.stmt_call(end, outer) else { return 0 };
+        let last = !semi && after == end && outer.is_none_or(|f| f.last);
+        let (a, b, _) = self.expand();
+        self.x.depth += 1;
+        self.up.push(Frame { after, end, want, dst, last, semi });
+        self.p = a;
+        b
+    }
+    /// Leaves `n` expansions; the outermost of them is returned.
+    #[inline(never)]
+    pub(super) fn leave_mac(&mut self, n: u32) -> Frame { self.x.depth -= n; let i = self.up.len() - n as usize; let f = self.up[i]; self.up.truncate(i); f }
+    /// Is the macro call at the cursor a statement of its own? If so: the position after it and the `;`, and whether there is a `;`.
+    fn stmt_call(&self, end: u32, outer: Option<Frame>) -> Option<(u32, bool)> {
         let g = self.g;
         let mut q = self.p;
         while g.tok(q) & 63 != k::MACID { q += 1; }
@@ -143,14 +161,15 @@ impl<'g> Fx<'g> {
         if !matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) { return None; }
         q += (g.tok(q) >> 6) + 1;
         if q < end && g.tok(q) == k::SEMI { return Some((q + 1, true)); }
-        if let (true, Some(f)) = (q == end, up.last()) { return Some((q, f.semi)); }
+        if let (true, Some(f)) = (q == end, outer) { return Some((q, f.semi)); }
         if brace && g.tok(q) != k::DOT && g.tok(q) != odd::QUEST { return Some((q, false)); }
         None
     }
 
     /// An expression ended an expansion within a block. True if it was a statement: its value is dropped.
-    pub(super) fn stmt_value<const DR: bool>(&mut self, up: &[Frame], e: E) -> bool {
-        let Some(f) = up.last() else { return false };
+    #[inline(never)]
+    pub(super) fn stmt_value<const DR: bool>(&mut self, e: E) -> bool {
+        let f = *self.up.last().unwrap();
         if f.last { return false; }
         if !f.semi { let ty = self.sh(e.ty); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
         self.discard::<DR>(e);

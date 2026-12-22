@@ -4,8 +4,8 @@
 //! its cursor there and back. Next to each such token, `G::side` says where it comes from: the position in the source it was
 //! copied from, or `CTX | c` if it was written in the macro's body. `c` is the context: two words in front of the expansion,
 //! `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`.
-use crate::{glob::*, lex::*};
-use std::sync::atomic::Ordering::*;
+use crate::{glob::*, lex::*, util::{Alone, Phase}};
+use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, OnceLock};
 
 pub const CTX: u32 = 1 << 31;
 /// Largest token position + 1, source and expansions together: `Def` has 28 bits for one.
@@ -83,6 +83,23 @@ macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { match $l { l => mat
 macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { match $l { l => match $r { r => if l == r { ~() } } } }; ($l:expr, $r:expr, $($t:tt)+) => { match $l { l => match $r { r => if l == r { ~($($t)+) } } } } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 "#;
+
+/// What all threads know about macros, apart from the tokens.
+pub struct Shared {
+    /// End of the token space that is taken, and of the part of it that holds items; the rest is private to one worker.
+    pub xnext: Alone<AtomicUsize>,
+    pub xitems: AtomicU32,
+    /// End of the text of literals made by macros.
+    pub text: Alone<AtomicUsize>,
+    pub macs: Phase<Macs>,
+    /// Computed on demand: byte offsets of the tokens of each chunk, and of the lines.
+    offsets: Vec<OnceLock<Vec<u32>>>,
+    lines: OnceLock<Vec<u32>>,
+}
+impl Shared {
+    /// Token space from `x0` on, text from `text` on, for a source of `chunks` chunks.
+    pub fn new(x0: usize, text: usize, chunks: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(x0)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), macs: Phase::new(Default::default()), offsets: (0..chunks).map(|_| Default::default()).collect(), lines: Default::default() } }
+}
 
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
@@ -684,7 +701,7 @@ impl<'g> X<'g> {
     fn grow(&mut self, n: u32) {
         let old = self.pos - self.start;
         let size = (4 * (old as usize + n as usize)).max(1 << 16);
-        let new = self.g.xnext.0.fetch_add(size, Relaxed);
+        let new = self.g.mac.xnext.0.fetch_add(size, Relaxed);
         if new + size > XMAX || size > 1 << 27 { fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space"); }
         let new = new as u32;
         for i in 0..old { let (q, mut w) = (self.start + i, self.g.sidew(self.start + i)); if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos { w += new - self.start; } self.set(new + i, self.g.tok(q), w); }
@@ -709,7 +726,7 @@ impl<'g> X<'g> {
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
         let g = self.g;
-        let macs = &*g.macs;
+        let macs = &*g.mac.macs;
         let mut q = p;
         while g.tok(q) & 63 != k::MACID { if g.tok(q) != k::PATH && !matches!(g.tok(q) & 63, k::IDENT | k::KW) { fail(q, "expected identifier"); } q += 1; }
         let sym = g.tok(q) >> 6;
@@ -719,7 +736,7 @@ impl<'g> X<'g> {
         let m = if q == p {
             let mut l = self.live;
             while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { return (&*x.m, q, q + 2); } l = x.prev; }
-            let mut h = match self.scope { Some(h) => h, None => { let r = g.root(p, g.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); if i == 0 { 0 } else { macs.log[i - 1].1 } } };
+            let mut h = match self.scope { Some(h) => h, None => { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); if i == 0 { 0 } else { macs.log[i - 1].1 } } };
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { return (&*macs.list[x.1 as usize], q, q + 2); } h = x.2; }
             let m = global(g.lookup(self.module, MACSYM | sym, 0));
             if m.is_null() { core() } else { m }
@@ -1098,7 +1115,7 @@ impl G {
     pub fn offset(&self, q: u32) -> usize {
         let i = self.chunks.iter().enumerate().rposition(|(i, c)| c.0 + i <= q as usize).unwrap_or(0);
         let (s, e, _) = self.chunks[i];
-        let v = self.offsets[i].get_or_init(|| {
+        let v = self.mac.offsets[i].get_or_init(|| {
             let mut pos = vec![];
             let buf = crate::util::reserve((e - s + 2) * 4) as *mut u32;
             let _ = lex(self.src, s, e, buf, &self.syms, Some(&mut pos), Some(&mut Loose::default()));
@@ -1108,7 +1125,7 @@ impl G {
     }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
-        let l = self.lines.get_or_init(|| self.src.iter().enumerate().filter(|x| *x.1 == b'\n').map(|x| x.0 as u32 + 1).collect());
+        let l = self.mac.lines.get_or_init(|| self.src.iter().enumerate().filter(|x| *x.1 == b'\n').map(|x| x.0 as u32 + 1).collect());
         let o = self.offset(q);
         let i = l.partition_point(|x| *x as usize <= o);
         let a = if i == 0 { 0 } else { l[i - 1] as usize };
@@ -1118,7 +1135,7 @@ impl G {
     pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; unsafe { std::slice::from_raw_parts(self.src.as_ptr().add(o), text0(self.src.len()) + TEXT - o) } }
     /// A symbol for the text of a new literal.
     pub fn new_text(&self, b: &[u8]) -> u32 {
-        let o = self.text.0.fetch_add(b.len() + 1, Relaxed);
+        let o = self.mac.text.0.fetch_add(b.len() + 1, Relaxed);
         if o + b.len() + 128 > text0(self.src.len()) + TEXT { fail(0, "macros make too much text"); }
         unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), b.len()); }
         self.syms.fresh(o as u32).unwrap_or_else(|| fail(0, "macros make too many literals"))
@@ -1204,18 +1221,20 @@ impl Collect<'_> {
     /// Enters the macros of `core`: `n` tokens at `p`.
     pub fn prelude(&mut self, p: u32, n: u32) {
         let g = self.g;
-        let mut add = |name: u32, m: Macro| { let l = &mut g.macs.get_mut().list; l.push(Box::new(m)); g.names.get_mut().slot(CORE, MACSYM | name).ty = 0; g.names.get_mut().slot(CORE, name).ty = mkdef(d::MACRO, l.len() as u32 - 1); };
+        let add = |name: u32, m: Macro| { let l = &mut g.mac.macs.get_mut().list; l.push(Box::new(m)); g.names.get_mut().slot(CORE, MACSYM | name).ty = 0; g.names.get_mut().slot(CORE, name).ty = mkdef(d::MACRO, l.len() as u32 - 1); };
         for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { name, arms: vec![], native, at: GLOBAL, ctxs: vec![0] }); }
         let mut q = p;
         while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL)); q = after; }
     }
     fn mx(&mut self) -> &mut X<'static> { let g: &'static G = unsafe { &*(self.g as *const G) }; self.x.get_or_insert_with(|| Box::new(X { scope: Some(0), ..X::new(g) })) }
-    fn log(&mut self, p: u32) { let h = self.mx().scope.unwrap(); self.g.macs.get_mut().log.push((p, h)); }
+    fn log(&mut self, p: u32) { let h = self.mx().scope.unwrap(); self.g.mac.macs.get_mut().log.push((p, h)); }
     /// The textual scope of macros at the cursor, for `leave_scope`.
     pub fn scope(&self) -> u32 { self.x.as_ref().map_or(0, |x| x.scope.unwrap()) }
     /// Ends a module: what it defined goes out of scope.
     pub fn leave_scope(&mut self, old: u32) { if self.scope() != old { self.mx().scope = Some(old); self.log(self.p); } }
     /// Is there a macro at the cursor, or a path to one?
+    #[cold]
+    #[inline(never)]
     pub fn at_mac(&self) -> bool {
         let g = self.g;
         let mut q = self.p;
@@ -1225,13 +1244,15 @@ impl Collect<'_> {
         q != self.p && g.tok(q) & 63 == k::MACID
     }
     /// A macro where an item is due: `macro_rules!`, or a call, whose expansion `f` reads up to its end. `flags`: from `attrs`.
+    #[cold]
+    #[inline(never)]
     pub fn mac(&mut self, flags: u8, late: bool, f: &mut dyn FnMut(&mut Self, u32)) {
         let g = self.g;
         let p = self.p;
         if g.tok(p) == tok(k::MACID, s::MACRO_RULES) && g.tok(p + 2) & 63 == k::IDENT {
             let (name, open, after) = rules(g, p);
             let m = define(g, name, open, GLOBAL);
-            let macs = g.macs.get_mut();
+            let macs = g.mac.macs.get_mut();
             macs.list.push(Box::new(m));
             let id = macs.list.len() as u32 - 1;
             macs.scopes.push((name, id, self.scope()));
@@ -1299,7 +1320,7 @@ pub const EXPORTED: u8 = 1 << 7;
 /// Resolves imports of macros; is there progress?
 fn macro_imports(g: &G) -> bool {
     let mut any = false;
-    let macs = &*g.macs;
+    let macs = &*g.mac.macs;
     for im in g.imports.iter() {
         if im.glob || g.names.get(im.module, MACSYM | im.name).ty != 0 { continue; }
         let &(sym, tk) = im.path.last().unwrap();
@@ -1320,6 +1341,6 @@ fn macro_imports(g: &G) -> bool {
 pub fn resolve_macros(g: &G, c: &mut Collect) {
     loop { resolve_names(g); if !(macro_imports(g) | c.retry()) { break; } }
     if let Some(l) = c.late.first() { let (p, m, scope) = (l.p, l.m, l.scope); let x = c.mx(); (x.module, x.scope) = (m, Some(scope)); let mut q = p; while g.tok(q) & 63 != k::MACID { q += 1; } x.missing(q); }
-    g.macs.get_mut().log.sort_by_key(|x| x.0);
-    g.xitems.store(g.xnext.0.load(Relaxed) as u32, Relaxed);
+    g.mac.macs.get_mut().log.sort_by_key(|x| x.0);
+    g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
