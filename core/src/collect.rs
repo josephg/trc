@@ -42,7 +42,7 @@ struct Hole { p: u32, m: u32, scope: u32, depth: u32, order: u32, rules: bool }
 /// What matters for the textual scope of macros, in the order of the source. Of a module: `#[macro_use]`? and the position after it. Of a
 /// macro: its definition and the position after that.
 /// `Start`: a file, from this position on; with `#![macro_use]`? `Uses`: `#[macro_use] extern crate` of this name.
-enum Mark { Open(bool), Close(u32), Macro(&'static Macro, u32), Hole, Start(u32, bool), Uses(u32) }
+enum Mark { Open(bool), Close(u32), Macro(&'static Macro, u32), Hole, Start(u32, bool), /* name, attributes from .. to */ Uses(u32, u32, u32) }
 /// What the walk of a chunk finds. `end`: the module at its end. `mod x;` counts as `mod x { .. }` and ends a chunk within, whatever is in the file.
 #[derive(Default)]
 pub struct Chunk {
@@ -225,7 +225,7 @@ impl<'g> Collect<'g> {
         let at = self.p;
         if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs and enums"); }
         match t >> 6 {
-            s::EXTERN if self.t() == kw(s::CRATE) => self.extern_crate(start, vis, flags),
+            s::EXTERN if self.t() == kw(s::CRATE) => self.extern_crate(first, start, vis, flags),
             s::MOD => {
                 let name = self.ident();
                 if self.t() & 63 != k::LC { return self.file(first, start, at, name, vis, flags); }
@@ -312,7 +312,7 @@ impl<'g> Collect<'g> {
     }
     /// `extern crate name as other;`, with the cursor at `crate`.
     #[cold]
-    fn extern_crate(&mut self, start: u32, vis: u32, flags: u8) {
+    fn extern_crate(&mut self, first: u32, start: u32, vis: u32, flags: u8) {
         self.p += 1;
         let (g, tk, own) = (self.g, self.p, self.t() == kw(s::SELF));
         let sym = if own { self.p += 1; s::CRATE } else { self.ident() };
@@ -325,7 +325,7 @@ impl<'g> Collect<'g> {
         }
         if flags & USED != 0 {
             if self.x.is_some() || self.m & UP == 0 { fail(start, "an `extern crate` loading macros into the current crate must be at the crate root"); }
-            self.marks.push(Mark::Uses(sym));
+            self.marks.push(Mark::Uses(sym, first, start));
         }
         if !own { self.o.steps.push(Step { up: 0, sym: s::UNDERSCORE, tok: tk }); }
         let up = if own { 0 } else { self.o.steps.len() as u32 };
@@ -684,11 +684,16 @@ pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
 /// Enters the macros of `#[macro_use] extern crate`.
 fn macro_uses(g: &G, chunks: &[Chunk]) {
     for m in chunks.iter().flat_map(|c| &c.marks) {
-        let Mark::Uses(sym) = m else { continue };
+        let Mark::Uses(sym, first, start) = m else { continue };
         let x = g.outside(*g.root, *sym);
         if x == 0 { continue; }
         let mut l = vec![];
         g.names.each(|e| { let sym = e.key as u32 - 1; if (e.key >> 32) as usize == di(x) && sym & (EXT | SCOPE | MACSYM) == MACSYM && e.tvis == 0 { l.push((sym, e.ty)); } });
+        // `#[macro_use(a, b)]` takes these only.
+        if let Some(only) = attr::uses(g, *first, *start) {
+            if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }
+            l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
+        }
         g.names.get_mut().reserve(l.len());
         for (s, x) in l { g.names.set(*g.root, EXT | s, 0, x); }
         *g.mac.uses.get_mut() = true;
@@ -715,7 +720,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
                     Mark::Open(used) => sc.enter(*used),
                     Mark::Start(p, used) => sc.start(*p, *used),
                     Mark::Close(p) => sc.leave(*p),
-                    Mark::Uses(_) => {}
+                    Mark::Uses(..) => {}
                     Mark::Macro(m, after) => {
                         let id = *id.next().unwrap();
                         m.order.store(order, Relaxed);

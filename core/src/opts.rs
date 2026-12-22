@@ -31,8 +31,10 @@ const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
+/// The crate type, with its line and column, and the name.
+type Said = (Option<(String, (usize, usize))>, Option<String>);
 /// `#![crate_type]` and `#![crate_name]` at the start of a file: whether it is a library must be known before it is read.
-fn inner(path: &str) -> (Option<String>, Option<String>) {
+fn inner(path: &str) -> Said {
     use std::io::Read;
     let (mut b, mut r) = (vec![], (None, None));
     let Ok(mut f) = std::fs::File::open(path) else { return r };
@@ -44,7 +46,7 @@ fn inner(path: &str) -> (Option<String>, Option<String>) {
     }
 }
 /// Returns whether something other than an inner attribute comes within `b`.
-fn heads(b: &[u8], r: &mut (Option<String>, Option<String>)) -> bool {
+fn heads(b: &[u8], r: &mut Said) -> bool {
     let mut p = if b.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
     // Behind blanks and comments; the end of `b` if that is within one.
     let skip = |mut p: usize| loop {
@@ -65,13 +67,17 @@ fn heads(b: &[u8], r: &mut (Option<String>, Option<String>)) -> bool {
         p = skip(p + 1);
         if p >= b.len() { return false; } if b[p] != b'[' { return true; }
         let q = skip(p + 1);
-        for (n, to) in [(&b"crate_type"[..], &mut r.0), (b"crate_name", &mut r.1)] {
-            if !b[q..].starts_with(n) { continue; }
+        for (n, name) in [("crate_type", false), ("crate_name", true)] {
+            if !b[q..].starts_with(n.as_bytes()) { continue; }
             let e = skip(q + n.len());
             if b.get(e) != Some(&b'=') { continue; }
             let e = skip(e + 1);
             if b.get(e) != Some(&b'"') { continue; }
-            if let Some(n) = b[e + 1..].iter().position(|c| *c == b'"') { *to = Some(String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned()); }
+            if let Some(n) = b[e + 1..].iter().position(|c| *c == b'"') {
+                let v = String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned();
+                let line = b[..q].iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+                if name { r.1 = Some(v); } else { r.0 = Some((v, (b[..q].iter().filter(|c| **c == b'\n').count() + 1, q - line + 1))); }
+            }
         }
         let mut d = 0;
         loop {
@@ -127,7 +133,10 @@ pub fn parse(args: &[String]) -> Opts {
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
     // What the file itself says about these; the command line comes first.
     let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
-    if let (true, Some(t)) = (types.is_empty(), &ty) { types.push(t); }
+    if let (true, Some((t, at))) = (types.is_empty(), &ty) {
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        types.push(t);
+    }
     if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
     let name = last("--crate-name").or(own.as_deref()).map_or_else(|| free.first().map_or(String::new(), |i| std::path::Path::new(i).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))), |n| n.into());
     let dir = last("--out-dir").map_or(String::new(), |d| format!("{}/", d.trim_end_matches('/')));

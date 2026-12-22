@@ -96,8 +96,7 @@ impl Open {
             if ns == 0 && dk(x) == d::TRAIT { g.names.at(im.module, SCOPE | di(x) as u32).widen(g, 0, x, v); }
             if !slot { continue; }
             if !e.define(ns, x, v) {
-                // The same thing twice does no harm, but a name cannot import itself.
-                if e.get(ns) != x || im.up == 0 && im.sym == im.name { ok = false; } else { e.widen(g, ns, x, v); }
+                ok = false;
             }
             if ns == 1 && matches!(dk(x), d::CONST | d::CTOR | d::VARIANT) { g.mark(im.name); }
         }

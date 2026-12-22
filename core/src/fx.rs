@@ -721,15 +721,18 @@ impl<'g> Fx<'g> {
         r
     }
     /// May another crate not add an impl for `args: tr`? As in rustc, one that uses this crate could for a type of its own, also
-    /// behind references; and the standard library could for `Copy` and `Clone` of all but this crate's types.
+    /// behind references; and one that this crate uses could for its traits, `Copy` and `Clone` among them, and types that are not this crate's.
     fn knowable(&self, tr: u32, args: Ty) -> bool {
         let peel = |mut t: Ty| loop { let (k, i) = self.deref_ty(t); if k == 0 || k > MUTREF { return self.sh(t); } t = i; };
-        if tr <= CLONE { return self.adt_of(peel(args)).is_some(); }
+        let own = |t: Ty| self.adt_of(peel(t)).is_some_and(|a| a >= self.g.base.adts);
+        if tr <= CLONE { return own(args); }
         if tr <= FN { return true; } // no other impls can come up: they are `#[fundamental]`
-        if self.g.traits[tr as usize].np == 1 { return !self.is_var(peel(args)); }
+        // The crate of the trait may add one unless a type of this crate is there.
+        let old = tr < self.g.base.traits;
+        if self.g.traits[tr as usize].np == 1 { return if old { own(args) } else { !self.is_var(peel(args)) }; }
         let a = self.sh(args);
         let Lt::Tuple(s, n) = self.lk(a) else { unreachable!() };
-        (0..n).all(|i| !self.is_var(peel(self.telem(a, s, i))))
+        (0..n).all(|i| !self.is_var(peel(self.telem(a, s, i)))) && (!old || (0..n).any(|i| own(self.telem(a, s, i))))
     }
     fn select_any(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let g = self.g;

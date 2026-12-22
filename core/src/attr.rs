@@ -92,6 +92,17 @@ pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
 }
+/// The names in the `#[macro_use(..)]` at `p..end`; `None` if there is one without a list.
+pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
+    let (mut l, mut all) = (vec![], false);
+    each(g, p, end, &mut |p, end| {
+        if g.tok(p) >> 6 != s::MACRO_USE { return; }
+        if p + 1 == end { all = true; return; }
+        if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `macro_use` attribute input"); }
+        for q in p + 2..end - 1 { if g.tok(q) & 63 == k::IDENT { l.push(q); } else if g.tok(q) != k::COMMA { fail(q, "malformed `macro_use` attribute input"); } }
+    });
+    if all { None } else { Some(l) }
+}
 /// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
 /// integer type for the discriminant, or 0.
 pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64;

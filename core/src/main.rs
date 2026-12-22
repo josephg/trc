@@ -226,6 +226,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         let dollar = g.new_text(b"$crate");
         g.names.get_mut().reserve(64 + externs.len()); // also for the macros of `core`
         g.names.set(0, dollar, 0, mkdef(d::MOD, root));
+        if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, files: (0, 0) });
