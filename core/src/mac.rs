@@ -1343,8 +1343,8 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     q != p && g.tok(q) & 63 == k::MACID
 }
 /// In what `collect::attrs` returns: `#[macro_use]`, `#[macro_export]`.
-pub const USED: u8 = 1 << 6;
-pub const EXPORTED: u8 = 1 << 7;
+pub const USED: u32 = 1 << 6;
+pub const EXPORTED: u32 = 1 << 7;
 
 /// Resolves imports of macros; is there progress?
 pub fn macro_imports(g: &G) -> bool {

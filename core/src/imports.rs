@@ -25,7 +25,7 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Def {
 fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Def {
     match sym {
         s::CRATE | s::SELF | s::SUPER => g.first(m, sym, ns),
-        _ => match look(g, m, sym, ns, strict) { 0 if ns == 0 => prim(sym), r => r },
+        _ => match look(g, m, sym, ns, strict) { 0 if ns == 0 && *g.core != 0 && matches!(g.name(sym), "core" | "std" | "alloc") => mkdef(d::MOD, *g.core), 0 if ns == 0 => prim(sym), r => r },
     }
 }
 fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool) -> Def { if dk(x) == d::MOD { look(g, di(x) as u32, sym, ns, strict) } else { g.member(x, sym, ns) } }

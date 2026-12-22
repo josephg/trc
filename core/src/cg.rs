@@ -578,7 +578,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
             }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
-            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { f } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f, self.depth + 1) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
     }
@@ -587,7 +587,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f, self.depth + 1), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }
