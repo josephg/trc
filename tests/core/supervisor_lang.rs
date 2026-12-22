@@ -1,0 +1,9 @@
+use std::ops::{Fn, FnMut, FnOnce}; extern "C" { fn putchar(c: i32) -> i32; } fn pc(c: u8) { unsafe { putchar(c as i32); } } fn num(n: i64) { if n < 0 { pc(b'-'); return num(-n); } if n > 9 { num(n / 10); } pc(b'0' + (n % 10) as u8); } fn out(n: i64) { num(n); pc(b' '); }
+struct V(i64, i64); impl Clone for V { fn clone(&self) -> V { V(self.0, self.1 + 1) } fn clone_from(&mut self, o: &V) { self.0 = o.0; self.1 -= 5; } } impl Drop for V { fn drop(&mut self) { pc(b'~'); out(self.0 * 10 + self.1); } }
+#[derive(Clone)] struct W(V, u8); struct M; impl Clone for M { fn clone(&self) -> Self { *self } } impl Copy for M {}
+mod shadow { pub trait Clone { fn clone(&self) -> i64; } impl Clone for u8 { fn clone(&self) -> i64 { 77 } } pub trait Copy { const C: i64 = 5; } impl Copy for super::V {} pub fn f() -> i64 { Clone::clone(&3u8) + <super::V as Copy>::C } #[allow(non_camel_case_types)] pub struct Drop; pub fn g(_: Drop) -> i64 { 9 } }
+trait Mine: Sized + Clone { fn twice(self) -> (Self, Self) { (self.clone(), self) } } impl<T: Clone> Mine for T {} fn app<R, F>(f: F) -> R where F: FnOnce(i64, i64) -> R { f(3, 4) } fn both<F: Fn(u8) -> i64 + Copy>(f: F) -> i64 { let g = f; f(1) + g(2) } fn mu(f: &mut impl FnMut()) { f(); f() }
+fn main() {
+    let mut a = V(1, 0); let b = V(2, 0); a.clone_from(&b); out(a.0 * 10 + a.1); let mut w = W(V(3, 3), 1); w.clone_from(&W(V(4, 4), 2)); out(w.1 as i64); let mut x = 5; x.clone_from(&6); out(x); let mut t = (V(6, 0), 1); t.clone_from(&(V(7, 0), 2)); out(t.1); pc(b'\n');
+    out(shadow::f()); out(shadow::g(shadow::Drop)); let (p, q) = V(8, 0).twice(); out(p.1 - q.1); let m = M; let n = m; let _ = (m, n.clone()); out(app(|a, b| a * b)); out(both(|x| x as i64 * 2)); let mut c = 0; mu(&mut || c += 2); out(c); let mut o: Option<V> = None; o.clone_from(&Some(V(9, 0))); out(o.as_ref().unwrap().1); pc(b'\n');
+}

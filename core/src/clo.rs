@@ -50,7 +50,7 @@ impl Fx<'_> {
         let i = self.pclos.partition_point(|x| x.id < c);
         &self.pclos[i]
     }
-    fn elems(&self, t: Ty) -> Vec<Ty> { let t = self.sh(t); if t == t::UNIT { return vec![]; } let Lt::Tuple(s, n) = self.lk(t) else { self.err("the parameters of `Fn` traits must be a tuple") }; (0..n).map(|i| self.telem(t, s, i)).collect() }
+    pub(super) fn elems(&self, t: Ty) -> Vec<Ty> { let t = self.sh(t); if t == t::UNIT { return vec![]; } let Lt::Tuple(s, n) = self.lk(t) else { self.err("the parameters of `Fn` traits must be a tuple") }; (0..n).map(|i| self.telem(t, s, i)).collect() }
     /// The signature of a fn item type.
     fn fn_sig(&mut self, f: u32, a: Ty) -> (Ty, Ty) {
         let l = self.elems(a);
@@ -69,8 +69,9 @@ impl Fx<'_> {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         if self.is_param(t) {
+            if matches!(self.lk(t), Lt::Opq(..)) { self.know(t); }
             for tr in [FN, FNMUT, FNONCE] {
-                let Some(i) = self.env.iter().position(|b| b.tr == tr && self.pair(b.args).0 == t) else { continue };
+                let Some(i) = self.env.iter().position(|b| b.tr == tr && { let x = self.pair(b.args).0; x == t || (x | t) & LOCAL != 0 && self.same(x, t) == 2 }) else { continue };
                 let a = self.env[i].args;
                 return Some(((tr - FNONCE) as u8 + 1, self.pair(a).1, self.proj(OUTPUT, a, self.p)));
             }
@@ -132,7 +133,7 @@ impl Fx<'_> {
         let fun = self.g.fns[f];
         if fun.tr != 0 || fun.nb != 0 { self.oblige_call(f, gv); }
         let l: Vec<Ty> = (gv..gv + fun.np as u32).map(|i| self.norm(self.ltl[i as usize], false)).collect();
-        if f as u32 == FCLONE {
+        if f as u32 == self.g.traits[CLONE as usize].f0 {
             // It has no code: `|x| x.clone()`.
             let (t, u) = (l[0], self.ptr_to(l[0], REF));
             return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
