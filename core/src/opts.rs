@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 #[derive(Clone)]
 pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
+    /// Print the routines instead of writing a program, see tools/routines.sh.
+    pub routines: bool,
     pub cfgs: Vec<String>, pub name: String, pub lib: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
@@ -32,7 +34,7 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, threads: 0, time: false, map: false, repro: false, reps: 1, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, threads: 0, time: false, map: false, repro: false, reps: 1, routines: false, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--time]";
@@ -113,7 +115,7 @@ pub fn parse(args: &[String]) -> Opts {
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
-                "--time" | "--map" | "--reproducible" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
+                "--time" | "--map" | "--routines" | "--reproducible" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--image"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
@@ -160,9 +162,9 @@ pub fn parse(args: &[String]) -> Opts {
     let out = last("-o");
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     let mut o = Opts {
-        input: input.to_string(), target, time: has("--time"), map: has("--map"), repro: has("--reproducible"), threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
+        input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
-        core: !(has("--no-core") || last("--image") == Some("none") || lib && name == "core"),
+        core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }

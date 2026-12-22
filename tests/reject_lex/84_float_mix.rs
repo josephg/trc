@@ -1,0 +1,1 @@
+fn main() { let a = 1.0f32; let b = 1.0f64; let _ = a + b; }

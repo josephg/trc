@@ -21,9 +21,9 @@ need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there wer
 all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
   *) wasm+=("$f");; esac; done
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
-big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_{core,privacy,surface}/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
+big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_{bugs,core,privacy,lex,surface}/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
 for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need rejects 376 "${bad[@]}"; need tests 320 "${here[@]}"; need wasm 313 "${wasm[@]}"; need cuts 354 "${cuts[@]}"
+need rejects 641 "${bad[@]}"; need tests 353 "${here[@]}"; need wasm 346 "${wasm[@]}"; need cuts 464 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -32,6 +32,7 @@ python3 tools/hashes.py $D "${all[@]}" "${big[@]}" > $T/h || touch $T/bad; cat $
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
+tools/routines.sh $D --check || touch $T/bad
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,closures,drop,macros,privacy,traits}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done

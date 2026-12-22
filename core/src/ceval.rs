@@ -1,6 +1,6 @@
 //! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
 //! fold on the way is run by this small IR interpreter.
-use crate::{fx::*, glob::*, ir::*, lex::*};
+use crate::{fx::wide::{native, shape}, routines::UMULH, fx::*, glob::*, ir::*, lex::*};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 // Boxed: they are large, and move for each constant.
@@ -46,10 +46,12 @@ pub fn all(g: &G) {
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
-    let r = f(fx);
-    if !fx.need_safe { return r; }
-    fx.safe = true; let r = f(fx); fx.safe = false;
-    r
+    fx.retry(|fx| {
+        let r = f(fx);
+        if !fx.need_safe { return r; }
+        fx.safe = true; let r = f(fx); fx.safe = false;
+        r
+    })
 }
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
@@ -145,18 +147,20 @@ pub fn declare(g: &G, c: usize) {
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) {
+pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
+pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); if one { fx.const_one(ty) } else { fx.const_init(ty) } });
     fx.finish();
-    let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).unwrap_or_else(|| {
+    let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
         let o = unsafe { &*g.objs[outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE)) as usize] };
+        if wide::is_wide(ty) { return i128::from_le_bytes(o.bytes[..16].try_into().unwrap()); }
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
         let n = 1 << (kd & 3);
         x[..n].copy_from_slice(&o.bytes[..n]);
-        wrap(i64::from_le_bytes(x), kd)
+        wrap(i64::from_le_bytes(x), kd) as i128
     });
     let p = fx.p;
     POOL.with(|p| p.borrow_mut().push(fx));
@@ -293,6 +297,8 @@ fn cycle(g: &G, c: u32) -> ! { let k = &g.consts[c as usize]; fail(k.tok, format
 thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
 /// In place of a const: the value of a const parameter, for which `args` stands.
 pub const CPAR: u32 = NONE;
+/// The same for the halves of an `i128` or `u128`.
+pub const CPAR_LO: u32 = NONE - 1; pub const CPAR_HI: u32 = NONE - 2;
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask; one at a time evaluates.
 pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let h = crate::util::mix((c as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
@@ -310,7 +316,10 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, val: 0, obj: 0 };
-    if c == CPAR { let Tk::Val(_, lo, hi) = g.tys[args as usize] else { fail(0, "a constant argument without a value") }; (r.scalar, r.val) = (true, lo as i64 | (hi as i64) << 32); return g.kmap.get(h, eq, || g.kinsts.push(r)); }
+    if c >= CPAR_HI {
+        let half = match g.tys[args as usize] { Tk::Val(_, lo, _) if c == CPAR_LO => lo, Tk::Val(_, _, hi) if c == CPAR_HI => hi, _ => args };
+        (r.scalar, r.val) = (true, g.num(half));
+        return g.kmap.get(h, eq, || g.kinsts.push(r)); }
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
     if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
@@ -505,10 +514,13 @@ impl Vm<'_> {
                         };
                         if let Some(v) = r { tmp[pc] = Cv { v, obj: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
                     tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0 } }
+                op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: val!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0 },
+                op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
+                op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[val!(i.a).v as u64 as u128, val!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0 },
                 op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0 },
                 op::WNEG => tmp[pc] = Cv { v: wrap(val!(i.a).v.wrapping_neg(), kd(ty)), obj: 0 },
                 op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
-                op::CAST => tmp[pc] = if val!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 } },
+                op::CAST => tmp[pc] = if val!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: fcast(val!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0 } },
                 op::SET => { let v = val!(i.b); set!(i.a, v); }
                 op::LOAD => { let k = kd(ty); let p = val!(i.a); tmp[pc] = self.get(p, i.b as usize, 1 << (k & 3), k & 4 != 0); }
                 op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); self.put(p, i.x as usize, 1 << (kd(ty) & 3), v); }
@@ -530,7 +542,7 @@ impl Vm<'_> {
                     else { self.copy(d, src, ty, g.flen(b.ltres, x[3])); }
                 }
                 op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
-                op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { self.bad("slice out of bounds in constant"); },
+                op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { self.bad("slice out of bounds, or overflow, in constant"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {
@@ -569,6 +581,14 @@ impl Vm<'_> {
                     if y.kind != 0 { break [self.get(p, 0, 1 << (y.kind & 3), y.kind & 4 != 0), Cv::default()]; }
                     if y.size != 0 { let d = val!(i.b); self.copy(d, p, ty, 1); }
                     break [Cv::default(); 2];
+                }
+                op::CALL | op::CALLG if i.a & GENF != 0 && b.gcalls[(i.a & !GENF) as usize].0.wrapping_sub(FRT) < crate::routines::N => {
+                    // A routine of the runtime.
+                    let r = b.gcalls[(i.a & !GENF) as usize].0 - FRT;
+                    let (x, (wide, big)) = (i.b as usize, shape(r));
+                    let l: Vec<u128> = (0..(b.extra[x] & NARGS) as usize).map(|j| { let v = val!(b.extra[x + 2 + j]); if wide >> j & 1 != 0 { let word = |o| self.get(v, o, 8, false).v as u64 as u128; word(0) | word(8) << 64 } else { v.v as u64 as u128 } }).collect();
+                    let Some(v) = native(r, &l) else { self.bad("constant evaluation overflows or panics") };
+                    if big { let p = val!(b.extra[x + 1]); for (o, v) in [(0, v), (8, v >> 64)] { self.put(p, o, 8, Cv { v: v as i64, obj: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0 }; }
                 }
                 op::CALL | op::CALLG => {
                     let x = i.b as usize;

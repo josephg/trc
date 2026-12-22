@@ -156,6 +156,10 @@ impl Fx<'_> {
             let a = s.rv(E { ty: ps[0], v: v[0] });
             match (name, a.v) {
                 (s::LEN | s::AS_BYTES, F(p, n)) => E { ty: ret, v: if name == s::LEN { S(n) } else { F(p, n) } },
+                _ if is_wide(ty) => {
+                    let a = s.wread(a);
+                    if name == s::WNEG { s.wneg(a, true) } else { let b = s.rv(E { ty, v: v[1] }); s.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
+                }
                 (_, S(a)) => {
                     let z = s.imm(0);
                     let b = if ps.len() == 2 { let b = s.rv(E { ty, v: v[1] }); s.s(b) } else { z };
@@ -208,9 +212,12 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn open_op(&mut self, o: u8, l: E, r: E) -> E {
         let cmp = (op::EQ..=op::GE).contains(&o);
+        self.narrow_(l.ty);
+        let shift = o == op::SHL || o == op::SHR;
+        if self.wide(r.ty) && !shift { self.unify(l.ty, r.ty); }
         let ty = if cmp { t::BOOL } else { self.newvar(false) };
         let args = self.tuple(&[l.ty, r.ty, ty]);
-        let (a, b) = (self.s(l), self.s(r));
+        let (a, b) = (self.s(l), if shift && self.wide(r.ty) { self.wamount(r) } else { self.s(r) });
         self.oblige(OPQ + o as u32, args, self.p - 1);
         E { ty, v: S(self.e2(o, l.ty, a, b)) }
     }
@@ -222,21 +229,22 @@ impl Fx<'_> {
         let shift = o == op::SHL || o == op::SHR;
         if self.is_var(x) { return false; }
 
-        if x & LOCAL != 0 && matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) { return false; }
+        if x & LOCAL != 0 && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y)) { return false; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
         let ptr = mods(x) != 0 && self.der(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
-        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if !(is_int(x) || is_float(x) && (cmp || o <= op::SUB) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if o == op::REM && is_float(x) { fail(tk, "unsupported: `%` of floats whose type is only known later; annotate it"); }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
         true
     }
     /// Casts that only fn pointers, and types not known yet, allow.
     #[cold]
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if self.is_var(from) && is_int(to) { self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
+        if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
@@ -257,7 +265,7 @@ impl Fx<'_> {
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
-    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
+    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
@@ -460,6 +468,7 @@ impl Fx<'_> {
         let g = self.g;
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
+        self.whalf.0 = NOREF;
         let outer = replace(&mut self.b, inner);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
@@ -493,6 +502,7 @@ impl Fx<'_> {
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
         // Back in the enclosing body.
+        self.whalf.0 = NOREF;
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved;
@@ -858,12 +868,13 @@ impl Fx<'_> {
     pub(super) fn check_later(&mut self) {
         for (ty, tk) in std::mem::take(&mut self.later) {
             let t = self.norm(ty, true);
+            let (tk, fl) = (tk & !(1 << 31), tk >> 31 != 0);
             if self.is_var(t) { fail(tk, "type annotations needed"); }
             if t == t::NEVER { continue; }
             let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
             let thin = mods(t) != 0 && self.der(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
-            let ok = is_int(t) || t == t::BOOL || t == t::CHAR || ptr || en;
+            let ok = is_int(t) || is_float(t) || !fl && (t == t::BOOL || t == t::CHAR || ptr || en);
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
         }
     }

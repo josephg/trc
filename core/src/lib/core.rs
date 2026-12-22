@@ -13,23 +13,23 @@ pub mod ops {
             impl $A<&$t> for $t { #[inline] fn $g(&mut self, rhs: &$t) { *self $p *rhs } }
         )* )* } }
     binary! {
-        "add" "add_assign" Add add AddAssign add_assign + += [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "sub" "sub_assign" Sub sub SubAssign sub_assign - -= [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "mul" "mul_assign" Mul mul MulAssign mul_assign * *= [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "div" "div_assign" Div div DivAssign div_assign / /= [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "rem" "rem_assign" Rem rem RemAssign rem_assign % %= [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "bitand" "bitand_assign" BitAnd bitand BitAndAssign bitand_assign & &= [bool i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "bitor" "bitor_assign" BitOr bitor BitOrAssign bitor_assign | |= [bool i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "bitxor" "bitxor_assign" BitXor bitxor BitXorAssign bitxor_assign ^ ^= [bool i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
-        "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 isize u8 u16 u32 u64 usize]
+        "add" "add_assign" Add add AddAssign add_assign + += [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
+        "sub" "sub_assign" Sub sub SubAssign sub_assign - -= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
+        "mul" "mul_assign" Mul mul MulAssign mul_assign * *= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
+        "div" "div_assign" Div div DivAssign div_assign / /= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
+        "rem" "rem_assign" Rem rem RemAssign rem_assign % %= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
+        "bitand" "bitand_assign" BitAnd bitand BitAndAssign bitand_assign & &= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        "bitor" "bitor_assign" BitOr bitor BitOrAssign bitor_assign | |= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        "bitxor" "bitxor_assign" BitXor bitxor BitXorAssign bitxor_assign ^ ^= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
     #[lang = "neg"] pub trait Neg { type Output; fn neg(self) -> Self::Output; }
     #[lang = "not"] pub trait Not { type Output; fn not(self) -> Self::Output; }
     macro_rules! unary { ($($T:ident $f:ident $o:tt [$($t:ty)*])*) => { $($(
         impl $T for $t { type Output = $t; #[inline] fn $f(self) -> $t { $o self } }
         impl $T for &$t { type Output = $t; #[inline] fn $f(self) -> $t { $o *self } } )*)* } }
-    unary! { Neg neg - [i8 i16 i32 i64 isize] Not not ! [bool i8 i16 i32 i64 isize u8 u16 u32 u64 usize] }
+    unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
     #[lang = "index"] pub trait Index<Idx> { type Output; fn index(&self, index: Idx) -> &Self::Output; }
     #[lang = "index_mut"] pub trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
@@ -92,7 +92,16 @@ pub mod cmp {
         }
         impl Ord for $t { #[inline] fn cmp(&self, o: &$t) -> Ordering { if *self < *o { Less } else if *self == *o { Equal } else { Greater } } #[inline] fn max(self, o: $t) -> $t { if self > o { self } else { o } } #[inline] fn min(self, o: $t) -> $t { if self > o { o } else { self } } }
     )* } }
-    ints! { bool char i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+    ints! { bool char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
+    macro_rules! floats { ($($t:ty)*) => { $(
+        impl PartialEq for $t { #[inline] fn eq(&self, o: &$t) -> bool { *self == *o } #[inline] fn ne(&self, o: &$t) -> bool { *self != *o } }
+        impl PartialOrd for $t {
+            #[inline] fn partial_cmp(&self, o: &$t) -> Option<Ordering> { if *self < *o { Some(Less) } else if *self == *o { Some(Equal) } else if *self > *o { Some(Greater) } else { None } }
+            #[inline] fn lt(&self, o: &$t) -> bool { *self < *o } #[inline] fn le(&self, o: &$t) -> bool { *self <= *o }
+            #[inline] fn gt(&self, o: &$t) -> bool { *self > *o } #[inline] fn ge(&self, o: &$t) -> bool { *self >= *o }
+        }
+    )* } }
+    floats! { f32 f64 }
     impl PartialEq for () { #[inline] fn eq(&self, _: &()) -> bool { true } }
     impl Eq for () {}
     impl PartialOrd for () { #[inline] fn partial_cmp(&self, _: &()) -> Option<Ordering> { Some(Equal) } }
@@ -142,13 +151,15 @@ pub mod convert {
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
     impl<T, U: From<T>> Into<U> for T { #[inline] fn into(self) -> U { U::from(self) } }
     macro_rules! widen { ($($a:ty => $($b:ty)*;)*) => { $($( impl From<$a> for $b { #[inline] fn from(x: $a) -> $b { x as $b } } )*)* } }
-    widen! { bool => u8 u16 u32 u64 usize i8 i16 i32 i64 isize; u8 => char u16 u32 u64 usize i16 i32 i64 isize; u16 => u32 u64 usize i32 i64; u32 => u64 i64; i8 => i16 i32 i64 isize; i16 => i32 i64 isize; i32 => i64; char => u32 u64; }
+    widen! { bool => u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize; u8 => char u16 u32 u64 u128 usize i16 i32 i64 i128 isize f32 f64; u16 => u32 u64 u128 usize i32 i64 i128 f32 f64; u32 => u64 u128 i64 i128 f64; u64 => u128 i128; i8 => i16 i32 i64 i128 isize f32 f64; i16 => i32 i64 i128 isize f32 f64; i32 => i64 i128 f64; i64 => i128; char => u32 u64 u128; f32 => f64; }
+    macro_rules! bools { ($($t:ty)*) => { $( impl From<bool> for $t { #[inline] fn from(x: bool) -> $t { x as u8 as $t } } )* } }
+    bools! { f32 f64 }
 }
 // Only who has it: there is no formatting yet, so it can neither be called nor implemented by hand.
 pub mod fmt {
     #[lang = "Debug"] pub trait Debug {}
     macro_rules! debug { ($($t:ty)*) => { $( impl Debug for $t {} )* } }
-    debug! { () i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool char str }
+    debug! { () i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool char str f32 f64 }
     impl Debug for &str {} impl<T: Debug> Debug for &T {} impl<T: Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: Debug> Debug for &[T] {} impl<T> Debug for *const T {} impl<T> Debug for *mut T {}
     macro_rules! tuples { ($($($T:ident)*;)*) => { $( impl<$($T: Debug),*> Debug for ($($T,)*) {} )* } }
     tuples! { A; A B; A B C; A B C D; A B C D E; A B C D E F; }
@@ -156,7 +167,8 @@ pub mod fmt {
 pub mod default {
     #[lang = "Default"] pub trait Default: Sized { fn default() -> Self; }
     macro_rules! zero { ($($t:ty)*) => { $( impl Default for $t { #[inline] fn default() -> $t { 0 } } )* } }
-    zero! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+    impl Default for f32 { #[inline] fn default() -> f32 { 0.0 } } impl Default for f64 { #[inline] fn default() -> f64 { 0.0 } }
+    zero! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
     impl Default for bool { #[inline] fn default() -> bool { false } }
     impl Default for char { #[inline] fn default() -> char { '\0' } }
     impl Default for () { #[inline] fn default() {} }
@@ -165,10 +177,12 @@ pub mod default {
 }
 pub mod hash {
     pub trait Hasher { fn finish(&self) -> u64; fn write(&mut self, bytes: &[u8]);
-        #[inline] fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) } #[inline] fn write_u32(&mut self, i: u32) { self.write_u64(i as u64) } fn write_u64(&mut self, i: u64) { self.write(&[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8, (i >> 32) as u8, (i >> 40) as u8, (i >> 48) as u8, (i >> 56) as u8]) } #[inline] fn write_usize(&mut self, i: usize) { self.write_u64(i as u64) } #[inline] fn write_isize(&mut self, i: isize) { self.write_u64(i as u64) } }
+        #[inline] fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) } #[inline] fn write_u32(&mut self, i: u32) { self.write_u64(i as u64) } fn write_u64(&mut self, i: u64) { self.write(&[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8, (i >> 32) as u8, (i >> 40) as u8, (i >> 48) as u8, (i >> 56) as u8]) } fn write_u128(&mut self, i: u128) { let (l, h) = (i as u64, (i >> 64) as u64); self.write(&[l as u8, (l >> 8) as u8, (l >> 16) as u8, (l >> 24) as u8, (l >> 32) as u8, (l >> 40) as u8, (l >> 48) as u8, (l >> 56) as u8, h as u8, (h >> 8) as u8, (h >> 16) as u8, (h >> 24) as u8, (h >> 32) as u8, (h >> 40) as u8, (h >> 48) as u8, (h >> 56) as u8]) } #[inline] fn write_usize(&mut self, i: usize) { self.write_u64(i as u64) } #[inline] fn write_isize(&mut self, i: isize) { self.write_u64(i as u64) } }
     #[lang = "Hash"] pub trait Hash { fn hash<H: Hasher>(&self, state: &mut H); }
     macro_rules! ints { ($($t:ty)*) => { $( impl Hash for $t { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u64(*self as u64) } } )* } }
     ints! { bool char i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+    macro_rules! wide { ($($t:ty)*) => { $( impl Hash for $t { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u128(*self as u128) } } )* } }
+    wide! { i128 u128 }
     impl Hash for () { #[inline] fn hash<H: Hasher>(&self, _: &mut H) {} }
     impl Hash for str { fn hash<H: Hasher>(&self, state: &mut H) { state.write(self.as_bytes()); state.write_u8(255) } }
     impl<T: Hash> Hash for &T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
@@ -570,8 +584,13 @@ pub mod iter {
         impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += *x; } n } }
         impl Step for $t { #[inline] fn up(self) -> $t { self.wrapping_add(1) } #[inline] fn down(self) -> $t { self.wrapping_sub(1) } }
     )* } }
+    macro_rules! floats { ($($t:ty)*) => { $(
+        impl Sum for $t { #[inline] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = -0.0; while let Some(x) = it.next() { n += x; } n } }
+        impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = -0.0; while let Some(x) = it.next() { n += *x; } n } }
+    )* } }
+    floats! { f32 f64 }
     pub trait Step: Copy + PartialOrd { fn up(self) -> Self; fn down(self) -> Self; }
-    ints! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+    ints! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
     impl<A: Step> Iterator for super::ops::Range<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { None } } }
     impl<A: Step> DoubleEndedIterator for super::ops::Range<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.start < self.end { self.end = self.end.down(); Some(self.end) } else { None } } }
     impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); Some(x) } }
@@ -643,7 +662,29 @@ pub mod array {
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.start; (n, Some(n)) } }
     impl<T, const N: usize> DoubleEndedIterator for IntoIter<T, N> { #[inline] fn next_back(&mut self) -> Option<T> { if self.start == self.end { None } else { self.end -= 1; Some(unsafe { self.at(self.end).read() }) } } }
     impl<T, const N: usize> ExactSizeIterator for IntoIter<T, N> { #[inline] fn len(&self) -> usize { self.end - self.start } }
-    impl<T, const N: usize> Drop for IntoIter<T, N> { #[inline] fn drop(&mut self) { while let Some(_) = self.next() {} } }
+    #[rustc_drops_only_contents] impl<T, const N: usize> Drop for IntoIter<T, N> { #[inline] fn drop(&mut self) { while let Some(_) = self.next() {} } }
+}
+// Modules of the numbers' names, and what the types themselves have.
+macro_rules! float { ($t:ident [$($c:ident $v:literal)*] [$($i:ident $it:ty = $iv:expr;)*]) => {
+    pub mod $t { pub mod consts { $( pub const $c: $t = $v; )* } $( pub const $i: $it = $t::$i; )* }
+    impl $t { $( pub const $i: $it = $iv; )* }
+} }
+macro_rules! floats { ($($t:ident [$($i:tt)*])*) => { $( float! { $t [
+    PI 3.14159265358979323846264338327950288 TAU 6.28318530717958647692528676655900577 GOLDEN_RATIO 1.618033988749894848204586834365638118
+    EULER_GAMMA 0.577215664901532860606512090082402431 FRAC_PI_2 1.57079632679489661923132169163975144
+    FRAC_PI_3 1.04719755119659774615421446109316763 FRAC_PI_4 0.785398163397448309615660845819875721 FRAC_PI_6 0.52359877559829887307710723054658381
+    FRAC_PI_8 0.39269908169872415480783042290993786 FRAC_1_PI 0.318309886183790671537767526745028724
+    FRAC_1_SQRT_PI 0.564189583547756286948079451560772586 FRAC_1_SQRT_2PI 0.398942280401432677939946059934381868
+    FRAC_2_PI 0.636619772367581343075535053490057448 FRAC_2_SQRT_PI 1.12837916709551257389615890312154517
+    SQRT_2 1.41421356237309504880168872420969808 FRAC_1_SQRT_2 0.707106781186547524400844362104849039 SQRT_3 1.732050807568877293527446341505872367
+    FRAC_1_SQRT_3 0.577350269189625764509148780501957456 SQRT_5 2.23606797749978969640917366873127623
+    FRAC_1_SQRT_5 0.44721359549995793928183473374625524 E 2.71828182845904523536028747135266250 LOG2_10 3.32192809488736234787031942948939018
+    LOG2_E 1.44269504088896340735992468100189214 LOG10_2 0.301029995663981195213738894724493027 LOG10_E 0.434294481903251827651128918916605082
+    LN_2 0.693147180559945309417232121458176568 LN_10 2.30258509299404568401799145468436421]
+    [RADIX u32 = 2; NAN $t = 0.0 / 0.0; INFINITY $t = 1.0 / 0.0; NEG_INFINITY $t = -1.0 / 0.0; $($i)*] } )* } }
+floats! {
+    f32 [MANTISSA_DIGITS u32 = 24; DIGITS u32 = 6; EPSILON f32 = 1.19209290e-07; MIN f32 = -3.40282347e+38; MIN_POSITIVE f32 = 1.17549435e-38; MAX f32 = 3.40282347e+38; MIN_EXP i32 = -125; MAX_EXP i32 = 128; MIN_10_EXP i32 = -37; MAX_10_EXP i32 = 38;]
+    f64 [MANTISSA_DIGITS u32 = 53; DIGITS u32 = 15; EPSILON f64 = 2.2204460492503131e-16; MIN f64 = -1.7976931348623157e+308; MIN_POSITIVE f64 = 2.2250738585072014e-308; MAX f64 = 1.7976931348623157e+308; MIN_EXP i32 = -1021; MAX_EXP i32 = 1024; MIN_10_EXP i32 = -307; MAX_10_EXP i32 = 308;]
 }
 pub mod prelude {
     pub use super::cmp::{Eq, Ord, PartialEq, PartialOrd};

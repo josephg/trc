@@ -1,4 +1,4 @@
-mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod lex; mod link; mod load; mod mac; mod macho; mod opts; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod lex; mod link; mod load; mod mac; mod macho; mod opts; mod par; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -18,6 +18,20 @@ fn main() {
     // Never unwind, drop or free anything on the way out.
     let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } c }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
+}
+/// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the panic routine.
+fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<(u32, u32)>) {
+    let l: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|f| g.fns[*f].body != 0 && g.name(g.fns[*f].name).starts_with("rt_")).collect();
+    println!("{} {}", g.target.arch as u32, l.len());
+    for &f in &l {
+        let (i, s) = fnpos[f];
+        let b = batches[i as usize];
+        let c = &cgs[b.worker as usize];
+        let e = (b.f0..b.f1).filter(|x| g.fns[*x as usize].body != 0).map(|x| fnpos[x as usize].1).filter(|x| *x > s).min().unwrap_or(b.end);
+        let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }.iter().map(|x| format!("{x:02x}")).collect();
+        let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize].iter().filter(|r| (s..e).contains(&r.at)).map(|r| format!("{}:{}", r.at - s, if r.target == cg::RPANIC { NONE } else { { let t = if r.target & RINST != 0 { g.insts[(r.target & (RINST - 1)) as usize].f - FRT } else { NONE }; l.iter().position(|x| if t != NONE { g.name(g.fns[*x].name)[3..] == *routines::NAMES[t as usize] } else { *x == r.target as usize }) }.unwrap_or_else(|| panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))) as u32 })).collect();
+        println!("{} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","));
+    }
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
 struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>> }
@@ -143,6 +157,36 @@ fn derives(g: &'static G) {
         }
     }
 }
+/// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
+fn derived_bounds(g: &'static G, from: usize) {
+    fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
+        match g.tys[(t & BASE) as usize] {
+            Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
+            Tk::Tuple(a, n) | Tk::App(_, a, n) => for e in g.tylist.slice(a as usize, n as usize) { projs(g, *e, f); },
+            _ => {}
+        }
+    }
+    for i in from..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.np == 0 { continue; }
+        let np = g.traits[im.tr as usize].np;
+        let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
+        let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
+        b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
+            projs(g, f.ty, &mut |t| { let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
+        }
+        if b.len() == im.nb as usize { continue; }
+        let nb = b.len() as u32;
+        // Those of the fn come after them.
+        let f = (g.traits[im.tr as usize].nf != 0).then(|| g.fns.at(di(g.iitems[im.items as usize]) as usize));
+        if let Some(f) = &f { b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize)); }
+        let b0 = g.bounds.extend(&b);
+        let x = g.timpls.at(i); (x.b0, x.nb) = (b0, nb);
+        if let Some(f) = f { (f.b0, f.nb) = (b0, b.len() as u16); }
+    }
+}
 /// What is derived must hold for every field.
 fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     for i in from..g.timpls.len() {
@@ -184,7 +228,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                         let ins = g.inst_at(i);
                         let mut r = link::Batch { worker: w as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            if ins.f <= FDROP { c.depth(ins.depth); return if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            if ins.f < NBF { c.depth(ins.depth); return if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
                                 let x = &g.fns[ins.f as usize];
@@ -245,7 +289,8 @@ fn report(g: &G, e: &CompileError) {
     // Without a place: that of the crate.
     let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
     let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
-    opts::error(&e.msg, &format!("\n --> {file}:{line}:{col}"));
+    let msg = if tok != 0 && e.at.is_none() && g.tok(tok) == lex::odd::SUFFIX { lex::SUFFIX } else { &e.msg };
+    opts::error(msg, &format!("\n --> {file}:{line}:{col}"));
 }
 /// The types, traits and fns that the compiler knows by number.
 fn builtin(g: &G) {
@@ -253,7 +298,7 @@ fn builtin(g: &G) {
     g.syms.known();
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
-    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (u32::MAX, 0)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
+    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (u32::MAX, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
     for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
@@ -272,6 +317,7 @@ fn builtin(g: &G) {
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
     g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
+    for _ in FRT..NBF { g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] }); }
     g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
 }
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.
@@ -319,6 +365,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
+        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let n = |l: usize| l as u32;
         *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
@@ -461,6 +508,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     cgs.sort_by_key(|c| c.0);
     let cgs: Vec<C> = cgs.into_iter().map(|c| c.1).collect();
     mark!("bodies");
+    if o.routines { print_routines(g, &cgs, done.slice(0, batches.len()), &fnpos); return 0; }
     let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if o.map {
@@ -685,8 +733,8 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     }
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
-    // Those of core only drop what they hold: nothing to do as long as no other type has a `Drop`, and no reason to track moves.
-    if !g.in_core(im.module) { *g.dr.get_mut() = true; }
+    // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
+    if !im.inert { *g.dr.get_mut() = true; }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
@@ -875,6 +923,8 @@ fn discs(g: &G, a: &Adt) {
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 /// `lib`: there is no `main`.
+/// `f()`; an error without a place is at `tok`.
+fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R { guard(f).unwrap_or_else(|mut e| { if e.tok == 0 { e.tok = tok; } std::panic::resume_unwind(Box::new(e)) }) }
 fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
     let tr = g.traits.len() as u32 > NBT;
@@ -901,11 +951,12 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     }
     subt("impls");
     // A constant that one of these needs may need others.
-    for i in g.base.adts as usize..g.adts.len() { ceval::fields(g, i as u32); }
+    for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
     subt("fields");
+    if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }
     subt("discs");
-    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
+    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; placed(a.tok, || if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); }); }
     subt("layouts");
     *g.ready.get_mut() = 3;
     for i in 0..g.adts.len() { if g.adts[i].repr & attr::TRANSPARENT != 0 { attr::thin(g, &g.adts[i]); } }

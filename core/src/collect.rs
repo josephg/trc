@@ -319,7 +319,7 @@ impl<'g> Collect<'g> {
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id });
+                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id, inert: flags & attr::INERT != 0 });
             }
             s::TRAIT => {
                 let name = self.ident(); let (gt, n) = self.skip_generics();
