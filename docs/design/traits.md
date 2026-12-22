@@ -45,11 +45,32 @@ obligation is unified with it, which is how impls drive inference. Still undecid
 - **Projections** `<T as Tr>::Item` are a type constructor, treated like a parameter: opaque, in memory. Substitution normalises them, through the
   impl if one applies. Over an unsolved variable they become a new variable plus an obligation that unifies it once `Self` is known; values of that
   type are memory locals until then (stage 0b). Results are memoised per interned projection type.
-- **Associated consts** of a parameter are an instruction naming (const, arguments), like `SIZEOF`, evaluated per instance.
+- **Associated consts** with parameters (also inherent consts of generic impls) are checked once and kept as IR, interpreted once per distinct
+  arguments. Reading the tokens again with concrete types would be simpler but wrong: names could then find inherent items instead of the bound's.
+  In bodies, `ACONST` is the value of a scalar and `ACADDR` the address of the object holding any other.
+
+## Associated types outside bodies
+Headers may use them before all impls are known (`impl<T: A<X = u8>> B for W<T::X>`), so there are three states: impls being read, headers and bounds known,
+associated types known. A projection stays raw until the last and is normalised when substituted. `T::Item` in a signature finds its trait by scanning the
+bounds in the source, as those may not be read yet. What a trait says of its associated type is assumed when the projection first turns up in a body, not
+before: `trait A { type X: A; }` would never end. `Tr<Item = T>` is a bound of its own kind, (item, (trait reference, type)), after the one on the trait.
+
+## Coherence and well-formedness
+Two impls of a trait overlap if their headers unify and no bound of either rules the result out. "Ruled out" needs more than "no impl": as in rustc,
+another crate could add one for its own types, also behind references, and the standard library could make more types `Copy`. Bounds of structs are checked where
+a body applies or builds the type, and in one pass over signatures, fields and impls; both only if any struct has bounds.
+A goal with variables that comes up while it is being selected, up to names of variables, answers "maybe". `Self` may be unsized in a trait unless
+`Sized` or `Clone` is among its supertraits, so provided bodies without that may not hold it by value.
 
 ## What code without traits pays
-Nothing per call, path or type: every new test sits behind "callee is generic", "name not found" or "list is not empty". Fixed costs: a few empty tables, a
-larger `Fx`, and more code in the binary. Type and instance interning lost their global locks; new lookups must not add any.
+About 0.5% more instructions (m1, k100), spread as one to a few per call over all of the body pass, and 0.13M per run for creating empty tables. No new
+test does a table lookup on the way of plain code: each sits behind "callee is generic", "name not found", "list is not empty" or a flag. Type and instance
+interning lost their global locks; new lookups must not add any. Lookup does not slow down with the number of impls of a trait or of traits in scope.
 
 ## Deliberate limits
-No GATs, specialisation, negative or auto traits. Overlapping impls are only found when identical. Trait bounds on struct definitions are not checked at uses.
+No GATs, specialisation, negative or auto traits, `?Sized`, or impls of `Copy` and `Clone` other than by `derive`. Not supported, and reported as errors:
+- provided methods on an unsized `Self` (`str`, `[T]`): `&Self` is one register in the shared body;
+- impls whose `Self` is a projection, associated consts in an impl's header, or in an associated type that depends on that type;
+- constraints within constraints, and bounds in them (`A<X: B>`);
+- a left operand whose type only a later statement settles.
+Accepted, though rustc rejects it: a right operand of open type takes the type of the left one (`1u8 + x.conv()`).
