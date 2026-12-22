@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod body;
 pub mod closures;
+pub mod drop;
 pub mod emit;
 pub mod fuzz;
 pub mod generics;
