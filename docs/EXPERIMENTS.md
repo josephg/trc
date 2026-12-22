@@ -1037,3 +1037,7 @@ Points of cycles that each step took off the distance to 4e0b906, in the order m
 
 No gain, left out: remembering that a name does not exist; lists of types filled in place; copying runs of a string at once, and a table of which fns have code for the linker; `E` with a packed `V` (+6% instructions).
 What is left is not explained. 8 to 9 points of instructions came between 05a014e and d6b253d, after the measurements above, and nobody has looked for them yet. Random function orders, to tell layout from work, have not been run for this.
+**Unions** are structs with one bit in `Adt::repr`: all offsets 0, nothing to drop, nothing known to be valid. Items in fns are found by looking at all tokens of a file; the word `union`, which
+is no keyword, is one more comparison there. `u.a = x` is safe and `u.a += 1` is not, which only shows behind the place: the few tokens after an access outside of `unsafe` are looked at.
+`tools/abifuzz.py` makes unions too: no difference to clang on arm64 (400 programs) and wasm (400). On x86-64 (500) the programs that differ from clang 18 are those in which rustc does too, but for one; that one (seed 9469) is clang 18
+putting an integer on the stack behind an `i128` that did not fit, though a register is left; rustc and we use the register, and rustc's program only happens to find the right bit there. **Derived `Copy` and `Clone`** now need fields that have them.
