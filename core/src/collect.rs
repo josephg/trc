@@ -1,7 +1,7 @@
 //! From tokens to tables: finds all items, gives them numbers and enters their names. Design: docs/design/collect.md.
 //!
 //! 1. `walk`: whoever lexed a chunk lists the items in it, with numbers that count from its start. In parallel.
-//! 2. `join`: puts the chunks in a row, which settles modules and the textual scopes of macros. Short and serial.
+//! 2. `collect` puts the chunks in a row, which settles modules and, in `scopes`, the textual scopes of macros. Short and serial.
 //! 3. `expand`: calls of macros between items, each a small walk of its own. In parallel.
 //! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names. In parallel.
 //! 5. `imports::resolve`. What waited for a macro that is imported goes through 3 and 4 afterwards.

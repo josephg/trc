@@ -88,13 +88,18 @@ or it is one atomic word. An index that travels through memory without a lock is
 | `clos` | the worker that checks the fn around the closure | Until that fn is done only this worker knows the closure's type; others meet it as instances, after the pass. For the same reason nothing about types with closures may be memoised in shared tables before that: `G::plain`, `Fx::conc` |
 | `fnobjs` | holding its lock | Read by the linker, after all workers |
 | `gbodies`, `kbodies`, the bodies in `arena` | the body pass, or serial code | Read only after the workers of that pass have ended, or in the same serial phase |
-| `names`, `traits`, `timpls`, `iitems`, `adts`, `fields`, `consts`, layouts of types without parameters | serial code | Complete before the first body. `fns`: each written by the one worker that reads its signature |
+| `names` | in turns: many workers write (`enter`, `settle`, impl headers), or many read | One atomic word for the key and one per namespace, claimed and changed by compare-and-swap, `Relaxed`: what a word refers to is read only after the workers of the step have ended. Grows only in serial code |
+| lists of a chunk's items | the worker that walks it | Read after all walks have ended |
+| `fns`, `consts`, `adts`, `traits`, `impls` and the like, from the walk | `enter`, each range by one worker | The lengths are set before, in serial code; read after all have ended. An impl's items are written by the worker that reads its header |
+| `patsym` | whoever enters a name that patterns may mean | One atomic byte, only ever set |
+| `traits`, `timpls`, `iitems`, `adts`, `fields`, layouts of types without parameters | serial code, or the worker that reads the impl's header | Complete before the first body. `fns`: each written by the one worker that reads its signature |
 | code, relocations, batch results | their worker | Read after all workers have ended |
-| expansions of macros (`toks`, `side` from `x0` on) | the worker that claimed the piece, with an atomic add on `xnext`; items: serial code | Those of a body are read by that worker only. Those of items are complete before the first body |
+| expansions of macros (`toks`, `side` from `x0` on) | the worker that claimed the piece, with an atomic add on `xnext` | Those of a body are read by that worker only. Those of items are complete before the first body |
 | `side` behind the source (where names of called macros start) | the lexer of that chunk | Read after all lexers have ended |
 | text made by macros, its symbols | who makes it | Room and number are claimed with an atomic add. Only the claiming worker uses them, in serial code everyone does later |
 | `mac.offsets`, `mac.lines` | whoever needs them first | `OnceLock`; everyone computes the same |
-| `mac.macs`, `xitems` | serial code, while items are collected | Complete before the first body. Macros defined in a fn belong to its worker |
+| `mac.list`, `mac.scopes` | whoever defines a macro between items | Room is claimed with an atomic add. An index leaves its worker only when the worker is done, or in serial code. Macros defined in a fn belong to its worker |
+| `mac.log`, `xitems` | serial code, while items are collected | Complete before the first body |
 | `SEATS` in `par.rs` | `par` and the workers | The job is stored after it is complete, and lives until the last worker has counted down `left` (`AcqRel`), which also publishes everything the workers wrote. Job and thread handle are stored and read with `SeqCst`: either `par` sees the handle and wakes the worker, or the worker sees the job |
 
 Shortcuts for bounds and calls (`plainly`, `direct`) follow the rule for closures too.

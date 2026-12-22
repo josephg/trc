@@ -9,7 +9,7 @@ Tokens are the syntax tree, so everything that reads code reads an expansion too
 
 - *Positions.* The source ends at token `x0`; from there to `XMAX` (2^28) is address space for expansions, touched only when used. Each worker
   claims pieces of it. What a fn expands is forgotten when the fn is done, so bodies use the same memory again and again. Expansions of items stay:
-  they are made by the one thread that collects items, and later passes find fns, types and constants in them by position, as in the source.
+  later passes find fns, types and constants in them by position, as in the source. Which worker made them, and so where they are, does not matter for the output.
 - *`side`.* A parallel array has one word for each token of an expansion: its position in the source (it came from an argument), or its context (it came from the body of
   a macro). A context is two words in front of the expansion: the position of the call, the context of the body's own tokens, and where the macro was
   defined if that was in a fn. Errors, `line!` and hygiene follow these words. Nothing else is stored about the origin of a token.
@@ -49,9 +49,8 @@ null and `macs` false. The hot path of variables asks one question for macros an
 | Expression fragments always in invisible brackets | Not measured alone; decided per place when the macro is defined, which costs nothing per call |
 | A context on every token | Would double the memory traffic of lexing for all programs; `side` exists only behind `x0`, and for names of called macros |
 
-## Collecting items in chunks, later
-Item macros need the textual scope at their position, which depends on all items before. A parallel item pass could collect per chunk, note calls and definitions, and expand
-serially afterwards: calls already wait for imports in the same way (`Collect::late`).
+## Macros between items
+They are expanded in parallel, each with the textual scope of its place: see [collect.md](collect.md).
 
 ## Sharing
 See the table in [traits.md](traits.md). Expansions in bodies belong to one worker. Text that macros make (`concat!`, `stringify!`) and its symbols are added with atomic counters,

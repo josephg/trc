@@ -34,7 +34,7 @@ Checks at the stopping point, all on the current build:
 ## Files
 - `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
-- `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `glob.rs` types, names, item pass; `fx.rs` fused parse + check + IR
+- `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
   pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `par.rs` worker threads;
   `heap.rs` allocator for short lists; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
@@ -44,7 +44,7 @@ Checks at the stopping point, all on the current build:
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
 - `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`; saved builds `d1`..`d7`; `src_before_generics/`.
-- Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `LEXDBG=1`.
+- Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
 
 ## Benchmarking
@@ -76,7 +76,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   recompiling from tokens. Predicted from a proxy, not yet measured on generic code.
 - About a third of body time is first-pass cost (cold branches/caches); ~340 instructions per token at IPC ~2.4.
 - One contended atomic next to hot read-only pointers made parallel signature resolution 3.5x slower.
-- Last measured serial phases at 8T on m1: item walk ~8 ms, imports ~4, impls ~2.4, discriminants ~2.5, consts ~2.3.
+- Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
 - Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
@@ -117,7 +117,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Add `dyn` and `?` to profile `real` (closures, `Drop` and macros are options of it) when the compiler gets them; their real rates are in SPEC 13.4.
 - Generic-heavy workload from minigen, to test the 3x prediction; then dedup of instances with equal layouts.
 - Traits next (static dispatch through the same instance mechanism), as the next test of the "extends to Rust" goal.
-- Item pass per lexer chunk while tokens are still in cache (estimated ~5 ms of ~70 at 8T).
+- Fields, discriminants and consts in parallel (~7 of 85 ms on r1m at 8T).
 - Forward vs backward codegen; registers vs all-in-memory; in-process `MAP_JIT` run mode (avoids the ~240 ms first-run OS
   check on new executables); prebuilt std blob.
 
