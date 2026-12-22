@@ -61,7 +61,10 @@ unsafe impl Send for Syms {}
 impl Syms {
     /// `solo`: only one thread will add symbols, so the table can grow in place. Otherwise it reports `full`.
     pub fn new(src_len: usize, scale: usize, solo: bool) -> Self {
-        let cap = (src_len / 400 * scale).max(4096).next_power_of_two();
+        // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
+        // to spare costs a few page faults; too little for several threads means lexing twice.
+        let few = if solo { 4096 } else { (src_len / 50).clamp(4096, 16384) };
+        let cap = ((src_len / 400).max(few) * scale).next_power_of_two();
         let t = Syms {
             slots: AtomicPtr::new(reserve(cap * 16) as *mut Slot),
             mask: AtomicU64::new(cap as u64 - 1),
