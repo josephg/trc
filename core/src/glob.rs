@@ -497,10 +497,10 @@ impl G {
     pub fn abi(&self, p: u32) -> u32 {
         let t = self.tok(p);
         if t & 63 != k::STR { return p; }
-        if !matches!(&str_bytes(self.lit(t >> 6), 0)[..], b"C" | b"system" | b"C-unwind") { fail(p, "unsupported ABI"); }
+        if !matches!(&str_bytes(self.lit(t >> 6), 0)[..], b"C" | b"system" | b"C-unwind") { fail(p, "invalid or unsupported ABI"); }
         p + 1
     }
-    /// How a value of concrete type `t` can be called: (kind as in `Clo`, parameters, result).
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
@@ -508,8 +508,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, _) = self.ptr_sig(l); Some((3, self.intern_tuple(p), r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l) => { let (p, r, c) = self.ptr_sig(l); if c { return None; } Some((3, self.intern_tuple(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             _ => None,
         }
