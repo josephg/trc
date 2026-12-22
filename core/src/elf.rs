@@ -1,11 +1,16 @@
 //! Direct ELF executable writer (x86-64 Linux, dynamically linked with glibc). No linker, and nothing of the target is needed here:
-//! symbols are looked up by name when the program starts, and without a version the loader takes the default one.
+//! symbols are looked up by name and version when the program starts.
 use crate::{cg::*, glob::*, link::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x1000;
 const INTERP: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
-const NDYN: usize = 10;
+const NDYN: usize = 13;
+/// Symbols that glibc has in several versions, and the one that programs built against 2.17 or later get. A reference without a version
+/// gets the oldest, which may be something else: the old `pthread_cond_t` is smaller, the old `realpath` wants a buffer.
+/// Only a few so far; the full list has to come from the version tables of glibc.
+const VERSIONS: [(&str, &str); 8] = [("memcpy", "GLIBC_2.14"), ("realpath", "GLIBC_2.3"), ("pthread_cond_broadcast", "GLIBC_2.3.2"), ("pthread_cond_destroy", "GLIBC_2.3.2"), ("pthread_cond_init", "GLIBC_2.3.2"), ("pthread_cond_signal", "GLIBC_2.3.2"), ("pthread_cond_timedwait", "GLIBC_2.3.2"), ("pthread_cond_wait", "GLIBC_2.3.2")];
+fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wrapping_add(c as u32); let g = h & 0xf000_0000; h = (h ^ g >> 24) & !g; } h }
 
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
@@ -29,6 +34,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut sym = vec![0u8; 24];
     for s in &names { let o = str(s.as_bytes(), &mut strs) as u32; sym.extend(o.to_le_bytes()); sym.extend([0x12, 0, 0, 0]); sym.extend([0; 16]); }
     let libc = str(b"libc.so.6", &mut strs);
+    // Versions: a number per symbol (1: none), and what the numbers mean.
+    let mut vers: Vec<&str> = vec![];
+    let mut versym: Vec<u8> = vec![0, 0];
+    for s in &names { let v = VERSIONS.iter().find(|v| v.0 == *s).map_or(1, |v| 2 + vers.iter().position(|x| *x == v.1).unwrap_or_else(|| { vers.push(v.1); vers.len() - 1 }) as u16); versym.extend(v.to_le_bytes()); }
+    let mut need: Vec<u8> = vec![];
+    need.extend(1u16.to_le_bytes()); need.extend((vers.len() as u16).to_le_bytes()); for v in [libc as u32, 16, 0] { need.extend(v.to_le_bytes()); }
+    for (i, v) in vers.iter().enumerate() { need.extend(hash(v).to_le_bytes()); need.extend([0, 0]); need.extend((i as u16 + 2).to_le_bytes()); need.extend((str(v.as_bytes(), &mut strs) as u32).to_le_bytes()); need.extend((if i + 1 < vers.len() { 16u32 } else { 0 }).to_le_bytes()); }
     let mut rela: Vec<u64> = vec![];
     for i in 0..n { rela.extend([base + (got + i * 8) as u64, (i as u64 + 1) << 32 | 6, 0]); }
     let mut slots: Vec<(usize, u64)> = vec![];
@@ -38,7 +50,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
     let (osym, ostr) = (32, 32 + sym.len());
     let orela = a(ostr + strs.len(), 8);
-    let msize = orela + rela.len() * 8;
+    let oneed = orela + rela.len() * 8;
+    let over = oneed + need.len();
+    let msize = over + versym.len();
     let total = mfile + msize;
     let c0 = cgs[batches[0].worker as usize].code();
     let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
@@ -68,10 +82,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     for i in 0..g.objs.len() { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
     if !pie { for (p, v) in &slots { put(*p, &v.to_le_bytes()); } }
     let m = base + maddr as u64;
-    // NEEDED, STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), NULL
-    let dynamic: [u64; NDYN * 2] = [1, libc as u64, 5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, if pie { 0x0800_0000 } else { 0 }, 0, 0];
+    // NEEDED, STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
+    let dynamic: [u64; NDYN * 2] = [1, libc as u64, 5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, if pie { 0x0800_0000 } else { 0 }, if vers.is_empty() { 0 } else { 0x6fff_fff0 }, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, 1, 0, 0];
     put64(got + n * 8, &dynamic);
-    put(mfile, INTERP); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela);
+    put(mfile, INTERP); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     // Code: copy and relocate per batch.
     let next = AtomicUsize::new(0);
     par(threads, |_| loop {

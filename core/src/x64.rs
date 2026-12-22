@@ -187,7 +187,11 @@ impl Emit for Cg<X64> {
             c.rm(f, load, 0, s, soff + at); c.rm(g, store, 0, d, doff + at);
         };
         let n = size as i32;
-        if n >= 16 {
+        if (16..=32).contains(&n) {
+            // Not 16 at a time: what was just written in smaller pieces could then not be forwarded from the store buffer.
+            for i in 0..n / 8 { go(self, 3, i * 8); }
+            if n & 7 != 0 { go(self, 3, n - 8); }
+        } else if n > 32 {
             if n > 128 { self.blocks(d, doff, Some((s, soff)), size); } else { for i in 0..n / 16 { go(self, 4, i * 16); } }
             if n & 15 != 0 { go(self, 4, n - 16); }
         } else if n >= 4 {
