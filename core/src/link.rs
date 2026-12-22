@@ -9,29 +9,43 @@ pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
 
-/// The names of the imported fns in declaration order, noted in `Func::import`, and the number of `exit`.
-pub fn imports(g: &G) -> (Vec<&str>, usize) {
+/// The names of the imported fns in declaration order, noted in `Func::import`, and the number of `exit`. Only of those that something
+/// refers to: a program does not start if one of its imports does not exist.
+pub fn imports<'g>(g: &'g G, o: &Order) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
+        if f.body == 0 && f.tr == 0 && o.ext.used[i - o.ext.lo] { let n = g.name(f.name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
     }
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32> }
+pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
+/// Which fns from `lo` on are referred to; the imported ones are among them.
+struct Ext { lo: usize, used: Vec<bool> }
+impl Ext {
+    fn new(g: &G) -> Self {
+        let is = |i: &usize| g.fns[*i].body == 0 && g.fns[*i].tr == 0;
+        let lo = (0..g.fns.len()).find(is).unwrap_or(0);
+        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)] }
+    }
+    #[inline]
+    fn note(&mut self, t: u32) { if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
+}
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
-pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
+pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch) -> Order {
+    let fnobjs = g.fnobjs.lock().unwrap();
+    let mut ext = Ext::new(g);
     let mut all = batches.to_vec();
     let lit = *g.nstr1 as usize;
     let mut lits: Vec<usize> = vec![];
     let mut ipos = vec![u32::MAX; g.insts.len()];
     let mut seen = vec![false; g.objs.len()];
     // Code that the values of constants point to.
-    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } };
+    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(t & (RINST - 1)); };
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let mut i = 0;
     while i < all.len() {
@@ -42,7 +56,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, f
             else if r.target >> 30 != 2 { add(r.target, &mut all); }
         }
     }
-    Order { all, lits, ipos }
+    Order { all, lits, ipos, ext }
 }
 /// Lists object `o`, made while bodies were compiled, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
@@ -66,10 +80,10 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     let fi = &g.fns[t as usize];
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
-pub fn place<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, s: Shape) -> Place {
+pub fn place(g: &G, o: Order, fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let fnobjs = g.fnobjs.lock().unwrap();
     let lit = *g.nstr1 as usize;
-    let Order { all: batches, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+    let Order { all: batches, lits, ipos, .. } = o;
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
     for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }

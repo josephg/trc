@@ -22,8 +22,8 @@ fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![];
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let lit = *g.nstr1 as usize;
+    let Order { all, lits, ipos, .. } = order(g, cgs, batches, insts);
     let fnobjs = g.fnobjs.lock().unwrap();
-    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
     let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();

@@ -34,7 +34,8 @@ fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wr
 
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
-    let (mut names, exit) = imports(g);
+    let ord = order(g, cgs, batches, insts);
+    let (mut names, exit) = imports(g, &ord);
     let start = names.len();
     names.push("__libc_start_main");
     let mut parts = vec![]; // import, the one behind it, code
@@ -49,7 +50,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let ndyn = 12 + files.len();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`.
     let (panic, entry) = (n * 6, n * 6 + 16);
-    let p = place(g, cgs, batches, fnpos, insts, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16, page: PAGE });
+    let p = place(g, ord, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16, page: PAGE });
     let (batches, bases, got) = (&p.batches[..], &p.bases[..], p.text);
     let (stubs, panic, entry) = (p.extra, p.extra + panic, p.extra + entry);
     let code = |t: u32| code_at(g, batches, bases, &p.ipos, fnpos, stubs, 6, t);
