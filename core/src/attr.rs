@@ -3,9 +3,9 @@ use crate::{collect::*, glob::*, lex::*};
 use std::sync::atomic::Ordering::*;
 
 /// From `attrs`: there is one that names a symbol for the linker.
-pub const SYMBOL: u8 = 1 << 2;
+pub const SYMBOL: u32 = 1 << 2;
 /// From `attrs`: `#[repr]`.
-pub const REPR: u8 = 1 << 3;
+pub const REPR: u32 = 1 << 3;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
@@ -22,7 +22,7 @@ const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_l
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
 #[inline(never)]
-pub fn other(g: &G, p: u32, end: u32, r: &mut u8) {
+pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
     if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }

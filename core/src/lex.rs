@@ -40,7 +40,7 @@ syms! { NPRE:
   FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error"
-  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" }
+  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" STD "std" ALLOC "alloc" }
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
 #[inline]
@@ -159,6 +159,13 @@ impl Syms {
             i += 1;
         }
         None
+    }
+    /// The symbol of a name, if it occurs.
+    pub fn find(&self, n: &str) -> Option<u32> {
+        let mut b = [0u8; 40];
+        b[..n.len()].copy_from_slice(n.as_bytes());
+        let key = key_of(&b, 0, n.len());
+        self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| s.id.load(Acquire) - 1) }) })
     }
     #[cold]
     #[inline(never)]

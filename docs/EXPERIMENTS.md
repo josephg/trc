@@ -814,6 +814,51 @@ hops was quadratic. No wrong code. `wasm-tools validate` accepts k100, r100m, r1
 
 Twelve programs of dropfuzz never end, with rustc either (same first megabyte). The script had kept their output in memory, now limited to 20 MB.
 
+## 34. A core of our own, operators, iterators, `?`, derives, inlining
+Prototypes on branch `core-design`; decisions and what of it can be merged: docs/design/core.md, which also has the tables of derives, inlined loops and inference patterns.
+
+**What it costs programs that do not use it.** PGO builds, leaf, pinned, `-j 1`, minimum ms, 63aac12 against 94afd65:
+
+| | before | after |
+|---|---|---|
+| r100 | 29.17 | 29.65 (+1.6%) |
+| k100 | 22.93 | 23.16 (+1.0%) |
+| r1m | 337.5 | 343.7 (+1.9%) |
+| m1 | 236.4 | 240.8 (+1.9%) |
+
+Same bytes for 387, 387 and 385 programs (arm64, x86-64, wasm), same errors for 909 rejected ones. M instructions on the Mac, plain builds, `-j 1`:
+
+| | before | after | with core loaded, not used |
+|---|---|---|---|
+| r100 | 319.4 | 320.9 | 341.2 |
+| k100 | 265.4 | 266.0 | 284.8 |
+| m1 | 2461 | 2473 | 2568 |
+| empty | | 18.3 | 28.3 (0.81 -> 1.8-1.95 ms) |
+
+Core as text is 10M; the rest of the difference grows with the program and is not explained.
+
+**Counts.** `mirpaths.py` builds 23 crates of the cargo registry to MIR, `mircount.py` and `corenames.py` count: 32,633 fns, 7,210 (22%) of them derived. `infer.py` counts patterns in the source, 241,703 lines. Calls of core and alloc: 45,174 of 1,365 names;
+the first 8 names have 55%, 28 have 74%, 90 have 87%.
+
+**Inference.** `pat.py` runs 89 programs, one per pattern, against rustc. First run 64; after items missing in core, coercions and two changes to inference 81. The other 8 need features.
+
+**Inliner.** Cost per 1000 lines is linear in the instructions spliced in: 200-300 ns each. r100, everything up to 40 instructions: 2,950 fns, 54,000 calls taken, 112K instructions become 670K, and 294K after optimising; text 1478K -> 920K.
+Checks: all test programs, r100, k100, r1m, m1 and the variants of r100 give the same output with and without; 341 fuzzed programs too; on wasm all of `tests/run*` and `tests/core` that `--core` can compile.
+
+What went wrong in it, for whoever writes the real one:
+- A hint to codegen (compare and branch in one, address of a call) is only valid for a value with one use *in all*; forwarding makes more.
+- A value in a loop that has parts: a part that is not set again in a round keeps the old one. Parts need a mark where the aggregate is born, or live ranges are too short.
+- Values that a threaded jump skips are used after the branch.
+- A cast between two types of 64 bits is not nothing: arm64 made a sign extension from 32.
+- Replacing by a copy needs an order: only definitions earlier than the use, or two copies replace each other for ever.
+- wasm: no jump into a loop. *Falling* into a loop's label comes from outside of it.
+- wasm: a call through the generic path takes the type of a constant argument to be 32 bits.
+
+**Tried and dropped**
+- *Inline every fn up to N instructions*: N = 8 doubles compile time, 40 multiplies it by 4 to 6, programs get 2-4% faster.
+- *Derives as text*: 20% of r100 at the rate of real code.
+- *Error types of `?` taken as equal if unknown*: rejects valid closures.
+
 ## 37. Features without library design (branch `surface`)
 Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_surface`, `tests/reject_surface`. Cost: M user instructions at `-j 1`, PGO, leaf, against the commit before.
 
