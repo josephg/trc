@@ -208,6 +208,11 @@ impl Few {
         if n <= 8 { for i in 0..n { l.a[i as usize] = f(s + i); } } else { l.v.extend((s..s + n).map(f)); }
         l
     }
+    #[inline]
+    pub fn push(&mut self, x: u32) {
+        if self.n < 8 { self.a[self.n] = x; } else { if self.n == 8 { self.v.extend(self.a); } self.v.push(x); }
+        self.n += 1;
+    }
 }
 impl Deref for Few { type Target = [u32]; #[inline] fn deref(&self) -> &[u32] { if self.n <= 8 { &self.a[..self.n] } else { &self.v } } }
 
@@ -215,18 +220,4 @@ impl Deref for Few { type Target = [u32]; #[inline] fn deref(&self) -> &[u32] { 
 pub fn mix(a: u64, b: u64) -> u64 {
     let r = (a as u128) * (b as u128);
     (r as u64) ^ ((r >> 64) as u64)
-}
-
-/// Runs `f(worker)` on `n` threads (inline when n == 1).
-pub fn par(n: usize, f: impl Fn(usize) + Sync) {
-    if n <= 1 {
-        return f(0);
-    }
-    std::thread::scope(|s| {
-        for i in 1..n {
-            let f = &f;
-            std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, move || f(i)).unwrap();
-        }
-        f(0);
-    });
 }

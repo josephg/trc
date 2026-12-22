@@ -81,7 +81,7 @@ or it is one atomic word. An index that travels through memory without a lock is
 | `nds` (does a type need drop) | any worker, on demand | One atomic byte per type, 0 until known. Racing workers store the same and nothing else is read because of it: `Relaxed`. Types with closures are asked only after the body pass; before, `Fx::nd` looks at them itself |
 | `dtarget` (what drops a type) | codegen | One word, `publish` and `read`: callee and offset. The callee is an instance, whole before its index is known |
 | `sels` | who selects | Whole before the slot in `selmap`; never changed. Two workers may select the same; the second finds the first's |
-| `insts` | codegen | Pushed under the lock of `instmap` (one part, so in order); the length is stored with `Release` after the element, and `instances` reads it with `Acquire`. Each is claimed by one worker, by compare-and-swap on `next` |
+| `insts` | codegen | Claimed with an atomic add (16 parts of `instmap` add at once), so the length may run ahead of the contents. `depth` + 1 is stored last, with `Release`; `inst_at` waits for it with `Acquire`. Whoever has the id from `instmap` finds the instance whole. Each is claimed by one worker, by compare-and-swap on `next` |
 | end of `instances` | | A worker counts itself busy before it looks for work, and adds instances only while busy. So "nobody busy and nothing left" is final |
 | `kinsts` | one worker at a time, holding `klock` | Published by `kmap`. Only `obj` of a scalar comes later: one atomic word; outside `klock` it is used as a number only |
 | `objs`, `strs` | holding their locks | The index is handed on by one of the above or stays with the worker |
@@ -90,11 +90,12 @@ or it is one atomic word. An index that travels through memory without a lock is
 | `gbodies`, `kbodies`, the bodies in `arena` | the body pass, or serial code | Read only after the workers of that pass have ended, or in the same serial phase |
 | `names`, `traits`, `timpls`, `iitems`, `adts`, `fields`, `consts`, layouts of types without parameters | serial code | Complete before the first body. `fns`: each written by the one worker that reads its signature |
 | code, relocations, batch results | their worker | Read after all workers have ended |
+| `SEATS` in `par.rs` | `par` and the workers | The job is stored after it is complete, and lives until the last worker has counted down `left` (`AcqRel`), which also publishes everything the workers wrote. Job and thread handle are stored and read with `SeqCst`: either `par` sees the handle and wakes the worker, or the worker sees the job |
 
 Shortcuts for bounds and calls (`plainly`, `direct`) follow the rule for closures too.
 
 Checks: `tools/race.py` compares many parallel runs with `-j 1`; run it on arm64, whose memory order is weaker than that of x86. ThreadSanitizer (nightly, `-Zsanitizer=thread
--Cunsafe-allow-abi-mismatch=sanitizer`) finds such races in one run; without an instrumented standard library `par` must join its threads by handle, or everything after it is reported.
+-Cunsafe-allow-abi-mismatch=sanitizer`) finds such races in one run; what the standard library synchronises inside itself (`OnceLock`) is reported wrongly, so shared data uses atomics of our own.
 
 ## What code without traits pays
 About 0.5% more instructions (m1, k100), spread as one to a few per call over all of the body pass, and 0.13M per run for creating empty tables. No new

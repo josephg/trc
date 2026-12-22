@@ -1,5 +1,5 @@
 //! Direct Mach-O executable writer (arm64 macOS), including the ad-hoc signature. No linker.
-use crate::{cg::*, glob::*, util::*};
+use crate::{cg::*, glob::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;

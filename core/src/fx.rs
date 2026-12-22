@@ -54,6 +54,7 @@ pub struct Fx<'g> {
     vars: Vec<Var_>,
     scope: Vec<u32>,       // symbol -> var index + 1
     undo: Vec<(u32, u32)>, // (symbol, previous)
+    pls: Vec<V>, // places of the parameters
     loopstack: Vec<u32>,
     cx: Vec<LoopCx>,
     args: Vec<(Ref, u32)>,
@@ -147,7 +148,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             own: NONE, owna: 0, inbody: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
@@ -166,6 +167,10 @@ impl<'g> Fx<'g> {
     #[inline]
     fn assoc(&self, ty: Ty, sym: u32) -> Def { self.cached(TYOWN | ty, sym, 1, || self.g.names.get(TYOWN | ty, sym).val) }
     fn member(&self, x: Def, sym: u32, ns: usize) -> Def { match dk(x) { d::MOD => self.lookup(di(x) as u32, sym, ns), d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 } }
+    /// The last segment of a path in both namespaces. Of a value, the type of that name matters only before a `{`; most have
+    /// none, which takes a search of all globs to find out.
+    #[inline]
+    fn both(&self, x: Def, sym: u32) -> P { let v = self.member(x, sym, 1); P::Def(if v == 0 || self.t() & 63 == k::LC { self.member(x, sym, 0) } else { 0 }, v) }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]
     fn first(&self, m: u32, sym: u32, ns: usize) -> Def { if sym < s::NPRE { self.cached(m, sym | 1 << 30, ns, || self.g.first(m, sym, ns)) } else { self.lookup(m, sym, ns) } }
@@ -1177,7 +1182,7 @@ impl<'g> Fx<'g> {
     /// Reads a place; pending bools stay pending.
     #[inline]
     fn pre(&mut self, e: E) -> E {
-        if matches!(e.v, L(..) | Var(_)) && self.dr { match e.v { L(p, o) => self.moved(p, o, e.ty), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty), _ => {} } }
+        if self.dr { match e.v { L(p, o) => self.moved(p, o, e.ty), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty), _ => {} } }
         self.pre0(e)
     }
     /// The same, whoever uses the value: the place keeps it.
@@ -1517,6 +1522,22 @@ impl<'g> Fx<'g> {
                 let mut r = E { ty: self.g.ptr_to(self.sh(e.ty), kd), v };
                 if t == k::ANDAND { let v = self.addr_of(r); r = E { ty: self.g.ptr_to(r.ty, REF), v }; }
                 r
+            }
+            // Half of all operands are variables and small numbers: no expected type or destination matters to the first, and nothing to follow it needs a look ahead.
+            k::IDENT | k::KW if self.scope[(t >> 6) as usize] != 0 && self.peek(1) != k::PATH && !self.slow => {
+                self.p += 1;
+                let x = self.vars[self.scope[(t >> 6) as usize] as usize - 1];
+                if DR { self.d.extm = self.d.under; (self.d.ext, self.d.under) = (false, false); }
+                let e = self.postfix::<DR>(E { ty: x.ty, v: x.v });
+                if DR { self.d.extm = false; }
+                e
+            }
+            k::INT if !DR => {
+                self.p += 1;
+                let next = self.t();
+                let ty = self.intty(if next == k::DOT || next == kw(s::AS) { NONE } else { want });
+                let e = E { ty, v: S(self.imm((t >> 6) as i64)) };
+                self.postfix::<DR>(e)
             }
             _ => {
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else { (want, dst) } } else { (want, dst) };
@@ -1881,7 +1902,6 @@ impl<'g> Fx<'g> {
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty)))
     }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
-    #[inline]
     #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
         let g = self.g;
@@ -1937,7 +1957,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH {
-            if t & 63 == k::IDENT { let v = self.scope[sym as usize]; if v != 0 { return P::Var(v - 1); } return P::Def(self.lookup(self.module, sym, 0), self.lookup(self.module, sym, 1)); }
+            if t & 63 == k::IDENT { let v = self.scope[sym as usize]; if v != 0 { return P::Var(v - 1); } return self.both(mkdef(d::MOD, self.module), sym); }
             if sym == s::SELF { let v = self.scope[sym as usize]; if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }
             if t == k::LT || t == k::SHL { self.p -= 1; self.open_lt(); return self.qpath(); }
@@ -1981,7 +2001,7 @@ impl<'g> Fx<'g> {
                     }
                     return P::Def(0, r); }
                 if dk(cur) == d::TRAIT { return P::Def(0, self.g.names.get(TROWN | di(cur) as u32, t >> 6).val); }
-                return P::Def(self.member(cur, t >> 6, 0), self.member(cur, t >> 6, 1));
+                return self.both(cur, t >> 6);
             }
             cur = self.member(cur, t >> 6, 0);
         }
@@ -3234,10 +3254,11 @@ impl<'g> Fx<'g> {
             if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
         }
         // First give every parameter its registers, then bind patterns.
-        let mut pls = [Unit; 256];
-        for i in 0..fun.nparams {
-            let ty = ptys[i as usize];
-            pls[i as usize] = match self.cls(ty) { Cls::Unit => Unit, Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+        let mut pls = std::mem::take(&mut self.pls);
+        pls.clear();
+        for &ty in ptys {
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            pls.push(v);
         }
         for i in 0..fun.nparams {
             let ty = ptys[i as usize];
@@ -3251,6 +3272,7 @@ impl<'g> Fx<'g> {
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;
         }
+        self.pls = pls;
         self.p = fun.body;
         let byval = fun.tr != 0 && fun.of_trait().is_some_and(|t| !fun.sized && !g.self_sized(t));
         let rt = self.ret;

@@ -1,10 +1,13 @@
-mod ceval; mod cg; mod fx; mod glob; mod ir; mod lex; mod macho; mod sha; mod util;
+mod ceval; mod cg; mod fx; mod glob; mod heap; mod ir; mod lex; mod macho; mod par; mod sha; mod util;
 use glob::*;
+use par::par;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 use std::time::Instant;
 use util::*;
 
+#[global_allocator]
+static HEAP: heap::Global = heap::Global;
 static MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -57,7 +60,7 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                 let k = ((len - i) / (2 * n)).clamp(1, 32);
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
-                        let ins = g.insts[i];
+                        let ins = g.inst_at(i);
                         let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                         let e = guard(|| {
                             if ins.f == FDROP { c.depth = ins.depth; return c.glue(g, ins.args); }
@@ -103,7 +106,6 @@ fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
 }
 
 fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
-    ceval::reset();
     let t0 = Instant::now();
     let mut marks: Vec<(&str, f64)> = vec![];
     let mut last = t0;
@@ -111,6 +113,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     // Read.
     let (src, len) = match util::map_file(input, 256) { Ok(v) => v, Err(e) => { eprintln!("error: {input}: {e}"); return 1; } };
     let threads = if threads == 0 { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
+    par::start(threads); // they can start while the tables are set up
     mark!("read");
     // Lex. Chunks split after a `}` in column 0; a chunk that does not lex cleanly on its own
     // means the guess was wrong, and the file is lexed serially instead.

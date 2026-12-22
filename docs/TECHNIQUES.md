@@ -221,13 +221,16 @@ The kernel adds 19 instructions and 26 cycles per token. (The table's columns om
 | Shared structure | Mechanism | How contention is avoided |
 |---|---|---|
 | Symbol table | compare-and-swap per slot | names repeat, so most lookups only read |
-| Type table | one mutex around a hash map | per-worker caches in front |
+| Type table | lock-free lookups, 16 spin locks for adding | per-worker caches in front |
 | Parameter lists | atomic bump of a shared array | one bump per 256 functions |
 | Work distribution | atomic counter over chunks or batches | batches are large |
-| Instance table | one mutex around a hash map | per-worker cache of 256 entries |
+| Instance table | the same | per-worker cache of resolved callees |
+| Short heap lists (`heap.rs`) | none: every thread has its own blocks | a freed block stays with the thread that freed it |
 | Lists of errors, finished workers | mutex | touched once per worker or per error |
 
-There is no thread pool. Each parallel region spawns scoped threads with 64 MB stacks and joins them, and the calling thread acts as worker 0. A run has about four to six such regions. With one thread, the function is called directly.
+Workers live as long as the process (`par.rs`). They are started while the file is being mapped, each starting two others, and sleep between the four to six parallel regions of a run. Waking all eight takes about 25 us; starting them anew for each region took 100. The calling thread acts as worker 0. With one thread, the function is called directly.
+
+What a thread writes often must not share a cache line with what others read all the time: the counter of new names next to the address of the symbol table cost 14% of the time of lexing at `-j 8`. An allocator that takes locks costs more than its share of one thread's time: macOS' `malloc` held up eight new threads for a millisecond.
 
 Default thread count: 1 for sources under 32 KB, otherwise `min(8, 1 + len / 32 KB)`.
 
@@ -404,7 +407,7 @@ slot index = (key * 0x9E3779B97F4A7C15) >> 20, masked
 ```
 
 - Insert: compare-and-swap `key` from 0. The winner takes the next id from an atomic counter, stores the source offset in `names[id]`, and publishes `id + 1` with release ordering. A thread that finds the key but no id yet spins briefly.
-- Capacity: `max(4096, source_bytes / 400)` rounded up to a power of two. The table counts as full when an id exceeds `mask / 4 * 3`, a load factor of three quarters.
+- Capacity: `source_bytes / 400`, at least 4096, rounded up to a power of two. With several threads also at least `source_bytes / 50`, up to 16384: files around 1 MB have a name per 400 bytes, and those written by hand one per 130. The table counts as full when an id exceeds `mask / 4 * 3`, a load factor of three quarters.
 - When full: a single lexing thread moves to a table **four times** the size in place, and ids stay valid. With several threads, growing in place is not safe, so the table raises a flag and the whole file is lexed again with a table **eight times** the size.
 - String literals and big integers go through the same table. String keys have the top bit set.
 
@@ -487,7 +490,7 @@ The **scalar kind** is one byte: `log2(size) | signed << 2 | 8`, or 0 for "not a
 
 #### 4.4.2 Interning and per-worker caches
 
-The global table is a mutex around a hash map. Tuples and applied types are keyed by a content hash: probe with the hash, compare the stored list, and add one on a mismatch.
+The global table (`Ids`) is open-addressed, with lookups that take no lock and 16 parts with a spin lock each for adding. Tuples and applied types are keyed by a content hash: probe with the hash, compare the stored list, and add one on a mismatch.
 
 Each worker has 512 direct-mapped entries in front of it: 256 for arrays and slices, 256 for tuples. Pointers need none, thanks to the representation above.
 
