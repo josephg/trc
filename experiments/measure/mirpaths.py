@@ -31,7 +31,7 @@ def build(c):
     return c, '' if r.returncode == 0 else '\n'.join(re.findall(r'^error.*', r.stderr, re.M)[:4])
 if __name__ == '__main__':
     done, bad = set(), set()
-    with cf.ThreadPoolExecutor(5) as ex:
+    with cf.ThreadPoolExecutor(3) as ex:
         run = {}
         while len(done) + len(bad) < len(C):
             for c in C:
