@@ -2067,7 +2067,7 @@ impl<'g> Fx<'g> {
         };
         let own = self.pty;
         let nx = self.t() & 63;
-        if nx == k::LC && !self.nostruct { if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own); } let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td }; let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own); } }
+        if nx == k::LC && !self.nostruct { if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td }; let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
         match dk(vd) {
             d::FN => {
                 let b = self.args.len();
@@ -2140,10 +2140,11 @@ impl<'g> Fx<'g> {
     }
     fn tagty(&self, adt: u32) -> Ty { let kd = self.g.adts[adt as usize].tag; (if kd & 4 != 0 { t::I8 } else { t::U8 }) + (kd & 3) as u32 }
     fn tag(&mut self, x: Def, ds: Dst) { if dk(x) == d::VARIANT { let v = self.g.variants[di(x)]; let c = self.imm(v.disc); let ty = self.tagty(v.adt); self.store(ty, ds.p, ds.off, c); } }
-    fn struct_lit(&mut self, x: Def, dst: Dst, own: Ty) -> E {
+    fn struct_lit(&mut self, x: Def, dst: Dst, own: Ty, want: Ty) -> E {
         let tk = self.p - 1;
         let x = if dk(x) == d::TYPE { match (di(x) >= t::NPRIM as usize).then(|| self.g.tys[di(x)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(tk, "expected struct") } } else { x };
         let (ty, fields, n, kind) = self.ctor(x, own);
+        if ty & LOCAL != 0 && want != NONE { let w = self.sh(want); if self.adt_of(w) == self.adt_of(ty) { self.unify(ty, w); } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
