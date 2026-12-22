@@ -4078,6 +4078,18 @@ impl<'g> Fx<'g> {
         self.tagc = (p, o, mk(LOC, l), disc);
         e
     }
+    /// Are `true => .., false => ..` all arms of the `match` at whose `{` the cursor is? 1, or 2 if `false` is first; else 0.
+    fn two_arms(&self) -> u8 {
+        let (g, a) = (self.g, self.p + 1);
+        let of = |q: u32| if g.tok(q + 1) != k::FATARROW { 0 } else if g.tok(q) == kw(s::TRUE) { 1 } else if g.tok(q) == kw(s::FALSE) { 2 } else { 0 };
+        let first = of(a);
+        if first == 0 { return 0; }
+        let end = self.p + (self.t() >> 6);
+        let b = g.skip_arm(a, end);
+        if b < end && of(b) == 3 - first && g.skip_arm(b, end) == end { first } else { 0 }
+    }
+    /// A condition that is used once. Where there is something to drop after it, jumps out of it would come too early.
+    fn rv_cond(&mut self, e: E) -> E { let e = self.given(e); if self.due() > 0 { self.rv(e) } else { e } }
     fn match_(&mut self, want: Ty, dst: Dst) -> E {
         self.p += 1;
         let (on, k0) = (self.p, self.pn.len());
@@ -4087,7 +4099,9 @@ impl<'g> Fx<'g> {
         self.nostruct = ns;
         // Is it a place that surely holds a value of its type? What is behind a pointer, or a static, may not.
         let valid = self.p == on + 1 && !matches!(e.v(), L(p, _) if rk(p) == OBJ) || !matches!(e.v(), L(p, _) if rk(p) != ADDR);
-        let e = self.scrut(e);
+        // A `bool` with an arm for `true` and one for `false` branches like an `if`.
+        let mut two = if (e.ty() == t::BOOL || self.sh(e.ty()) == t::BOOL) && self.t() & 63 == k::LC { self.two_arms() } else { 0 };
+        let e = if two != 0 { self.rv_cond(e) } else { self.scrut(e) };
         let base = self.due();
         let tail = std::mem::replace(&mut self.d.tail, u32::MAX);
         let tagc = self.tagc;
@@ -4139,6 +4153,10 @@ impl<'g> Fx<'g> {
                 self.bind(ok);
                 self.pn.truncate(k1);
                 if self.pends() > b0 { self.enter(b0); }
+            } else if two != 0 {
+                if two != 3 { let g = if two == 1 { self.unless(e) } else { self.when(e) }; self.alias(g, f); } else { self.pnote(pat::pn::WILD, NONE, 0, 0); }
+                two = 3;
+                self.p += 1;
             } else {
                 self.d.top = true;
                 self.pattern(e, 0, f);
