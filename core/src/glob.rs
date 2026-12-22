@@ -121,9 +121,10 @@ pub const FRT: u32 = 4; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
-pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "transmute", "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "rotate_left", "rotate_right",
-    "ctpop", "ctlz", "cttz", "bswap", "bitreverse", "sqrt", "fabs", "floor", "ceil", "trunc", "round_ties_even", "round"];
-pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const TRANSMUTE: u8 = 7; pub const ADD: u8 = 8; pub const SUB: u8 = 9; pub const MUL: u8 = 10; pub const ROL: u8 = 11; pub const ROR: u8 = 12; pub const CTPOP: u8 = 13; }
+pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "size_of_val", "align_of_val", "slice_from_raw_parts", "slice_from_raw_parts_mut",
+    "transmute", "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "rotate_left", "rotate_right", "ctpop", "ctlz", "cttz", "bswap", "bitreverse", "sqrt", "fabs", "floor", "ceil", "trunc", "round_ties_even", "round"];
+pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
+    pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17; }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }
@@ -158,7 +159,8 @@ pub struct Clo { pub tok: u32, pub caps: u32, pub ncaps: u32, pub kind: u8, pub 
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
 #[derive(Clone, Copy)]
 pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8 /* 1: being evaluated, 3: its body is being read, 2: done */, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub val: i64, pub obj: u32, pub scalar: bool,
-    pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */ }
+    pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */,
+    pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT` */ }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
@@ -258,6 +260,8 @@ pub struct G {
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
+    /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
+    pub cells: Mutex<Vec<(u32, u32)>>,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
@@ -490,6 +494,8 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
 impl G {
     #[inline]
     pub fn tok(&self, i: u32) -> u32 { unsafe { *self.toks.add(i as usize) } }
+    #[inline]
+    pub fn toks_at(&self, a: u32, b: u32) -> &[u32] { unsafe { std::slice::from_raw_parts(self.toks.add(a as usize), (b - a) as usize) } }
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);

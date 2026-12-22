@@ -33,6 +33,22 @@ impl Fx<'_> {
                 return Some(Self::unit());
             }
             intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Some(Self::unit()); }
+            intr::SLICE | intr::SLICE_MUT => {
+                let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
+                self.args.truncate(base);
+                self.hz(p, t0); self.hz(n, t1);
+                return Some(E { ty: fun.ret, v: F(p, n) });
+            }
+            intr::SIZE_VAL | intr::ALIGN_VAL => {
+                let (a, n) = (self.args[base], self.args.get(base + 1).copied());
+                self.args.truncate(base);
+                if self.dead { return Some(E { ty: fun.ret, v: self.poison(fun.ret) }); }
+                self.hz(a.0, a.1);
+                let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
+                let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
+                let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
+                match n { Some((n, t1)) if el != NONE && what == intr::SIZE as u32 => { self.hz(n, t1); self.e2(op::WMUL, t::USIZE, n, size) } _ => size }
+            }
             // What it is may not be known yet.
             what if what <= intr::NEEDS_DROP => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
             what => {
