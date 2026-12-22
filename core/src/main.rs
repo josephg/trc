@@ -255,7 +255,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
         }
         *g.nsym.get_mut() = g.syms.count();
         collect::collect(g, chunks, threads);
-        for (lang, m, at) in (0..g.traits.len()).map(|i| { let t = &g.traits[i]; (t.lang, t.module, t.tok) }).chain((0..g.adts.len()).map(|i| { let a = &g.adts[i]; (a.lang, a.module, a.tok) })) { if lang != 0 && !g.modules[m as usize].core { fail(at, "unsupported attribute `lang`"); } }
+        for (lang, m, at) in (0..g.traits.len()).map(|i| { let t = &g.traits[i]; (t.lang, t.module, t.tok) }).chain((0..g.adts.len()).map(|i| { let a = &g.adts[i]; (a.lang, a.module, a.tok) })) { if lang != 0 && !g.modules[m as usize].core { fail(at, "the attribute `lang` is for the library only"); } }
         if *g.core != 0 { lang_items(g); subt("lang items"); }
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
