@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, copy, os, random, subprocess, sys
@@ -48,6 +48,7 @@ READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), (
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
+LET_ELSE = False # without it, a seed means the same program as before
 class Gen:
     def __init__(s, seed):
         s.r = random.Random(seed); s.n = 0; s.vars = []; s.loops = []; s.ret = None; s.dead = False; s.fuel = 0; s.lab = 0; s.base = 0
@@ -316,6 +317,12 @@ class Gen:
         if s.fuel < 0: k *= .5
         if k < .22: e = s.expr(ty, d); t = f': {ty}' if s.p(.3) else ''; return [f'let {s.bind(ty)}{t} = {e};'] if not s.dead else [f'let _x: {ty} = {e};']
         if k < .29: e = s.expr(ty, d); return [f'let {s.pat(ty)} = {e};'] if not s.dead else [e + ';']
+        if LET_ELSE and k < .33 and s.p(.7):
+            e = s.expr(ty, d); c = s.pick(['c()', 'true', 'false']); e = s.pick([f'({e}, {c})', f'({c}, {e})'])
+            if s.dead: return [e + ';']
+            def other(): b = s.block('()', d - 1); r = '' if s.dead else s.exit(); s.dead = True; return f'{{ {b} {r} }}'
+            a, _ = s.branches([other, lambda: ''])
+            p = s.pat(ty); return [f'let {f"({p}, true)" if e.endswith(c + ")") else f"(true, {p})"} = {e} else {a};']
         if k < .33: v = f'v{s.fresh()}'; s.vars.append([v, ty, False]); return [f'let mut {v}: {ty};']
         if k < .45 and s.vars:
             v = s.pick(s.vars[s.base:] or s.vars)
@@ -415,8 +422,8 @@ def one(a, seed):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
-    p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true')
-    a = p.parse_args(); os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`')
+    a = p.parse_args(); LET_ELSE = a.let_else; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):

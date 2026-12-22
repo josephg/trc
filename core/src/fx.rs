@@ -380,9 +380,12 @@ impl<'g> Fx<'g> {
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             self.for_lifetimes();
-            match self.t() & 63 { k::LIFE => self.p += 1, k::IDENT if self.t() >> 6 == s::SIZED && self.lookup(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::IDENT | k::KW if self.t() != kw(s::WHERE) => {
+            match self.t() & 63 { k::LIFE => self.p += 1, k::IDENT if self.t() >> 6 == s::SIZED && self.lookup(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::IDENT | k::KW | k::NTO if self.t() != kw(s::WHERE) => {
                 let tk = self.p;
+                let part = self.t() & 63 == k::NTO;
+                if part { self.p += 1; }
                 let b = self.trait_ref(me);
+                if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
                 out.push(b);
                 for (sym, ty) in std::mem::take(&mut self.binds) {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
@@ -2034,7 +2037,7 @@ impl<'g> Fx<'g> {
             if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }
             if t == k::LT || t == k::SHL { self.p -= 1; self.open_lt(); return self.qpath(); }
-            fail(start, "expected expression");
+            return self.path_in(start);
         }
         if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym) { let ty = x.1; return self.tyrel(ty, sym == s::SELFTY); } }
         if sym == s::SELFTY && self.self_ty != NONE && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3) || mods(self.self_ty) != 0 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return self.tyrel(self.self_ty, true); }
@@ -3046,10 +3049,47 @@ impl<'g> Fx<'g> {
             self.bind_base = self.undo.len();
 
             let b0 = if DR { self.d.top = true; self.pends() } else { 0 };
-            self.pattern(E { ty, v }, 0, 0);
+            let other = if self.g.tok(end) == kw(s::ELSE) { self.label() } else { 0 };
+            self.pattern(E { ty, v }, 0, other);
+            if other != 0 { let mark = self.bind_base; self.commit(b0); let sch = if DR { let s = self.due_now(); self.end_let(m, old); s } else { vec![] }; self.enter(b0); self.p = end; self.let_else(pat, other, mark, m, sch); return; }
             if DR { self.commit(b0); self.end_let(m, old); self.enter(b0); }
             self.p = end;
         }
+        if self.t() != k::SEMI && simple { let sch = if DR { self.due_now()[..m].to_vec() } else { vec![] }; self.let_else(pat, 0, self.undo.len() - 1, m, sch); return; }
+        self.want(k::SEMI, "`;`");
+    }
+    /// The `else` of a `let` at the cursor and the `;` after it; `pat`: where its pattern is, `other`: where the pattern goes if it does not match, `sch`: what was due
+    /// then, since `m`. The names bound since `mark` are not known in it.
+    #[cold]
+    fn let_else(&mut self, pat: u32, other: u32, mark: usize, m: usize, sch: Vec<drops::Sch>) {
+        if self.t() != kw(s::ELSE) { self.err("expected `;`"); }
+        let (mut q, end) = (pat, self.p);
+        while self.g.tok(q) != k::EQ { let t = self.g.tok(q); if t == k::OR { self.err("`let` bindings require top-level or-patterns in parentheses"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
+        if self.g.tok(end - 1) & 63 == k::RC { self.err("right curly brace `}` before `else` in a `let...else` statement not allowed"); }
+        while q < end {
+            let t = self.g.tok(q);
+            if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { q += t >> 6; }
+            if matches!(t, k::ANDAND | k::OROR) && { let u = self.g.tok(q - 1); matches!(u & 63, k::IDENT..=k::BSTR | k::RP | k::RB | k::RC | k::NTC) && (u & 63 != k::KW || matches!(u >> 6, s::SELF | s::TRUE | s::FALSE)) } { self.err("a `&&` or `||` expression cannot be directly assigned in `let...else`"); }
+            q += 1;
+        }
+        let on = self.label();
+        if !self.dead { self.jmp(on); }
+        self.dead = true;
+        self.bind(other);
+        self.not_variant(other);
+        let sch = if self.dr { self.due_was(m, sch) } else { sch };
+        let names: Vec<(u32, u32)> = self.undo[mark..].iter().map(|u| (u.0, self.scope[u.0 as usize])).collect();
+        for i in (mark..self.undo.len()).rev() { let (n, v) = self.undo[i]; self.scope[n as usize] = v; }
+        self.p += 1;
+        self.tagc = (NOREF, 0, NOREF);
+        let div = self.div;
+        let e = self.body(NONE, ND);
+        if self.sh(e.ty) != t::NEVER { self.err("`else` clause of `let...else` does not diverge"); }
+        self.div = div;
+        for (n, v) in names { self.scope[n as usize] = v; }
+        if self.dr { self.due_again(sch); }
+        self.dead = true;
+        self.bind(on);
         self.want(k::SEMI, "`;`");
     }
     /// Moves a value into fresh local `l` (and l+1), returning its variable place.
@@ -3244,7 +3284,7 @@ impl<'g> Fx<'g> {
                 if self.p != end { self.err("expected `)`"); }
                 self.p += 1;
             }
-            k::IDENT | k::KW | k::LT | k::SHL if t & 63 != k::KW || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) => {
+            k::IDENT | k::KW | k::LT | k::SHL | k::NTO if match t & 63 { k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), _ => { fail(start, "expected pattern") } };
                 let (e, mode) = self.strip(e, mode);

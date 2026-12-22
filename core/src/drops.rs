@@ -265,6 +265,16 @@ impl Fx<'_> {
         (self.d.lim, self.d.labs) = old;
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
+    pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.clone() }
+    /// Goes back to where `sch` was due and drops all of it since `m`; returns what was due instead.
+    pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
+        let new = std::mem::replace(&mut self.d.sch, sch);
+        let n = self.due();
+        if n > m { for s in &mut self.d.sch[m..] { s.lim = u32::MAX; } }
+        self.leave(m);
+        new
+    }
+    pub(super) fn due_again(&mut self, sch: Vec<Sch>) { self.d.sch = sch; }
     /// The value a pattern of a `let` takes apart. With a binding by `ref` in it, it lives as long as the variables.
     pub(super) fn let_scrut(&mut self, e: E, by_ref: bool) -> E { self.d.extm = by_ref; let e = self.own_temp(e, true); self.d.extm = false; e }
 
