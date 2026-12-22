@@ -34,7 +34,7 @@ impl Fx<'_> {
         let g = self.g;
         let (me, it) = if ret {
             let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
-            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }]);
+            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }]);
             self.chain.1 = it + 1;
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };

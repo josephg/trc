@@ -1059,6 +1059,17 @@ Against 4e0b906: m1 +10.0% cycles (+13.4% instructions), k100 +11.4% (+13.0%), r
 Tried and worse: looking for CR and bytes above 127 in the lexer's blocks, to save the second pass over the text. That pass is 0.2% of the instructions; one more value alive in the lexer's loop cost 1.3%, as it has more of them than there are registers. The pass before the lexer instead of after it: no gain.
 What is left is mostly in bodies, spread over many places without a single large one: methods look through longer lists since core declares its traits, calls and paths know more cases. Random function orders, to tell layout from work, have not been run for this.
 
+## 39. Cost of `?Sized` for code without it (branch `core-2`)
+PGO, leaf, `-j 1`, medians of 20, ms:
+
+| | r100 | k100 | r100c |
+|---|---|---|---|
+| before | 33.91 | 26.17 | 43.43 |
+| step 1 | 34.23 | 26.25 | 43.67 |
+| step 1, `is_open_ptr` constant `false` | 33.86 | 26.02 | 43.40 |
+
+So all of it was the question "thin or fat by instance?" in `cls` and `rv`, which every value passes, and not the layout of the code. Now `cls` asks in generic bodies only and `rv` not at all: such pointers are put together where they are made. In a second run (before 33.79, 25.92, 42.96) steps 1 and 2 together take 33.81, 25.80 and 43.06.
+
 ## 40. FreeBSD on x86-64 (branch `freebsd`)
 `x86_64-unknown-freebsd` as fifth target. How it works: docs/design/targets.md, "FreeBSD". Code generator, C ABI, layouts and runtime routines are those of x86-64 Linux; new are about 45 lines in `elf.rs`, a row in `target.rs`, a table of names.
 Where a choice was open:

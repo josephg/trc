@@ -139,7 +139,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Constants as generic arguments are types (`Tk::Val`), lengths of arrays numbers or types (`LEN`): never compare or compute with the `n` of `Array(e, n)` without `len_of`/`ln`/`flen`. `gt` of an item may have the bit `GC`.
 - Not implemented: `dyn`. `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
-- `T: ?Sized` works for `str` and slices (step 1 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: unsized associated types and last fields (step 2), dropping a slice in place (an error), `dyn`. Accepted wrongly: a signature with `H<T>` where `T: ?Sized` and `struct H<T>` needs a size (E0277).
+- `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: dropping a slice in place (an error), `dyn`.
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
 - An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).
 - Auto traits (`G::auto`): an impl for the type constructor decides, else what a value holds. `Send`/`Sync` messages do not say which part is at fault. Negative impls and `auto trait` need no feature gate here. A cycle through another trait is an error
@@ -157,7 +157,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Macros: names of items that a `macro` writes itself are not hygienic (two calls clash, others can see them): docs/design/macros.md. Other differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
-- `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc.
+- `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field.
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
 - `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.

@@ -84,7 +84,7 @@ A test if a set is empty for each instance, nothing per expression. The first bo
 ## Order
 Each is mergeable, with tests against rustc on all three targets.
 1. Second body, for `str` and slices; `?Sized` parameters accept them; provided methods on them; matching by `?Sized`. **Built.** No new operations were needed: the two words of an open pointer are put together and taken apart with `COPY` through a pair in memory.
-2. Unsized associated types (`Deref::Target`), structs with an unsized last field, casts and metadata of raw pointers.
+2. Unsized associated types (`Deref::Target`), structs with an unsized last field, casts of raw pointers. **Built.** `Adt.tail` names the type a struct ends in; the size of a value is `PER` times the metadata plus `FIXED`, rounded up. Open pointers are put together where a reference is made (`pack_ref`), not where a value is read: a test in `rv` and `cls` cost 0.8% on r100 although no program there has a second body.
 3. `dyn`: type, object safety, vtables, calls, drop, `&dyn`.
 4. Upcasting, `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, `self: Box<Self>` and by value.
 5. `Box<dyn A>` and then `fmt`, as far as real files of core need it.
