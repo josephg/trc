@@ -1,25 +1,28 @@
 //! The C calling conventions: Apple's for arm64 (AAPCS64 with packed stack arguments), System V for x86-64, clang's for wasm32.
 //!
 //! Only what our own convention does not do is here: aggregates, arguments on the stack, small integers from outside.
-use crate::{cg::*, glob::*, ir::*, target::Arch};
+use crate::{cg::*, fx::wide::is_wide, glob::*, ir::*, target::Arch};
 
 /// How a parameter travels. `reg`: in registers from this one on (wasm: as this parameter), or `NONE`: at `off` of the stack arguments. Floats: in vector
 /// registers from `vreg` on, and so those units of `By::Bytes` whose bits `sse` has.
 #[derive(Clone, Copy)]
 pub struct Pass { pub reg: u32, pub vreg: u32, pub sse: u8, pub off: u32, pub by: By, /// Of the value itself
     pub lay: Layout }
-/// Nothing, as it has no size | a scalar | the address of a copy | the bytes in units of 8 | the only scalar in it, of this kind | so many floats of this kind
+/// Nothing, as it has no size | a scalar | the address of a copy | the bytes in units of 8 | the only scalar in it, of this kind | so many floats of this kind | a 128-bit integer as two i64
 #[derive(Clone, Copy, PartialEq)]
-pub enum By { None, Val, Ref, Bytes, One(u8), Hfa(u8, u32) }
+pub enum By { None, Val, Ref, Bytes, One(u8), Hfa(u8, u32), Two }
 /// `stack`: bytes of arguments there. `ret`: `By::Ref` if the caller passes an address for the result.
 pub struct CSig { pub args: Vec<Pass>, pub stack: u32, pub ret: Pass }
 
+/// The kind of the halves of a 128-bit integer among `leaves`.
+const HALF: u8 = KPTR | 0x40;
 /// The scalars in a value of type `t` at `off`. With floats, classes come from this: x86-64 one per 8 bytes, arm64 up to 4 equal ones (HFA).
 fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
     let l = g.layout(t);
     if l.size == 0 { return; }
     if l.kind != 0 { return f(off, l.kind); }
     if mods(t) != 0 { f(off, g.pk); return f(off + g.pw, g.pk); }
+    if is_wide(t) { f(off, HALF); return f(off + 8, HALF); }
     match g.tys[t as usize] {
         Tk::Array(e, n) => { let z = g.layout(e).size; for i in 0..n { leaves(g, e, off + i * z, f); } }
         Tk::Tuple(a, n) => for i in 0..n { leaves(g, g.tylist[(a + i) as usize], off + g.field_off(t, i) as u32, f); },
@@ -63,10 +66,11 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
         let n = if b == By::Bytes { lay.size.div_ceil(8) - v } else { (v == 0) as u32 };
         // x86-64: what is larger is itself among the stack arguments.
         let copy = arch == Arch::X64 && b == By::Ref;
+        if arch == Arch::Wasm32 && lay.size == 16 && lay.align == 16 && { let (mut n, mut w) = (0, true); leaves(g, *t, 0, &mut |_, k| { n += 1; w &= k == HALF; }); n == 2 && w } { reg += 2; return Pass { reg: reg - 2, vreg: 0, sse: 0, off: 0, by: By::Two, lay }; }
         if copy { b = By::Bytes; } else if n <= nreg - reg && v <= 8 - vreg { reg += n; vreg += v; return Pass { reg: reg - n, vreg: vreg - v, sse, off: 0, by: b, lay }; }
         // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats.
         if arch == Arch::Arm64 { if v != 0 { vreg = 8; } else { reg = nreg; } }
-        let (al, size) = if arch == Arch::Arm64 && b == By::Val { (lay.size, lay.size) } else if let By::Hfa(..) = b { (lay.align as u32, lay.size) } else if b == By::Bytes { (8, (lay.size + 7) & !7) } else { (8, 8) };
+        let (al, size) = if arch == Arch::Arm64 && b == By::Val { (lay.size, lay.size) } else if let By::Hfa(..) = b { (lay.align as u32, lay.size) } else if b == By::Bytes { ((lay.align as u32).max(8), (lay.size + 7) & !7) } else { (8, 8) };
         let off = (sp + al - 1) & !(al - 1);
         sp = off + size;
         Pass { reg: NONE, vreg: 0, sse, off, by: b, lay }

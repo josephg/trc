@@ -41,7 +41,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
         let c = &cgs[b.worker as usize];
         let e = (b.f0..b.f1).filter(|x| g.fns[*x as usize].body != 0).map(|x| fnpos[x as usize].1).filter(|x| *x > s).min().unwrap_or(b.end);
         let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }.iter().map(|x| format!("{x:02x}")).collect();
-        let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize].iter().filter(|r| (s..e).contains(&r.at)).map(|r| format!("{}:{}", r.at - s, if r.target == cg::RPANIC { NONE } else { l.iter().position(|x| *x == r.target as usize).expect("a routine may only call others") as u32 })).collect();
+        let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize].iter().filter(|r| (s..e).contains(&r.at)).map(|r| format!("{}:{}", r.at - s, if r.target == cg::RPANIC { NONE } else { { let t = if r.target & RINST != 0 { g.insts[(r.target & (RINST - 1)) as usize].f - FRT } else { NONE }; l.iter().position(|x| if t != NONE { g.name(g.fns[*x].name)[3..] == *routines::NAMES[t as usize] } else { *x == r.target as usize }) }.unwrap_or_else(|| panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))) as u32 })).collect();
         println!("{} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","));
     }
 }
@@ -123,7 +123,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
     let r = guard(|| {
         g.names.get_mut().reserve(64); // these and the macros of `core`
         for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
-        for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (u32::MAX, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
+        for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (u32::MAX, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
         for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
         for _ in 0..=ROOT { g.modules.push(Module::default()); }
         g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false })));

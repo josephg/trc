@@ -28,7 +28,7 @@ syms! { NPRE:
   WHERE "where" WHILE "while" ABSTRACT "abstract" BECOME "become" BOX "box" DO "do" FINAL "final" MACRO "macro"
   OVERRIDE "override" PRIV "priv" TRY "try" TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_"
-  BOOL "bool" TCHAR "char" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" TSTR "str" F32 "f32" F64 "f64"
+  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
@@ -742,26 +742,26 @@ pub fn float_lit(src: &[u8], off: usize) -> Option<(String, u32)> {
     Some((t[..n].into(), suf))
 }
 /// Value and suffix symbol of an INTBIG literal at `off`.
-pub fn int_lit(src: &[u8], off: usize) -> Option<(u64, u32)> {
+pub fn int_lit(src: &[u8], off: usize) -> Option<(u128, u32)> {
     let mut e = off;
     while CLASS[src[e] as usize] & 1 != 0 { e += 1; }
     let t = &src[off..e];
     let (radix, body) = match t { [b'0', b'x', r @ ..] => (16, r), [b'0', b'o', r @ ..] => (8, r), [b'0', b'b', r @ ..] => (2, r), _ => (10, t) };
     let cut = body.iter().position(|&c| c != b'_' && (c as char).to_digit(radix).is_none()).unwrap_or(body.len());
-    let mut v = 0u64;
+    let mut v = 0u128;
     let mut any = false;
-    for &c in &body[..cut] { if c != b'_' { any = true; v = v.checked_mul(radix as u64)?.checked_add((c as char).to_digit(radix)? as u64)?; } }
+    for &c in &body[..cut] { if c != b'_' { any = true; v = v.checked_mul(radix as u128)?.checked_add((c as char).to_digit(radix)? as u128)?; } }
     if !any { return None; }
     let suf = &body[cut..];
     if suf.is_empty() { return Some((v, 0)); }
-    (s::I8..=s::USIZE).find(|&i| PRE[i as usize].as_bytes() == suf).map(|i| (v, i))
+    (s::I128..=s::U128).find(|&i| PRE[i as usize].as_bytes() == suf).map(|i| (v, i))
 }
 
 #[test]
 fn classify_matches_the_class_table() {
     for c in 0..=255u8 { for at in 0..64 { for fill in [b' ', b'a', 0, 255] {
         let mut b = [fill; 64]; b[at] = c;
-        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
+        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u128) << i);
         assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')), "byte {c} at {at}");
     } } }
 }

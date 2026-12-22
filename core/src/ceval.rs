@@ -1,6 +1,6 @@
 //! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
 //! fold on the way is run by this small IR interpreter.
-use crate::{fx::*, glob::*, ir::*, lex::*};
+use crate::{fx::wide::{native, shape}, routines::UMULH, fx::*, glob::*, ir::*, lex::*};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 // Boxed: they are large, and move for each constant.
@@ -17,10 +17,12 @@ struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
 
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
-    let r = f(fx);
-    if !fx.need_safe { return r; }
-    fx.safe = true; let r = f(fx); fx.safe = false;
-    r
+    fx.retry(|fx| {
+        let r = f(fx);
+        if !fx.need_safe { return r; }
+        fx.safe = true; let r = f(fx); fx.safe = false;
+        r
+    })
 }
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
@@ -308,8 +310,19 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
                     for _ in 0..n { for &(o, st, v) in &words { putv(&mut mem, d, o, st, v); } d.v += l.size as i64; }
                 }
             }
+            op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[val!(i.a).v as u64 as u128, val!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0 },
+            op::CALL | op::CALLG if i.a & GENF != 0 && b.gcalls[(i.a & !GENF) as usize].0.wrapping_sub(FRT) < crate::routines::N => {
+                // A routine of the runtime.
+                let r = b.gcalls[(i.a & !GENF) as usize].0 - FRT;
+                let (x, (wide, big)) = (i.b as usize, shape(r));
+                let n = (b.extra[x] & NARGS) as usize;
+                let word = |m: &[Mem], p: Cv, o: usize| get(m, p, o, 8, false).v as u64 as u128;
+                let l: Vec<u128> = (0..n).map(|j| { let v = val!(b.extra[x + 2 + j]); if wide >> j & 1 != 0 { word(&mem, v, 0) | word(&mem, v, 8) << 64 } else { v.v as u64 as u128 } }).collect();
+                let Some(v) = native(r, &l) else { fail(tk, "constant evaluation overflows or panics") };
+                if big { let p = val!(b.extra[x + 1]); putv(&mut mem, p, 0, 8, Cv { v: v as i64, obj: 0 }); putv(&mut mem, p, 8, 8, Cv { v: (v >> 64) as i64, obj: 0 }); } else { tmp[pc] = Cv { v: v as i64, obj: 0 }; }
+            }
             op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { fail(tk, "index out of bounds in constant"); },
-            op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { fail(tk, "slice out of bounds in constant"); },
+            op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { fail(tk, "slice out of bounds, or overflow, in constant"); },
             op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
             op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
             op::DROP => {

@@ -5,7 +5,7 @@ pointers and from generic fns. Each side checks every field it gets. `--cc rustc
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('bool', '_Bool', 1)]
+INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
 class Gen:
@@ -42,7 +42,8 @@ class Gen:
         if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
         if t.rs[0] == 'f': return f'{v}{t.rs if rs else "f" if t.rs == "f32" else ""}'
         if rs: return ['false', 'true'][v] if t.rs == 'bool' else f'{v}usize as *const u8' if t.rs[0] == '*' else f'{v}'
-        return f'({t.c}){v & (1 << 64) - 1:#x}ull'
+        v &= (1 << 128) - 1; h = f'({t.c})'
+        return f'({h}{v >> 64:#x}ull << 64 | {h}{v & (1 << 64) - 1:#x}ull)' if t.size == 16 else f'({t.c}){v & (1 << 64) - 1:#x}ull'
     def checks(s, t, v, at, rs):
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]

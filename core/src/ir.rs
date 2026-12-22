@@ -40,6 +40,7 @@ ops! {
   TRAP
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
+  UMULH     // the high half of the product of two u64
   // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
   // variant b, or not if b has the top bit
   INITP MOVEP VARP

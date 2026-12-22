@@ -12,6 +12,7 @@ while i < len(l) and l[i]:
 print("//! Made by tools/routines.sh from core/rt/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on\n//! wasm, relocations (`NONE`: the panic routine).\n#![cfg_attr(rustfmt, rustfmt_skip)]\nuse crate::glob::NONE;")
 for i, n in enumerate(names): print(f"pub const {n[3:].upper()}: u32 = {i};")
 print(f"pub const N: u32 = {len(names)};")
+print("pub const NAMES: [&str; N as usize] = [" + ", ".join(f"\"{n[3:]}\"" for n in names) + "];")
 print("type Routine = (&\x27static [u8], u64, &\x27static [(u32, u32)]);")
 print(f"pub static CODE: [[Routine; {len(names)}]; {len(code)}] = [")
 for a in code:

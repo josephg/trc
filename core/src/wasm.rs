@@ -34,7 +34,7 @@ pub fn imported(g: &G, f: u32) -> Sig {
     let c = classify(g, &ps, rt);
     let of = |p: &Pass| match p.by { By::None => None, By::Val => Some(wt(p.lay.kind)), By::One(k) => Some(wt(k)), _ => Some(I32) };
     let mut s = (if c.ret.by == By::Ref { 0 } else { of(&c.ret).map_or(0, |t| 1 + t as u64) }, vec![]);
-    for (i, t) in (c.ret.by == By::Ref).then_some(I32).into_iter().chain(c.args.iter().filter_map(of)).enumerate() { add(&mut s, i, t); }
+    for (i, t) in (c.ret.by == By::Ref).then_some(I32).into_iter().chain(c.args.iter().flat_map(|a| if a.by == By::Two { vec![I64, I64] } else { of(a).into_iter().collect() })).enumerate() { add(&mut s, i, t); }
     sig(s)
 }
 
@@ -383,7 +383,7 @@ impl Wasm {
         let mut param = |ty: u8| { add(&mut s, np, ty); np += 1; np as i32 - 1 | P };
         if let Some(c) = &c {
             if c.ret.by == By::Ref { self.home[ri(b.sret)] = param(I32); }
-            for (a, &l) in c.args.iter().zip(b.params) { if a.by != By::None { self.home[l as usize] = param(match a.by { By::Val => wt(a.lay.kind), By::One(k) => wt(k), _ => I32 }); } }
+            for (a, &l) in c.args.iter().zip(b.params) { if a.by == By::Two { param(I64); self.home[l as usize] = param(I64); } else if a.by != By::None { self.home[l as usize] = param(match a.by { By::Val => wt(a.lay.kind), By::One(k) => wt(k), _ => I32 }); } }
         } else {
             for &p in b.params {
                 let l = (p & 0x3fff_ffff) as usize;
@@ -426,7 +426,7 @@ impl Wasm {
             for (a, &l) in c.args.iter().zip(b.params) {
                 let h = self.home[l as usize];
                 if h >= 0 || a.by == By::None { continue; }
-                match a.by { By::Ref => self.copy((self.fp, !h), (a.reg, 0), a.lay.size), By::One(k) => { self.get(self.fp); self.get(a.reg); self.mem(true, k, !h); } _ => { self.get(self.fp); self.get(a.reg); self.mem(true, a.lay.kind, !h); } }
+                match a.by { By::Ref => self.copy((self.fp, !h), (a.reg, 0), a.lay.size), By::One(k) => { self.get(self.fp); self.get(a.reg); self.mem(true, k, !h); } By::Two => for w in 0..2 { self.get(self.fp); self.get(a.reg + w); self.mem(true, KPTR, !h + 8 * w as i32); } _ => { self.get(self.fp); self.get(a.reg); self.mem(true, a.lay.kind, !h); } }
             }
         } else { for (i, &p) in b.params.iter().enumerate() {
             let l = (p & 0x3fff_ffff) as usize;
@@ -774,7 +774,7 @@ impl Wasm {
             let cs = classify(g, ps, *r);
             // Aggregates are at addresses already, of copies that nobody else uses.
             let mut j = 0;
-            for (a, t) in cs.args.iter().zip(ps) { if g.is_unit(*t) { continue; } match a.by { By::None => { let o = ops.remove(j); self.drop1(b, o.r); continue; } By::One(k) => ops[j].load = k, _ => {} } j += 1; }
+            for (a, t) in cs.args.iter().zip(ps) { if g.is_unit(*t) { continue; } match a.by { By::None => { let o = ops.remove(j); self.drop1(b, o.r); continue; } By::One(k) => ops[j].load = k, By::Two => { ops[j].load = KPTR; let o = ops[j]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } j += 1; ops.insert(j, Opd { off: o.off + 8, ..o }); } _ => {} } j += 1; }
             if agg(g, rt) { match cs.ret.by { By::Ref => ops.insert(0, od(sret, I32)), By::One(k) => { s.0 = 1 + wt(k) as u64; one = Some(k); } _ => self.drop1(b, sret) } }
         }
         for (j, o) in ops.iter().enumerate() { let ty = if o.load != 0 { wt(o.load) } else { self.wty(b, o.r) }; add(&mut s, j, ty); }

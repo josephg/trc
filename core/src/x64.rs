@@ -205,7 +205,7 @@ impl Cg<X64> {
     /// Brings the low bits of `n` into the form that registers keep values of kind `k` (8 or 16 bits) in.
     fn ext(&mut self, d: u32, n: u32, k: u8) { let byte = k & 3 == 0; self.rr(if byte && n > 3 { P8 } else { 0 }, if k & 4 != 0 { MOVSX } else { MOVZX } | (!byte as u32) << 8, d, n); }
     /// Bytes below the saved registers: keeps the stack aligned for calls.
-    fn adj(&self) -> u32 { if self.leaf { self.frame } else { self.frame + if self.saved.count_ones() & 1 == 0 { 8 } else { 0 } } }
+    fn adj(&self) -> u32 { if self.leaf && self.aligns < 16 { self.frame } else { self.frame + if self.saved.count_ones() & 1 == 0 { 8 } else { 0 } } }
     /// Does something still need register `r`, though the operands of this instruction are read?
     fn used(&self, r: u32) -> bool { if self.leaf { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
     fn push(&mut self, r: u32) { if r > 7 { self.e((0x5041 | (r & 7) << 8) as u64, 2) } else { self.e((0x50 | r) as u64, 1) } }
@@ -390,7 +390,7 @@ impl Emit for Cg<X64> {
                 let d = self.dst(b, i);
                 let (sf, st) = (from & 3, k & 3);
                 if st < 2 && (st <= sf || from & 4 != 0 && !sg) { self.ext(d, n, k); }
-                else if st == 3 { if from & 4 != 0 { self.rr(W, 0x63, d, n); } else { self.mov(d, n); } }
+                else if st == 3 { if from & 4 != 0 && sf < 3 { self.rr(W, 0x63, d, n); } else { self.mov(d, n); } }
                 else { self.rr(0, 0x89, n, d); }
                 self.fin(b, i, d);
             }
@@ -421,6 +421,16 @@ impl Emit for Cg<X64> {
                 if chk { self.trap_if(if sg { O } else { LO }); }
                 if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
                 self.fin(b, i, d);
+            }
+            op::UMULH => {
+                let n = self.reg(b, x, A); let mut m = self.reg(b, y, B);
+                self.mov(A, n);
+                let save = self.used(RDX);
+                if m == RDX { self.mov(B, RDX); m = B; }
+                if save { self.push(RDX); }
+                self.rr(W, 0xf7, 4, m); self.mov(A, RDX);
+                if save { self.pop(RDX); }
+                let d = self.dst(b, i); self.mov(d, A); self.fin(b, i, d);
             }
             op::MUL | op::WMUL => {
                 let chk = ins.op == op::MUL;

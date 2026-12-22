@@ -147,6 +147,7 @@ pub struct Cg<I> {
     pub saved: u64,
     pub overflow: bool,
     pub leaf: bool, // calls nothing
+    pub aligns: u32, // of the locals in the frame, or-ed
     pub uses: Vec<u8>, // uses left of each temporary
     pub live_lazy: Vec<u32>,
     pub stats: Stats,
@@ -160,7 +161,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
@@ -352,7 +353,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn fin(&mut self, b: &Ir, i: usize, r: u32) { if b.insts[i].x & CROSS != 0 { let l = cross(b, i); let h = self.home[l]; if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); } } }
     pub fn label(b: &Ir, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
     pub fn homes(&mut self, g: &G, b: &Ir) -> u32 {
-        let leaf = b.ncalls == 0; self.leaf = leaf;
+        let leaf = b.ncalls == 0; self.leaf = leaf; self.aligns = 0;
         let n = b.locals.len();
         let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear(); self.home.resize(n, i32::MAX);
@@ -368,7 +369,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if l.flags & MEM != 0 || pair {
                 let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
                 if l.flags & DFLAG != 0 { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
-                mem = (mem + al - 1) & !(al - 1);
+                mem = (mem + al - 1) & !(al - 1); self.aligns |= al;
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;
                 continue;
@@ -498,7 +499,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::CHKIDX | op::CHKLE => self.check(b, ins),
                 _ => {
                     // Pure or trapping value producers.
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -540,7 +541,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } Layout::unpack(g.lay.read(t)).kind }
     /// The instruction's operands are not needed after all.
-    pub fn drop_ops(&mut self, b: &Ir, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+    pub fn drop_ops(&mut self, b: &Ir, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::UMULH | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
     pub fn drop1(&mut self, b: &Ir, r: Ref) { if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && self.uses[ri(r)] > 0 { self.done(ri(r)); } }
     #[inline]
     pub fn clob(&mut self, i: usize, h: u32) { if self.lazy >> h & 1 != 0 { self.unlazy(i, h); } }

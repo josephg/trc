@@ -240,7 +240,7 @@ impl Emit for Cg<Arm64> {
                 let d = self.dst(b, i);
                 let (sf_, st) = (from & 3, to & 3);
                 if st < sf_ || st == sf_ && st < 2 { if st == 2 { self.w(0x2a0003e0 | d | n << 16); } else { self.ext(d, n, to); } }
-                else if st == 3 { if from & 4 != 0 { self.w(0x93407c00 | d | n << 5); } else { self.mov(d, n); } }
+                else if st == 3 { if from & 7 > 3 && sf_ < 3 { self.w(0x93407c00 | d | n << 5); } else { self.mov(d, n); } }
                 // Widening within w registers: signed sources are already sign-extended to 32 bits.
                 else if st == 1 && from & 4 != 0 && to & 4 == 0 { self.ext(d, n, to); }
                 else { self.w(0x2a0003e0 | d | n << 16); }
@@ -281,6 +281,7 @@ impl Emit for Cg<Arm64> {
                 } else { self.w(word | d | s | fl); if chk { self.trap_if(if sg { VS } else if isub { LO } else { HS }); } }
                 self.fin(b, i, d);
             }
+            op::UMULH => { let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i); self.w(rrr(0x9bc07c00, d, n, m)); self.fin(b, i, d); }
             op::MUL | op::WMUL => {
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i);
                 if ins.op == op::WMUL { self.w(rrr(0x1b007c00 | s, d, n, m)); if small { self.ext(d, d, k); } }

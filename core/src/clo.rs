@@ -155,6 +155,10 @@ impl Fx<'_> {
             let a = s.rv(E { ty: ps[0], v: v[0] });
             match (name, a.v) {
                 (s::LEN | s::AS_BYTES, F(p, n)) => E { ty: ret, v: if name == s::LEN { S(n) } else { F(p, n) } },
+                _ if is_wide(ty) => {
+                    let a = s.wread(a);
+                    if name == s::WNEG { s.wneg(a, true) } else { let b = s.rv(E { ty, v: v[1] }); s.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
+                }
                 (_, S(a)) => {
                     let z = s.imm(0);
                     let b = if ps.len() == 2 { let b = s.rv(E { ty, v: v[1] }); s.s(b) } else { z };
@@ -204,9 +208,12 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn open_op(&mut self, o: u8, l: E, r: E) -> E {
         let cmp = (op::EQ..=op::GE).contains(&o);
+        self.narrow_(l.ty);
+        let shift = o == op::SHL || o == op::SHR;
+        if self.wide(r.ty) && !shift { self.unify(l.ty, r.ty); }
         let ty = if cmp { t::BOOL } else { self.newvar(false) };
         let args = self.tuple(&[l.ty, r.ty, ty]);
-        let (a, b) = (self.s(l), self.s(r));
+        let (a, b) = (self.s(l), if shift && self.wide(r.ty) { self.wamount(r) } else { self.s(r) });
         self.oblige(OPQ + o as u32, args, self.p - 1);
         E { ty, v: S(self.e2(o, l.ty, a, b)) }
     }
@@ -233,7 +240,7 @@ impl Fx<'_> {
     /// Casts that only fn pointers, and types not known yet, allow.
     #[cold]
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if self.is_var(from) && is_int(to) { self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
+        if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.cmode { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
@@ -444,6 +451,7 @@ impl Fx<'_> {
         let g = self.g;
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
+        self.whalf.0 = NOREF;
         let outer = replace(&mut self.b, inner);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
@@ -477,6 +485,7 @@ impl Fx<'_> {
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
         // Back in the enclosing body.
+        self.whalf.0 = NOREF;
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
