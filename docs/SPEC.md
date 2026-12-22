@@ -344,6 +344,7 @@ One forward pass over the body in source order with unification suffices:
 ### 6.2 Expression types
 - `if` without `else`: `()`. `if`/`match` arms: a common type; diverging arms are ignored.
 - `loop`: type of its `break` values (`()` for a bare `break`, `!` if there is none). `while`, `for`, `=`, `op=`: `()`.
+- `'a: { .. }`: the type of its tail and of the values of `break 'a x`, which must name the label. A `break` or `continue` without a label whose nearest loop or labelled block is such a block is an error (E0695), even if there is a loop around it; `continue 'a` as well (E0696).
 - `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block in which an expression of type
   `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
   of `&&` and `||` and the body of `while` and `for` do not count (also of `while true`), an `if` or `match` only if its head or
@@ -689,7 +690,7 @@ macros that define macros, and calls as expressions, statements, patterns, types
 
 Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines.
 
-Rejected, though rustc accepts it: what Mini lacks anyway (labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
+Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ## 12. Left out, and why
