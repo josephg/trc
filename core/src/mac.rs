@@ -190,6 +190,8 @@ pub fn opens(t: u32) -> bool { matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) 
 fn closes(t: u32) -> bool { matches!(t & 63, k::RP | k::RB | k::RC | k::NTC) }
 /// Also `$crate`, which has a symbol of its own per crate.
 pub fn dollar(t: u32) -> bool { t & 63 == k::KW && t >> 6 >= s::NPRE }
+/// Does a path begin with `t`?
+pub fn path_start(t: u32) -> bool { matches!(t & 63, k::IDENT | k::LT | k::SHL | k::PATH) || path_kw(t) }
 fn path_kw(t: u32) -> bool { t & 63 == k::KW && (matches!(t >> 6, s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t >> 6 >= s::NPRE) }
 fn literal(t: u32) -> bool { matches!(t & 63, k::INT..=k::BSTR) || t == kw(s::TRUE) || t == kw(s::FALSE) }
 fn begins_expr(t: u32) -> bool {

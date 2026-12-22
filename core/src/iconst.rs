@@ -31,7 +31,7 @@ impl Fx<'_> {
         let g = self.g;
         // Most have a variable in them. What is behind them is far away.
         let t = g.tok(q + 1);
-        if t & 63 == k::IDENT && self.scope.get((t >> 6) as usize).is_some_and(|v| *v != 0) && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return None; }
+        if t & 63 == k::IDENT && self.scope.get((t >> 6) as usize).is_some_and(|v| *v != 0) && g.tok(q + 2) != k::PATH || t == kw(s::SELF) && g.tok(q + 2) != k::PATH || self.cmode { return None; }
         let e = q + (g.tok(q) >> 6) + 1;
         // What is written to is no constant.
         if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ { return None; }
@@ -42,7 +42,7 @@ impl Fx<'_> {
     fn held_prim(&mut self) -> Option<E> {
         let p = self.p;
         self.unsure = false;
-        let end = self.prom_primary(p, false);
+        let end = self.ahead(|s| s.prom_primary(p));
         self.p = p;
         let end = end?;
         // A const does all this itself, and what has no fields is in no memory.
@@ -53,8 +53,11 @@ impl Fx<'_> {
     fn held_path1(&mut self, tk: u32, d: &mut (Def, Def), call: bool) -> Option<E> {
         let q = std::mem::replace(&mut self.p, tk);
         let (n, m, own) = (self.targs.len(), self.tq.len(), self.pty);
+        // What the path asked of types is asked again if it is read again.
+        let mut asked = vec![];
+        if !self.pending.is_empty() { self.pending.retain(|o| { let own = o.tk >= tk && o.tk < q; if own { asked.push(*o); } !own }); }
         let r = if call { self.borrowed(q) } else if self.cmode || self.mutp == tk { None } else { self.held_prim() };
-        if r.is_none() { if self.targs.len() != n || self.tq.len() != m { self.targs.clear(); self.tq.clear(); if let P::Def(a, b) = self.path() { *d = (a, b); } } else { self.pty = own; } self.p = q; }
+        if r.is_none() { if self.targs.len() != n || self.tq.len() != m { self.targs.clear(); self.tq.clear(); if let P::Def(a, b) = self.path() { *d = (a, b); } } else { self.pty = own; self.pending.append(&mut asked); } self.p = q; }
         r
     }
     #[inline]
@@ -68,12 +71,12 @@ impl Fx<'_> {
     }
     /// A scrutinee that is constant and ends at the token `t`, if the patterns have a `ref`.
     pub(super) fn held_all(&mut self, t: u32) -> Option<E> {
-        if self.cmode || !matches!(self.t() & 63, k::INT..=k::BSTR | k::LP | k::LB | k::IDENT | k::LT | k::NTO | k::MACID | k::LC | k::MINUS | k::BANG | k::KW) || self.t() & 63 == k::IDENT && self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH { return None; }
+        if self.cmode || !matches!(self.t() & 63, k::INT..=k::BSTR | k::LP | k::LB | k::IDENT | k::LT | k::NTO | k::MACID | k::LC | k::MINUS | k::BANG | k::KW | k::PATH | k::SHL) || self.t() & 63 == k::IDENT && self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH { return None; }
         let p = self.p;
         let ends = |s: &Self, q: &u32| s.g.tok(*q) & 63 == t || t == k::SEMI && s.g.tok(*q) == kw(s::ELSE);
         self.unsure = false;
-        let one = self.prom_unary(p, false);
-        let end = match one { Some(q) if !ends(self, &q) => self.prom_expr(p, false), _ => one };
+        let one = self.ahead(|s| s.prom_unary(p));
+        let end = match one { Some(q) if !ends(self, &q) => self.ahead(|s| s.prom_expr(p)), _ => one };
         self.p = p;
         let q = end.filter(|q| ends(self, q))?;
         if t == k::LC && self.g.tok(p - 1) == kw(s::MATCH) {
@@ -85,6 +88,8 @@ impl Fx<'_> {
     /// `&K[0]` and `&K.x`, where the constant `K` is a pointer, are in what that points to, say a static, and no copy.
     pub(super) fn behind(&mut self, e: E) -> E {
         if std::mem::replace(&mut self.bhd, 0) != 1 { return e; }
+        // One without a size can only be borrowed.
+        if self.unsized_(e.ty()) { self.bhd = 2; let v = self.addr_of(e); return E::new(self.ptr_to(self.sh(e.ty()), REF), v); }
         let L(p, o) = e.v() else { return e };
         let mut q = p;
         while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) { q = self.b.insts[ri(q)].a; }
@@ -119,216 +124,298 @@ impl Fx<'_> {
     pub(super) fn promotable(&mut self) -> bool {
         match self.t() & 63 {
             k::IDENT | k::KW if self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH => false,
-            k::INT..=k::BSTR | k::MACID | k::LP | k::LB | k::LC | k::MINUS | k::BANG | k::AND | k::ANDAND | k::IDENT | k::KW | k::LT | k::NTO => { let p = self.p; self.unsure = false; let r = self.prom_unary(p, false).is_some(); self.p = p; r && !(self.unsure && self.g.tok(p - 1) == k::ANDAND) }
+            k::INT..=k::BSTR | k::MACID | k::LP | k::LB | k::LC | k::MINUS | k::BANG | k::AND | k::ANDAND | k::IDENT | k::KW | k::LT | k::SHL | k::PATH | k::NTO => { let p = self.p; self.unsure = false; let r = self.ahead(|s| s.prom_unary(p)).is_some(); self.p = p; r }
             _ => false,
         }
     }
-    /// The end of the operand at `q`, if it is constant. `num`: it must be a number, since for other types an operator is a call.
-    fn prom_unary(&mut self, q: u32, num: bool) -> Option<u32> {
+    /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are found.
+    fn ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let old = std::mem::take(&mut self.pending); let r = f(self); self.pending = old; r }
+    /// The end of the operand at `q`, if it is constant. Its type goes to `pt`, or `!` if it is not known: for those that are not numbers an operator is a call.
+    fn prom_unary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let p = q;
         let mut q = match g.tok(q) & 63 {
-            k::MINUS | k::BANG => return self.prom_unary(q + 1, true),
-            k::AND | k::ANDAND if !num && g.tok(q + 1) != kw(s::MUT) => { let e = self.prom_unary(q + 1, false); return e.filter(|_| !self.unsure); }
-            _ => self.prom_primary(q, num)?,
+            k::MINUS | k::BANG => return self.prom_unary(q + 1).filter(|_| self.number()),
+            k::AND | k::ANDAND if g.tok(q + 1) != kw(s::MUT) => { let e = self.prom_unary(q + 1); self.pt = t::NEVER; return e.filter(|_| !self.unsure); }
+            _ => self.prom_primary(q)?,
         };
         let mut first = true;
         loop {
             q = match g.tok(q) & 63 {
-                k::DOT if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT) || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => q + 2,
-                k::LB if g.tok(q + 1) & 63 == k::INT && g.tok(q + 2) == k::RB => { if first && self.prom_len(p, q).is_some_and(|n| g.tok(q + 1) >> 6 >= n) { return None; } q + 3 }
-                // An index that is a constant, if it is known to be within.
-                k::LB if g.tok(q + 1) & 63 == k::IDENT && first => {
+                k::DOT if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT) || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => { self.pt = self.prom_field(self.pt, g.tok(q + 1)); q + 2 }
+                k::LB => {
+                    let (el, n) = if mods(self.pt) != 0 { (t::NEVER, None) } else { match self.lk_any(self.pt) { Lt::Array(e, n) => (e, (n < LEN).then_some(n)), _ => (t::NEVER, None) } };
+                    let n = if first { self.prom_len(p, q).or(n) } else { n };
                     let end = q + (g.tok(q) >> 6);
-                    let n = self.prom_len(p, q)?;
-                    self.prom_unary(q + 1, true).filter(|e| *e == end)?;
-                    self.p = q + 1;
-                    let P::Def(_, v) = self.path() else { return None };
-                    self.targs.clear(); self.tq.clear();
-                    if dk(v) != d::CONST || { let c = &g.consts[di(v)]; c.np != 0 || { crate::ceval::need(g, di(v)); c.val as u64 >= n as u64 } } { return None; }
+                    // It must be known to be within.
+                    let lit = g.tok(q + 1) & 63 == k::INT && q + 2 == end;
+                    let i = if lit { (g.tok(q + 1) >> 6) as i128 } else { self.prom_val(q + 1).filter(|e| e.0 == end)?.1 };
+                    if n.map_or(!lit, |n| i as u128 >= n as u128) { return None; }
+                    self.pt = self.sh(el);
                     end + 1
                 }
-                k::DOT | k::LB | k::LP | k::MACID | k::ODD => return None,
+                k::DOT | k::LP | k::MACID | k::ODD => return None,
                 _ => return Some(q),
             };
             first = false;
         }
     }
+    /// Has the last operand the type of a number, a `bool` or a `char`?
+    fn number(&self) -> bool { (t::BOOL..t::STR).contains(&self.pt) || is_float(self.pt) }
+    /// The type of field `f`, a name, number or two numbers, of `t`, also behind a reference.
+    fn prom_field(&mut self, t: Ty, f: u32) -> Ty {
+        let g = self.g;
+        if f & 63 == k::FLOAT { let l = g.tok_text(f); return l.split('.').fold(t, |t, n| n.parse().map_or(t::NEVER, |n| self.prom_field(t, tok(k::INT, n)))); }
+        let mut t = self.sh(t);
+        while mods(t) != 0 { let (k, i) = self.der(t); if k > MUTREF { return t::NEVER; } t = self.sh(i); }
+        let r = match self.lk_any(t) {
+            Lt::Tuple(s, n) if f & 63 == k::INT && f >> 6 < n => self.telem(t, s, f >> 6),
+            _ => {
+                let Some(a) = self.adt_of(t) else { return t::NEVER };
+                let (i, l) = self.prom_fields(a);
+                let Some(x) = (if f & 63 == k::INT { l.get((f >> 6) as usize) } else { l.iter().find(|x| x.name == f >> 6) }) else { return t::NEVER };
+                if i == 0 { x.ty } else { let gv = self.app_args(t); let r = self.inst(x.ty, gv); self.norm(r, false) }
+            }
+        };
+        self.sh(r)
+    }
+    /// How many parameters struct `a` has, and its fields.
+    fn prom_fields(&self, a: u32) -> (u32, &'static [Field]) { let g = self.g; crate::ceval::fields(g, a); let a = &g.adts[a as usize]; (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) }) }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
     fn prom_len(&mut self, p: u32, q: u32) -> Option<u32> {
         let g = self.g;
         let (t, end) = (g.tok(p), q - 1);
-        if t & 63 == k::LB && p + (t >> 6) == end {
-            let (mut n, mut i, mut last) = (0, p + 1, k::COMMA);
-            while i < end {
-                last = g.tok(i);
-                if last == k::SEMI { return (g.tok(i + 1) & 63 == k::INT && i + 2 == end).then(|| g.tok(i + 1) >> 6); }
-                n += (last == k::COMMA) as u32;
-                i += if matches!(last & 63, k::LP | k::LB | k::LC | k::NTO) { (last >> 6) + 1 } else { 1 };
-            }
-            return Some(n + (last != k::COMMA) as u32);
+        if t & 63 != k::LB || p + (t >> 6) != end { return None; }
+        let (mut n, mut i, mut last) = (0, p + 1, k::COMMA);
+        while i < end {
+            last = g.tok(i);
+            if last == k::SEMI { return self.prom_val(i + 1).filter(|e| e.0 == end).and_then(|e| u32::try_from(e.1).ok()); }
+            n += (last == k::COMMA) as u32;
+            i += if matches!(last & 63, k::LP | k::LB | k::LC | k::NTO) { (last >> 6) + 1 } else { 1 };
         }
-        if t & 63 != k::IDENT && t & 63 != k::LT && t != kw(s::SELFTY) { return None; }
-        self.p = p;
-        let P::Def(_, v) = self.path() else { return None };
-        self.targs.clear(); self.tq.clear();
-        if self.p != q || dk(v) != d::CONST { return None; }
-        match g.consts[di(v)].ty { c if c >= t::NPRIM && mods(c) == 0 => match g.tys[c as usize] { Tk::Array(_, n) => Some(n), _ => None }, _ => None }
+        Some(n + (last != k::COMMA) as u32)
     }
-    fn prom_expr(&mut self, q: u32, num: bool) -> Option<u32> {
+    fn prom_expr(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
-        let range = |q: u32| !num && matches!(g.tok(q), k::DOT2 | k::DOT2EQ);
-        let q = if range(q) { q } else { self.prom_ops(q, num)? };
+        let range = |q: u32| matches!(g.tok(q), k::DOT2 | k::DOT2EQ);
+        let q = if range(q) { q } else { self.prom_ops(q)? };
         if !range(q) { return Some(q); }
-        if matches!(g.tok(q + 1) & 63, k::RP | k::RB | k::RC | k::NTC | k::COMMA | k::SEMI | k::EOF) || self.nostruct && g.tok(q + 1) & 63 == k::LC { return Some(q + 1); }
-        self.prom_ops(q + 1, false)
+        let e = if matches!(g.tok(q + 1) & 63, k::RP | k::RB | k::RC | k::NTC | k::COMMA | k::SEMI | k::EOF) || self.nostruct && g.tok(q + 1) & 63 == k::LC { Some(q + 1) } else { self.prom_ops(q + 1) };
+        self.pt = t::NEVER;
+        e
     }
-    fn prom_ops(&mut self, q: u32, num: bool) -> Option<u32> {
+    fn prom_ops(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let binary = |t: u32| matches!(t & 63, k::PLUS | k::MINUS | k::STAR | k::SLASH | k::PCT | k::AND | k::OR | k::XOR | k::SHL | k::SHR | k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE | k::ANDAND | k::OROR);
         let mut lhs = q;
-        let mut e = self.prom_cast(q, num)?;
-        // Now it is known to be an operand.
-        if !num && binary(g.tok(e)) { self.prom_cast(q, true)?; }
+        let mut e = self.prom_cast(q)?;
+        if !binary(g.tok(e)) { return Some(e); }
         while binary(g.tok(e)) {
-            if matches!(g.tok(e), k::SLASH | k::PCT) && !self.prom_div(e + 1, g.tok(lhs) & 63 == k::INT && lhs + 1 == e) { return None; }
+            let (o, ty) = (g.tok(e), self.pt);
+            if !self.number() || matches!(o, k::SLASH | k::PCT) && !is_float(ty) && !self.prom_div(lhs, e, ty) { return None; }
             lhs = e + 1;
-            e = self.prom_cast(lhs, true)?;
+            e = self.prom_cast(lhs)?;
+            if !self.number() { return None; }
+            if matches!(o, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE) { self.pt = t::BOOL; }
+            // Not a constant any more, see `prom_div`.
+            if matches!(o, k::STAR | k::SLASH | k::PCT) { lhs = NONE; }
         }
         Some(e)
     }
     /// An operand and the casts behind it.
-    fn prom_cast(&mut self, q: u32, num: bool) -> Option<u32> {
-        let mut e = self.prom_unary(q, false)?;
-        if self.g.tok(e) != kw(s::AS) { return if num { self.prom_unary(q, true) } else { Some(e) }; }
-        let mut n = self.prom_unary(q, true).is_some();
+    fn prom_cast(&mut self, q: u32) -> Option<u32> {
+        let mut e = self.prom_unary(q)?;
         while self.g.tok(e) == kw(s::AS) {
+            let from = self.pt;
             self.p = e + 1;
             let to = self.ty();
             // The address of something is not known.
-            if to < t::NPRIM && !n && !self.prom_enum(q, e) { return None; }
-            (n, e) = (to < t::NPRIM, self.p);
+            if to < t::NPRIM && !self.number() && !(mods(from) == 0 && self.adt_of(from).is_some_and(|a| self.g.adts[a as usize].kind == 3)) { return None; }
+            (self.pt, e) = (self.sh(to), self.p);
         }
-        (n || !num).then_some(e)
+        Some(e)
     }
-    /// Is `q..e` a path to a variant, or to a constant that is no pointer? Its cast is one to a number.
-    fn prom_enum(&mut self, q: u32, e: u32) -> bool {
-        let t = self.g.tok(q);
-        if t & 63 != k::IDENT && t & 63 != k::LT && t != kw(s::SELFTY) && t != kw(s::CRATE) { return false; }
-        self.p = q;
-        let P::Def(_, v) = self.path() else { return false };
-        self.targs.clear(); self.tq.clear();
-        self.p == e && (dk(v) == d::VARIANT || dk(v) == d::CONST && { let c = self.g.consts[di(v)].ty; c > t::NPRIM && mods(c) == 0 && matches!(self.g.tys[c as usize], Tk::Enum(_)) })
-    }
-    /// Is what follows a `/` a number that is known not to fail? `lit`: a literal is divided, which is not the least number.
-    fn prom_div(&mut self, q: u32, lit: bool) -> bool {
+    /// The end and the value of the operand at `q`, if it is just a constant or a literal, of an integer type.
+    fn prom_val(&mut self, q: u32) -> Option<(u32, i128)> {
         let g = self.g;
         let t = g.tok(q);
-        if matches!(t & 63, k::INT | k::FLOAT) { return t & 63 == k::FLOAT || t >> 6 != 0; }
-        if t == k::MINUS { let t = g.tok(q + 1); return t & 63 == k::FLOAT || t & 63 == k::INT && t >> 6 != 0 && (t >> 6 != 1 || lit); }
-        if t & 63 != k::IDENT && t & 63 != k::LT && t != kw(s::SELFTY) { return false; }
+        match t & 63 {
+            k::LP | k::NTO => { let end = q + (t >> 6); return self.prom_val(q + 1).filter(|e| e.0 == end).map(|e| (end + 1, e.1)); }
+            k::INT => return Some((q + 1, (t >> 6) as i128)),
+            k::INTBIG => return int_lit(g.lit(t >> 6), 0).map(|(v, _)| (q + 1, v as i128)),
+            k::MINUS if matches!(g.tok(q + 1) & 63, k::INT | k::INTBIG) => return self.prom_val(q + 1).map(|e| (e.0, -e.1)),
+            k::MACID => return self.val_mac(q),
+            _ if !crate::mac::path_start(t) || matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH => return None,
+            _ => {}
+        }
         self.p = q;
-        let r = match self.path() {
-            P::Def(_, v) if dk(v) == d::CONST => { let c = &g.consts[di(v)]; c.kind == 0 && c.np == 0 && c.ty < t::NPRIM && (is_float(c.ty) || { crate::ceval::need(g, di(v)); c.val != 0 && (lit || c.val as i64 != -1) }) }
-            _ => false,
+        let (v, ty) = match self.path() {
+            P::Mac => return self.val_mac(q),
+            P::MinMax(ty, max) => (match (ty, max) { (t::I128, false) => i128::MIN, (t::I128 | t::U128, true) => i128::MAX, (_, false) => if is_signed(ty) { -1i128 << (g.layout(ty).size * 8 - 1) } else { 0 }, _ => u64::MAX as i128 >> (64 - g.layout(ty).size * 8 + is_signed(ty) as u32) }, ty),
+            P::Def(_, v) if dk(v) == d::CONST && g.consts[di(v)].kind == 0 => {
+                let c = &g.consts[di(v)];
+                if c.np == 0 { crate::ceval::need(g, di(v)); if !c.scalar { return None; } (c.val as i128, c.ty) } else {
+                    let own = self.pty;
+                    let (a, ty) = self.const_args(di(v), own, q);
+                    if !self.conc(a) { return None; }
+                    let x = &g.kinsts[crate::ceval::inst(g, di(v) as u32, a) as usize];
+                    if !x.scalar { return None; }
+                    (x.val as i128, self.sh(ty))
+                }
+            }
+            _ => return None,
         };
         self.targs.clear(); self.tq.clear();
-        r
+        is_int(ty).then_some((self.p, if is_signed(ty) { v } else { v as u64 as i128 }))
     }
-    /// Expressions up to the closing bracket at `end`.
-    fn prom_list(&mut self, mut q: u32, end: u32, num: bool) -> Option<u32> {
+    fn val_mac(&mut self, q: u32) -> Option<(u32, i128)> { self.in_mac(q, |s, a, e| s.prom_val(a).filter(|r| r.0 == e)).map(|((_, v), after)| (after, v)) }
+    /// May the integer `lhs..o`, of type `ty`, be divided by what follows the `/` at `o`? That must be a number that is known, and if it is -1 the first as well.
+    fn prom_div(&mut self, lhs: u32, o: u32, ty: Ty) -> bool {
+        let Some((e, v)) = self.prom_val(o + 1) else { return false };
+        // Something may bind closer.
+        if v == 0 || matches!(self.g.tok(e) & 63, k::DOT | k::LB | k::LP) || self.g.tok(e) == kw(s::AS) { return false; }
+        if v != -1 { return true; }
+        let least = -1i128 << (self.g.layout(ty).size * 8 - 1);
+        lhs != NONE && self.prom_val(lhs).is_some_and(|(e, v)| e == o && v != least)
+    }
+    /// Expressions up to the closing bracket at `end`; their types go to `out`.
+    fn prom_list(&mut self, mut q: u32, end: u32, out: &mut Vec<Ty>) -> Option<u32> {
         let ns = std::mem::replace(&mut self.nostruct, false);
-        while q < end { let e = self.prom_expr(q, num).filter(|e| *e == end || self.g.tok(*e) == k::COMMA); q = match e { Some(e) => e + (e != end) as u32, _ => { self.nostruct = ns; return None; } }; }
+        while q < end {
+            let e = self.prom_expr(q).filter(|e| *e == end || self.g.tok(*e) == k::COMMA);
+            q = match e { Some(e) => e + (e != end) as u32, _ => { self.nostruct = ns; return None; } };
+            out.push(self.pt);
+        }
         self.nostruct = ns;
         Some(end + 1)
     }
     /// A block of constants, of which the last is its value.
-    fn prom_block(&mut self, q: u32, num: bool) -> Option<u32> {
+    fn prom_block(&mut self, q: u32) -> Option<u32> {
         let end = q + (self.g.tok(q) >> 6);
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let mut e = self.prom_expr(q + 1, num);
-        while let Some(q) = e.filter(|q| self.g.tok(*q) == k::SEMI) { e = self.prom_expr(q + 1, num); }
+        let mut e = self.prom_expr(q + 1);
+        while let Some(q) = e.filter(|q| self.g.tok(*q) == k::SEMI) { e = self.prom_expr(q + 1); }
         self.nostruct = ns;
         e.filter(|e| *e == end).map(|e| e + 1)
     }
-    fn prom_primary(&mut self, q: u32, num: bool) -> Option<u32> {
+    /// What `f` makes of the expansion `s..e` of the call of a macro whose path begins at `q`, and the end of the call.
+    fn in_mac<R>(&mut self, q: u32, f: impl FnOnce(&mut Self, u32, u32) -> Option<R>) -> Option<(R, u32)> {
+        let p = std::mem::replace(&mut self.p, q);
+        let (s, e, after) = self.expand();
+        self.p = p;
+        self.early.push((q, (s, e, after)));
+        self.x.depth += 1;
+        let ns = std::mem::replace(&mut self.nostruct, false);
+        let r = if s == e { None } else { f(self, s, e) };
+        self.nostruct = ns;
+        self.x.depth -= 1;
+        r.map(|r| (r, after))
+    }
+    fn prom_mac(&mut self, q: u32) -> Option<u32> { self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1) }
+    fn prom_primary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let t = g.tok(q);
         let end = q + (t >> 6);
         match t & 63 {
-            k::INT..=k::BYTE => Some(q + 1),
-            k::LC => self.prom_block(q, num),
-            k::KW if t >> 6 == s::UNSAFE && g.tok(q + 1) & 63 == k::LC => self.prom_block(q + 1, num),
+            k::INT..=k::BYTE => { self.pt = match t & 63 { k::FLOAT => t::F64, k::CHAR => t::CHAR, _ => t::I32 }; Some(q + 1) }
+            k::LC => self.prom_block(q),
+            k::KW if t >> 6 == s::UNSAFE && g.tok(q + 1) & 63 == k::LC => self.prom_block(q + 1),
             // Whatever is in it. What type it has is not known yet, but what the borrow depends on is seen later.
             k::KW if t >> 6 == s::CONST && g.tok(q + 1) & 63 == k::LC => {
-                let e = self.prom_block(q + 1, num);
-                if e.is_none() && !num { self.unsure = true; return Some(q + 2 + (g.tok(q + 1) >> 6)); }
+                let e = self.prom_block(q + 1);
+                if e.is_none() { (self.unsure, self.pt) = (true, t::NEVER); return Some(q + 2 + (g.tok(q + 1) >> 6)); }
                 e
             }
             // These choose nothing.
-            k::KW if t >> 6 == s::LOOP && g.tok(q + 1) & 63 == k::LC && g.tok(q + 2) == kw(s::BREAK) => { let end = q + 1 + (g.tok(q + 1) >> 6); self.prom_expr(q + 3, num).filter(|e| *e + (g.tok(*e) == k::SEMI) as u32 == end).map(|_| end + 1) }
+            k::KW if t >> 6 == s::LOOP && g.tok(q + 1) & 63 == k::LC && g.tok(q + 2) == kw(s::BREAK) => { let end = q + 1 + (g.tok(q + 1) >> 6); self.prom_expr(q + 3).filter(|e| *e + (g.tok(*e) == k::SEMI) as u32 == end).map(|_| end + 1) }
             k::KW if t >> 6 == s::MATCH => {
                 let ns = std::mem::replace(&mut self.nostruct, true);
-                let e = self.prom_expr(q + 1, false);
+                let e = self.prom_expr(q + 1);
                 self.nostruct = ns;
                 let q = e.filter(|e| g.tok(*e) & 63 == k::LC && g.tok(*e + 1) == kw(s::UNDERSCORE) && g.tok(*e + 2) == k::FATARROW)?;
                 let end = q + (g.tok(q) >> 6);
-                self.prom_expr(q + 3, num).filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end).map(|_| end + 1)
+                self.prom_expr(q + 3).filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end).map(|_| end + 1)
             }
-            k::MACID => {
-                let p = std::mem::replace(&mut self.p, q);
-                let (s, e, after) = self.expand();
-                self.p = p;
-                self.early.push((q, (s, e, after)));
-                self.x.depth += 1;
-                let ns = std::mem::replace(&mut self.nostruct, false);
-                let r = if s == e { None } else { self.prom_expr(s, num) };
-                self.nostruct = ns;
-                self.x.depth -= 1;
-                r.filter(|r| *r == e).map(|_| after)
+            k::MACID => self.prom_mac(q),
+            k::STR | k::BSTR => { self.pt = t::NEVER; Some(q + 1) }
+            k::LP | k::NTO => {
+                let mut l = vec![];
+                let e = self.prom_list(q + 1, end, &mut l);
+                if t & 63 == k::LP && (l.len() != 1 || g.tok(end - 1) == k::COMMA) { self.pt = self.tuple(&l); }
+                e
             }
-            k::STR | k::BSTR if !num => Some(q + 1),
-            k::LP | k::NTO => { if num && t & 63 == k::LP && self.has_comma(q + 1, end) { return None; } self.prom_list(q + 1, end, num) }
-            k::LB if !num => {
+            k::LB => {
+                self.pt = t::NEVER;
                 if q + 1 == end { return Some(end + 1); }
-                let e = self.prom_expr(q + 1, false)?;
-                if g.tok(e) == k::SEMI { return Some(end + 1); }
-                self.prom_list(q + 1, end, false)
+                let e = self.prom_expr(q + 1)?;
+                let el = self.pt;
+                if g.tok(e) != k::SEMI && e != end { self.prom_list(e + 1, end, &mut vec![])?; }
+                // One that is not known must not be asked for anyway.
+                if el != t::NEVER { let n = self.prom_len(q, end + 1).filter(|n| *n < LEN); self.pt = if let Some(n) = n { self.newlt(Lt::Array(el, n)) } else { t::NEVER }; }
+                Some(end + 1)
             }
-            k::KW if matches!(t >> 6, s::TRUE | s::FALSE) => Some(q + 1),
-            k::IDENT | k::LT | k::KW | k::SHL if t & 63 != k::KW || matches!(t >> 6, s::SELFTY | s::CRATE | s::SUPER | s::SELF) => {
-                if t & 63 != k::LT && t & 63 != k::SHL && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH { return None; }
+            k::KW if matches!(t >> 6, s::TRUE | s::FALSE) => { self.pt = t::BOOL; Some(q + 1) }
+            _ if crate::mac::path_start(t) => {
+                if matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH { return None; }
                 self.p = q;
-                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) | P::Par(..) => return Some(self.p), P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => return Some(self.p + 2), _ => return None };
-                self.targs.clear(); self.tq.clear();
+                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(ty, _) | P::Par(_, ty) => { self.pt = self.sh(ty); return Some(self.p); } P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => { self.pt = t::USIZE; return Some(self.p + 2); } P::Mac => return self.prom_mac(q), _ => return None };
                 let (q, u) = (self.p, g.tok(self.p));
+                if dk(vd) == d::CONST {
+                    let c = &g.consts[di(vd)];
+                    let own = self.pty;
+                    if c.kind != 0 { self.targs.clear(); self.tq.clear(); return None; }
+                    self.pt = if c.np == 0 { crate::ceval::need(g, di(vd)); c.ty } else if c.ty != 0 && c.ty < t::NPRIM { c.ty } else { let ty = self.const_args(di(vd), own, q).1; let ty = self.norm(ty, false); self.sh(ty) };
+                    self.targs.clear(); self.tq.clear();
+                    return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0)).then_some(q);
+                }
                 let td = if u & 63 == k::LC && !self.nostruct { self.unalias(td) } else { 0 };
+                let own = self.pty;
+                self.pt = t::NEVER;
                 let adt = match dk(vd) {
-                    d::CONST => { let c = &g.consts[di(vd)]; return (c.kind == 0 && (if num { c.ty < t::NPRIM } else { c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && { crate::ceval::need(g, di(vd)); !c.scalar && c.holds == 0 }) })).then_some(q); }
                     // Those that rustc marks as `rustc_promotable`.
-                    d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => return matches!(g.name(g.fns[di(vd)].name), "size_of" | "align_of" | "min_value" | "max_value").then_some(q + 2).or_else(|| (!num && matches!(g.name(g.fns[di(vd)].name), "null" | "null_mut")).then_some(q + 2)),
-                    _ if num => return None,
+                    d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
+                        self.targs.clear(); self.tq.clear();
+                        self.pt = match g.name(g.fns[di(vd)].name) { "size_of" | "align_of" => t::USIZE, "min_value" | "max_value" => g.fns[di(vd)].ret, "null" | "null_mut" => t::NEVER, _ => return None };
+                        return Some(q + 2);
+                    }
                     d::VARIANT => g.variants[di(vd)].adt,
                     d::CTOR => di(vd) as u32,
-                    d::FN if u & 63 != k::LP => return Some(q),
+                    // What an opaque type stands for is not known to constants.
+                    d::FN if u & 63 != k::LP => return (g.fns[di(vd)].opaques == 0).then_some(q),
                     _ if td != 0 && dk(td) == d::TYPE => match g.tys[di(td)] { Tk::Struct(a) | Tk::App(a, ..) => a, _ => return None },
                     _ => return None,
                 };
-                if g.adts[adt as usize].drop != 0 { return None; }
+                if g.adts[adt as usize].drop != 0 { self.targs.clear(); self.tq.clear(); return None; }
                 let end = q + (u >> 6);
-                match u & 63 {
-                    k::LP => self.prom_list(q + 1, end, false),
+                let mut l = vec![];
+                let kind = dk(vd) == d::CTOR || u & 63 == k::LC;
+                // Its own arguments are found from what is in it.
+                let me = if g.adts[adt as usize].np == 0 { g.adts[adt as usize].ty } else if kind { self.ctor(mkdef(d::CTOR, adt), own).0 } else { t::NEVER };
+                self.targs.clear(); self.tq.clear();
+                let r = match u & 63 {
+                    k::LP => { let r = self.prom_list(q + 1, end, &mut l); if me & LOCAL != 0 { for (i, x) in l.iter().enumerate() { self.prom_arg(me, tok(k::INT, i as u32), *x); } } r }
                     k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
-                        while q < end { if g.tok(q) == k::DOT2 { return self.prom_expr(q + 1, false).filter(|e| *e == end).map(|e| e + 1); } if g.tok(q + 1) != k::COLON { return None; } q = self.prom_expr(q + 2, false)?; if q < end { if g.tok(q) != k::COMMA { return None; } q += 1; } }
+                        while q < end {
+                            if g.tok(q) == k::DOT2 { q = self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
+                            let f = g.tok(q);
+                            if g.tok(q + 1) != k::COLON { return None; }
+                            q = self.prom_expr(q + 2)?;
+                            if me & LOCAL != 0 { let x = self.pt; self.prom_arg(me, f, x); }
+                            if q < end { if g.tok(q) != k::COMMA { return None; } q += 1; }
+                        }
                         Some(end + 1)
                     }
                     _ => Some(q),
-                }
+                };
+                self.pt = me;
+                r
             }
             _ => None,
         }
     }
+    /// Field `f` of the generic struct `me` is given something of type `x`.
+    fn prom_arg(&mut self, me: Ty, f: u32, x: Ty) { let t = self.prom_field(me, f); if x != t::NEVER && self.is_var(t) { self.unify(t, x); } }
     /// The block, or if `one` the operand, at the cursor, read as a constant.
     #[cold]
     #[inline(never)]

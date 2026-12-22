@@ -278,6 +278,8 @@ pub struct Fx<'g> {
     whole: bool,
     /// There is a `const { .. }` in it: only if its type has no `Cell` and needs no drop may it be borrowed itself.
     unsure: bool,
+    /// The type of the operand that `prom_unary` read last.
+    pt: Ty,
     /// Behind `&mut`: what is here must be a new value.
     mutp: u32,
     half_or: u32, // a `||` whose first `|` ended the parameters of a closure
@@ -317,7 +319,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, mutp: 0,
+            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
@@ -2465,9 +2467,10 @@ impl<'g> Fx<'g> {
                 let mut iw = NONE;
                 if want != NONE { let w = self.sh(want); if mods(w) != 0 { let (_, i) = self.der(w); let i = self.sh(i); iw = if t == k::ANDAND { if mods(i) != 0 { self.der(i).1 } else { NONE } } else { i }; } }
                 if !m && !raw && !self.cmode && self.promotable() {
-                    if t == k::ANDAND { self.p -= 1; return self.promoted2(want); }
+                    if t == k::ANDAND && !self.unsure { self.p -= 1; return self.promoted2(want); }
                     let e = self.promoted(iw);
-                    return E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
+                    let r = E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
+                    return if t == k::ANDAND { let v = self.addr_of(r); E::new(self.ptr_to(r.ty(), REF), v) } else { r };
                 }
                 let ext = DR && self.d.ext;
                 if DR { self.d.under = ext; }
