@@ -24,6 +24,8 @@ mod __derust_c {
     fn exit(c: i32) -> ! { flush(); unsafe { proc_exit(c) } }
     fn panic() -> ! { exit(101) }
     fn abs(n: i32) -> i32 { if n < 0 { 0i32.wrapping_sub(n) } else { n } }
+    fn labs(n: i32) -> i32 { abs(n) }
+    fn llabs(n: i64) -> i64 { if n < 0 { 0i64.wrapping_sub(n) } else { n } }
     fn strlen(p: *const u8) -> usize { let mut i = 0; while unsafe { *p.add(i) } != 0 { i += 1; } i }
     // Blocks have a power of two as their size, which is in front of them.
     fn malloc(n: usize) -> *mut u8 { unsafe {
