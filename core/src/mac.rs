@@ -109,6 +109,8 @@ pub struct Shared {
     pub text: Alone<AtomicUsize>,
     /// `#![recursion_limit]`
     pub limit: AtomicU32,
+    /// `#![crate_name]`: symbol of the literal, or 0.
+    pub krate: AtomicU32,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
     pub list: VArr<&'static Macro>,
     /// Textual scopes: (name, index in `list`, what was in scope before: index + 1). Likewise.
@@ -121,7 +123,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), list: VArr::new(n), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), krate: AtomicU32::new(0), list: VArr::new(n), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m]) }
 }
 
@@ -852,7 +854,7 @@ impl<'g> X<'g> {
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || g.first(self.module, g.tok(a) >> 6, 0) == 0) { return (core(), q, q + 2); } }
+            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 || *g.core != 0 && x == mkdef(d::MOD, *g.core) }) { return (core(), q, q + 2); } }
             let mut x = if a != p { g.names.get(0, g.tok(a) >> 6).ty } else { g.first(self.module, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, self.module) }; a += 2; }
@@ -1288,6 +1290,8 @@ impl G {
     }
     fn module_path(&self, m: u32) -> String {
         if m > ROOT { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        let n = self.mac.krate.load(Relaxed);
+        if n != 0 { return String::from_utf8_lossy(&str_bytes(self.lit(n), 0)).into_owned(); }
         std::path::Path::new(&self.path).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))
     }
     pub fn tok_text(&self, t: u32) -> String {
@@ -1372,8 +1376,8 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     q != p && g.tok(q) & 63 == k::MACID
 }
 /// In what `collect::attrs` returns: `#[macro_use]`, `#[macro_export]`.
-pub const USED: u8 = 1 << 6;
-pub const EXPORTED: u8 = 1 << 7;
+pub const USED: u32 = 1 << 6;
+pub const EXPORTED: u32 = 1 << 7;
 
 /// Resolves imports of macros; is there progress?
 pub fn macro_imports(g: &G) -> bool {

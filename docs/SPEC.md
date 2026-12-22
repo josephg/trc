@@ -271,7 +271,11 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
 - `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: only `bin`;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
-- all others that rustc knows: "unsupported".
+- `crate_name`: what `module_path!` begins with;
+- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. Structs are always laid out in declaration order, so `C` says nothing new of them.
+  An enum has the smallest tag that holds its discriminants, with an integer type that one, with `C` at least an `int`; fields follow the tag, with `C` all variants at one offset. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
+  "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
+- all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates.
 `extern crate core|std|alloc|self as x;`: the first three do nothing and cannot be renamed yet. An `extern "C" fn` may be in impls and traits too.
 

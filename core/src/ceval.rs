@@ -110,7 +110,7 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
 pub fn disc(g: &G, v: usize) -> i64 {
     let a = g.adts[g.variants[v].adt as usize];
     let cycle = |v: usize| fail(g.variants[v].tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{}::{}`", g.name(a.name), g.name(g.variants[v].name)));
-    let ty = if a.repr.int != 0 { a.repr.int as Ty } else { t::ISIZE };
+    let ty = if a.repr >> 8 != 0 { a.repr >> 8 } else { t::ISIZE };
     // The last one at or before `v` that is known or written.
     let mut i = v;
     while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
@@ -123,8 +123,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
         x.disc = d;
     }
     x.state = 2;
-    let kd = g.layout(ty).kind;
-    let (mut d, top) = (x.disc, if kd & 7 == 3 { -1 } else { i64::MAX >> (64 - (8 << (kd & 3)) - (kd >> 2 & 1 ^ 1)) });
+    let (mut d, top) = (x.disc, { let kd = g.layout(ty).kind; let n = 8 << (kd & 3); if kd & 4 != 0 { i64::MAX >> (64 - n) } else { (u64::MAX >> (64 - n)) as i64 } });
     for j in i + 1..=v {
         if d == top { fail(a.tok, format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
         d += 1;
@@ -301,6 +300,8 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         for i in 0..n { x[i] = *bytes.get(at + i).unwrap_or(&0); }
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
     };
+    // Is there an address at `off`? Of a type with less alignment than that.
+    let relocated = |mem: &[Mem], p: Cv, off: usize| { let at = p.v as usize + off; if p.obj >= GLOB { unsafe { &*g.objs[(p.obj - GLOB) as usize] }.relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && mem[p.obj as usize - 1].relocs.iter().any(|r| r.0 as usize == at) } };
     macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     fn putv(tk: u32, mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
         let at = p.v as usize + off;
@@ -349,7 +350,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
                 let so = if i.op == op::FILL { 0 } else { x[3] as usize };
                 if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(tk, &mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
                 else {
-                    let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align as u32 >= g.pw && l.size as usize - o >= g.pw as usize { g.pw as usize } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
+                    let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if (l.align as u32 >= g.pw || relocated(&mem, src, so + o)) && l.size as usize - o >= g.pw as usize { g.pw as usize } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
                     for _ in 0..n { for &(o, st, v) in &words { putv(tk, &mut mem, d, o, st, v); } d.v += l.size as i64; }
                 }
             }
@@ -397,6 +398,7 @@ fn publish(g: &G, mem: &mut [Mem], i: usize, cst: bool) -> u32 {
     let rel = std::mem::take(&mut mem[i].relocs);
     let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1, false) }, c.v as u32)).collect();
     relocs.sort_unstable();
+    if relocs.iter().any(|r| r.0 % g.pw != 0) { fail(0, "unsupported: address in a packed field of a constant or static"); }
     let bytes = std::mem::take(&mut mem[i].bytes);
     mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), cst, own: 0 });
     mem[i].id

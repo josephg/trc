@@ -234,6 +234,11 @@ impl Fx<'_> {
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
         if self.is_var(from) && is_int(to) { self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
+        // An enum without fields that is not held in a register, because of its alignment.
+        if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
+            let x = self.g.adts[a as usize];
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E { ty, v: S(v) }, to); }
+        }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.cmode { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
         // An enum that is not held in a register because of its alignment.

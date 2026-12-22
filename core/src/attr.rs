@@ -3,17 +3,17 @@ use crate::{collect::*, glob::*, lex::*};
 use std::sync::atomic::Ordering::*;
 
 /// From `attrs`: there is one that names a symbol for the linker.
-pub const SYMBOL: u8 = 1 << 2;
+pub const SYMBOL: u32 = 1 << 2;
 /// From `attrs`: `#[repr]`.
-pub const REPR: u8 = 1 << 3;
+pub const REPR: u32 = 1 << 3;
 
 /// Hints, lints and what only tools or other crates see.
-const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "crate_name", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
-    "fundamental", "ignore", "instruction_set", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "patchable_function_entry", "pattern_complexity_limit", "move_size_limit", "rustc_clean", "rustc_const_stable",
-    "rustc_const_unstable", "rustc_deprecated_safe_2024", "rustc_diagnostic_item", "rustc_dummy", "rustc_inherit_overflow_checks", "rustc_no_mir_inline", "rustc_nounwind", "rustc_on_unimplemented", "rustc_promotable", "sanitize",
+const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
+    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_clean", "rustc_const_stable",
+    "rustc_const_unstable", "rustc_deprecated_safe_2024", "rustc_diagnostic_item", "rustc_dummy", "rustc_no_mir_inline", "rustc_on_unimplemented", "rustc_promotable", "sanitize",
     "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "used", "windows_subsystem"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "global_allocator", "lang", "link_ordinal", "link_section",
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "global_allocator", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_implicit_prelude", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "unstable_feature_bound", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
@@ -22,7 +22,7 @@ const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_l
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
 #[inline(never)]
-pub fn other(g: &G, p: u32, end: u32, r: &mut u8) {
+pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
     if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }
@@ -40,6 +40,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u8) {
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
         "link" => link(g, p, end),
         "crate_type" => { let v = value(g, p, end); if g.lit(v)[..].starts_with(b"\"bin\"") { return; } fail(p, "unsupported: crate types other than `bin`") }
+        "crate_name" => g.mac.krate.store(value(g, p, end), Relaxed),
         "recursion_limit" => {
             let v = value(g, p, end);
             match std::str::from_utf8(&str_bytes(g.lit(v), 0)).ok().and_then(|x| x.parse().ok()) { Some(n) => g.mac.limit.store(n, Relaxed), None => fail(p, "`limit` must be a non-negative integer") }
@@ -74,77 +75,100 @@ fn link(g: &G, p: u32, end: u32) {
     }
     match name { None => fail(p, "link attribute must include a `name`"), Some(n) => if !matches!(&n[..], b"c" | b"m" | b"pthread" | b"dl" | b"rt" | b"util" | b"System") { fail(p, "unsupported: only the C library can be linked") } }
 }
+/// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
+#[cold]
+fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
+    fn one(g: &G, mut p: u32, mut end: u32, f: &mut dyn FnMut(u32, u32)) {
+        loop { let t = g.tok(p); if t & 63 == k::NTO { (p, end) = (p + 1, p + (t >> 6)); } else if t == kw(s::UNSAFE) { (p, end) = (p + 2, p + 1 + (g.tok(p + 1) >> 6)); } else { break; } }
+        if g.tok(p) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, p, |a, e| one(g, a, e, f)); } else if g.tok(p) & 63 == k::IDENT { f(p, end); }
+    }
+    while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, f); p = e + 1; }
+}
 /// The name for the linker that the attributes at `p..end` of an item give, if they do: `NONE` for its own name, or the symbol of a literal.
 /// `ext`: does the item stand for one from outside?
 #[cold]
-pub fn symbol(g: &G, mut p: u32, end: u32, ext: bool) -> Option<u32> {
-    fn one(g: &G, mut p: u32, mut end: u32, ext: bool, out: &mut Option<u32>) {
-        loop { let t = g.tok(p); if t & 63 == k::NTO { (p, end) = (p + 1, p + (t >> 6)); } else if t == kw(s::UNSAFE) { (p, end) = (p + 2, p + 1 + (g.tok(p + 1) >> 6)); } else { break; } }
-        let t = g.tok(p);
-        if t & 63 != k::IDENT { return; }
-        if t >> 6 == s::CFG_ATTR { return each_cfg_attr(g, p, |a, e| one(g, a, e, ext, out)); }
-        match g.name(t >> 6) { "no_mangle" if !ext && out.is_none() => *out = Some(NONE), "export_name" if !ext => *out = Some(value(g, p, end)), "link_name" if ext => *out = Some(value(g, p, end)), _ => {} }
-    }
+pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     let mut r = None;
-    while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, ext, &mut r); p = e + 1; }
+    each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
 }
-/// What `#[repr]` asks for: the type of the discriminants, `C`, the most that fields are aligned to and the least that all of it is; 0 for nothing.
-#[derive(Clone, Copy, Default)]
-pub struct Repr { pub int: u8, pub c: bool, pub pack: u8, pub align: u8, pub thin: bool }
+/// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
+/// integer type for the discriminant, or 0.
+pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64;
+/// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
+#[cold]
+pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
+    let (en, mut r, mut rust, mut any) = (a.kind == 3, 0u32, false, false);
+    each(g, p, end, &mut |p, end| {
+        if g.tok(p) >> 6 != s::REPR { return; }
+        if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `repr` attribute input"); }
+        let mut q = p + 2;
+        while q < end - 1 {
+            if g.tok(q) & 63 != k::IDENT { fail(q, "malformed `repr` attribute input"); }
+            let (at, n) = (q, g.name(g.tok(q) >> 6));
+            any = true;
+            q += 1;
+            // The argument, if it has one.
+            let mut arg = None;
+            if g.tok(q) & 63 == k::LP {
+                let e = q + (g.tok(q) >> 6);
+                while g.tok(q + 1) & 63 == k::NTO { q += 1; }
+                let t = g.tok(q + 1);
+                if t & 63 == k::INTBIG { fail(at, "unsupported: large argument of `repr`"); }
+                if t & 63 != k::INT || !(t >> 6).is_power_of_two() { fail(at, format!("invalid `repr({n})` attribute: not a power of two")); }
+                (arg, q) = (Some((t >> 6).trailing_zeros()), e + 1);
+            }
+            match n {
+                "packed" => {
+                    if en { fail(at, "attribute should be applied to a struct or union"); }
+                    let x = PACKED | arg.unwrap_or(0).min(7);
+                    if r & PACKED != 0 && r & (PACKED | 7) != x { fail(at, "type has conflicting packed representation hints"); }
+                    r |= x;
+                }
+                "align" => match arg {
+                    None => fail(at, "invalid `repr(align)` attribute: `align` needs an argument"),
+                    Some(x) if x > 4 => fail(at, "unsupported: alignment above 16"),
+                    Some(x) => { if r & PACKED == 0 { r = r & !7 | ALIGNED | x.max(r & 7); } else { r |= ALIGNED; } }
+                },
+                _ if arg.is_some() => fail(at, "unrecognized representation hint"),
+                "C" => r |= C, "Rust" => rust = true, "transparent" => r |= TRANSPARENT,
+                "simd" | "u128" | "i128" => fail(at, format!("unsupported: `repr({n})`")),
+                _ => {
+                    let x = match n { "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
+                    if !en { fail(at, "attribute should be applied to an enum"); }
+                    if r >> 8 != 0 && r >> 8 != x { fail(at, "conflicting representation hints"); }
+                    r |= x << 8;
+                }
+            }
+            if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
+        }
+    });
+    if r & PACKED != 0 && r & ALIGNED != 0 { fail(p, "type has conflicting packed and align representation hints"); }
+    if r & TRANSPARENT != 0 && r != TRANSPARENT { fail(p, "transparent type cannot have other repr hints"); }
+    if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
+    if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
+    if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
+    if en && r & TRANSPARENT != 0 { fail(p, "unsupported: `repr(transparent)` on an enum"); }
+    if r & PACKED != 0 { g.packed.store(true, Relaxed); }
+    r
+}
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
-    let l = if a.kind == 3 { if a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); } let v = &g.variants[a.variants as usize]; (v.fields, v.nfields) } else { (a.fields, a.nfields) };
-    if g.fields.slice(l.0 as usize, l.1 as usize).iter().filter(|f| !g.plain(f.ty) || g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
+    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.plain(f.ty) || g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
-/// That of the item with the attributes at `p..end`.
-#[cold]
-pub fn repr(g: &G, mut p: u32, end: u32, en: bool, name: u32) -> Repr {
-    fn one(g: &G, mut p: u32, mut end: u32, en: bool, r: &mut Repr, all: &mut (u32, u32)) {
-        loop { let t = g.tok(p); if t & 63 == k::NTO { (p, end) = (p + 1, p + (t >> 6)); } else if t == kw(s::UNSAFE) { (p, end) = (p + 2, p + 1 + (g.tok(p + 1) >> 6)); } else { break; } }
-        let t = g.tok(p);
-        if t == tok(k::IDENT, s::CFG_ATTR) { return each_cfg_attr(g, p, |a, e| one(g, a, e, en, r, all)); }
-        if t != tok(k::IDENT, s::REPR) { return; }
-        if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `repr` attribute input"); }
-        let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
-        while q < e {
-            let (at, t) = (q, g.tok(q));
-            if t & 63 != k::IDENT && t & 63 != k::KW { fail(q, "unrecognized representation hint"); }
-            let n = g.name(t >> 6);
-            q += 1;
-            let arg = (g.tok(q) & 63 == k::LP).then(|| {
-                let v = match g.tok(q + 1) { x if x & 63 == k::INT => Some((x >> 6) as u64), x if x & 63 == k::INTBIG => int_lit(g.lit(x >> 6), 0).filter(|x| x.1 == 0).map(|x| x.0 as u64), _ => None };
-                if g.tok(q) >> 6 != 2 { fail(q, "incorrect `repr` attribute format"); }
-                q += 3;
-                match v { Some(v) if v.is_power_of_two() && v <= 1 << 29 => v, _ => fail(at, format!("invalid `repr({n})` attribute: not a power of two that is at most 2^29")) }
-            });
-            all.0 += 1;
-            match (n, arg) {
-                ("C", None) => r.c = true,
-                ("Rust", None) => {}
-                ("transparent", None) => all.1 += 1,
-                ("packed", v) => { if en { fail(at, "attribute should be applied to a struct"); } let v = v.unwrap_or(1).min(128) as u8; if r.pack != 0 && r.pack != v { fail(at, "type has conflicting packed representation hints"); } r.pack = v; }
-                ("align", Some(v)) => { if v > 16 { fail(at, "unsupported: alignment above 16"); } r.align = r.align.max(v as u8); }
-                ("align", None) => fail(at, "`align` needs an argument"),
-                (_, None) if (s::I8..=s::USIZE).contains(&(t >> 6)) => {
-                    if !en { fail(at, "attribute should be applied to an enum"); }
-                    let v = (t >> 6) - s::I8 + t::I8;
-                    if r.int != 0 && r.int as u32 != v { fail(at, "conflicting representation hints"); }
-                    r.int = v as u8;
-                }
-                ("i128" | "u128", None) => fail(at, "unsupported: 128 bits"),
-                _ => fail(at, "unrecognized representation hint"),
-            }
-            if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
+impl G {
+    /// Is what `what` says anywhere in a value of type `t`, not behind pointers?
+    #[cold]
+    pub fn inside(&self, t: Ty, what: u32) -> bool {
+        if mods(t) != 0 { return false; }
+        match self.tys[t as usize] {
+            Tk::Array(e, _) => self.inside(e, what),
+            Tk::Tuple(a, n) => (a..a + n).any(|i| self.inside(self.tylist[i as usize], what)),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => { let a = self.adt(t).unwrap(); let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] }; a.repr & what != 0 || (a.f0..a.f0 + a.nf).any(|i| self.inside(self.subst(self.fields[i as usize].ty, l), what)) }
+            _ => false,
         }
     }
-    let (first, mut r, mut all) = (p, Repr::default(), (0, 0));
-    while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, en, &mut r, &mut all); p = e + 1; }
-    if all.1 != 0 && all.0 != all.1 { fail(first, format!("transparent type `{}` cannot have other repr hints", g.name(name))); }
-    r.thin = all.1 != 0;
-    if r.pack != 0 && r.align != 0 { fail(first, "type has conflicting packed and align representation hints"); }
-    r
 }
 /// In `Func::import` of a fn without a body: it is another one of the program; or, before linking, the symbol of the literal that names it.
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30;
