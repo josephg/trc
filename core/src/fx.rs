@@ -2839,12 +2839,17 @@ impl<'g> Fx<'g> {
             k::IDENT | k::KW => {
                 self.p += 1;
                 let sym = t >> 6;
-                if self.t() == k::PATH {
+                if self.t() != k::PATH {
+                    if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym) { return x.1; } }
+                    if sym == s::SELFTY && self.self_ty != NONE { return self.self_ty; }
+                    if sym != s::SELFTY && !self.at_lt(0) {
+                        let cur = self.first(self.module, sym, 0);
+                        if dk(cur) == d::TYPE { return if di(cur) < t::NPRIM as usize { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &[]) }; }
+                    }
+                } else {
                     let me = if sym == s::SELFTY && self.self_ty != NONE { Some(self.self_ty) } else { self.psc.iter().rev().find(|x| x.0 == sym).map(|x| x.1) };
                     if let Some(me) = me { self.p += 1; let n = self.ident(); let r = self.assoc_ty(me, n, sym == s::SELFTY, self.p - 1); if self.t() == k::PATH { self.err("ambiguous associated type"); } return r; }
                 }
-                if !self.psc.is_empty() && self.t() != k::PATH { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym) { return x.1; } }
-                if sym == s::SELFTY && self.self_ty != NONE && self.t() != k::PATH { return self.self_ty; }
                 let cur = self.tpath(sym);
                 let l = if self.at_lt(0) { let n = self.binds.len(); let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } l } else { vec![] };
                 match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.alias_ty(di(cur)), _ => fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(start) >> 6))) }

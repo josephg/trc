@@ -776,7 +776,7 @@ impl Collect<'_> {
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let (n, f) = self.func(0); if n == s::MAIN && self.m == 0 { *g.main.get_mut() = di(f) as u32; } self.define(self.m, n, 0, f, vis); }
             s::STRUCT | s::ENUM => {
-                let tk = self.p; let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = self.g.find_where(self.p); self.skip_where();
+                let tk = self.p; let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { self.g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = g.adts.len() as u32;
                 let isen = t == kw(s::ENUM);
                 g.lay.push(UNSET); g.gp.push(0);
@@ -812,11 +812,12 @@ impl Collect<'_> {
                 let (gt, _) = self.skip_generics();
                 let ty_tok = self.p;
                 let mut for_tok = 0;
-                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) && for_tok == 0 { for_tok = self.p; } self.p += 1; }
+                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } self.p += 1; }
                 let end = self.p + (self.t() >> 6); self.p += 1;
                 let mut items = vec![];
                 while self.p < end {
                     self.attrs(); self.vis();
+                    if self.eat(kw(s::FN)) { items.push(self.func(0)); continue; }
                     if self.eat(kw(s::TYPE)) { let n = self.ident(); self.want(k::EQ, "`=`"); items.push((n, mkdef(d::ATYPE, self.p))); self.skip_to_semi(); continue; }
                     if self.eat(kw(s::CONST)) { items.push(self.konst(0)); } else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); items.push(self.func(0)); }
                 }
@@ -889,8 +890,8 @@ impl Collect<'_> {
                     let only = sym == s::SELF && !path.is_empty();
                     if !only { path.push((sym, tk)); }
                     if self.eat(k::PATH) { continue; }
-                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { self.push_import(path, s::UNDERSCORE, vis, false, true); return; } self.ident() } else { path.last().unwrap().0 };
-                    self.push_import(path, name, vis, false, only); return;
+                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { path.last().unwrap().0 };
+                    self.push_import(path, name, vis, false, only || name == s::UNDERSCORE); return;
                 }
                 _ => fail(tk, "expected path"),
             }
