@@ -1,0 +1,170 @@
+
+/// Owning types over malloc and free.
+pub mod owning {
+use crate::Opt;
+
+extern "C" {
+    fn malloc(size: usize) -> *mut u8;
+    fn free(ptr: *mut u8);
+}
+
+static mut LIVE: u64 = 0;
+static mut TRACE: u64 = 0;
+
+/// Everything that is dropped passes here, so the output depends on the order.
+pub fn trace(n: u64) {
+    unsafe {
+        TRACE = crate::mix(TRACE, n);
+    }
+}
+
+pub fn traced() -> u64 {
+    unsafe { TRACE }
+}
+
+/// Blocks not freed: 0 at the end.
+pub fn live() -> u64 {
+    unsafe { LIVE }
+}
+
+fn alloc<T>(count: usize) -> *mut T {
+    unsafe {
+        LIVE += 1;
+        malloc(count * core::mem::size_of::<T>() + 8) as *mut T
+    }
+}
+
+fn dealloc<T>(ptr: *mut T, count: usize) {
+    trace(count as u64);
+    unsafe {
+        LIVE -= 1;
+        free(ptr as *mut u8);
+    }
+}
+
+/// Stands for `Box`.
+pub struct Own<T> {
+    ptr: *mut T,
+}
+
+impl<T> Own<T> {
+    pub fn new(value: T) -> Own<T> {
+        let ptr = alloc::<T>(1);
+        unsafe {
+            ptr.write(value);
+        }
+        Own { ptr }
+    }
+
+    pub fn get(&self) -> &T {
+        unsafe { &*self.ptr }
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.ptr }
+    }
+}
+
+impl<T> Drop for Own<T> {
+    fn drop(&mut self) {
+        unsafe {
+            self.ptr.read();
+        }
+        dealloc(self.ptr, 1);
+    }
+}
+
+/// Stands for `Vec`.
+pub struct List<T> {
+    ptr: *mut T,
+    len: usize,
+    cap: usize,
+}
+
+impl<T> List<T> {
+    pub fn of(first: T) -> List<T> {
+        let mut list = List { ptr: alloc::<T>(4), len: 0, cap: 4 };
+        list.push(first);
+        list
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    fn grow(&mut self) {
+        let ptr = alloc::<T>(self.cap * 2);
+        for i in 0..self.len {
+            unsafe {
+                ptr.add(i).write(self.ptr.add(i).read());
+            }
+        }
+        dealloc(self.ptr, self.cap);
+        self.ptr = ptr;
+        self.cap *= 2;
+    }
+
+    pub fn push(&mut self, value: T) {
+        if self.len == self.cap {
+            self.grow();
+        }
+        unsafe {
+            self.ptr.add(self.len).write(value);
+        }
+        self.len += 1;
+    }
+
+    pub fn pop(&mut self) -> Opt<T> {
+        if self.len == 0 {
+            return Opt::None;
+        }
+        self.len -= 1;
+        Opt::Some(unsafe { self.ptr.add(self.len).read() })
+    }
+}
+
+impl<T> Drop for List<T> {
+    fn drop(&mut self) {
+        while let Opt::Some(_) = self.pop() {}
+        dealloc(self.ptr, self.cap);
+    }
+}
+
+/// Stands for `String`.
+pub struct Text {
+    bytes: List<u8>,
+}
+
+impl Text {
+    pub fn from(text: &str) -> Text {
+        let from = text.as_bytes();
+        let mut bytes = List::of(from[0]);
+        for i in 1..from.len() {
+            bytes.push(from[i]);
+        }
+        Text { bytes }
+    }
+
+    pub fn number(n: u64) -> Text {
+        let mut text = Text { bytes: List::of(b'#') };
+        text.append(n);
+        text
+    }
+
+    pub fn append(&mut self, n: u64) {
+        let mut rest = n & 0xffff;
+        while rest > 0 && self.bytes.len < 60 {
+            self.bytes.push(b'0' + (rest % 10) as u8);
+            rest /= 10;
+        }
+    }
+
+    pub fn hash(&self) -> u64 {
+        let mut hash = 0;
+        for i in 0..self.bytes.len {
+            hash = crate::mix(hash, unsafe { *self.bytes.ptr.add(i) } as u64);
+        }
+        hash
+    }
+}
+}
