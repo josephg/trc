@@ -76,8 +76,10 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Last measured serial phases at 8T on m1: item walk ~8 ms, imports ~4, impls ~2.4, discriminants ~2.5, consts ~2.3.
 
 ## Known gaps and bugs
-- Not implemented: traits, bounds-based method lookup, associated types, closures, fn pointers, Drop, generic aliases,
-  generic associated consts. `tests/run_tier1/02..04` need these; `01` needs fn pointers only.
+- Not implemented: `Drop` (`tests/run_tier1/04`), `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md,
+  which also says what `Drop` must do with captures.
+- `_` inside a written type (`(i64, _)`, `P<_>`) is not supported. Two bindings of one name in a pattern or in the parameters of a
+  `fn` are accepted (E0415, E0416); closures check their parameters.
 - Two inherent impls of one generic type for different arguments cannot share a method name (reported as a duplicate).
 - Or-patterns *nested* inside a pattern do not retry later alternatives after a failed guard (top-level ones do).
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on

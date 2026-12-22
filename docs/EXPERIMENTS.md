@@ -194,3 +194,30 @@ binary (6 of 6, and 3 of 3 for the current recipe, on leaf). What remains is cha
 
 Correctness of the PGO binary (23a91b4): the same bytes as the plain build for all 51 benchmark files at `-j 1` and 8 on the M1, and all tests pass.
 For b2e0b12, also all 27 files of that time on leaf.
+
+## 20. Closures and fn values
+Design and the rejected alternatives: docs/design/closures.md. All numbers from the M1, which other work shared; **to be confirmed on leaf**.
+
+Programs without closures, instructions at `-j 1` (minimum of 5), PGO builds trained on equal programs. "main" is 137525b, 23a91b4 plus the fix of the layout race.
+
+| | k100 | m1 | s1-k1-g | s1-k8-g | s2-k4-g |
+|---|---|---|---|---|---|
+| closures against 23a91b4 | +0.75% | +0.69% | +0.75% | +1.69% | +1.62% |
+| of this, main | +0.24% | +0.20% | -0.06% | +0.36% | +0.44% |
+| closures against b2e0b12 (before traits) | +0.84% | +0.66% | -3.19% | -2.95% | -2.88% |
+
+Times at `-j 1`, minimum of 21 interleaved runs: m1 250.5 ms (23a91b4), 250.1 (main), 249.6 (closures); 245.2 (b2e0b12) against 249.4 with its smaller
+training set. s1-k8-g 33.0, 32.7, 33.0; 33.4 against 32.9. All but b2e0b12 on m1 (+1.7%) are within 0.5%, and all are below the noise of about 3%.
+
+Closures against the same program with capture structs and traits written by hand (`target/bench/closures`), final recipe:
+
+| | k1-s1 | k1-s2 | k1-s3 | k8-s1 | k8-s2 | k8-s3 |
+|---|---|---|---|---|---|---|
+| instructions | +19.0% | +20.9% | +19.9% | +2.3% | +1.2% | -1.2% |
+| time | 11.13 -> 13.28 ms (+19%) | | | 15.06 -> 15.41 ms (+2%) | | |
+
+The closure form has 60% (k1) and 39% (k8) of the lines, so it saves lexing and signatures; the bodies take longer (6.2 -> 9.4 ms for k1-s1).
+- The analysis first allocated its tables per closure. Reusing them and merging places as they come saved about 3% (PGO, k1-s1).
+- Training on closures (`run_closures`, two minigen programs) gives another 2.2-2.9% on closure code and changes nothing beyond noise elsewhere.
+- The comparison with rustc on random closures (sizes of all closures and results) found what hand-written tests had not: captures of patterns, of slices of
+  arrays, and of array elements under `move`.
