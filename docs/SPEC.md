@@ -571,6 +571,9 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
   initialisation, mutability.
 - Reachability of patterns.
 - `derive(Copy)` with non-`Copy` fields; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
+  atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
+  `&` to a cell in the final value of a const or static, if it is not a static's (E0492). What counts is the value: `&None` is fine, and so is a cell that was overwritten with `None`,
+  which rustc rejects. Of `*const T` and in constants with type parameters it is not checked. Fns of `core::intrinsics` need `core_intrinsics` named somewhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing

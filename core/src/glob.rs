@@ -143,6 +143,8 @@ pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_siz
 pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
     pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
+    // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
+    pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
     pub const UNIT: u8 = 255; /* only in `SIZEOF`: size of an element of a slice or `str` */ }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.

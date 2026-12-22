@@ -2220,7 +2220,7 @@ impl<'g> Fx<'g> {
                 if DR { self.d.extm = ext; }
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
-                if self.cmode && m { self.cmut = true; }
+                if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
                 let v = self.addr_of(e);
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
@@ -3098,7 +3098,7 @@ impl<'g> Fx<'g> {
             k::LB => self.array(want, dst),
             k::LC => self.block(want, dst),
             k::OR | k::OROR => self.closure(want, dst),
-            k::LIFE => { if t >> 6 <= s::UNDERSCORE && !self.raw_life() { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
+            k::LIFE => { if t >> 6 < NKW && !self.raw_life() { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE => { self.p += 1; E::new(t::BOOL, S(self.imm((t == kw(s::TRUE)) as i64))) }
                 s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::NPRE.. => self.path_expr(want, dst),

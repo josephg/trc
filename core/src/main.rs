@@ -118,6 +118,14 @@ fn prelude_of(g: &G, edition: &str) {
 /// Finds what the compiler must know of core.
 fn lang_items(g: &G) {
     prelude_of(g, "2021");
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = g.fns.at(i);
+        if f.intr != 0 { continue; }
+        f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
+            ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
+            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("intrinsics", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+        };
+    }
     let l = g.lang.get_mut();
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
@@ -837,12 +845,13 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
 }
 /// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
 fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
-    let easy = |t: Ty| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM };
-    for i in g.base.adts as usize..g.adts.len() {
-        let a = &g.adts[i];
-        if a.derive & 3 == 0 { continue; }
+    // Most fields, without `Fx`: they derive what is asked for themselves.
+    let easy = |t: Ty, d: u8| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM || matches!(g.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) if g.adts[a as usize].derive & (d | 3 << HAND) == d) };
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        let d = a.derive & 3;
+        if d == 0 { continue; }
         let fs = g.fields.slice(a.f0 as usize, a.nf as usize);
-        if fs.iter().all(|f| easy(f.ty)) { continue; }
+        if fs.iter().all(|f| easy(f.ty, d)) { continue; }
         for tr in [CLONE, COPY] {
             // What a union does is said in `unions`.
             if a.derive >> tr & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 { continue; }
@@ -851,7 +860,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
             if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
             fx.assume_all(&l);
-            for f in fs { if easy(f.ty) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
+            for f in fs { if easy(f.ty, d) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
         }
     }
 }
