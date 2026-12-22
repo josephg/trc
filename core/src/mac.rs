@@ -45,6 +45,7 @@ pub struct Macro {
     pub name: u32, arms: Vec<Arm>, pub native: Native,
     /// Number of expansions that the definition is in: within its fn, or else within the source.
     depth: u32,
+    exported: bool,
     /// If defined in a fn: index in `X::locals`, else `GLOBAL`.
     pub at: u32,
     /// The different `side` words of the tokens of the body, 0 for all from the source.
@@ -54,8 +55,8 @@ unsafe impl Sync for Macs {}
 /// How `Out::Var` puts its fragment: within the arguments of another macro (then it stays recognisable), no brackets needed,
 /// where a statement may start, always in brackets.
 const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 = 8;
-/// Before a comparison; after `unsafe`.
-const CMP: u32 = 16; const UNSAFE: u32 = 32;
+/// Before a comparison; where rustc never takes one.
+const CMP: u32 = 16; const UNFIT: u32 = 32;
 
 /// All macros outside of fns.
 #[derive(Default)]
@@ -629,7 +630,7 @@ impl Def_<'_> {
             if a & START != 0 { m2 |= STMT; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && b & m(&[k::LT, k::SHL, k::PATH]) != 0, fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
-            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if self.g.tok(s + n - 1) == kw(s::UNSAFE)) { m2 |= UNSAFE; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if self.g.tok(s + n - 1) == kw(s::UNSAFE)) || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
@@ -637,7 +638,7 @@ impl Def_<'_> {
 /// Reads the rules between `q`, their opening bracket, and its partner.
 pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let end = q + (g.tok(q) >> 6);
-    let mut m = Macro { name, arms: vec![], native: Native::No, depth, at, ctxs: vec![] };
+    let mut m = Macro { name, arms: vec![], native: Native::No, depth, exported: false, at, ctxs: vec![] };
     let mut p = q + 1;
     if p == end { fail(q, "macros must contain at least one rule"); }
     while p < end {
@@ -761,7 +762,7 @@ impl<'g> X<'g> {
             let mut x = g.first(self.module, g.tok(a) >> 6, 0);
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { mkdef(d::MOD, g.modules[di(x)].parent) } else { g.member(x, t >> 6, 0) }; a += 2; }
-            if dk(x) == d::MOD { global(g.lookup(di(x) as u32, MACSYM | sym, 0)) } else { std::ptr::null() }
+            if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, self.module, q)) } else { std::ptr::null() }
         };
         (m, q, q + 2)
     }
@@ -900,7 +901,7 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.g.tok(self.start), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
-                    if mode & UNSAFE != 0 && mode & INARG == 0 { fail(a, "cannot use a `block` macro fragment here"); }
+                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", PRE[(s::FR_BLOCK + x.kind) as usize])); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                 }
@@ -1122,6 +1123,12 @@ pub fn text0(n: usize) -> usize { (n + crate::util::PAGE - 1) & !(crate::util::P
 pub const PTOKS: usize = 4096;
 
 impl G {
+    /// The macro `sym` of module `x`, named in module `m` at `q`.
+    fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> Def {
+        let e = self.names.get(x, MACSYM | sym);
+        if e.ty != 0 && !self.is_visible(e.tvis, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
+        self.lookup(x, MACSYM | sym, 0)
+    }
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 { unsafe { *self.side.add(q as usize) } }
@@ -1243,7 +1250,7 @@ impl Collect<'_> {
     pub fn prelude(&mut self, p: u32, n: u32) {
         let g = self.g;
         let add = |name: u32, m: Macro| { let l = &mut g.mac.macs.get_mut().list; l.push(Box::new(m)); g.names.get_mut().slot(CORE, MACSYM | name).ty = 0; g.names.get_mut().slot(CORE, name).ty = mkdef(d::MACRO, l.len() as u32 - 1); };
-        for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { name, arms: vec![], native, depth: 0, at: GLOBAL, ctxs: vec![0] }); }
+        for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { name, arms: vec![], native, depth: 0, exported: true, at: GLOBAL, ctxs: vec![0] }); }
         let mut q = p;
         while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL, 0)); q = after; }
     }
@@ -1273,7 +1280,8 @@ impl Collect<'_> {
         if g.tok(p) == tok(k::MACID, s::MACRO_RULES) && g.tok(p + 2) & 63 == k::IDENT {
             let (name, open, after) = rules(g, p);
             let depth = self.mx().depth;
-            let m = define(g, name, open, GLOBAL, depth);
+            let mut m = define(g, name, open, GLOBAL, depth);
+            m.exported = flags & EXPORTED != 0;
             let macs = g.mac.macs.get_mut();
             macs.list.push(Box::new(m));
             let id = macs.list.len() as u32 - 1;
@@ -1344,7 +1352,7 @@ fn macro_imports(g: &G) -> bool {
     let mut any = false;
     let macs = &*g.mac.macs;
     for im in g.imports.iter() {
-        if im.glob || g.names.get(im.module, MACSYM | im.name).ty != 0 { continue; }
+        if im.glob { continue; }
         let &(sym, tk) = im.path.last().unwrap();
         let x = if im.path.len() == 1 {
             let mut x = g.lookup(im.module, MACSYM | sym, 0);
@@ -1353,9 +1361,15 @@ fn macro_imports(g: &G) -> bool {
         } else {
             let mut cur = g.first(im.module, im.path[0].0, 0);
             for &(sym, _) in &im.path[1..im.path.len() - 1] { cur = if cur == 0 { 0 } else if sym == s::SUPER { mkdef(d::MOD, g.modules[di(cur)].parent) } else { g.member(cur, sym, 0) }; }
-            if dk(cur) == d::MOD { g.lookup(di(cur) as u32, MACSYM | sym, 0) } else { 0 }
+            if dk(cur) == d::MOD { g.mac_at(di(cur) as u32, sym, im.module, tk) } else { 0 }
         };
-        if x != 0 { let e = g.names.get_mut().slot(im.module, MACSYM | im.name); (e.ty, e.tvis) = (x, im.vis); any = true; }
+        if x == 0 { continue; }
+        let e = g.names.get_mut().slot(im.module, MACSYM | im.name);
+        if e.ty == x { continue; }
+        if e.ty != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
+        // `pub use` as opposed to `pub(crate) use`
+        if im.path.len() == 1 && g.tok(tk - 1) == kw(s::USE) && g.tok(tk - 2) == kw(s::PUB) && !macs.list[di(x)].exported { fail(tk, format!("`{}` is only public within the crate, and cannot be re-exported outside", g.name(sym))); }
+        (e.ty, e.tvis) = (x, im.vis); any = true;
     }
     any
 }

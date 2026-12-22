@@ -854,7 +854,7 @@ impl G {
     }
 
     // ---- names
-    fn is_visible(&self, vis: u32, mut from: u32) -> bool { while from != vis { if from == 0 { return false; } from = self.modules[from as usize].parent; } true }
+    pub fn is_visible(&self, vis: u32, mut from: u32) -> bool { while from != vis { if from == 0 { return false; } from = self.modules[from as usize].parent; } true }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
     pub fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def {
@@ -924,6 +924,9 @@ impl<'g> Collect<'g> {
     fn eat(&mut self, t: u32) -> bool { let r = self.t() == t; self.p += r as u32; r }
     fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { fail(self.p, format!("expected {what}")); } }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { fail(self.p, "expected identifier"); } self.p += 1; t >> 6 }
+    /// Skips `! (..)`, or the type `!`.
+    #[cold]
+    fn skip_call(&mut self) { if self.g.tok(self.p - 1) & 63 == k::MACID { self.p += 1; self.skip_group(); } else { self.p += 1; } }
     fn skip_group(&mut self) { self.p += (self.t() >> 6) + 1; }
     /// Skips attributes; returns the traits derived, as in `Adt::derive`, and `USED` or `EXPORTED`.
     pub fn attrs(&mut self) -> u8 {
@@ -957,6 +960,8 @@ impl<'g> Collect<'g> {
     }
     fn define(&mut self, owner: u32, sym: u32, ty: Def, val: Def, vis: u32) {
         let e = self.g.names.get_mut().slot(owner, sym);
+        // An import may turn out to be one of a macro only.
+        if (dk(e.ty) == d::IMPORT && ty != 0 || dk(e.val) == d::IMPORT && val != 0) && self.g.syms.macs.load(Relaxed) { if ty != 0 { e.ty = 0; } if val != 0 { e.val = 0; } }
         if ty != 0 { if e.ty != 0 { fail(self.p, format!("`{}` is defined multiple times", self.g.name(sym))); } e.ty = ty; e.tvis = vis; }
         if val != 0 { if e.val != 0 { fail(self.p, format!("`{}` is defined multiple times", self.g.name(sym))); } e.val = val; e.vvis = vis; }
     }
@@ -1039,7 +1044,7 @@ impl<'g> Collect<'g> {
                 let (gt, _) = self.skip_generics();
                 let ty_tok = self.p;
                 let mut for_tok = 0;
-                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } self.p += 1; }
+                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
                 let end = self.p + (self.t() >> 6);
                 if self.waits() { self.p = end + 1; return self.wait(first); }
                 self.p += 1;
@@ -1118,7 +1123,7 @@ impl<'g> Collect<'g> {
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
-            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
+            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); b } };
         let f = self.g.fns.push(Func { name, module: self.m, self_ty: NONE, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, import: 0, igt: 0, gt, tr: 0, b0: 0, nb: 0, nig: 0, np: 0 });
         (name, mkdef(d::FN, f))
@@ -1170,6 +1175,7 @@ pub fn resolve_imports(g: &G, c: &mut Collect) {
 /// Resolves them as far as possible, to a fixpoint.
 pub fn resolve_names(g: &G) {
     let imports = g.imports.get_mut();
+    let macs = g.syms.macs.load(Relaxed);
     let mut last = usize::MAX;
     loop {
         let mut left = 0;
@@ -1198,6 +1204,7 @@ pub fn resolve_names(g: &G) {
             }
             let e = g.names.get_mut().slot(im.module, im.name);
             let mut set = false;
+            if macs { for (new, old) in [(a, e.ty), (if im.type_only { 0 } else { b }, e.val)] { if new != 0 && old != 0 && dk(old) != d::IMPORT && (new != old || n == 1 && dk(old) == d::FN && g.fns[di(old)].module == im.module && im.path[0].0 == im.name) { fail(im.path.last().unwrap().1, format!("`{}` is defined multiple times", g.name(im.name))); } } }
             if a != 0 && (dk(e.ty) == d::IMPORT || e.ty == 0) { e.ty = a; e.tvis = im.vis; set = true; }
             if b != 0 && !im.type_only && (dk(e.val) == d::IMPORT || e.val == 0) { e.val = b; e.vvis = im.vis; set = true; }
             if dk(a) == d::TRAIT { let e = g.names.get_mut().slot(im.module, SCOPE | di(a) as u32); if e.ty == 0 || im.vis == 0 { e.ty = a; e.tvis = im.vis; } }
