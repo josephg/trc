@@ -874,7 +874,7 @@ impl<'g> X<'g> {
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return (c.get().1, q, q + 2); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = g.mac_of(x.1 as usize); found = m; if m.depth <= depth { break; } } h = x.2; }
-            if found.is_null() { found = global(g.lookup(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { found = core(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { found = core(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1236,7 +1236,7 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
         std::ptr::copy_nonoverlapping(PRELUDE.as_ptr(), (src as *mut u8).add(end), PRELUDE.len());
         std::slice::from_raw_parts(src, end + PRELUDE.len() + 128)
     };
-    let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
+    let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None, &mut vec![]).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
     for i in 0..n { let t = unsafe { &mut *out.add(i) }; if *t == odd::TILDE { *t = odd::TRAP; } }
     n
@@ -1288,7 +1288,7 @@ impl G {
     /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
     fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
-        while let Err(LexErr(at, m)) = lex(&self.src[..file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())) {
+        while let Err(LexErr(at, m)) = lex(&self.src[..file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default()), &mut vec![]) {
             if m != UNMATCHED { break; }
             pos.push(at as u32);
             s = at + 1;
@@ -1313,7 +1313,7 @@ impl G {
         self.new_text(&v)
     }
     fn module_path(&self, m: u32) -> String {
-        let x = &self.modules[m as usize];
+        let x = &self.modules[self.real(m) as usize];
         if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
     }
