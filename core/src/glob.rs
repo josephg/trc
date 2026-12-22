@@ -24,7 +24,7 @@ pub const MPTR: u32 = 4;
 pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
     pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
-    pub const U8: u32 = 10; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const NPRIM: u32 = 19;
+    pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const NPRIM: u32 = 19;
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
@@ -135,8 +135,13 @@ pub const FRT: u32 = 5; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
-pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "size_of_val", "align_of_val", "slice_from_raw_parts", "slice_from_raw_parts_mut"];
-pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10; pub const UNIT: u8 = 11; /* size of an element of a slice or `str` */ }
+pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "size_of_val", "align_of_val", "slice_from_raw_parts", "slice_from_raw_parts_mut",
+    "transmute", "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "rotate_left", "rotate_right", "ctpop", "ctlz", "cttz", "bswap", "bitreverse", "sqrt", "fabs", "floor", "ceil", "trunc", "round_ties_even", "round",
+    "atomic_load", "atomic_store", "atomic_xchg", "atomic_xadd", "atomic_and", "atomic_or", "atomic_xor", "atomic_max", "atomic_min", "atomic_umax", "atomic_umin", "atomic_cxchg", "atomic_cxchgweak", "atomic_fence", "atomic_singlethreadfence"];
+pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
+    pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
+    pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
+    pub const UNIT: u8 = 255; /* only in `SIZEOF`: size of an element of a slice or `str` */ }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }
@@ -173,12 +178,12 @@ pub struct Clo { pub tok: u32, pub caps: u32, pub real: u32 /* the same with wha
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
 #[derive(Clone, Copy)]
-pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8 /* 1: being evaluated, 3: its body is being read, 2: done */, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub unsaf: bool, pub val: i64, pub obj: u32, pub scalar: bool,
+pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8 /* 1: being evaluated, 3: its body is being read, 2: done */, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub unsaf: bool, pub val: i64, pub obj: u32, pub scalar: bool, pub holds: u8 /* see `ceval::holds` */,
     pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */,
     pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT` */ }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
-pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
+pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub holds: u8, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
 pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub np: u32 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
@@ -724,7 +729,7 @@ impl G {
     }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
     #[cold]
-    fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
+    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
@@ -732,6 +737,18 @@ impl G {
     pub fn owner(&self, t: Ty) -> Ty {
         if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }
         match self.tys[t as usize] { Tk::App(a, ..) => self.adts[a as usize].ty, Tk::Slice(_) => t::NEVER, Tk::Array(..) => t::UNIT, _ => t }
+    }
+    /// May a value of `t` change behind `&`: is an `UnsafeCell` in it, or a type parameter?
+    #[cold]
+    pub fn cells(&self, t: Ty) -> bool {
+        if mods(t) != 0 || t < t::NPRIM { return false; }
+        match self.tys[t as usize] {
+            Tk::Param(_) | Tk::Proj(..) => true,
+            Tk::Array(e, n) => n != 0 && self.cells(e),
+            Tk::App(a, ..) if a == self.lang[La::UNSAFE_CELL as usize] => true,
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => !self.parts(t, |t| self.cells(t)).is_empty(),
+            _ => false,
+        }
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
     pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }

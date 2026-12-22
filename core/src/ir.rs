@@ -11,6 +11,8 @@ pub fn ri(r: Ref) -> usize { (r & 0x1fff_ffff) as usize }
 #[inline]
 pub fn mk(k: u32, i: u32) -> Ref { k << 29 | i }
 
+/// What `UN` does. In the order of `glob::intr`, from `CTPOP` on.
+pub mod un { pub const CTPOP: u32 = 0; pub const CLZ: u32 = 1; pub const CTZ: u32 = 2; pub const BSWAP: u32 = 3; pub const BITREV: u32 = 4; pub const SQRT: u32 = 5; pub const ABS: u32 = 6; pub const FLOOR: u32 = 7; pub const CEIL: u32 = 8; pub const TRUNC: u32 = 9; pub const RINT: u32 = 10; pub const ROUND: u32 = 11; }
 macro_rules! ops { ($($n:ident)*) => { #[allow(clippy::upper_case_acronyms, non_camel_case_types)] #[repr(u8)] enum O_ {$($n),*} pub const OPS: &[&str] = &[$(stringify!($n)),*]; pub mod op { use super::O_; $(pub const $n: u8 = O_::$n as u8;)* } } }
 ops! {
   MUL DIV REM ADD SUB SHL SHR AND XOR OR // checked; token order
@@ -41,6 +43,15 @@ ops! {
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
+  PICK      // address: a, an ACADDR, or if the value there has a cell in it or needs drop b, that of a copy
+  UN        // `un` b of a, of 32 or 64 bits
+  ROR       // a rotated right by b, which is of the same type
+  BITS      // the bits of a as a value of ty: from an integer to a float, or back
+  // Atomic, on arm64 and x86-64: load from a; store b (sequentially consistent on x86-64, at least release on arm64). Then those that give the old
+  // value, sequentially consistent: *a changed by b; `AMAX` and `AMIN` by the sign of ty; AAND to AMIN only on arm64.
+  ALOAD ASTORE AXCHG AADD AAND AOR AXOR AMAX AMIN
+  ACAS      // *a = extra[b + 1] if it is extra[b]; gives the old value
+  FENCE     // a = 1: only loads before it
   // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
   // variant b, or not if b has the top bit
   INITP MOVEP VARP
@@ -102,7 +113,8 @@ pub struct Body {
     /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order written.
     pub hops: Vec<(u32, u32)>,
     /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
-    pub paths: Vec<Path>, pub lroot: Vec<u32>, pub ndrops: u32,
+    pub paths: Vec<Path>, pub lroot: Vec<u32>, /// Temporaries with a const that is not known yet, and its ACADDR.
+    pub shared: Vec<(u32, Ref)>, pub ndrops: u32,
     /// What is left of this thread's part of the arena.
     room: Option<(*mut u64, usize)>,
 }
@@ -191,6 +203,7 @@ impl Body {
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
+        self.shared.clear();
         self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }

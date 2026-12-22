@@ -886,6 +886,29 @@ At `-j 8` between +0.4% and +1.0%. All of it is in the lexer (+6% there, bodies 
 
 **C ABI against clang.** `tools/abifuzz.py` finds no difference on arm64 and wasm. On x86-64, 14 of 100 programs with 128-bit integers differ from clang 18, and rustc differs from clang in the same calls: we do what rustc does. The cause was not looked into.
 
+**Intrinsics and the methods of numbers.** The IR has one op for all that takes a word and gives a word (`UN`: count, reverse, round, root), a rotation and a move between register files; the rest is bodies in core. x86-64 without extensions has no `popcnt`, `lzcnt` and rounding: shifts and a routine.
+Programs that use none of it pay for a larger image of core only: 75a9367 against c470d8f, PGO, leaf, `-j 1`, median ms: k100 26.44 / 26.40, m1 272.5 / 272.1, r100 33.44 / 33.56, r1m 378.9 / 380.2.
+
+**Atomics.** arm64 has an instruction for each (LSE), x86-64 for exchange, add and compare-and-exchange; the others are loops in core. Orderings are kept for loads, stores and fences, where they cost: a sequentially consistent store is `xchg`, others are plain on x86-64.
+For read-modify-write the weaker forms were left out, on x86-64 they are the same instruction. `tests/run_libc/20_threads.rs` has four threads count, lock, publish and do what Dekker's lock needs.
+
+**How much of this real code has** (corpus of SPEC 13.1 without two crates that were not at hand, 705,211 code lines, by text; `experiments/measure/numbers.py`), per 1000 code lines, against the new benchmark `r100n`:
+
+| | Corpus | r100n |
+|---|---|---|
+| `f32`, `f64` / float literals | 1.58 / 2.08 (57% of these in jiff) | 1.67 / 1.22 |
+| `i128`, `u128` | 0.71 | 0.55 |
+| `checked_*` / `saturating_*` | 0.71 / 0.45 | 0.63 / 0.50 |
+| zeros, ones, rotate, swap / bytes | 0.21 / 0.54 | 0.64 / 0.32 |
+| `Atomic*` / orderings | 0.51 / 0.76 (78% in tokio) | 0.68 / 0.86 |
+
+`wrapping_*` is 0.59 in the corpus and 24 in all `r*` files, whose checksums are made with it. Casts to 128 bits and to floats are more frequent than they should be.
+
+Time (5abe8c6, PGO, leaf, median ms, `-j 1` / `-j 8`): r100n 67.9 / 16.6, r100m 67.2 / 16.0, r100 33.9 / 8.8. No older version compiles r100n.
+
+**Constants shared by value.** `&CONST` is one object if the value holds no `UnsafeCell` and nothing that needs drop (`ceval::holds`, once per constant), else a copy. e5f2d64 against 5abe8c6, PGO, leaf, `-j 1`, median ms:
+k100 26.52 / 26.57, m1 275.8 / 273.1, r100 33.76 / 33.98, r1m 385.1 / 386.8, r100m 67.35 / 67.18.
+
 ## 36. Several crates, images, core as an image
 Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
 

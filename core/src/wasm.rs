@@ -163,7 +163,7 @@ impl Gen for Wasm {
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => { crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); }
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -388,7 +388,7 @@ impl Wasm {
         j
     }
     /// The kind of what an instruction makes.
-    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE => 8, _ => g.pk } }
+    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE => 8, _ => g.pk } }
     fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
         let n = b.locals.len();
         self.leaf = b.ncalls == 0;
@@ -619,11 +619,12 @@ impl Wasm {
                 let ty = if ins.op == op::ACONST { let ty = wt(self.k(g, b, ins.ty)); self.cons(ty, g.kinsts[v as usize].val); ty } else { let o = crate::ceval::obj(g, v); self.op(0x41); self.rel(ROBJ | o, 5); I32 };
                 return self.out(b, i, ty, 0);
             }
+            op::PICK => { let k = b.insts[ri(x)]; let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0; self.take2(b, x, y, I32); self.i32(own as i32 ^ 1); self.op(0x1b); return self.out(b, i, I32, 0); }
             op::FNADDR => { let t = RADDR | g.code_of(res(g, b.ltres, y), self.depth + 1); self.op(0x41); self.rel(t, 5); return self.out(b, i, I32, 0); }
             _ => {}
         }
         let k = self.k(g, b, ins.ty);
-        if k & FL != 0 && !matches!(ins.op, op::LOAD | op::EQ..=op::GE) || ins.op == op::CAST && self.k(g, b, y) & FL != 0 { return self.fvalue(g, b, i, k); }
+        if k & FL != 0 && !matches!(ins.op, op::LOAD | op::EQ..=op::GE) || ins.op == op::CAST && self.k(g, b, y) & FL != 0 || ins.op == op::BITS { return self.fvalue(g, b, i, k); }
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
@@ -637,6 +638,8 @@ impl Wasm {
                 if small && (k & 3 <= from & 3 || from & 4 != 0 && !sg) && (k & 7) != (from & 7) { self.ext(k); }
             }
             op::EQ..=op::GE => { self.cmp(b, k, ins.op, x, y); return self.out(b, i, I32, 0); }
+            op::UN => { self.take1(b, x, ty); self.op([0x69, 0x67, 0x68][y as usize] + 18 * (ty == I64) as u8); }
+            op::ROR => { self.take2(b, x, y, ty); self.op(if ty == I64 { 0x8a } else { 0x78 }); }
             op::NOT => {
                 if res(g, b.ltres, ins.ty) == t::BOOL { self.take1(b, x, ty); self.op(EQZ); } else { self.take1(b, x, ty); self.cons(ty, if small && !sg { (1 << bits) - 1 } else { -1 }); self.num(XOR, ty); }
             }
@@ -692,6 +695,8 @@ impl Wasm {
         match ins.op {
             op::FCONST => self.cons(ty, b.cval(if k == KF32 { y } else { x }).unwrap()),
             op::NEG => { self.take1(b, x, ty); self.op(0x8c + o); }
+            op::UN => { self.take1(b, x, ty); self.op(o + [0x91, 0x8b, 0x8e, 0x8d, 0x8f, 0x90][(y - un::SQRT) as usize]); }
+            op::BITS => { self.take1(b, x, ty ^ 2); self.op(0xbc + if ty < F32 { ty & 1 } else { 2 + (ty & 1) }); }
             op::CAST => {
                 let from = self.k(g, b, y);
                 let tf = wt(from);

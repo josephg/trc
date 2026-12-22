@@ -449,7 +449,8 @@ bindings, `&p`, constants and string literals do not strip references: a string 
 A constant expression consists of: literals, other consts, unary and binary operators, casts between non-pointer types,
 `size_of`, array/tuple/struct/variant constructors, field access and indexing of constants, parentheses, and `&` of a
 constant expression. `if`, blocks, `match`, calls, and struct update are excluded.
-- A const is substituted at each use: every use is a fresh value. A static is one object with a stable address.
+- A const is substituted at each use: every use is a fresh value, also behind `&` if there is an `UnsafeCell` or something that needs drop in it, and dropped as a whole. What counts is the value (`ceval::holds`): `&NONE` of an `Option<Cell<_>>` or `Option<Vec<_>>` is `'static`.
+  Of constants that depend on type parameters each instance decides (`op::PICK`), also of those of traits, where rustc goes by the type: it rejects programs that we accept. A static is one object with a stable address.
 - `&constexpr` within a const or static initialiser refers to anonymous read-only static data, so statics may contain
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
@@ -462,6 +463,13 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
 - Not checked: `Sync` of statics.
+
+### 7.1 Numbers and atomics in core
+- `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. Missing: what needs a libm (`sin`, `powf`, `exp`, `ln`, ..).
+- All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
+- `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
+  wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
+- `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Atomic ones take the ordering as a type (`core::intrinsics::ord`) until there are const parameters.
 
 ## 8. Evaluation
 
