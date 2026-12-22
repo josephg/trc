@@ -89,7 +89,7 @@ impl G {
     /// Does an item start at `q`, where a statement may?
     pub fn item_at(&self, q: u32) -> bool {
         let (t, n) = (self.tok(q), self.tok(q + 1));
-        t & 63 == k::KW && match t >> 6 {
+        t == tok(k::IDENT, s::AUTO) && n == kw(s::TRAIT) || t & 63 == k::KW && match t >> 6 {
             s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE | s::EXTERN => true,
             s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),

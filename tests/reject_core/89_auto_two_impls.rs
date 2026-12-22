@@ -1,0 +1,2 @@
+// A goal that failed in one impl does not hold in the next.
+trait Q {} trait P {} impl P for u8 {} struct N(*const u8); struct W<T>(T); unsafe impl<T: P> Send for W<(T, N)> where N: Send {} unsafe impl<T: P> Send for W<[T; 2]> where N: Send {} fn s<T: Send>() {} fn main() { s::<W<(u8, N)>>(); }

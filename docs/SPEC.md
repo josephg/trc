@@ -409,7 +409,7 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
   may take its address, not read it.
 - Imports that only code refers to that `main` does not get to are left out, so they need not exist; not on wasm, where they are imported all the same.
 - An error while a constant is evaluated is reported at the statement of its initialiser that was running.
-- `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
+- `static mut` is an ordinary place. Any use but `&raw` of all of it needs `unsafe`, and so for statics of `extern` blocks that are not `safe`. Mutability is unchecked.
 
 ### 6.6 Method calls
 To resolve `e.m(args)` with `e: T`, build the candidate types: `T`, then repeatedly strip one `&`/`&mut` (not raw
@@ -549,9 +549,9 @@ with status 1. Recovery and message quality are out of scope.
 
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
-  initialisation, mutability, `unsafe`.
+  initialisation, mutability.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
+- `derive(Copy)` with non-`Copy` fields; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing

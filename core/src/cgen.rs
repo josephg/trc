@@ -104,6 +104,8 @@ impl Fx<'_> {
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
         let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
+        // An `unsafe` around it does not reach into it.
+        let uns = std::mem::replace(&mut self.uns, false);
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         // What a path around it has so far.
@@ -114,6 +116,7 @@ impl Fx<'_> {
         self.psc = psc;
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
+        self.uns = uns;
         let ty = self.norm(e.ty, false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
