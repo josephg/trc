@@ -904,6 +904,11 @@ For read-modify-write the weaker forms were left out, on x86-64 they are the sam
 
 `wrapping_*` is 0.59 in the corpus and 24 in all `r*` files, whose checksums are made with it. Casts to 128 bits and to floats are more frequent than they should be.
 
+Time (5abe8c6, PGO, leaf, median ms, `-j 1` / `-j 8`): r100n 67.9 / 16.6, r100m 67.2 / 16.0, r100 33.9 / 8.8. No older version compiles r100n.
+
+**Constants shared by value.** `&CONST` is one object if the value holds no `UnsafeCell` and nothing that needs drop (`ceval::holds`, once per constant), else a copy. e5f2d64 against 5abe8c6, PGO, leaf, `-j 1`, median ms:
+k100 26.52 / 26.57, m1 275.8 / 273.1, r100 33.76 / 33.98, r1m 385.1 / 386.8, r100m 67.35 / 67.18.
+
 ## 36. Several crates, images, core as an image
 Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
 
