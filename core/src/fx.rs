@@ -744,6 +744,8 @@ impl<'g> Fx<'g> {
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((f.nig..f.np).map(|i| t::PARAM0 + i as u32));
         let list = |f: &Func| g.tylist.slice(f.params as usize, f.nparams as usize);
+        // Types that match as they are, and no bounds of its own: nothing to prove.
+        if f.nb as u32 == im.nb && list(tf).iter().chain([&tf.ret]).zip(list(f).iter().chain([&f.ret])).all(|(a, b)| !g.hasj(*a) && g.subst(*a, &l) == *b) { return; }
         let mut sig = vec![];
         for (a, b) in list(tf).iter().chain([&tf.ret]).zip(list(f).iter().chain([&f.ret])) {
             sig.push((g.subst(*a, &l), *b));
@@ -3019,7 +3021,7 @@ impl<'g> Fx<'g> {
         if !self.pending.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
             let mut un = 0;
-            for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); }
+            for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
             if un & LOCAL != 0 {
                 // Unresolved, but does it matter?
                 let bad = |t: Ty| t != NONE && t & LOCAL != 0 && self.b.ltres[(t & (LOCAL - 1)) as usize] & LOCAL != 0;

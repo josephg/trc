@@ -85,11 +85,14 @@ pub struct Ir<'a> {
     pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub unsorted: bool,
 }
 pub type Kept = Ir<'static>;
-fn keep<T: Copy>(a: &crate::util::VArr<u64>, v: &[T]) -> &'static [T] {
+/// Copies a list to `*p`, which has room for it, and moves `*p` past it.
+#[inline]
+fn keep<T: Copy>(p: &mut *mut u64, v: &[T]) -> &'static [T] {
     const { assert!(std::mem::align_of::<T>() <= 8) };
-    if v.is_empty() { return &[]; }
-    unsafe { let p = a.alloc(std::mem::size_of_val(v).div_ceil(8)) as *mut T; std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len()); std::slice::from_raw_parts(p, v.len()) }
+    unsafe { let q = *p as *mut T; std::ptr::copy_nonoverlapping(v.as_ptr(), q, v.len()); *p = p.add(words(v)); std::slice::from_raw_parts(q, v.len()) }
 }
+#[inline]
+fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 /// What an instance has of its own (see `Kept`); reused between instances.
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
@@ -124,10 +127,15 @@ impl Body {
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
-        let a = &g.arena;
-        let k = Kept { insts: keep(a, &self.insts), extra: keep(a, &self.extra), locals: keep(a, &self.locals), labels: keep(a, &self.labels), loops: keep(a, &self.loops), bigs: keep(a, &self.bigs), params: keep(a, &self.params),
-            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
-        &keep(a, &[k])[0]
+        let head = std::mem::size_of::<Kept>() / 8;
+        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls);
+        let k = g.arena.alloc(n);
+        let mut q = unsafe { k.add(head) };
+        let p = &mut q;
+        let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+        unsafe { (k as *mut Kept).write(r); }
+        k as *const Kept
     }
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear();
@@ -148,10 +156,14 @@ impl<'a> Ir<'a> {
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
     /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
     /// so nothing else needs a look: codegen resolves them as it does inferred types.
-    pub fn instance(&self, g: &crate::glob::G, args: &[u32], own: &'a mut Own) -> Ir<'a> {
-        use crate::glob::{mods, res};
+    pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
+        use crate::glob::{mods, res, Tk, LOCAL};
+        let Tk::Tuple(a, n) = g.tys[targs as usize] else { unreachable!() };
+        let args = g.tylist.slice(a as usize, n as usize);
+        // Passing on all of one's own arguments is common: the other methods of an impl.
+        let own_args = |t| g.canon(t) && matches!(g.tys[t as usize], Tk::Tuple(_, k) if k == n);
         own.ltres.clear(); own.params.clear();
-        for &t in self.ltres { own.ltres.push(if t & crate::glob::LOCAL == 0 { g.subst(t, args) } else { t }); }
+        for &t in self.ltres { own.ltres.push(if t & LOCAL != 0 { t } else if own_args(t) { targs } else { g.subst(t, args) }); }
         let b = Ir { ltres: &own.ltres, ..*self };
         for &p in self.params {
             if p & PARAMT == 0 { own.params.push(p); continue; }

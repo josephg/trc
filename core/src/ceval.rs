@@ -91,7 +91,7 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
         let Tk::Tuple(s, n) = g.tys[args as usize] else { unreachable!() };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
-        let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, l, &mut own);
+        let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
         r.obj = run(g, &b, k2.tok, true);
         let kd = g.layout(g.subst(g.consts[c as usize].ty, l)).kind;
         if kd != 0 {

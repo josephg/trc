@@ -306,7 +306,7 @@ impl G {
     /// May `subst` change this (global) type?
     #[inline]
     pub fn hasv(&self, t: Ty) -> bool { self.gp[(t & BASE) as usize] & 33 != 0 }
-    /// Is this (global, pointer-free) type a generic type applied to exactly the parameters `0..n`, as `Self` is in most impls?
+    /// Is this (global, pointer-free) type a tuple of, or a generic type applied to exactly the parameters `0..n`, as `Self` is in most impls?
     /// Substituting its arguments then changes nothing.
     #[inline]
     pub fn canon(&self, t: Ty) -> bool { self.gp[t as usize] & 2 != 0 }
@@ -319,7 +319,7 @@ impl G {
         self.tymap.get(h, |t| match self.tys[t as usize] { Tk::Tuple(a, n) if adt == NONE => same(self.tylist.slice(a as usize, n as usize), l), Tk::App(d, a, n) if d == adt => same(self.tylist.slice(a as usize, n as usize), l), _ => false }, || {
             let a = self.tylist.extend(l);
             self.lay.push(UNSET);
-            let canon = adt != NONE && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
+            let canon = !l.is_empty() && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
             self.gp.push(l.iter().fold(0, |a, t| a | self.gp[(t & BASE) as usize] & 33) | (canon as u8) << 1);
             self.push_ty(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) })
         })

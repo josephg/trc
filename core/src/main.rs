@@ -60,8 +60,7 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                         let ins = g.insts[i];
                         let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            let Tk::Tuple(a, n) = g.tys[ins.args as usize] else { unreachable!() };
-                            let b = unsafe { &*g.gbodies.raw_get(ins.f) }.instance(g, g.tylist.slice(a as usize, n as usize), &mut own);
+                            let b = unsafe { &*g.gbodies.raw_get(ins.f) }.instance(g, ins.args, &mut own);
                             c.depth = ins.depth;
                             c.func(g, &b, false);
                         });

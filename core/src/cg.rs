@@ -102,7 +102,7 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
 
 impl Cg {
     pub fn new(cap: usize, sure: usize) -> Self {
-        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
+        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], depth: 0 }
     }
     #[inline(always)]
     fn w(&mut self, x: u32) { self.code.w(x) }
@@ -669,7 +669,7 @@ impl Cg {
     }
     /// Relocation target for generic fn `f` applied to the tuple `t`.
     fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
-        let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 255;
+        let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
         let r = if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
