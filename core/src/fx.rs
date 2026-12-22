@@ -1723,8 +1723,7 @@ impl<'g> Fx<'g> {
                 }
                 let Some((f, x)) = hit else { continue };
                 let fun = &self.g.fns[f];
-                let gv = self.fresh_on(x, fun.np as u32);
-                self.bind_targs(nt, fun.nig as u32, fun.np as u32, gv);
+                let (f, gv) = match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun.nig as u32, fun.np as u32, gv); (f, gv) } };
                 let r = if adj == 0 { e } else { let e = if adj == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); E { ty: self.g.ptr_to(c, adj), v } };
                 let base = self.args.len();
                 if self.cls(r.ty) == Cls::Agg { let d = self.memlocal(r.ty); self.put(d, r); self.push_mem(d.p, r.ty); } else { let r = self.rv(r); self.push_arg(r); }
@@ -1736,6 +1735,17 @@ impl<'g> Fx<'g> {
             e = E { ty: self.mkslice(el), v: F(p, self.imm(n as i64)) };
         }
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty)))
+    }
+    /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
+    #[inline]
+    fn direct(&self, f: usize, x: Ty) -> Option<usize> {
+        let g = self.g;
+        let fun = &g.fns[f];
+        let x = self.sh(x);
+        if fun.np != 1 || fun.nb != 0 || fun.tr & IMPLF != 0 || fun.tr <= CLONE + 1 || !self.conc(x) || *g.ready != 2 || !self.targs.is_empty() || !self.tq.is_empty() { return None; }
+        let s = g.select(fun.tr - 1, x, 0)?;
+        let m = g.iitems[(g.timpls[s.im as usize - 1].items + f as u32 - g.traits[fun.tr as usize - 1].f0) as usize];
+        (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
     }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
@@ -2004,6 +2014,7 @@ impl<'g> Fx<'g> {
                 let b = self.args.len();
                 if self.cmode { self.err("calls are not allowed in constants"); }
                 let f = &self.g.fns[di(vd)];
+                if own != NONE && f.np == 1 && f.tr != 0 { if let Some(f) = self.direct(di(vd), own) { return self.call(f, b, 0, dst, 0, want); } }
                 let gv = if f.np != 0 {
                     let (gv, ok) = if own != NONE { self.callee_args(f, own) } else { (self.fresh(f.np as u32), true) };
                     if !ok { fail(tk, "associated function is not implemented for this type"); }
