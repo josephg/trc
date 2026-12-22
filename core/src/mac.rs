@@ -615,8 +615,10 @@ impl Def_<'_> {
                 if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(f & 63, k::IDENT | k::KW) { fail(q, "missing fragment specifier"); }
                 if (f >> 6).wrapping_sub(s::FR_BLOCK) > fr::VIS || f & 63 != k::IDENT { fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f >> 6))); }
                 if self.arm.vars.iter().any(|v| v.sym == n >> 6) { fail(q + 1, "duplicate matcher binding"); }
+                let mut kind = (f >> 6) - s::FR_BLOCK;
+                // Until 2021 a `pat` had no `|` outside of brackets.
+                if kind == fr::PAT && g.edition(g.srcpos(q)) < "2021" { kind = fr::PATP; }
                 let v = self.arm.vars.len() as u32;
-                let kind = match (f >> 6) - s::FR_BLOCK { fr::PAT if matches!(g.edition(g.srcpos(q)), "2015" | "2018") => fr::PATP, x => x };
                 self.arm.vars.push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
                 self.arm.nlv += reps.len() + 1;
                 for r in &*reps { self.arm.reps[*r as usize].vars.push(v); }

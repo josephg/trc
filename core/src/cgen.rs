@@ -33,7 +33,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn cpar(&self, sym: u32) -> Option<(Ty, Ty)> { if self.psc.is_empty() { None } else { self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 != 0).map(|x| (x.1, x.2)) } }
     /// The same for `N`, `{ N }` or the like at `q`, and what follows it.
-    fn bare(&self, q: u32) -> Option<(Ty, Ty, u32)> {
+    fn bare(&mut self, q: u32) -> Option<(Ty, Ty, u32)> {
         if self.psc.is_empty() { return None; }
         let t = self.g.tok(q);
         match t & 63 {
@@ -41,6 +41,15 @@ impl Fx<'_> {
             k::LC if self.g.tok(q + 1) & 63 == k::LC => None,
             k::NTO | k::LC => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
             k::IDENT => self.cpar(t >> 6).map(|(a, b)| (a, b, q + 1)),
+            // A macro may give the parameter.
+            k::MACID => {
+                let p = std::mem::replace(&mut self.p, q);
+                let (s, e, after) = self.expand();
+                self.p = p;
+                self.early.push((q, (s, e, after)));
+                if s == e || self.g.tok(s) & 63 == k::LC && self.g.tok(q - 1) & 63 == k::LC { return None; }
+                self.bare(s).filter(|r| r.2 == e).map(|r| (r.0, r.1, after))
+            }
             _ => None,
         }
     }

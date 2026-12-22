@@ -228,7 +228,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let ps: Vec<Ty> = b.params.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect();
         let s = classify(g, &ps, res(g, b.ltres, b.ret));
         if s.ret.by == By::Ref { let r = if g.target.arch == Arch::X64 { Self::arg(0) } else { Self::SRET }; let h = self.home[ri(b.sret)]; if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); } else if h != i32::MAX { self.mov(h as u32, r); } }
-        let base = self.stack_param(Self::NARG);
+        let (up, base) = self.stack_param(Self::NARG);
         // Vector registers first: the others copy with them.
         for on in 0..3 { for (a, &l) in s.args.iter().zip(b.params) {
             let h = self.home[l as usize];
@@ -237,12 +237,12 @@ impl<I> Cg<I> where Cg<I>: Emit {
             let on = a.reg == NONE;
             let off = base + a.off as i32;
             match a.by {
-                By::Bytes | By::Hfa(..) if on => self.copy(Self::SP, !h, Self::SP, off, a.lay.size),
+                By::Bytes | By::Hfa(..) if on => self.copy(Self::SP, !h, up, off, a.lay.size),
                 By::Bytes | By::Hfa(..) => a.parts(|r| Self::arg(r as usize), |r, o, z, k| if r >= V { self.mem(true, k, r, Self::SP, !h + o); } else { self.put(r, Self::SP, !h + o, z); }),
-                By::Ref => { let r = if on { self.mem(false, KPTR, Self::A, Self::SP, off); Self::A } else { Self::arg(a.reg as usize) }; self.copy(Self::SP, !h, r, 0, a.lay.size); }
+                By::Ref => { let r = if on { self.mem(false, KPTR, Self::A, up, off); Self::A } else { Self::arg(a.reg as usize) }; self.copy(Self::SP, !h, r, 0, a.lay.size); }
                 _ => {
                     let k = a.lay.kind;
-                    let r = if on { let r = if h < 0 { Self::A } else { h as u32 }; self.mem(false, k, r, Self::SP, off); r } else { if fl { V + a.vreg } else { let r = Self::arg(a.reg as usize); self.small(r, k); r } };
+                    let r = if on { let r = if h < 0 { Self::A } else { h as u32 }; self.mem(false, k, r, up, off); r } else { if fl { V + a.vreg } else { let r = Self::arg(a.reg as usize); self.small(r, k); r } };
                     if h < 0 { self.mem(true, k, r, Self::SP, !h); } else { self.mov(h as u32, r); }
                 }
             }
