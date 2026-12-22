@@ -307,10 +307,11 @@ name may occur once in a pattern, and once in a parameter list.
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
 - `!` occurs only as a fn return type; it is also the type of diverging expressions.
-- Field order, padding, enum tag size and niche use are the implementation's choice, as in rustc. Programs must not
-  observe them: `size_of` results may be used for allocation but not printed. `size_of::<T>()` must be a multiple of the
-  alignment, and an array has no extra padding. Suggested: declaration order with C alignment; enum = tag (1/2/4 bytes)
-  + union of payloads. Zero-sized types are ordinary values.
+- Layout of `repr(Rust)` types: field order and padding are the implementation's choice, but what Rust guarantees must hold:
+  `Option<T>` (and any enum of the same shape) of `&T`, `&mut T`, fn pointers, and later `Box`, `NonNull` and `NonZero*` has the size,
+  alignment and C ABI of `T`, with `None` all zero. Goal beyond that: the sizes of rustc (fields ordered by alignment, invalid values
+  of `bool`, `char`, references and enums hold the tag, also through several levels), because programs and upstream tests assert them.
+  TODO on main 7bfe82c: neither is there yet; `Option<&u8>` has 16 bytes, fields are in the order of declaration.
 - A type containing itself without indirection is an error and must be detected, not looped on. Same for cycles among
   type aliases and among consts.
 - Enum discriminants count up from 0, or from the previous explicit `= constant` plus 1. Explicit discriminants are
