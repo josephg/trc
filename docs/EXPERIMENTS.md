@@ -315,3 +315,8 @@ lost its own `drop` whenever one of its fields was mentioned. The generator only
 assigned parts, it found that within minutes, and a bug on main without any `Drop`: a `move` closure that calls a method through a reference to part of a captured
 variable captured that part twice and changed only one copy (`tests/run_closures/parts_by_reference.rs`). Generate uses of a value, not only its life.
 **To be confirmed on leaf:** all times, r100 and r1m at `-j 1` and 8 above all, and k100 and m1 against b2e0b12.
+**Checked again at the merge** (b081458, M1, PGO as shipped, minimum of 40 runs, 12 for the large files). Time against main before: r100 +1.8%, r1m +1.8%, k100 +1.7%, m1 +1.4%
+at `-j 1`; -0.6%, +0.3%, +0.2%, +1.1% at `-j 8`. Against b2e0b12: **k100 +4.9%, m1 +4.2%** at `-j 1` (limit 5%: used up), +0.8%, +2.9% at `-j 8`.
+Drops against clean-up by hand: k1-s1 14.49 against 13.47 ms (+8%), k8-s1 16.26 against 15.31 (+6%) at `-j 1`, but **6.97 against 5.80 (+20%) and 7.86 against 7.00 (+12%) at
+`-j 8`**: 0.44 ms of that is lexing (1.59 against 1.15, although it is faster on one thread), the rest bodies. Not explained yet.
+r100cd takes 44.5 ms where r100 takes 31.6, for about as many lines, but it also makes 41% more code: 22.6 ns per byte of code in both.
