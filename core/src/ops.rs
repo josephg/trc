@@ -5,13 +5,15 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool { self.g.core.0 != 0 }
+    /// What rustc only allows in constants with one of its features for traits, which its core uses.
+    #[inline]
+    pub(super) fn gated(&self, what: &str) { if self.kctx && !self.g.in_core(self.module) { self.err(format!("{what} is not allowed in constants and `const fn`s")); } }
     pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
-    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
+    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
-        if self.cmode { self.err("calls are not allowed in constants"); }
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
@@ -29,6 +31,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_bin(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
+        self.gated("this operator");
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v, t0);
@@ -50,6 +53,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
+        self.gated("this operator");
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
         let pl = self.own(pl);
         let v = self.addr_of(pl);
@@ -77,6 +81,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
+        self.gated("this comparison");
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty);
         let tag = self.cmp_tag(o, lt);
@@ -132,11 +137,12 @@ impl<'g> Fx<'g> {
     pub(super) fn coerce_ref(&mut self, e: E, w: Ty) -> Option<E> {
         let (kd, to) = self.deref_ty(w);
         let (n, x) = (self.pos(), self.b.extra.len());
-        let (mut e, mut steps) = (self.deref(e), 0);
+        let (mut e, mut steps, mut shared) = (self.deref(e), 0, false);
         loop {
             let t = self.sh(e.ty);
             steps += 1;
             if steps > self.g.mac.limit.load(std::sync::atomic::Ordering::Relaxed) { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
+            if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.
             let Some(y) = next else { self.b.insts.truncate(n as usize); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
@@ -144,7 +150,7 @@ impl<'g> Fx<'g> {
             self.learn(e.ty);
             if self.same(e.ty, to) != 0 && self.unify(e.ty, to) { break; }
         }
-        if kd == MUTREF { e = self.own(e); }
+        if kd == MUTREF { if shared { self.err("cannot borrow data in a `&` reference as mutable"); } e = self.own(e); }
         Some(E { ty: w, v: self.addr_of(e) })
     }
     /// The pointer `e` as another one of the values in `m`, all pointers. If it cannot become what they are, they must become what it is: that happens
@@ -196,6 +202,7 @@ impl<'g> Fx<'g> {
     }
     /// `e[i]` by `Index`.
     pub(super) fn index_by(&mut self, e: E, i: E) -> E {
+        self.gated("this index");
         let t = self.sh(e.ty);
         let base = self.args.len();
         self.push_ref(e); self.push_val(i);
@@ -311,6 +318,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn question(&mut self, e: E) -> E {
         let tk = self.p - 1;
+        self.gated("`?`");
         self.learn(e.ty);
         let ty = self.sh(e.ty);
         let ai = self.adt_of(ty);

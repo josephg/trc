@@ -1,0 +1,1 @@
+#![allow(overflowing_literals)] fn main() { let x: u8 = 256; assert!(x == 0); let y = 200 as i8; assert!(y == -56); let z: i8 = -129; assert!(z == 127); let u = 257; let v: u8 = u; assert!(u as i32 == 1 && v == 1); let w = -128; let k: i8 = w; assert!(k == i8::MIN); }

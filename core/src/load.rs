@@ -41,7 +41,7 @@ pub struct Files {
 
 /// A thread's own piece of text and token space.
 #[derive(Default)]
-struct Room { s: usize, e: usize, t: usize, te: usize }
+struct Room { s: usize, e: usize, t: usize, te: usize, /* from `lex` */ inner: Vec<u32> }
 impl Room {
     fn new(g: &G, n: usize) -> Room { let mut r = Room::default(); r.text(g, n); r.toks(g, n); r }
     /// `n` more, from a multiple of `n` on if that is `BIG`.
@@ -145,8 +145,9 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
 fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
     if room.te - room.t < file.e - p + 2 { room.toks(g, (file.e - p + 2).max(PIECE)); }
     let base = room.t;
-    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).and_then(|n| utf8(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
+    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None, &mut room.inner).and_then(|n| utf8(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
     room.t += n + 1;
+    room.inner.iter_mut().for_each(|q| *q += base as u32);
     Ok(Box::leak(Box::new(Cut { s: p, e: file.e, base: base as u32, n: n as u32, file, offs: OnceLock::new() })))
 }
 /// Text must be UTF-8. The lexer sees that only outside of comments and literals.
@@ -158,7 +159,7 @@ fn utf8(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
 /// The error with its place, which for some takes another go.
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
     let mut buf: Vec<u32> = Vec::with_capacity(file.e - p + 2);
-    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None).err().unwrap_or(e);
+    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None, &mut vec![]).err().unwrap_or(e);
     CompileError { tok: 0, msg: e.1.into(), at: Some((file, e.0)) }
 }
 
@@ -191,7 +192,7 @@ impl Work<'_> {
             let (file, p) = read(g, t, room);
             self.bytes.fetch_add(file.e - file.s, Relaxed);
             if file.e - p > self.size { self.large.lock().unwrap().push((t.id, file, p)); return None; }
-            Some(lex_whole(g, file, p, room).and_then(|c| { cuts.push(c); guard(|| { let l = collect::walk(g, c.base, c.base + c.n, collect::FILE); let k = self.kids(file, &l); (file, l, k) }) }))
+            Some(lex_whole(g, file, p, room).and_then(|c| { cuts.push(c); guard(|| { let l = collect::walk(g, c.base, c.base + c.n, collect::FILE, std::mem::take(&mut room.inner)); let k = self.kids(file, &l); (file, l, k) }) }))
         });
         if let Some(r) = r.unwrap_or_else(|e| Some(Err(e))) { got.push((t.id, r)); }
         self.left.fetch_sub(1, SeqCst);
@@ -244,13 +245,14 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
         let tp = g.toks as usize;
         let at = |i: usize| base + l[i].0 - p + i;
         let res = par::map(threads, l.len(), |_| (), |_, i| {
-            let ((s, e), base, mut open) = (l[i], at(i), lex::Loose::default());
+            let ((s, e), base, mut open, mut inner) = (l[i], at(i), lex::Loose::default(), vec![]);
             let out = unsafe { (tp as *mut u32).add(base) };
             if !one { soon_used(out as *mut u8, (e - s) / 2); }
-            let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) })?;
+            let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) }, &mut inner)?;
+            inner.iter_mut().for_each(|q| *q += base as u32);
             utf8(g, s, e)?;
             if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
-            Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }))))
+            Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }, inner))))
         });
         let (mut loose, mut walks, mut bad, mut done) = (vec![], vec![], None, vec![]);
         for (i, r) in res.into_iter().enumerate() {
@@ -350,7 +352,7 @@ fn own_file(g: &G, name: &str, text: &str, rank: u32, start: u8) -> Result<Vec<C
     let c = lex_whole(g, file, s, &mut room)?;
     let all = g.files.cuts.get_mut();
     all.push(c); all.sort_unstable_by_key(|c| c.base);
-    Ok(collect::walk(g, c.base, c.base + c.n, start))
+    Ok(collect::walk(g, c.base, c.base + c.n, start, room.inner))
 }
 /// Puts the chunks of all files in the order of the source, or returns the first error in it. `first`: the number of the first file that `chunks` name.
 fn in_order(g: &G, chunks: Vec<Chunk>, first: usize, got: &mut [Option<Got>]) -> Result<Vec<Chunk>, CompileError> {

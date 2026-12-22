@@ -63,7 +63,7 @@ impl G {
             match t & 63 {
                 k::COMMA if d <= 0 => return q + 1,
                 k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
-                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2,
                 _ => {}
             }
             q += 1;
@@ -79,13 +79,27 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::COMMA if d == 0 => return q + 1, k::GT | k::SHR if d == 0 => return q, k::LP | k::LB | k::LC => q += t >> 6, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, _ => {} }
+            match t & 63 { k::COMMA if d == 0 => return q + 1, k::GT | k::SHR if d == 0 => return q, k::LP | k::LB | k::LC => q += t >> 6, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2, _ => {} }
             q += 1;
         }
     }
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
     pub fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
     /// The end of the item at `q`, after its attributes.
+    /// Does an item start at `q`, where a statement may?
+    pub fn item_at(&self, q: u32) -> bool {
+        let (t, n) = (self.tok(q), self.tok(q + 1));
+        t & 63 == k::KW && match t >> 6 {
+            s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE | s::EXTERN => true,
+            s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
+            s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
+            s::UNSAFE => n & 63 != k::LC,
+            _ => false,
+        }
+    }
+    /// Is the `const` at `q` that of a fn?
+    #[inline]
+    pub fn const_fn(&self, q: u32) -> bool { self.tok(q) == kw(s::CONST) && matches!(self.tok(q + 1), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) }
     pub fn skip_item(&self, mut q: u32) -> u32 {
         self.attributed(q, NONE);
         // `d`: depth of `<`. Braces in there are arguments.
@@ -94,7 +108,7 @@ impl G {
             let t = self.tok(q);
             match t & 63 {
                 k::EOF | k::RC => fail(q, "unexpected end of an item"),
-                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2,
                 k::SEMI => return q + 1,
                 // A module that ends in another chunk: only a walk in one piece can skip it.
                 k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),

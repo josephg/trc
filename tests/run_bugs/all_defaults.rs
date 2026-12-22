@@ -1,0 +1,1 @@
+struct W<T = u8>(T); type A = W; fn f(x: W) -> W { x } impl W { fn g(&self) -> u8 { self.0 } } fn main() { let w = W(3i32); let v = f(W(1)); assert!(v.g() == 1); let a: A = v; let b: W = W(7); assert!(b.g() == 7); let c = W::<u16>(4); }

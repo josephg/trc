@@ -41,6 +41,8 @@ syms! { NPRE:
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" STD "std" ALLOC "alloc" }
+/// Keywords that items begin with, as bits.
+pub const ITEMS: u64 = 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
 #[inline]
@@ -299,16 +301,17 @@ static PUNCT: [[u8; 4]; 128] = { // without `!`: [single, with '=', doubled, spe
     p!(b':', COLON); t[b':' as usize][2] = k::PATH as u8; p!(b'.', DOT); t[b'.' as usize][2] = k::DOT2 as u8;
     t };
 
+/// `inner` gets the tokens within brackets that are in `ITEMS`: there may be items in the bodies of fns.
 /// Lexes `src[p..end]`; `src` must be followed by at least 128 NUL bytes. Tokens go to `out`.
 /// `pos` optionally receives byte offsets (diagnostics only). Returns the token count (without EOF).
 ///
 /// Works on bitmaps: one bit per token start (identifier runs, and every punctuation byte), so
 /// whitespace costs nothing and identifier lengths come from a count-trailing-zeros.
-pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos: Option<&mut Vec<u32>>, loose: Option<&mut Loose>) -> Result<usize, LexErr> {
-    if pos.is_some() { lex1::<true>(src, begin, end, out, syms, pos, loose) } else { lex1::<false>(src, begin, end, out, syms, None, loose) }
+pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos: Option<&mut Vec<u32>>, loose: Option<&mut Loose>, inner: &mut Vec<u32>) -> Result<usize, LexErr> {
+    if pos.is_some() { lex1::<true>(src, begin, end, out, syms, pos, loose, inner) } else { lex1::<false>(src, begin, end, out, syms, None, loose, inner) }
 }
 /// `POS`: `pos` is there.
-fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, mut loose: Option<&mut Loose>) -> Result<usize, LexErr> {
+fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, mut loose: Option<&mut Loose>, inner: &mut Vec<u32>) -> Result<usize, LexErr> {
     let mut n = 0usize;
     let mut open: Vec<u32> = Vec::with_capacity(64);
     macro_rules! at { ($i:expr) => { unsafe { *src.get_unchecked($i) } }; }
@@ -350,6 +353,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 }
                 let key = if len <= 8 { rd8(src, st) & (!0u64 >> (64 - 8 * len as u32)) } else { key_of(src, st, len) };
                 let id = syms.intern(key, st as u32);
+                if id < 64 && ITEMS >> id & 1 != 0 && !open.is_empty() { inner.push(n as u32); }
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
                 let mut v = 0u64;
