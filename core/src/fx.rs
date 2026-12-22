@@ -2802,7 +2802,7 @@ impl<'g> Fx<'g> {
             }
             if t & 63 == k::MACID || self.peek(1) == k::PATH && self.at_mac_path() {
                 if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); continue; }
-                if let Some((after, semi)) = self.mac_stmt(end) {
+                if let Some((after, semi)) = self.mac_stmt(end, &up) {
                     let last = !semi && after == end && up.last().is_none_or(|f| f.last);
                     let (a, b, _) = self.expand();
                     self.x.depth += 1;

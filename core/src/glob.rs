@@ -333,10 +333,9 @@ impl G {
     pub fn tok(&self, i: u32) -> u32 { unsafe { *self.toks.add(i as usize) } }
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE { return PRE[sym as usize]; }
-        let o = self.syms.names[..][sym as usize] as usize;
-        let mut e = o;
-        while self.src[e].is_ascii_alphanumeric() || self.src[e] == b'_' { e += 1; }
-        std::str::from_utf8(&self.src[o..e]).unwrap()
+        let l = self.lit(sym);
+        let e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
+        std::str::from_utf8(&l[..e]).unwrap()
     }
 
     // ---- types
@@ -1060,7 +1059,7 @@ impl<'g> Collect<'g> {
                 self.define(self.m, name, mkdef(d::TRAIT, id), 0, vis);
                 self.define(self.m, SCOPE | id, mkdef(d::TRAIT, id), 0, vis);
             }
-            s::CONST => { let (n, c) = self.konst(0); self.mark(n); self.define(self.m, n, 0, c, vis); }
+            s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.mark(n); self.define(self.m, n, 0, c, vis); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let (n, c) = self.konst(1 + m as u8); self.define(self.m, n, 0, c, vis); }
             s::TYPE => { let n = self.ident(); self.skip_generics(); self.want(k::EQ, "`=`"); let a = g.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, self_ty: NONE }); self.define(self.m, n, mkdef(d::ALIAS, a), 0, vis); self.skip_to_semi(); }
             _ => { self.p = start; if self.at_mac() { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
@@ -1104,7 +1103,7 @@ impl<'g> Collect<'g> {
         }
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
-        let name = self.ident();
+        let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         let c = self.g.consts.push(Konst { name, module: self.m, self_ty: NONE, tok: self.p, ty: 0, state: 0, kind, val: 0, obj: 0, scalar: false, igt: 0, tr: 0, np: 0, b0: 0, nb: 0 });
         self.skip_to_semi();
         (name, mkdef(d::CONST, c))

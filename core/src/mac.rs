@@ -443,7 +443,7 @@ impl Def_<'_> {
             } else if t == odd::DOLLAR {
                 let n = norm(g.tok(q + 1));
                 if !matches!(n & 63, k::IDENT | k::KW) || q + 1 >= end { fail(q + 1, "expected identifier or `(` after `$`"); }
-                if n == kw(s::CRATE) { fail(q + 1, "`$crate` may not be used in macro patterns"); }
+                if n == kw(s::CRATE) { self.arm.ops.push(Op::Tok(n)); q += 2; continue; }
                 let f = norm(g.tok(q + 3));
                 if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(f & 63, k::IDENT | k::KW) { fail(q, "missing fragment specifier"); }
                 if (f >> 6).wrapping_sub(s::FR_BLOCK) > fr::VIS || f & 63 != k::IDENT { fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f >> 6))); }
@@ -469,11 +469,11 @@ impl Def_<'_> {
         true
     }
     fn nullable_to(&self, i: usize, end: usize) -> bool { (i..end).all(|i| matches!(self.arm.ops[i], Op::Frag(fr::VIS, _) | Op::Seq { .. } | Op::Again { .. } | Op::Sep(_) | Op::After { .. })) }
-    /// The steps that may come at `i`.
+    /// The steps that may come at `i`. Like rustc, forgets that what a repetition without separator repeats may follow itself.
     fn next(&self, i: u32, l: &mut Vec<u32>) {
         if l.contains(&i) { return; }
         l.push(i);
-        match self.arm.ops[i as usize] { Op::Seq { end, opt, .. } => { self.next(i + 1, l); if opt { self.next(end, l); } } Op::Again { first, once, .. } => { self.next(i + 1, l); if !once { self.next(first, l); } } Op::Sep(_) => self.next(i + 2, l), Op::After { first, .. } => self.next(first, l), _ => {} }
+        match self.arm.ops[i as usize] { Op::Seq { end, opt, .. } => { self.next(i + 1, l); if opt { self.next(end, l); } } Op::Again { .. } => self.next(i + 1, l), Op::Sep(_) => self.next(i + 2, l), _ => {} }
     }
     /// Checks what follows each fragment: a later Rust may let it be longer.
     fn check_follow(&self, q: u32) {
@@ -522,7 +522,6 @@ impl Def_<'_> {
                         self.body(q + 2, q + 1 + (n >> 6), inarg, &mut l);
                         l.sort_unstable(); l.dedup();
                         l.retain(|v| self.arm.vars[*v as usize].depth != 0);
-                        if l.is_empty() { fail(q + 1, "attempted to repeat an expression containing no syntax variables matched as repeating at this depth"); }
                         let v0 = self.arm.rvars.len() as u32;
                         self.arm.rvars.extend(&l);
                         self.arm.out[at] = Out::Rep { end: self.arm.out.len() as u32, sep, vars: (v0, l.len() as u32) };
@@ -1182,13 +1181,13 @@ impl G {
             let punct = |t: u32| !word(t) && !opens(t);
             if joint { if word(t) && word(u) { o.push(' '); } continue; }
             let tight = t == k::DOT && !punct(u) || t == odd::DOLLAR && matches!(u & 63, k::IDENT | k::MACID | k::KW) || !punct(t) && matches!(u, k::COMMA | k::SEMI | k::DOT)
-                || u & 63 == k::LP && (matches!(t & 63, k::IDENT | k::MACID) || t == kw(s::FN) || t == kw(s::SELFTY) || t == kw(s::PUB)) || t == k::HASH && u & 63 == k::LB;
+                || u & 63 == k::LP && (matches!(t & 63, k::IDENT | k::MACID) || t == kw(s::FN) || t == kw(s::SELFTY) || t == kw(s::PUB)) || t == k::HASH && u & 63 == k::LB || u == k::BANG && matches!(t & 63, k::IDENT | k::MACID);
             if !tight { o.push(' '); }
         }
     }
 }
 /// Text of punctuation, from `LP` on.
-const PTEXT: [&str; 46] = ["(", "[", "{", ")", "]", "}", ",", ";", ":", "::", ".", "..", "..=", "->", "=>", "#", "@", "=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=", "*", "/", "%", "+", "-", "<<", ">>", "&", "^", "|", "==", "!=", "<", ">", "<=", ">=", "&&", "||"];
+const PTEXT: [&str; 47] = ["(", "[", "{", ")", "]", "}", ",", ";", ":", "::", ".", "..", "..=", "->", "=>", "#", "@", "=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=", "*", "/", "%", "+", "-", "<<", ">>", "&", "^", "|", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "!"];
 
 // ---------------------------------------------------------------- items
 /// A macro called between items whose name was not known yet.

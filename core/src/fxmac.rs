@@ -133,8 +133,8 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn at_mac_path(&self) -> bool { let mut q = self.p; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
     /// Is the macro call at the cursor a statement of its own, in a block that ends at `end`? If so: the position after it and the `;`,
-    /// and whether there is a `;`. `x`: the block is an expansion.
-    pub(super) fn mac_stmt(&self, end: u32) -> Option<(u32, bool)> {
+    /// and whether there is a `;`. `up`: the expansions that the block is within.
+    pub(super) fn mac_stmt(&self, end: u32, up: &[Frame]) -> Option<(u32, bool)> {
         let g = self.g;
         let mut q = self.p;
         while g.tok(q) & 63 != k::MACID { q += 1; }
@@ -143,6 +143,7 @@ impl<'g> Fx<'g> {
         if !matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) { return None; }
         q += (g.tok(q) >> 6) + 1;
         if q < end && g.tok(q) == k::SEMI { return Some((q + 1, true)); }
+        if let (true, Some(f)) = (q == end, up.last()) { return Some((q, f.semi)); }
         if brace && g.tok(q) != k::DOT && g.tok(q) != odd::QUEST { return Some((q, false)); }
         None
     }
