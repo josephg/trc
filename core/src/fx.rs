@@ -54,6 +54,7 @@ pub struct Fx<'g> {
     vars: Vec<Var_>,
     scope: Vec<u32>,       // symbol -> var index + 1
     undo: Vec<(u32, u32)>, // (symbol, previous)
+    pls: Vec<V>, // places of the parameters
     loopstack: Vec<u32>,
     cx: Vec<LoopCx>,
     args: Vec<(Ref, u32)>,
@@ -147,7 +148,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             own: NONE, owna: 0, inbody: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
@@ -1181,7 +1182,7 @@ impl<'g> Fx<'g> {
     /// Reads a place; pending bools stay pending.
     #[inline]
     fn pre(&mut self, e: E) -> E {
-        if matches!(e.v, L(..) | Var(_)) && self.dr { match e.v { L(p, o) => self.moved(p, o, e.ty), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty), _ => {} } }
+        if self.dr { match e.v { L(p, o) => self.moved(p, o, e.ty), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty), _ => {} } }
         self.pre0(e)
     }
     /// The same, whoever uses the value: the place keeps it.
@@ -1885,7 +1886,6 @@ impl<'g> Fx<'g> {
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty)))
     }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
-    #[inline]
     #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
         let g = self.g;
@@ -3238,10 +3238,11 @@ impl<'g> Fx<'g> {
             if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
         }
         // First give every parameter its registers, then bind patterns.
-        let mut pls = [Unit; 256];
-        for i in 0..fun.nparams {
-            let ty = ptys[i as usize];
-            pls[i as usize] = match self.cls(ty) { Cls::Unit => Unit, Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+        let mut pls = std::mem::take(&mut self.pls);
+        pls.clear();
+        for &ty in ptys {
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            pls.push(v);
         }
         for i in 0..fun.nparams {
             let ty = ptys[i as usize];
@@ -3255,6 +3256,7 @@ impl<'g> Fx<'g> {
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;
         }
+        self.pls = pls;
         self.p = fun.body;
         let byval = fun.tr != 0 && fun.of_trait().is_some_and(|t| !fun.sized && !g.self_sized(t));
         let rt = self.ret;

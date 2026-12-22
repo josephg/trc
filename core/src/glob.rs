@@ -847,7 +847,7 @@ impl G {
         0
     }
     fn lookup_globs(&self, m: u32, sym: u32, ns: usize) -> Def {
-        let mut seen = vec![m];
+        let mut seen = Few::new(m, 1, |m| m);
         let mut i = 0;
         let mut found = 0;
         // Breadth-first over the glob graph; every hop must be visible from the module that globs.

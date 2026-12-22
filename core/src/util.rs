@@ -208,6 +208,11 @@ impl Few {
         if n <= 8 { for i in 0..n { l.a[i as usize] = f(s + i); } } else { l.v.extend((s..s + n).map(f)); }
         l
     }
+    #[inline]
+    pub fn push(&mut self, x: u32) {
+        if self.n < 8 { self.a[self.n] = x; } else { if self.n == 8 { self.v.extend(self.a); } self.v.push(x); }
+        self.n += 1;
+    }
 }
 impl Deref for Few { type Target = [u32]; #[inline] fn deref(&self) -> &[u32] { if self.n <= 8 { &self.a[..self.n] } else { &self.v } } }
 
