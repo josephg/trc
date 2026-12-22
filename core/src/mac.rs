@@ -1115,7 +1115,7 @@ impl X<'_> {
             Native::Column => { none(); number(g.place(g.srcpos(call)).1) }
             Native::File => { none(); string(g.path.as_bytes()) }
             Native::ModulePath => { none(); string(g.module_path(self.module).as_bytes()) }
-            Native::Cfg => { let mut q = s; let r = self.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
+            Native::Cfg => { let mut q = s; let r = g.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
             Native::CompileError => { let mut b = vec![]; let q = self.piece(s, false, &mut b); if q < e && (q + 1 != e || g.tok(q) != k::COMMA) { fail(q, "compile_error! takes 1 argument"); } fail(call, String::from_utf8_lossy(&b).into_owned()) }
             Native::No => unreachable!(),
         };
@@ -1149,30 +1149,6 @@ impl X<'_> {
             _ => fail(q, "expected a literal"),
         }
         q + 1
-    }
-    fn cfg(&self, q: &mut u32) -> bool {
-        let g = self.g;
-        let t = g.tok(*q);
-        if t == kw(s::TRUE) || t == kw(s::FALSE) { *q += 1; return t == kw(s::TRUE); }
-        if t & 63 != k::IDENT { fail(*q, "expected a `cfg` predicate"); }
-        let n = g.name(t >> 6);
-        *q += 1;
-        if g.tok(*q) & 63 == k::LP {
-            let e = *q + (g.tok(*q) >> 6);
-            *q += 1;
-            let mut l = vec![];
-            while *q < e { l.push(self.cfg(q)); if *q < e { if g.tok(*q) != k::COMMA { fail(*q, "expected `,`"); } *q += 1; } }
-            *q = e + 1;
-            return match n { "all" => l.iter().all(|x| *x), "any" => l.iter().any(|x| *x), "not" if l.len() == 1 => !l[0], _ => fail(e, "invalid `cfg` predicate") };
-        }
-        if g.tok(*q) == k::EQ {
-            let v = g.tok(*q + 1);
-            if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); }
-            *q += 2;
-            let v = str_bytes(g.lit(v >> 6), 0);
-            return g.target.is(n, &v);
-        }
-        n == "debug_assertions" || g.target.is("target_family", n.as_bytes())
     }
 }
 

@@ -13,10 +13,12 @@ pub const TARGETS: [Target; 4] = [
     Target { name: "wasm32-unknown-unknown", arch: Arch::Wasm32, lg: 2, arch_name: "wasm32", os: "unknown", family: "wasm", vendor: "unknown", env: "" },
 ];
 impl Target {
-    /// Does `cfg(name = "value")` hold?
-    pub fn is(&self, name: &str, v: &[u8]) -> bool {
-        let x = match name { "target_os" => self.os, "target_family" => self.family, "target_arch" => self.arch_name, "target_pointer_width" => if self.lg == 3 { "64" } else { "32" }, "target_endian" => "little", "target_vendor" => self.vendor, "target_env" => self.env, "panic" => "abort", _ => return false };
-        x.as_bytes() == v
+    /// What is set for `cfg`, as rustc prints it. Not yet: `target_feature`, `target_has_atomic`, `target_abi`.
+    pub fn cfgs(&self) -> Vec<String> {
+        let mut l = vec!["debug_assertions".to_string(), "panic=\"abort\"".into(), "target_endian=\"little\"".into()];
+        if self.family == "unix" { l.push("unix".into()); }
+        for (n, v) in [("arch", self.arch_name), ("os", self.os), ("family", self.family), ("vendor", self.vendor), ("env", self.env), ("pointer_width", if self.lg == 3 { "64" } else { "32" })] { l.push(format!("target_{n}=\"{v}\"")); }
+        l
     }
 }
 pub fn find(name: &str) -> Option<&'static Target> { TARGETS.iter().find(|t| t.name == name) }

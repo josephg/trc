@@ -1,4 +1,4 @@
-mod arm64; mod ceval; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use par::par;
@@ -14,14 +14,15 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (mut input, mut out, mut threads, mut time, mut reps) = (None, "a.out".to_string(), 0usize, false, 1);
     let mut target = target::host();
+    let mut cfgs: Vec<String> = vec![];
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
+        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--cfg" => { i += 1; cfgs.push(args[i].clone()); } "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
         i += 1;
     }
     let Some(input) = input else { eprintln!("usage: derust input.rs -o output [-j N] [--time]"); std::process::exit(2) };
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..reps { c = match target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(target, &input, &out, threads, time), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(target, &input, &out, threads, time), target::Arch::Wasm32 => compile::<wasm::Wasm>(target, &input, &out, threads, time) }; } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..reps { c = match target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(target, &input, &out, threads, time, &cfgs), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(target, &input, &out, threads, time, &cfgs), target::Arch::Wasm32 => compile::<wasm::Wasm>(target, &input, &out, threads, time, &cfgs) }; } c }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 
@@ -108,7 +109,6 @@ fn chunks(src: &[u8], len: usize, threads: usize) -> Vec<(usize, usize, usize)> 
 /// Lexes all chunks and walks the items in each. If anything is wrong and there are several, then maybe with the guess where to
 /// cut, and all is done again in one piece: so errors never depend on the number of threads.
 fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, CompileError> {
-    let mut scale = 1;
     loop {
         *g.mac.offsets.get_mut() = g.chunks.iter().map(|_| Default::default()).collect();
         let tp = g.toks as usize;
@@ -117,10 +117,9 @@ fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, Com
             let (base, mut l) = (s + i, lex::Loose::default());
             if g.chunks.len() > 1 { soon_used(unsafe { (tp as *mut u32).add(base) } as *mut u8, (e - s) / 2); }
             let n = lex::lex(g.src, s, e, unsafe { (tp as *mut u32).add(base) }, &g.syms, None, Some(&mut l)).map_err(|e| Some(e))?;
-            if g.syms.full.load(Relaxed) || l.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != lex::kw(lex::s::MOD)) { return Err(None); }
+            if l.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != lex::kw(lex::s::MOD)) { return Err(None); }
             Ok((n, l, guard(|| collect::walk(g, base as u32, (base + n) as u32))))
         });
-        if g.syms.full.load(Relaxed) { scale *= 8; *g.syms.get_mut() = lex::Syms::new(len, scale, threads == 1); continue; }
         let one = g.chunks.len() == 1;
         let (mut loose, mut walks, mut bad) = (vec![], vec![], None);
         for (i, r) in res.into_iter().enumerate() {
@@ -136,7 +135,7 @@ fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, Com
     }
 }
 
-fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, threads: usize, time: bool) -> i32 {
+fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, threads: usize, time: bool, cfgs: &[String]) -> i32 {
     let t0 = Instant::now();
     let mut marks: Vec<(&str, f64)> = vec![];
     let mut last = t0;
@@ -156,11 +155,12 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
     let cap = len + (1 << 22); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, 1, threads == 1)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
+        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
-        nsym: Phase::new(0), x0: x0 as u32, side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(x0, mac::text0(src.len()) + mac::PRELUDE.len() + 128, cap)),
+        nsym: Phase::new(0), x0: x0 as u32, side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(x0, mac::text0(src.len()) + mac::PRELUDE.len() + 128 + cfg::TEXT, cap)),
+        cfg: cfg::Cfg::new(target, cfgs),
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -647,7 +647,8 @@ fn signatures(g: &'static G, threads: usize) {
         p += 1;
         let mut n = 0;
         while p < end {
-            p = collect::attrs(g, p).0;
+            p = g.present(p, end, |q| g.skip_elem(q, end, true));
+            if p >= end { break; }
             if g.tok(p) == lex::kw(lex::s::PUB) { p += 1; if g.tok(p) & 63 == lex::k::LP && matches!(g.tok(p + 1), x if x == lex::kw(lex::s::CRATE) || x == lex::kw(lex::s::SUPER) || x == lex::kw(lex::s::SELF) || x == lex::kw(lex::s::IN)) { p += (g.tok(p) >> 6) + 1; } }
             let name = if kind == 0 { if g.tok(p) & 63 != lex::k::IDENT || g.tok(p + 1) != lex::k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { n };
             if gt != 0 { fx.enter_adt(a); } else { fx.reset(); }
@@ -666,7 +667,7 @@ fn signatures(g: &'static G, threads: usize) {
         if a.kind != 3 { let (f, n) = fields(a.tok, g.adts.at(i), a.kind); let x = g.adts.at(i); x.fields = f; x.nfields = n; } else {
             let mut p = a.tok + 1;
             for v in a.variants..a.variants + a.nvariants {
-                p = collect::attrs(g, p).0 + 1;
+                p = g.present(p, NONE, |q| g.skip_elem(q, NONE, false)) + 1;
                 let kd = g.variants[v as usize].kind;
                 let (f, n) = fields(p, g.adts.at(i), kd);
                 let x = g.variants.at(v as usize); x.fields = f; x.nfields = n;
@@ -684,7 +685,7 @@ fn signatures(g: &'static G, threads: usize) {
         let mut p = a.tok + 1;
         let mut next = 0i64;
         for v in a.variants..a.variants + a.nvariants {
-            p = collect::attrs(g, p).0 + 1;
+            p = g.present(p, NONE, |q| g.skip_elem(q, NONE, false)) + 1;
             if g.variants[v as usize].kind != 2 { p += (g.tok(p) >> 6) + 1; }
             if g.tok(p) == lex::k::EQ { fx.reset(); (fx.p, fx.module, fx.self_ty) = (p + 1, a.module, a.ty); next = fx.const_disc(); p = fx.p; }
             g.variants.at(v as usize).disc = next; next += 1;

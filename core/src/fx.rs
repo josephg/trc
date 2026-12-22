@@ -2699,6 +2699,7 @@ impl<'g> Fx<'g> {
         let out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
         while self.p < end {
+            if self.t() == k::HASH { self.p = self.g.present(self.p, end, |q| self.skip_arm(q, end)); continue; }
             let f = self.label();
             let mark = self.undo.len();
             self.bind_base = mark;
@@ -2905,6 +2906,7 @@ impl<'g> Fx<'g> {
     fn block1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         // `end`, `want` and `dst` change while the expansions of macros that are statements are read in place: `up` is their number.
         let mut end = self.p + (self.t() >> 6);
+        let close = end; // `end` stops before statements at the end that a `cfg` cuts out
         let (mut want, mut dst, mut up) = (want, dst, 0);
         if self.t() & 63 != k::LC { self.err("expected `{`"); }
         self.p += 1;
@@ -2925,7 +2927,7 @@ impl<'g> Fx<'g> {
             }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last { s0 as u32 } else { under.min(m as u32) }; }
             let t = self.t();
-            if t == k::SEMI { self.p += 1; continue; }
+            if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
@@ -2967,8 +2969,38 @@ impl<'g> Fx<'g> {
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
-        self.p = end + 1;
+        self.p = close + 1;
         r
+    }
+    /// Reads attributes in front of a statement and skips it if they cut it out; else skips only them. Returns the end of the block, or where the
+    /// statement ends if all after it is cut out: then its value is that of the block.
+    #[cold]
+    #[inline(never)]
+    fn attr_stmt(&mut self, end: u32) -> u32 {
+        let (g, off) = (self.g, |r: u8| r & crate::collect::OFF != 0);
+        let (q, r) = crate::collect::attrs(g, self.p);
+        if off(r) { self.p = self.skip_stmt(q, end); return end; }
+        self.p = q;
+        let e = self.skip_stmt(q, end);
+        let mut z = e;
+        while z < end && g.tok(z) == k::HASH { let (q, r) = crate::collect::attrs(g, z); if !off(r) { return end; } z = self.skip_stmt(q, end); }
+        if z >= end { e } else { end }
+    }
+    /// The end of the statement at `q`.
+    fn skip_stmt(&self, mut q: u32, end: u32) -> u32 {
+        let t = self.g.tok(q);
+        if self.is_blocklike(q) && !matches!(self.g.tok(q + 1), x if x & 63 == k::KW && matches!(x >> 6, s::FN | s::IMPL | s::TRAIT | s::EXTERN)) { q = self.stmt_end(q); if self.g.tok(q) != k::DOT { return q; } }
+        else if t & 63 == k::KW && matches!(t >> 6, s::FN | s::USE | s::STRUCT | s::ENUM | s::CONST | s::STATIC | s::TYPE | s::IMPL | s::TRAIT | s::MOD | s::EXTERN | s::PUB | s::UNSAFE) { return self.g.skip_item(q); }
+        else if t & 63 == k::MACID && self.g.tok(q + 1) == k::BANG && self.g.tok(q + 2) & 63 == k::LC { return q + 2 + (self.g.tok(q + 2) >> 6) + 1; }
+        while q < end { match self.g.tok(q) & 63 { k::SEMI => return q + 1, k::LP | k::LB | k::LC | k::NTO => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
+        end
+    }
+    /// The end of the match arm at `q`, with the comma.
+    fn skip_arm(&self, mut q: u32, end: u32) -> u32 {
+        while q < end && self.g.tok(q) != k::FATARROW { if opens(self.g.tok(q)) { q += self.g.tok(q) >> 6; } q += 1; }
+        q += 1;
+        if q < end && self.is_blocklike(q) { let e = self.stmt_end(q); if self.g.tok(e) != k::DOT { return e + (self.g.tok(e) == k::COMMA) as u32; } }
+        self.g.skip_elem(q, end, false)
     }
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) { if DR { return self.drop_unused(e); } if let J(..) = e.v { self.rv(e); } }

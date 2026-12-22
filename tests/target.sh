@@ -16,7 +16,7 @@ one() { f=$1 k=${1//\//_}; h=$( (echo 2 $ora; cat "$f") | git hash-object --stdi
   else b=$W/$k.out; limit 10 "$cc" --target $T "$f" -o "$b" 2>"$W/$k.err" || { echo "COMPILE-FAIL $f: $(head -2 "$W/$k.err" | tr '\n' ' ')"; return; }; fi
   limit 20 $run "$b" > "$W/$k.got" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.got"
   # The part of the oracle's output that got out before a panic.
-  if [ -n "$ora" ] && [ "$ora" = "$run" ] && [ $r = 101 ] && [ "$(tail -c 9 "$e")" = "exit 101" ]; then n=$(($(wc -c < "$e") - 9)); cmp -s <(head -c $n "$e") <(head -c $n "$W/$k.got") && { echo "ok $f"; rm -f "$b" "$W/$k".*; return; }; fi
+  if [ -n "$ora" ] && [ "$ora" = "$run" ] && [ $r = 101 ] && [ "$(tail -c 9 "$e")" = "exit 101" ]; then n=$(($(wc -c < "$e") - 9)); { [ $n = 0 ] || cmp -s <(head -c $n "$e") <(head -c $n "$W/$k.got"); } && { echo "ok $f"; rm -f "$b" "$W/$k".*; return; }; fi
   cmp -s "$e" "$W/$k.got" && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$W/$k.got" | head -${LINES_:-4} | cut -c1-200; }; rm -f "$W/$k".*; }
 export -f one limit
 printf '%s\n' "$@" | xargs -P ${JOBS:-6} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -v '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"; ! grep -qE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log"; r=$?; rm -rf "$W"; exit $r

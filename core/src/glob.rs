@@ -240,6 +240,7 @@ pub struct G {
     pub x0: u32,
     pub side: Phase<*mut u32>,
     pub mac: Box<Shared>,
+    pub cfg: crate::cfg::Cfg,
 }
 unsafe impl Sync for G {}
 unsafe impl Send for G {}
