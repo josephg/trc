@@ -114,6 +114,7 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 let e = q + (g.tok(q) >> 6);
                 while g.tok(q + 1) & 63 == k::NTO { q += 1; }
                 let t = g.tok(q + 1);
+                if t & 63 == k::INTBIG { fail(at, "unsupported: large argument of `repr`"); }
                 if t & 63 != k::INT || !(t >> 6).is_power_of_two() { fail(at, format!("invalid `repr({n})` attribute: not a power of two")); }
                 (arg, q) = (Some((t >> 6).trailing_zeros()), e + 1);
             }
