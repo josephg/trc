@@ -265,6 +265,13 @@ class Gen:
 def run(cmd, t=20):
     try: r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=t); return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired: return 'timeout', b'', b''
+def same(a, x, y):
+    """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
+    wasm and with glibc; there `stdbuf` helps."""
+    want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
+    return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
+def setup(a):
+    a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
 def one(a, seed):
     f = f'{a.tmp}/m{seed}'
     open(f + '.rs', 'w').write(Gen(seed).program())
@@ -273,22 +280,23 @@ def one(a, seed):
             for e in ('.rs', '.a', '.b'):
                 try: os.remove(f + e)
                 except OSError: pass
-    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on', '-C', 'panic=abort', f + '.rs', '-o', f + '.a'], 60)
+    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on', '-C', 'panic=abort'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
     if r[0] != 0:
         # Both should say no; borrows and the like are not checked by COMPILER, so that is not an error.
-        c = run([a.cc, f + '.rs', '-o', f + '.b'])
+        c = run([a.cc] + a.t + [f + '.rs', '-o', f + '.b'])
         bad = c[0] not in (0, 1) or b'internal' in c[2] or b'panicked' in c[2]
         if not bad: e = [l for l in r[2].decode().splitlines() if l.startswith('error')]; clean(); return ('rejected', e[0] if e else '?')
         return ('FAIL', f'{f}.rs: crash {c[2][:200]}')
-    want = run([f + '.a']); c = run([a.cc, f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
+    want = run(a.ref + [f + '.a']); c = run([a.cc] + a.t + [f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
     if c[0] != 0: return ('FAIL', f'{f}.rs: {c[0]} {c[2].decode(errors="replace")[:200].strip()}')
-    got = run([f + '.b']); w = 101 if want[0] == -6 else want[0]
-    if (got[0], got[1]) != (w, want[1]): return ('FAIL', f'{f}.rs: output differs ({want[0]}, {got[0]})')
+    got = run(a.run + [f + '.b'])
+    if not same(a, want, got): return ('FAIL', f'{f}.rs: output differs ({want[0]}, {got[0]})')
     clean(); return ('ok', '')
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=6); ap.add_argument('--tmp', default='/tmp/macrofuzz'); ap.add_argument('--keep', action='store_true'); ap.add_argument('-v', action='store_true')
-    a = ap.parse_args(); os.makedirs(a.tmp, exist_ok=True)
+    ap.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
+    a = ap.parse_args(); setup(a); os.makedirs(a.tmp, exist_ok=True)
     n = {}; why = {}
     with ThreadPoolExecutor(a.j) as ex:
         for k, m in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):

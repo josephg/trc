@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""race.py COMPILER [-s SECONDS] [-j THREADS,..] [-p PROCESSES] FILES : looks for output that depends on thread scheduling.
+"""race.py COMPILER [-s SECONDS] [-j THREADS,..] [-p PROCESSES] [-t TARGET] FILES : looks for output that depends on thread scheduling.
 Compiles each file again and again with several threads and compares every output with that of -j 1. A rare race (one wrong
 file in 1000 runs) needs thousands of runs; tools/check.sh does only a few. A run that takes over 10 s is stopped and counts as wrong.
 Exit status 1 if any output differed."""
 import sys,subprocess,hashlib,time,tempfile,os
 from concurrent.futures import ThreadPoolExecutor
-a=sys.argv[1:]; o={'-s':'50','-j':'2,3,8','-p':'2'}; f=[]
+a=sys.argv[1:]; o={'-s':'50','-j':'2,3,8','-p':'2','-t':''}; f=[]
 while a:
     x=a.pop(0)
     if x in o: o[x]=a.pop(0)
     else: f.append(x)
 cc,files=f[0],f[1:]; d=tempfile.mkdtemp(); js=o['-j'].split(','); P=int(o['-p'])
 def run(p,j,out):
-    try: r=subprocess.run([cc,p,'-o',out,'-j',j],stdout=subprocess.DEVNULL,timeout=10)
+    try: r=subprocess.run([cc]+(['--target',o['-t']] if o['-t'] else [])+[p,'-o',out,'-j',j],stdout=subprocess.DEVNULL,timeout=10)
     except subprocess.TimeoutExpired: print(f'HANG: {p} -j {j}',flush=True); return 'hung'
     if r.returncode: return 'failed'
     return hashlib.sha1(open(out,'rb').read()).hexdigest()
