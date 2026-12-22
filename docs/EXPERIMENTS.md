@@ -738,3 +738,45 @@ for images made at `-j` 1 and 8, though the images differ (numbers of symbols).
 
 **What went wrong on the way**
 - On leaf 35 of 600 compiles with an image crashed or reported false type errors, at `-j 1` as well; on macOS none. Not a race: a section was mapped at an address rounded up to 16 KB, and its rounded length then reached up to 12 KB beyond the reservation, over whatever came next. macOS reserves at multiples of 16 KB, so it could not happen there. After the fix none of 600.
+
+## 33. The targets finished: C ABI, glibc's names, wasm heap
+Branch `targets` at 716cf60 against main. PGO builds, leaf, pinned, `-j 1`, median ms.
+
+| | main | targets |
+|---|---|---|
+| k100 | 22.72 | 22.84 (+0.5%) |
+| r100 | 29.14 | 29.22 (+0.3%) |
+| m1 | 234.8 | 236.3 (+0.6%) |
+| r1m | 336.4 | 339.0 (+0.8%) |
+
+Before calls of C fns were marked in the IR, every typed call looked at its callee: +0.7% to +1.2% (r1m). Output for arm64 is identical for 518 programs without C aggregates.
+
+One binary trained for all three targets, median ms and M instructions:
+| | arm64 | x86-64 | wasm |
+|---|---|---|---|
+| k100 `-j 1` | 22.48, 195.6 | 22.73, 200.1 | 26.59, 244.1 |
+| r100 `-j 1` | 29.05, 249.5 | 29.14, 253.9 | 33.82, 307.1 |
+| m1 `-j 1` | 234.5, 1928 | 236.5, 1968 | 275.6, 2392 |
+| m1 `-j 8` | 43.5 | 44.1 | 50.2 |
+
+x86-64 is within 1.5%, wasm 16-18% slower. Giving wasm locals their numbers in one pass instead of three saved 1.8% of the instructions of r100. The generator is 25% of the time for wasm, spread evenly.
+
+**C ABI.** `tools/abifuzz.py`: per seed 16 signatures with 0-16 parameters, structs of 1 to over 150 bytes, nested, with arrays, directly, through fn pointers, from generic fns, both ways, clang `-O0` or `-O2`. The generator itself was tested with rustc.
+arm64 1,360 seeds, x86-64 4,900, wasm 2,340: no failure.
+
+**glibc.** A program that takes the address of all names that 2.17 has, on glibc 2.39 under `LD_DEBUG=bindings`: 2,741 bound, each to the version in the table; `malloc_get_state` and `malloc_set_state` no longer exist there. Zig's own table, asked by linking the
+same names for 2.17, gives the same version for all 2,739 it has (it has no libanl). Nothing ran on an old glibc.
+
+**wasm.** Second reading found: names of the runtime (`flush`, `panic`, `umul`) caught extern fns of the program; two declarations of one name with different types made an invalid module; `calloc` overflowed; an error above 55 parameters; the search for
+hops was quadratic. No wrong code. `wasm-tools validate` accepts k100, r100m, r100cd, m1 and r1m for both wasm targets. 20,000 locals, 400 nested `if`s, 150 nested loops, 3,000 arms, 20,000 branches in one fn and memory up to 4 GB behave as on arm64.
+600,000 random calls of malloc, realloc, calloc and free (1.3 GB in all) stay under 60 MB.
+
+**Fuzzing, no failure that is ours**
+| | x86-64 (leaf) | wasm (leaf) |
+|---|---|---|
+| minigen | 1,800 | 300 |
+| dropfuzz | 1,763 | 1,307 |
+| macrofuzz | 2,655 | 1,880 |
+| race, 30 s | 0 of about 1,030 | 0 of about 1,030 |
+
+Twelve programs of dropfuzz never end, with rustc either (same first megabyte). The script had kept their output in memory, now limited to 20 MB.

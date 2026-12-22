@@ -47,7 +47,7 @@ impl Room {
     /// `n` more, from a multiple of `n` on if that is `BIG`.
     fn take(a: &AtomicUsize, n: usize) -> usize {
         let at = |s: usize| if n == BIG { s.next_multiple_of(n) } else { s };
-        let s = at(a.fetch_update(Relaxed, Relaxed, |s| Some(at(s) + n)).unwrap());
+        let s = at(a.try_update(Relaxed, Relaxed, |s| Some(at(s) + n)).unwrap());
         if s + n > X0 as usize - mac::PTOKS { fail(0, "too much source text"); }
         s
     }
