@@ -260,6 +260,18 @@ impl G {
         if direct { return self.code_of(t, depth); }
         RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
+    /// The last field of struct `t`, and its type.
+    pub fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
+    /// The type that object `o` is a vtable of, unless `o` is from a library.
+    #[cold]
+    pub fn vtable_of(&self, o: u32) -> Option<Ty> { self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| x.0.0) }
+    /// Is object `o` a vtable for `dyn` type `d`? What libraries have is believed.
+    #[cold]
+    pub fn is_vtable(&self, o: u32, d: Ty) -> bool {
+        if o < self.base.objs { return true; }
+        let Some((t, tr, l)) = self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| *x.0) else { return false };
+        self.dyn_ref(d, d).is_none_or(|b| b.tr == tr && self.on_self(t, &self.trargs(tr, &b.args)[1..]) == l)
+    }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
         let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
@@ -578,7 +590,6 @@ impl Fx<'_> {
         self.finish();
     }
     /// The last field of the struct `t` and its type.
-    fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.g.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
     fn dyn_size(&mut self, f: u32, t: Ty, m: Ref) -> Ref {
         let g = self.g;
         let va = self.load(t::USIZE, m, 2 * g.pw);
@@ -589,7 +600,7 @@ impl Fx<'_> {
     fn dyn_layout(&mut self, t: Ty, va: Ref, m: Ref, size: bool) -> (Ref, Ref) {
         let g = self.g;
         if g.is_dyn(t) { return (va, if size { self.load(t::USIZE, m, g.pw) } else { NOREF }); }
-        let (i, n) = self.last_field(t);
+        let (i, n) = self.g.last_field(t);
         let (al, sz) = self.dyn_layout(n, va, m, size);
         let end = self.at_most(al, g.packed_to(t));
         let al = self.choose(end, g.layout(t).align as i64, op::GE);
@@ -649,7 +660,7 @@ impl Fx<'_> {
             self.emit_call(to, t::UNIT, base, ND, 0);
         }
         if g.adt(t).is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize])) { return; }
-        let last = self.last_field(t);
+        let last = self.g.last_field(t);
         for (_, i, ty) in g.drop_fields(t) {
             let o = self.imm(g.field_off(t, i) as i64);
             let q = self.e2(op::WADD, t::USIZE, p, o);

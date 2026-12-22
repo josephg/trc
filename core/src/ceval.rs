@@ -156,12 +156,16 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             let ((k, to), pw) = (g.deref(t), g.pw);
             let fat = g.is_fat(t);
             unset(if fat { 2 * pw } else { pw }, "a pointer");
-            if fat && rel(off + pw).is_some() { bad("a pointer, but expected a length"); }
+            let object = fat && g.tail(to) == DYN_TAIL;
+            if fat && !object && rel(off + pw).is_some() { bad("a pointer, but expected a length"); }
+            // Pointers need a vtable too.
+            let vt = if object { match rel(off + pw) { Some(&(_, x, 0)) if g.is_vtable(x, g.end_of(to)) => x, _ => bad("a pointer, but expected a vtable pointer") } } else { 0 };
             if k != REF && k != MUTREF { continue; }
-            let (n, open) = if fat { (word(off + pw, pw), g.no_size(to)) } else { (0, false) };
+            // Of an object: the number of its vtable.
+            let (n, open) = if object { (vt as u64, true) } else if fat { (word(off + pw, pw), g.no_size(to)) } else { (0, false) };
             // As in `about`: a length has a meaning only for what has no size.
-            let align = g.about(intr::ALIGN as u32, to) as u32;
-            let size = if open { (g.about(intr::PER as u32, to) as u128 * n as u128 + g.about(intr::FIXED as u32, to) as u128).next_multiple_of(align.max(1) as u128) } else { g.layout(to).size as u128 };
+            let mut align = g.about(intr::ALIGN as u32, to) as u32;
+            let size = if object { let s; (align, s) = object_layout(g, to, vt); s as u128 } else if open { (g.about(intr::PER as u32, to) as u128 * n as u128 + g.about(intr::FIXED as u32, to) as u128).next_multiple_of(align.max(1) as u128) } else { g.layout(to).size as u128 };
             if size >= 1 << (8 * pw - 1) { bad("invalid reference metadata: slice is bigger than largest supported object"); }
             let Some(&(_, x, at)) = rel(off) else {
                 match word(off, pw) { 0 => bad("a null reference"), v if size != 0 && !loose => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if size == 0 { todo.push((to, &none, 0, false, n)); } continue } }
@@ -186,6 +190,8 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
         match g.tys[t as usize] {
             Tk::Array(el, n) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n } { todo.push((el, ob, off + i * z, loose, 0)); } } }
             Tk::Slice(el) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n as u32 } { todo.push((el, ob, off + i * z, loose, 0)); } } }
+            // One from a library is checked there, and its type not known here.
+            Tk::Dyn(..) => { if let Some(c) = g.vtable_of(n as u32) { todo.push((c, ob, off, loose, 0)); } }
             Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
@@ -203,10 +209,24 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                     }
                 }
                 let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize]);
-                for (ft, at) in live(g, t, ob, off) { todo.push((ft, ob, at, loose, n)); }
+                for (ft, mut at) in live(g, t, ob, off) {
+                    // The place of an object depends on its alignment.
+                    if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL { at = off + (at - off).next_multiple_of(object_layout(g, ft, n as u32).0.min(g.packed_to(t) as u32)); }
+                    todo.push((ft, ob, at, loose, n));
+                }
             }
         }
     }
+}
+/// The alignment and size of a value of type `t`, which ends in an object with vtable `vt`. The same as `Fx::dyn_layout`.
+#[cold]
+fn object_layout(g: &G, t: Ty, vt: u32) -> (u32, u64) {
+    if g.is_dyn(t) { let b = unsafe { &(*g.objs[vt as usize]).bytes }; let at = |i: u32| { let mut x = [0; 8]; let n = g.pw as usize; x[..n].copy_from_slice(&b[i as usize * n..(i as usize + 1) * n]); u64::from_le_bytes(x) }; return (at(2) as u32, at(1)); }
+    let (i, n) = g.last_field(t);
+    let (al, sz) = object_layout(g, n, vt);
+    let end = al.min(g.packed_to(t) as u32);
+    let al = end.max(g.layout(t).align as u32);
+    (al, ((g.field_off(t, i) as u64).next_multiple_of(end as u64) + sz).next_multiple_of(al as u64))
 }
 /// Is there nothing to say against any value of type `t` in `ob`: it is a number, all bytes are set, and none belongs to an address?
 fn numbers(g: &G, t: Ty, ob: &Obj) -> bool { ob.unset.is_empty() && ob.relocs.is_empty() && mods(t) == 0 && match t { t::NEVER | t::BOOL | t::CHAR | t::STR => false, _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)) } }
