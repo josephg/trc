@@ -35,6 +35,7 @@ ops! {
   RETG      // ty = generic return type, a = address of the value, b = saved sret pointer
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
+  FNADDR    // address of the code of b, a fn item or closure type
   TRAP
 }
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
@@ -103,11 +104,24 @@ impl Body {
         };
         for i in &mut self.insts {
             slot(&mut i.ty);
-            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR) { slot(&mut i.b); }
+            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { slot(&mut i.b); }
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
         }
         for l in &mut self.locals { slot(&mut l.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
+    }
+    /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
+    pub fn settle(&mut self, g: &crate::glob::G) {
+        use crate::glob::{res, LOCAL, NONE};
+        let lt = std::mem::take(&mut self.ltres);
+        let f = |t: &mut u32| if *t & LOCAL != 0 && *t != NONE { *t = res(g, &lt, *t); };
+        for i in &mut self.insts {
+            f(&mut i.ty);
+            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { f(&mut i.b); }
+            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
+        }
+        for l in &mut self.locals { f(&mut l.ty); }
+        self.ltres = lt;
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
@@ -134,7 +148,7 @@ impl Body {
         for &p in s.params {
             if p & PARAMT == 0 { self.params.push(p); continue; }
             let l = p & !PARAMT;
-            let t = res(g, self, self.locals[l as usize].ty);
+            let t = res(g, &self.ltres, self.locals[l as usize].ty);
             let y = g.layout(t);
             if mods(t) != 0 && g.is_fat(t) { self.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { self.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { self.params.push(l | PM_PTR << 30); }
         }

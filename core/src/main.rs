@@ -57,11 +57,11 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                     let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                     let e = guard(|| {
                         let Tk::Tuple(a, n) = g.tys[ins.args as usize] else { unreachable!() };
-                        b.instantiate(g, unsafe { &*g.gbodies.raw_get(ins.f) }, g.tylist.slice(a as usize, n as usize));
+                        b.instantiate(g, unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }, g.tylist.slice(a as usize, n as usize));
                         c.depth = ins.depth;
                         c.func(g, &mut b, false);
                     });
-                    if let Err(mut e) = e { if e.tok == 0 { e.tok = g.fns[ins.f as usize].sig; } errs.lock().unwrap().push(e); }
+                    if let Err(mut e) = e { if e.tok == 0 { e.tok = g.ftok(ins.f); } errs.lock().unwrap().push(e); }
                     (r.end, r.r1) = (c.code.n as u32, c.relocs.len() as u32);
                     out.set(i, r);
                 }
@@ -141,7 +141,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let nsym = syms.count();
     let g = G {
         src, toks, syms, path: input.to_string(), chunks,
-        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31),
+        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(nsym + 1), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
     };
@@ -155,8 +155,15 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
         let own = Trait { name: lex::s::COPY, module: 0, gt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, nb: 1, state: 2, sized: true };
         g.traits.push(own); g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
+        // `trait FnOnce<A> { type Output; } trait FnMut<A>: FnOnce<A> {} trait Fn<A>: FnMut<A> {}`
+        let fa = g.intern_tuple(&[t::PARAM0, t::PARAM0 + 1]);
+        g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
+        for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
+        let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0 }));
+        g.names.get_mut().slot(TROWN | FNONCE, lex::s::OUTPUT).ty = x;
         let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true }));
         g.names.get_mut().slot(TROWN | CLONE, lex::s::FCLONE).val = x;
+        for _ in FCALL..NBF { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
         g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
         subt("-");
         let mut c = Collect { g, p: 0, m: 0 };
@@ -266,10 +273,10 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
 fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let n = g.fns.len();
     let threads = threads.min(n / 512 + 1);
-    if threads == 1 { sig_batch(g, fx, FCLONE as usize + 1..n, false); return; }
+    if threads == 1 { sig_batch(g, fx, NBF as usize..n, false); return; }
     fx.resolve_aliases();
     subt(" aliases");
-    let next = AtomicUsize::new(FCLONE as usize + 1);
+    let next = AtomicUsize::new(NBF as usize);
     let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     par(threads, |_| {
@@ -329,7 +336,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     }
 }
 fn traits(g: &'static G) {
-    for i in CLONE as usize + 1..g.traits.len() { trait_bounds(g, i); }
+    for i in NBT as usize..g.traits.len() { trait_bounds(g, i); }
     // Supertraits must not form a cycle.
     let mut state = vec![0u8; g.traits.len()];
     fn visit(g: &G, i: usize, state: &mut [u8]) {
@@ -355,7 +362,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.tok(q) & 63 != k::LC && g.tok(q) != kw(s::WHERE) { fail(q, "expected `{`"); }
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
-    if tr <= CLONE { fail(im.ty_tok, "unsupported: impl of `Copy` or `Clone` other than by `derive`"); }
+    if tr < NBT { fail(im.ty_tok, if tr <= CLONE { "unsupported: impl of `Copy` or `Clone` other than by `derive`" } else { "unsupported: impl of an `Fn` trait" }); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     fx.enter_impl(im, tr, args);
     fx.p = q;
@@ -407,7 +414,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
 }
 /// Rejects items of traits that need `Self` to be `Sized` where it may not be; for bodies see `Fx::check_unsized`.
 fn self_by_value(g: &G) {
-    for i in CLONE as usize + 1..g.traits.len() {
+    for i in NBT as usize..g.traits.len() {
         let t = g.traits[i];
         if g.self_sized(i as u32) { continue; }
         let no = |tk| fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
@@ -429,7 +436,7 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
 }
 /// Checks that types outside of bodies meet the bounds of the structs and enums they apply.
 fn well_formed(g: &'static G, fx: &mut fx::Fx) {
-    for f in FCLONE as usize + 1..g.fns.len() {
+    for f in NBF as usize..g.fns.len() {
         let f = g.fns[f];
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
         if !l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && *t & BASE >= t::NPRIM) { continue; }
@@ -453,7 +460,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx) {
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 fn signatures(g: &'static G, threads: usize) {
     let mut fx = fx::Fx::new(g);
-    let tr = g.traits.len() as u32 > CLONE + 1;
+    let tr = g.traits.len() as u32 > NBT;
     if tr { traits(g); }
     for im in g.impls.get_mut().iter() {
         if im.for_tok != 0 { trait_impl(g, &mut fx, im); continue; }
