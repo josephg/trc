@@ -114,7 +114,7 @@ impl Fx<'_> {
         false
     }
     /// Do the alternatives that start at these tokens begin with different variants or literals?
-    fn disjoint(&mut self, l: &[u32]) -> bool {
+    pub(super) fn disjoint(&mut self, l: &[u32]) -> bool {
         let mut seen = vec![];
         for &q in l {
             let t = self.g.tok(q);

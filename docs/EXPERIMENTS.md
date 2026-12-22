@@ -1004,6 +1004,17 @@ Auto traits are the one thing that leaks: a bound such as `impl A: Send` is take
 the arguments of the projection are a pair, those of the trait and a tuple of its own, and only what takes a projection apart had to learn of it. In a generic body such a
 type may have arguments that are not known yet (`m.go(k)` where `M::Out<K, 3>` is expected): there is nothing more to resolve then, so it is compared part by part, as an opaque type is.
 
+**`impl Trait` in the result of a trait's fn.** The walk that finds the items of a trait makes an associated type without a name for each `impl` behind the `->`. The rest is what associated types with parameters do already. An impl
+says what they are by the type of its fn: the two signatures are laid side by side, and where the trait has its nameless type the impl's type is entered. A provided fn has its result read a second time, as that of an ordinary fn, which
+gives the opaque type its body defines.
+
+**Labelled blocks** are loops that are not run again: the same code for `break`, another check for those without a label.
+
+**Let chains, `if let` guards.** A condition is a list of parts with one label to leave to. What makes it more than that is edition 2024's order of drops: temporaries of the scrutinee go before `else`, those of a block's tail before its
+locals. The edition is that of the crate the code comes from, so bodies of library crates that are read again in the final program keep theirs.
+
+**`offset_of!`** is written in core as in the real one, `builtin # offset_of(..)`; it is the address of the field in a value at address 0, made with the same instructions as any place, so generic types need nothing more.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

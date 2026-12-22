@@ -23,6 +23,8 @@ pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: 
 struct Pend { src: u32, p: Ref, ty: Ty, sel: Vec<(u32, u32)>, done: bool }
 #[derive(Default)]
 pub struct Drops {
+    /// Edition 2024: what the condition of an `if let` leaves is dropped before `else`, what the tail of a block leaves before its variables.
+    pub y24: bool,
     sch: Vec<Sch>,
     /// Places that are not a whole local: (address, offset, type, path). Of the statement being read and those around it.
     recs: Vec<(Ref, u32, Ty, u32)>,
@@ -55,7 +57,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn due(&self) -> usize { self.d.sch.len() }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let d = &mut self.d; d.sch.clear(); d.recs.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.recs.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// May a value of this type need drop?
     pub(super) fn nd(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -165,6 +167,10 @@ impl Fx<'_> {
         let mut i = 0;
         self.d.sch.retain(|s| { i += 1; i <= m || i > n || s.lim <= m as u32 });
     }
+    /// Those due since `n` go below those from `m` to `n`.
+    pub(super) fn under(&mut self, m: usize, n: usize) { self.d.sch[m..].rotate_left(n - m); }
+    /// The values due between these heights are dropped here, on one way of several.
+    pub(super) fn drop_run(&mut self, m: usize, n: usize) { for i in (m..n).rev() { let s = self.d.sch[i]; self.drop_due(s); } }
     /// A jump out of all scopes since the stack was `m` high.
     #[inline]
     pub(super) fn exit_to(&mut self, m: usize) { if self.due() > m { self.exit_far(m); } }

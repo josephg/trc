@@ -386,6 +386,12 @@ impl<'g> Fx<'g> {
         let is = |x: La| l == x as u32;
         if is(La::DEFAULT) {
             let d = self.rdst;
+            if ad.kind == 3 {
+                let v = (ad.variants..ad.variants + ad.nvariants).find(|v| g.variants[*v as usize].dflt).unwrap();
+                if self.is_cenum(ty) { let c = self.imm(g.disc(v as usize)); return self.ret_(E::new(ty, S(c))); }
+                self.tag(mkdef(d::VARIANT, v), d);
+                return self.ret_(E::new(ty, Done));
+            }
             if self.cls(ty) != Cls::Agg { return self.ret_(E::new(ty, Unit)); }
             for i in ad.fields..ad.fields + ad.nfields {
                 let (ft, p, o) = self.fplace(ty, d.p, d.off, i);

@@ -2036,6 +2036,8 @@ impl<'g> Fx<'g> {
             match pr {
                 _ if DR && self.due() > m && self.unextend(m) => unreachable!(),
                 1 | 2 => {
+                    // The rest is for `let_chain_on`.
+                    if t == k::ANDAND && self.t() == kw(s::LET) { self.p -= 1; return l; }
                     // Short circuit: keep the result as pending jumps.
                     if self.cmode { l = self.rv(l); if let S(c) = l.v() { if let Some(v) = self.b.cval(c) { let (d, n0, x0, bs, skip) = (self.dead, self.pos(), self.b.extra.len(), self.block_start, (v != 0) == (pr == 1)); self.dead |= skip; let r = self.binary1::<DR>(pr + 1, t::BOOL, ND); self.dead = d; if skip { self.b.insts.truncate(n0 as usize); self.b.extra.truncate(x0); self.block_start = bs; self.whalf.0 = NOREF; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); } else { l = r; } continue; } } }
                     if DR && self.due() > m { l = self.rv(l); self.leave(m); }
@@ -2975,7 +2977,7 @@ impl<'g> Fx<'g> {
             k::LB => self.array(want, dst),
             k::LC => self.block(want, dst),
             k::OR | k::OROR => self.closure(want, dst),
-            k::LIFE => { self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); self.looplike(l, want, dst) }
+            k::LIFE => { if t >> 6 <= s::UNDERSCORE { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE => { self.p += 1; E::new(t::BOOL, S(self.imm((t == kw(s::TRUE)) as i64))) }
                 s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::NPRE.. => self.path_expr(want, dst),
@@ -3000,16 +3002,9 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { self.cx.len().checked_sub(1) };
                     let Some(i) = i else { fail(tk, "break or continue outside of a loop") };
+                    if self.cx[i].cont == NONE && (t == kw(s::CONTINUE) || self.g.tok(self.p - 1) & 63 != k::LIFE) { fail(tk, if t == kw(s::CONTINUE) && self.g.tok(self.p - 1) & 63 == k::LIFE { "`continue` pointing to a labeled block" } else { "unlabeled `break` or `continue` inside of a labeled block" }); }
                     if t == kw(s::CONTINUE) { let m = self.cx[i].due; self.exit_to(m); let c = self.cx[i].cont; self.jmp(c); self.div = true; return Self::never(); }
-                    let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never } };
-                    let mut m = sofar(self);
-                    self.div = false;
-                    let e = if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
-                    let due = self.cx[i].due;
-                    if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_to(due); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_to(due); }
-                    self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
-                    let b = self.cx[i].brk; self.jmp(b);
-                    self.cx[i].broken |= !self.div; self.div = true;
+                    self.break_(i, false);
                     Self::never()
                 }
                 s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
@@ -3120,6 +3115,7 @@ impl<'g> Fx<'g> {
                 while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q -= 1; }
                 if matches!(e.v(), M(..)) && !(self.dr && self.nd(e.ty())) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
+            _ if self.t() == k::HASH && self.p == tk + 1 && self.g.name(self.g.tok(tk) >> 6) == "builtin" => self.offset_of(),
             _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))),
         }
     }
@@ -3158,6 +3154,56 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn tagty(&self, adt: u32) -> Ty { let kd = self.g.adts[adt as usize].tag; (if kd & 4 != 0 { t::I8 } else { t::U8 }) + (kd & 3) as u32 }
     fn tag(&mut self, x: Def, ds: Dst) { if dk(x) == d::VARIANT { let v = self.g.variants[di(x)]; let c = self.imm(self.g.disc(di(x))); let ty = self.tagty(v.adt); self.store(ty, ds.p, ds.off, c); } }
+    /// `builtin # offset_of(T, a.b)`, what `offset_of!` stands for. The cursor is at the `#`.
+    #[cold]
+    #[inline(never)]
+    fn offset_of(&mut self) -> E {
+        self.p += 1;
+        if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }
+        self.p += 1;
+        let end = self.p + (self.t() >> 6);
+        self.p += 1;
+        let mut ty = self.ty();
+        self.want(k::COMMA, "`,`");
+        let zero = self.imm(0);
+        let (mut p, mut off) = (zero, 0);
+        loop {
+            let t = self.t();
+            self.p += 1;
+            let l: Vec<(u32, bool)> = match t & 63 {
+                k::IDENT | k::KW => vec![(t >> 6, false)], k::INT => vec![(t >> 6, true)],
+                // `0.1` is one token.
+                k::FLOAT => {
+                    let mut x = self.g.tok_text(t);
+                    while x.ends_with('.') { let t = self.t(); x += &match t & 63 { k::INT => (t >> 6).to_string(), k::FLOAT => self.g.tok_text(t), _ => self.err("offset_of expects dot-separated field and variant names") }; self.p += 1; }
+                    x.split('.').map(|i| match i.parse::<u32>() { Ok(n) if i == n.to_string() => (n, true), _ => { self.p -= 1; self.err("offset_of expects dot-separated field and variant names") } }).collect()
+                }
+                _ => { self.p -= 1; self.err("offset_of expects dot-separated field and variant names") }
+            };
+            for (name, idx) in l {
+                ty = self.sh(ty);
+                if self.is_var(ty) { self.err("type annotations needed"); }
+                let found = if mods(ty) != 0 { false } else if let Some(a) = self.adt_of(ty) {
+                    if *self.g.ready < 3 { self.g.early(a); }
+                    let a = self.g.adts[a as usize];
+                    if a.kind == 3 { self.err("using enums in offset_of is experimental"); }
+                    let i = if idx != (a.kind == 1) { None } else if idx { Some(name).filter(|n| *n < a.nfields) } else { self.g.fields.slice(a.fields as usize, a.nfields as usize).iter().position(|f| f.name == name).map(|x| x as u32) };
+                    if let Some(i) = i { self.see_field(&self.g.fields[(a.fields + i) as usize], self.p - 1); (ty, p, off) = self.fplace1(ty, p, off, a.fields + i); }
+                    i.is_some()
+                } else if let Lt::Tuple(s, n) = self.lk(ty) {
+                    let ok = idx && name < n;
+                    if ok { let et = self.telem(ty, s, name); let e = self.sub1(p, off, ty, name, et); let L(q, o) = e.v() else { unreachable!() }; (ty, p, off) = (et, q, o); }
+                    ok
+                } else { false };
+                if !found { self.p -= 1; self.err(format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty))); }
+            }
+            if !self.eat(k::DOT) { break; }
+        }
+        self.eat(k::COMMA);
+        if self.p != end { self.err("expected `.` or `)`"); }
+        self.p += 1;
+        E::new(t::USIZE, S(if p == zero { self.imm(off as i64) } else { self.addr(p, off) }))
+    }
     fn struct_lit(&mut self, x: Def, dst: Dst, own: Ty, want: Ty) -> E {
         let tk = self.p - 1;
         let x = if dk(x) == d::TYPE { match (di(x) >= t::NPRIM as usize).then(|| self.g.tys[di(x)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(tk, "expected struct") } } else { x };
@@ -3396,28 +3442,79 @@ impl<'g> Fx<'g> {
     /// Parses a condition; returns the label to bind on failure. Bindings of `if let` stay in scope.
     fn cond(&mut self) -> u32 {
         let ns = std::mem::replace(&mut self.nostruct, true);
+        let start = self.p;
         let f = if self.eat(kw(s::LET)) {
-            let pat = self.p;
-            self.skip_to(k::EQ);
-            self.p += 1;
-            let e = self.expr(NONE, ND);
-            let e = self.scrut(e);
-            self.d.scr = self.due();
-            self.d.tail = u32::MAX;
-            let end = std::mem::replace(&mut self.p, pat);
-            let f = self.label();
-            self.bind_base = self.undo.len();
-            let b0 = self.pends();
-            self.d.top = true;
-            let k0 = self.pn.len();
-            self.pattern(e, 0, f);
-            self.pn.truncate(k0);
-            self.matched(b0);
-            self.p = end;
-            f
-        } else { let m = self.due(); self.d.tail = m as u32; let mut e = self.expr(t::BOOL, ND); if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m; self.unless(e) };
+            if self.dr && self.d.y24 { self.let_chain(start, false) } else {
+                let m = self.due();
+                let f = self.let_cond();
+                if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, self.d.scr)]) } else { f }
+            }
+        } else {
+            let m = self.due(); self.d.tail = m as u32; let mut e = self.expr(t::BOOL, ND); if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m;
+            let f = self.unless(e);
+            if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, m)]) } else { f }
+        };
         self.nostruct = ns;
         f
+    }
+    /// `PATTERN = EXPR` of an `if let`: returns the label for when it does not match.
+    fn let_cond(&mut self) -> u32 {
+        let pat = self.p;
+        self.skip_to(k::EQ);
+        self.p += 1;
+        // Not `&&` and what binds less.
+        let e = self.binary(3, NONE, ND);
+        let e = self.scrut(e);
+        self.d.scr = self.due();
+        self.d.tail = u32::MAX;
+        let end = std::mem::replace(&mut self.p, pat);
+        let f = self.label();
+        self.bind_base = self.undo.len();
+        let b0 = self.pends();
+        self.d.top = true;
+        let k0 = self.pn.len();
+        self.pattern(e, 0, f);
+        self.pn.truncate(k0);
+        self.matched(b0);
+        self.p = end;
+        f
+    }
+    /// A condition whose first `let` is behind the cursor, of which nothing is left where it fails.
+    #[cold]
+    #[inline(never)]
+    fn let_chain(&mut self, start: u32, guard: bool) -> u32 { let m = self.due(); let f = self.let_cond(); self.let_chain_on(start, guard, m, vec![(f, self.d.scr)]) }
+    /// The rest of a condition with a `let`: `l` has the label for when a part fails, and how high the stack of what is due then is. It was `m` high before.
+    #[cold]
+    #[inline(never)]
+    fn let_chain_on(&mut self, start: u32, guard: bool, m: usize, mut l: Vec<(u32, usize)>) -> u32 {
+        if self.t() == k::ANDAND {
+            if !guard && !self.g.since2024() { self.err("let chains are only allowed in Rust 2024 or later"); }
+            let mut q = start; while q < self.p { let t = self.g.tok(q); if t == k::OROR { fail(q, "`||` operators are not supported in let chain conditions"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
+        }
+        let div = self.div;
+        while self.eat(k::ANDAND) {
+            if self.eat(kw(s::LET)) { let f = self.let_cond(); l.push((f, self.d.scr)); } else {
+                let n = self.due(); self.d.tail = n as u32;
+                let mut e = self.binary(3, t::BOOL, ND);
+                if self.due() > n { e = self.rv(e); self.leave(n); }
+                l.push((self.unless(e), n));
+            }
+            self.div = div;
+        }
+        self.d.scr = m;
+        let end = self.label();
+        if l.iter().all(|x| x.1 == m) { for x in l { self.alias(x.0, end); } return end; }
+        // Each way out drops what is there by then, from the last to the first.
+        let ok = self.label();
+        if !self.dead { self.jmp(ok); }
+        while let Some((f, h)) = l.pop() {
+            self.bind(f); self.not_variant(f);
+            self.drop_run(l.last().map_or(m, |x| x.1), h);
+        }
+        if !self.dead { self.jmp(end); }
+        self.dead = true;
+        self.bind(ok);
+        end
     }
     fn skip_to(&mut self, t: u32) { loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::EOF | k::RC | k::SEMI => self.err("unexpected token in pattern"), _ => {} } self.p += 1; } }
     fn body(&mut self, want: Ty, dst: Dst) -> E { if self.t() & 63 != k::LC { self.err("expected `{`"); } self.block(want, dst) }
@@ -3569,7 +3666,13 @@ impl<'g> Fx<'g> {
                 self.pattern(e, 0, f);
                 self.tagc = (NOREF, 0, NOREF);
                 if self.pn.len() == k1 { self.pnote(pat::pn::WILD, NONE, 0, 0); }
-                if self.eat(kw(s::IF)) { self.pn.truncate(k1); let g = self.guard(); self.alias(g, f); }
+                if self.eat(kw(s::IF)) {
+                    self.pn.truncate(k1);
+                    let (g0, b1) = (self.due(), self.pends());
+                    let g = self.guard(); self.alias(g, f);
+                    // What a `let` in it binds goes before what the arm binds.
+                    if self.due() > g0 && b1 > b0 { let g1 = self.due(); self.matched(b0); self.under(g0, g1); }
+                }
                 self.matched(b0);
             }
             self.want(k::FATARROW, "`=>`");
@@ -3601,14 +3704,62 @@ impl<'g> Fx<'g> {
     }
     /// Compiles the condition of a guard; returns the label to go to if it fails.
     #[inline]
-    fn guard(&mut self) -> u32 { let m = self.due(); self.d.tail = m as u32; let mut c = self.expr(t::BOOL, ND); if self.due() > m { c = self.rv(c); self.leave(m); } self.unless(c) }
+    fn guard(&mut self) -> u32 {
+        let start = self.p;
+        if self.eat(kw(s::LET)) { return self.let_chain(start, true); }
+        let m = self.due(); self.d.tail = m as u32; let mut c = self.expr(t::BOOL, ND); if self.due() > m { c = self.rv(c); self.leave(m); }
+        let f = self.unless(c);
+        if self.t() == k::ANDAND { self.let_chain_on(start, true, m, vec![(f, m)]) } else { f }
+    }
+    /// Is there a `let` in the guard at `q`?
+    #[cold]
+    fn let_ahead(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); match t & 63 { _ if t == kw(s::LET) => return true, k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::FATARROW | k::EOF | k::RC => return false, _ => {} } q += 1; } }
+    /// The variables of such a guard at `q` have one place, so it is read once: not again for each alternative that a value may match.
+    #[cold]
+    fn one_of(&mut self, q: u32, inner: bool) -> Option<(u32, bool)> {
+        let mut l = self.alts(self.p, q);
+        l.pop();
+        if inner || !self.disjoint(&l) { fail(q, "unsupported: a guard with `let` behind alternatives of which several may match a value"); }
+        None
+    }
     /// Position of the guard if the arm at the cursor has a guard and alternatives, of which a value may match several; those not at the
     /// top?
     fn guarded_alts(&mut self) -> Option<(u32, bool)> {
         let (mut q, mut alts) = (self.p, false);
-        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => { let inner = self.ambiguous(self.p, q, false); return (alts || inner).then_some((q, inner)); } _ => {} } q += 1; }
+        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => { let inner = self.ambiguous(self.p, q, false); if (alts || inner) && self.let_ahead(q + 1) { return self.one_of(q, inner); } return (alts || inner).then_some((q, inner)); } _ => {} } q += 1; }
     }
     fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) || t == kw(s::CONST) && self.g.tok(p + 1) & 63 == k::LC }
+    /// Leaves loop or block `i` with the value at the cursor, if any; `whole`: a labelled block, with its own value.
+    fn break_(&mut self, i: usize, whole: bool) {
+        let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never } };
+        let mut m = sofar(self);
+        self.div = false;
+        let e = if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.block(w, d); m = sofar(self); e } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
+        let due = self.cx[i].due;
+        if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_to(due); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_to(due); }
+        self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
+        let b = self.cx[i].brk; self.jmp(b);
+        self.cx[i].broken |= !self.div; self.div = true;
+    }
+    /// `'a: { .. }`
+    #[cold]
+    #[inline(never)]
+    fn labelled(&mut self, label: u32, want: Ty, dst: Dst) -> E {
+        let (due, tail, div) = (self.due(), self.d.tail, self.div);
+        self.d.tail = due as u32;
+        let brk = self.label();
+        let m = self.merge(want, dst);
+        self.cx.push(LoopCx { due, broken: false, label, brk, cont: NONE, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
+        self.break_(self.cx.len() - 1, true);
+        let c = self.cx.pop().unwrap();
+        self.dead = true;
+        self.div = div | !c.broken;
+        self.bind(c.brk);
+        let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
+        self.leave(due);
+        self.d.tail = tail;
+        e
+    }
     fn enter_loop(&mut self, label: u32, want: Ty, dst: Dst, is_loop: bool) -> u32 {
         self.d.tail = u32::MAX;
         let id = self.b.loops.len() as u32;
@@ -3777,7 +3928,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last { s0 as u32 } else { under.min(m as u32) }; }
+            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || self.d.y24 { s0 as u32 } else { under.min(m as u32) }; }
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
@@ -3819,7 +3970,7 @@ impl<'g> Fx<'g> {
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
-        if DR { if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
+        if DR { if self.d.y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
