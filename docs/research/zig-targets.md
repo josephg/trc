@@ -76,7 +76,7 @@ Skip marks in `test/behavior`: arm64 346, wasm 24, x86-64 12 (lines naming the b
 | Wasm | `Wasm`, `Wasm/Flush.zig` | complete enough for its tests; many `TODO` for relocations of foreign objects | yes, in wasmtime |
 
 - Signing needs no Apple tool: SHA-256 per page in a code directory. Required on arm64 only, not on x86-64 (`MachO.zig:3525`) [S]. `core` does this already.
-- Most of the linker code (17k lines for Mach-O, about 30k for ELF in both versions) reads foreign objects, archives, unwind tables and debug info. A compiler that links only its own code needs a few hundred lines per format, as `macho.rs` (217) shows [I].
+- Most of the linker code (about 19k lines for the default Mach-O linker, 30k for ELF in both versions) reads foreign objects, archives, unwind tables and debug info. A compiler that links only its own code needs a few hundred lines per format, as `macho.rs` (217) shows [I].
 
 **For us.** Keep "layout, relocate, write" common, with a small format-specific writer each. Do not write a reader for `.o`/`.a` now. It becomes necessary for `#[link(kind = "static")]`, for crates with C code, and for prebuilt musl or libunwind (section 4).
 
@@ -201,7 +201,7 @@ file names and build tags, cached; raw syscalls on Linux, libSystem on macOS. Th
 |---|---|---|---|
 | Libc | libSystem, always (no stable syscalls) | glibc, dynamic | none |
 | We embed | nothing | table for the ~180 symbols of std, better all of glibc x86-64 at the 2.17 floor (well under 100 KB [I]) | our own C functions |
-| Entry | `LC_MAIN` (done) | own `_start`, 30 bytes: calls `__libc_start_main` | `_start`, ends in `proc_exit`; exports memory |
+| Entry | `LC_MAIN` (done) | own `_start`, about 35 bytes: calls `__libc_start_main` | `_start`, ends in `proc_exit`; exports memory |
 | Output | done | non-PIE `ET_EXEC` first: no relocations; `PT_INTERP`, `DT_NEEDED`, `GLOB_DAT` slots, called through the slot. PIE later, as rustc does | one module: types, imports, functions, memory, exports, code, data |
 | Threads, TLS | `__thread_vars` | `PT_TLS`, offsets from `fs` | plain statics |
 | Panic | `exit(101)`, later unwinding | same | abort, as rustc does for these targets |
