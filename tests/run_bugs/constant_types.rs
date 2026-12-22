@@ -1,9 +1,9 @@
 // Borrowed constants of many types: ranges, casts, pointers, slices, structs, consts with a `Cell` or a `Drop` type; each lives on.
 #![allow(warnings)]
 #[inline(never)] fn clob() -> i32 { let a = [77i32; 64]; let mut s = 0; for i in 0..64 { s += a[i]; } s }
-struct P(i32, i32); struct N(i32); struct Q { a: i32, b: (i32, [i32; 2]) } enum En { A(i32), B { x: i32 } } struct Uz; #[derive(Clone, Copy)] enum Ez { A, B = 9 } type Al = i64; const KEZ: Ez = Ez::B;
+struct P(i32, i32); struct N(i32); struct Q { a: i32, b: (i32, [i32; 2]) } enum En { A(i32), B { x: i32 } } struct Uz; const IX: usize = 1; #[derive(Clone, Copy)] enum Ez { A, B = 9 } type Al = i64; const KEZ: Ez = Ez::B;
 const K: i32 = 21; const KP: P = P(22, 23); const KA: [i32; 3] = [24, 25, 26]; const KQ: Q = Q { a: 27, b: (28, [29, 30]) }; const KR: &i32 = &31; const KN: Option<i32> = Some(32); static ST: i32 = 33; const KE: En = En::B { x: 34 };
-trait Tr { const C: i32; const D: P = P(41, 42); const F: [i32; 2] = [Self::C, 43]; } impl Tr for u8 { const C: i32 = 44; } impl Tr for u16 { const C: i32 = 45; const D: P = P(46, 47); } struct G<T>(T); impl<T: Tr> G<T> { const X: i32 = T::C + 1; const Y: P = P(T::C, 48); } impl N { const M: i32 = 49; const MM: i32 = -1; const Z: Self = N(50); fn r(&self) -> &i32 { &self.0 } } impl P { fn r(&self) -> &i32 { &self.1 } } impl Q { fn r(&self) -> &i32 { &self.a } }
+trait Tr { const C: i32; const D: P = P(41, 42); const F: [i32; 2] = [Self::C, 43]; } impl Tr for u8 { const C: i32 = 44; } impl Tr for u16 { const C: i32 = 45; const D: P = P(46, 47); } struct G<T>(T); impl<T: Tr> G<T> { const X: i32 = T::C + 1; const Y: P = P(T::C, 48); } impl N { const M: i32 = 49; const MM: i32 = -1; const Z: Self = N(50); fn sf() -> &'static N { Self(5).nn() } fn nn(&self) -> &N { self } fn r(&self) -> &i32 { &self.0 } } impl P { fn r(&self) -> &i32 { &self.1 } } impl Q { fn r(&self) -> &i32 { &self.a } }
 trait Ar { fn me(&self) -> &Self { self } } impl<T> Ar for T {} macro_rules! m { ($e:expr) => { $e } } macro_rules! mb { ($($t:tt)*) => { { $($t)* } } } const fn cf() -> i32 { 51 }
 use std::ops::*; #[derive(Clone, Copy)] enum Ea { X = 60, Y } const RG: Range<i32> = 61..62; const FN: Option<fn() -> i32> = Some(cf2); fn cf2() -> i32 { 63 } const SL: &[i32] = &[64, 65, 66]; const NZ: Option<&str> = Some("abc"); const CB: Option<std::cell::Cell<i32>> = None;
 struct Dr(i32); impl Drop for Dr { fn drop(&mut self) { self.0 = 0; } } fn cat(x: &[i32]) -> i32 { let mut s = 0; for i in x { s = s * 100 + *i; } s }
@@ -75,52 +75,54 @@ fn f64() -> &'static Option<std::cell::Cell<i32>> { &const { None } }
 fn f65() -> &'static Option<Dr> { &None }
 fn f66() -> &'static (Option<Dr>, i32) { &(None, 7) }
 fn f67() -> &'static (Option<Dr>, i32) { &const { (None, 7) } }
-fn f68() -> &'static Option<&'static i32> { &Some(&5) }
-fn f69() -> &'static Option<&'static i32> { &Some(&const { 5 }) }
-fn f70() -> &'static &'static (i32, &'static i32) { &&(1, &2) }
-fn f71() -> &'static &'static &'static i32 { &&&9 }
-fn f72() -> &'static &'static i32 { &&const { 9 } }
-fn f73() -> &'static &'static i32 { &&m!(9) }
-fn f74() -> &'static &'static i32 { &(&(9)) }
-fn f75() -> &'static u128 { &(1 << 100) }
-fn f76() -> &'static u128 { &5 }
-fn f77() -> &'static i128 { { let ref x = -5; x } }
-fn f78() -> &'static i8 { &-128 }
-fn f79() -> &'static u8 { &(255 - 1) }
-fn f80() -> &'static u8 { { let ref x = !1; x } }
-fn f81() -> &'static Q { &Q { a: 1, b: (2, [3, 4]) } }
-fn f82() -> &'static Q { &Q { a: 1, ..KQ } }
-fn f83() -> &'static Q { &{ KQ } }
-fn f84() -> &'static Q { &(KQ) }
-fn f85() -> &'static Q { &const { KQ } }
-fn f86() -> &'static En { &En::B { x: 5 } }
-fn f87() -> &'static En { &{ En::A(5) } }
-fn f88() -> &'static i32 { match KQ { Q { ref a, .. } => a } }
-fn f89() -> &'static i32 { match KE { En::B { ref x } => x, _ => &1 } }
-fn f90() -> &'static i32 { { let Q { b: (_, [_, ref x]), .. } = KQ; x } }
-fn f91() -> &'static i32 { { let Q { b: (_, [_, x]), .. } = &KQ; x } }
-fn f92() -> &'static i32 { { let Some(x) = &KN else { return &1 }; x } }
-fn f93() -> &'static i32 { KN.as_ref().unwrap() }
-fn f94() -> &'static i32 { KP.r() }
-fn f95() -> &'static i32 { N::Z.r() }
-fn f96() -> &'static i32 { N(5).r() }
-fn f97() -> &'static i32 { Q { a: 5, b: KQ.b }.r() }
-fn f98() -> &'static i32 { G::<u8>::Y.r() }
-fn f99() -> &'static i32 { <u8 as Tr>::D.r() }
-fn f100() -> &'static i32 { const { N(5) }.r() }
-fn f101() -> &'static i32 { { let x = { N(5) }.r(); x } }
-fn f102() -> &'static i32 { { let x = unsafe { N(5) }.r(); x } }
-fn f103() -> &'static i32 { ({ N(5) }.r()) }
-fn f104() -> &'static [i32] { &unsafe { [1, 2, 3] } }
-fn f105() -> &'static [i32] { &{ [1, 2, 3] } }
-fn f106() -> &'static i32 { m!(N(5)).r() }
-fn f107() -> &'static i32 { mb!(N(5)).r() }
-fn f108() -> &'static i32 { (N(5)).r() }
-fn f109() -> &'static i32 { (const { N(5) }).r() }
-fn f110() -> &'static i32 { [N(5), N(6)][1].r() }
-fn f111() -> &'static i32 { [N(5), N(6)].last().unwrap().r() }
-fn f112() -> &'static i32 { (1, N(6)).1.r() }
-fn f113() -> &'static i32 { ((1, N(6)), 2).0.1.r() }
+fn f68() -> &'static (Option<Dr>, i32) { { let ref x = (None, 7); x } }
+fn f69() -> &'static Option<&'static i32> { &Some(&5) }
+fn f70() -> &'static Option<&'static i32> { &Some(&const { 5 }) }
+fn f71() -> &'static &'static (i32, &'static i32) { &&(1, &2) }
+fn f72() -> &'static &'static &'static i32 { &&&9 }
+fn f73() -> &'static &'static i32 { &&const { 9 } }
+fn f74() -> &'static &'static i32 { &&m!(9) }
+fn f75() -> &'static &'static i32 { &(&(9)) }
+fn f76() -> &'static u128 { &(1 << 100) }
+fn f77() -> &'static u128 { &5 }
+fn f78() -> &'static i128 { { let ref x = -5; x } }
+fn f79() -> &'static i8 { &-128 }
+fn f80() -> &'static u8 { &(255 - 1) }
+fn f81() -> &'static u8 { { let ref x = !1; x } }
+fn f82() -> &'static Q { &Q { a: 1, b: (2, [3, 4]) } }
+fn f83() -> &'static Q { &Q { a: 1, ..KQ } }
+fn f84() -> &'static Q { &{ KQ } }
+fn f85() -> &'static Q { &(KQ) }
+fn f86() -> &'static Q { &const { KQ } }
+fn f87() -> &'static En { &En::B { x: 5 } }
+fn f88() -> &'static En { &{ En::A(5) } }
+fn f89() -> &'static i32 { match KQ { Q { ref a, .. } => a } }
+fn f90() -> &'static i32 { match KE { En::B { ref x } => x, _ => &1 } }
+fn f91() -> &'static i32 { { let Q { b: (_, [_, ref x]), .. } = KQ; x } }
+fn f92() -> &'static i32 { { let Q { b: (_, [_, x]), .. } = &KQ; x } }
+fn f93() -> &'static i32 { { let Some(x) = &KN else { return &1 }; x } }
+fn f94() -> &'static i32 { KN.as_ref().unwrap() }
+fn f95() -> &'static i32 { KP.r() }
+fn f96() -> &'static i32 { N::Z.r() }
+fn f97() -> &'static i32 { N(5).r() }
+fn f98() -> &'static i32 { Q { a: 5, b: KQ.b }.r() }
+fn f99() -> &'static i32 { G::<u8>::Y.r() }
+fn f100() -> &'static i32 { <u8 as Tr>::D.r() }
+fn f101() -> &'static i32 { const { N(5) }.r() }
+fn f102() -> &'static i32 { { let x = { N(5) }.r(); x } }
+fn f103() -> &'static i32 { { let x = unsafe { N(5) }.r(); x } }
+fn f104() -> &'static i32 { ({ N(5) }.r()) }
+fn f105() -> &'static [i32] { &unsafe { [1, 2, 3] } }
+fn f106() -> &'static [i32] { &{ [1, 2, 3] } }
+fn f107() -> &'static i32 { m!(N(5)).r() }
+fn f108() -> &'static i32 { mb!(N(5)).r() }
+fn f109() -> &'static i32 { (N(5)).r() }
+fn f110() -> &'static i32 { unsafe { N(5) }.r() }
+fn f111() -> &'static i32 { (const { N(5) }).r() }
+fn f112() -> &'static i32 { [N(5), N(6)][1].r() }
+fn f113() -> &'static i32 { [N(5), N(6)].last().unwrap().r() }
+fn f114() -> &'static i32 { (1, N(6)).1.r() }
+fn f115() -> &'static i32 { ((1, N(6)), 2).0.1.r() }
 extern "C" { fn putchar(c: i32) -> i32; } fn num(n: i64) { unsafe { if n < 0 { putchar(45); return num(-n); } if n > 9 { num(n / 10); } putchar(48 + (n % 10) as i32); } } fn out(i: i32, x: i32) { num(i as i64); unsafe { putchar(32); } num(x as i64); unsafe { putchar(10); } }
 fn main() {
 
@@ -192,27 +194,27 @@ fn main() {
     { let r = f65(); let s = clob(); out(65, r.is_none() as i32); }
     { let r = f66(); let s = clob(); out(66, r.1); }
     { let r = f67(); let s = clob(); out(67, r.1); }
-    { let r = f68(); let s = clob(); out(68, *r.unwrap()); }
+    { let r = f68(); let s = clob(); out(68, r.1); }
     { let r = f69(); let s = clob(); out(69, *r.unwrap()); }
-    { let r = f70(); let s = clob(); out(70, r.0 * 10 + *r.1); }
-    { let r = f71(); let s = clob(); out(71, ***r); }
-    { let r = f72(); let s = clob(); out(72, **r); }
+    { let r = f70(); let s = clob(); out(70, *r.unwrap()); }
+    { let r = f71(); let s = clob(); out(71, r.0 * 10 + *r.1); }
+    { let r = f72(); let s = clob(); out(72, ***r); }
     { let r = f73(); let s = clob(); out(73, **r); }
     { let r = f74(); let s = clob(); out(74, **r); }
-    { let r = f75(); let s = clob(); out(75, (*r >> 98) as i32); }
-    { let r = f76(); let s = clob(); out(76, *r as i32); }
+    { let r = f75(); let s = clob(); out(75, **r); }
+    { let r = f76(); let s = clob(); out(76, (*r >> 98) as i32); }
     { let r = f77(); let s = clob(); out(77, *r as i32); }
     { let r = f78(); let s = clob(); out(78, *r as i32); }
     { let r = f79(); let s = clob(); out(79, *r as i32); }
     { let r = f80(); let s = clob(); out(80, *r as i32); }
-    { let r = f81(); let s = clob(); out(81, r.a * 1000 + r.b.0 * 100 + r.b.1[0] * 10 + r.b.1[1]); }
-    { let r = f82(); let s = clob(); out(82, r.a + r.b.0); }
-    { let r = f83(); let s = clob(); out(83, r.a); }
+    { let r = f81(); let s = clob(); out(81, *r as i32); }
+    { let r = f82(); let s = clob(); out(82, r.a * 1000 + r.b.0 * 100 + r.b.1[0] * 10 + r.b.1[1]); }
+    { let r = f83(); let s = clob(); out(83, r.a + r.b.0); }
     { let r = f84(); let s = clob(); out(84, r.a); }
     { let r = f85(); let s = clob(); out(85, r.a); }
-    { let r = f86(); let s = clob(); out(86, match r { En::B { x } => *x, _ => 0 }); }
-    { let r = f87(); let s = clob(); out(87, match r { En::A(x) => *x, _ => 0 }); }
-    { let r = f88(); let s = clob(); out(88, *r); }
+    { let r = f86(); let s = clob(); out(86, r.a); }
+    { let r = f87(); let s = clob(); out(87, match r { En::B { x } => *x, _ => 0 }); }
+    { let r = f88(); let s = clob(); out(88, match r { En::A(x) => *x, _ => 0 }); }
     { let r = f89(); let s = clob(); out(89, *r); }
     { let r = f90(); let s = clob(); out(90, *r); }
     { let r = f91(); let s = clob(); out(91, *r); }
@@ -228,13 +230,15 @@ fn main() {
     { let r = f101(); let s = clob(); out(101, *r); }
     { let r = f102(); let s = clob(); out(102, *r); }
     { let r = f103(); let s = clob(); out(103, *r); }
-    { let r = f104(); let s = clob(); out(104, cat(r)); }
+    { let r = f104(); let s = clob(); out(104, *r); }
     { let r = f105(); let s = clob(); out(105, cat(r)); }
-    { let r = f106(); let s = clob(); out(106, *r); }
+    { let r = f106(); let s = clob(); out(106, cat(r)); }
     { let r = f107(); let s = clob(); out(107, *r); }
     { let r = f108(); let s = clob(); out(108, *r); }
     { let r = f109(); let s = clob(); out(109, *r); }
     { let r = f110(); let s = clob(); out(110, *r); }
     { let r = f111(); let s = clob(); out(111, *r); }
     { let r = f112(); let s = clob(); out(112, *r); }
-    { let r = f113(); let s = clob(); out(113, *r); }  }
+    { let r = f113(); let s = clob(); out(113, *r); }
+    { let r = f114(); let s = clob(); out(114, *r); }
+    { let r = f115(); let s = clob(); out(115, *r); }  }

@@ -31,6 +31,8 @@ impl Fx<'_> {
         let t = g.tok(q + 1);
         if t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return None; }
         let e = q + (g.tok(q) >> 6) + 1;
+        // What is written to is no constant.
+        if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ { return None; }
         if matches!(g.tok(e) & 63, k::DOT | k::LB) && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT)) && self.mutp != self.p { self.held_prim() } else { None }
     }
     #[cold]
@@ -82,11 +84,7 @@ impl Fx<'_> {
         let old = std::mem::replace(&mut self.stop, end);
         let e = self.promoted(NONE);
         self.stop = old;
-        // What may need drop, or change behind a `&`, is a value of its own.
-        if !matches!(e.v(), L(..)) || self.settled(e.ty()) { return Some(e); }
-        if self.cls(e.ty()) != Cls::Agg { return Some(self.pre(e)); }
-        let L(p, o) = self.temp(e).v() else { unreachable!() };
-        Some(E::new(e.ty(), M(p, o)))
+        Some(e)
     }
     fn settled(&self, t: Ty) -> bool {
         let t = self.sh(t);
