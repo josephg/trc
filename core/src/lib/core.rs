@@ -52,7 +52,7 @@ pub mod ops {
         pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x < self.end }
         pub fn is_empty(&self) -> bool { !(self.start < self.end) }
     }
-    impl<Idx> RangeInclusive<Idx> { pub fn new(start: Idx, end: Idx) -> Self { RangeInclusive { start, end, exhausted: false } } pub fn start(&self) -> &Idx { &self.start } pub fn end(&self) -> &Idx { &self.end } }
+    impl<Idx> RangeInclusive<Idx> { pub const fn new(start: Idx, end: Idx) -> Self { RangeInclusive { start, end, exhausted: false } } pub const fn start(&self) -> &Idx { &self.start } pub const fn end(&self) -> &Idx { &self.end } }
     impl<Idx: PartialOrd> RangeInclusive<Idx> { pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x <= self.end } }
 }
 pub mod cmp {
@@ -61,12 +61,12 @@ pub mod cmp {
     #[lang = "eq"] pub trait Eq: PartialEq {}
     #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
-        #[inline] pub fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
-        #[inline] pub fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
+        #[inline] pub const fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
+        #[inline] pub const fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
         #[inline] pub fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering { match self { Equal => f(), _ => self } }
-        #[inline] pub fn is_eq(self) -> bool { self as i8 == 0 } #[inline] pub fn is_ne(self) -> bool { self as i8 != 0 }
-        #[inline] pub fn is_lt(self) -> bool { (self as i8) < 0 } #[inline] pub fn is_gt(self) -> bool { self as i8 > 0 }
-        #[inline] pub fn is_le(self) -> bool { self as i8 <= 0 } #[inline] pub fn is_ge(self) -> bool { self as i8 >= 0 }
+        #[inline] pub const fn is_eq(self) -> bool { self as i8 == 0 } #[inline] pub const fn is_ne(self) -> bool { self as i8 != 0 }
+        #[inline] pub const fn is_lt(self) -> bool { (self as i8) < 0 } #[inline] pub const fn is_gt(self) -> bool { self as i8 > 0 }
+        #[inline] pub const fn is_le(self) -> bool { self as i8 <= 0 } #[inline] pub const fn is_ge(self) -> bool { self as i8 >= 0 }
     }
     #[lang = "partial_ord"] pub trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
@@ -511,8 +511,8 @@ pub mod ptr {
     #[inline] pub const fn dangling_mut<T>() -> *mut T { super::mem::align_of::<T>() as *mut T }
     #[inline] pub const fn without_provenance<T>(addr: usize) -> *const T { addr as *const T }
     #[inline] pub const fn without_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
-    #[inline] pub fn with_exposed_provenance<T>(addr: usize) -> *const T { addr as *const T }
-    #[inline] pub fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
+    #[inline] pub const fn with_exposed_provenance<T>(addr: usize) -> *const T { addr as *const T }
+    #[inline] pub const fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
     #[inline] pub const fn from_ref<T: ?Sized>(r: &T) -> *const T { r }
     #[inline] pub const fn from_mut<T: ?Sized>(r: &mut T) -> *mut T { r }
     #[rustc_intrinsic] pub const fn slice_from_raw_parts<T>(data: *const T, len: usize) -> *const [T] { slice_from_raw_parts(data, len) }
@@ -686,15 +686,15 @@ pub mod option {
     impl bool { #[inline] pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } } #[inline] pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } } }
     #[lang = "Option"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Option<T> { None, Some(T) }
     impl<T> Option<T> {
-        #[inline] pub fn is_some(&self) -> bool { matches!(*self, Some(_)) }
-        #[inline] pub fn is_none(&self) -> bool { !self.is_some() }
+        #[inline] pub const fn is_some(&self) -> bool { matches!(*self, Some(_)) }
+        #[inline] pub const fn is_none(&self) -> bool { !self.is_some() }
         #[inline] pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => false, Some(x) => f(x) } }
         #[inline] pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => true, Some(x) => f(x) } }
-        #[inline] pub fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
-        #[inline] pub fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
-        #[inline] pub fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
-        #[inline] pub unsafe fn unwrap_unchecked(self) -> T { match self { Some(x) => x, None => super::hint::unreachable_unchecked() } }
-        #[inline] pub fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
+        #[inline] pub const fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
+        #[inline] pub const fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
+        #[inline] pub const fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
+        #[inline] pub const unsafe fn unwrap_unchecked(self) -> T { match self { Some(x) => x, None => super::hint::unreachable_unchecked() } }
+        #[inline] pub const fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
         #[inline] pub fn unwrap_or(self, default: T) -> T { match self { Some(x) => x, None => default } }
         #[inline] pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(x) => x, None => f() } }
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Some(x) => x, None => T::default() } }
@@ -708,13 +708,13 @@ pub mod option {
         #[inline] pub fn filter<P: FnOnce(&T) -> bool>(self, p: P) -> Self { if let Some(x) = self { if p(&x) { return Some(x); } } None }
         #[inline] pub fn or(self, b: Option<T>) -> Option<T> { match self { None => b, x => x } }
         #[inline] pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> { match self { None => f(), x => x } }
-        #[inline] pub fn take(&mut self) -> Option<T> { super::mem::replace(self, None) }
-        #[inline] pub fn replace(&mut self, value: T) -> Option<T> { super::mem::replace(self, Some(value)) }
+        #[inline] pub const fn take(&mut self) -> Option<T> { super::mem::replace(self, None) }
+        #[inline] pub const fn replace(&mut self, value: T) -> Option<T> { super::mem::replace(self, Some(value)) }
         #[inline] pub fn insert(&mut self, value: T) -> &mut T { *self = Some(value); match *self { Some(ref mut x) => x, None => panic!() } }
         #[inline] pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T { if self.is_none() { *self = Some(f()); } match *self { Some(ref mut x) => x, None => panic!() } }
         #[inline] pub fn iter(&self) -> Item<&T> { Item(self.as_ref()) }
     }
-    impl<T: Copy> Option<&T> { #[inline] pub fn copied(self) -> Option<T> { match self { Some(x) => Some(*x), None => None } } }
+    impl<T: Copy> Option<&T> { #[inline] pub const fn copied(self) -> Option<T> { match self { Some(x) => Some(*x), None => None } } }
     impl<T: Clone> Option<&T> { #[inline] pub fn cloned(self) -> Option<T> { match self { Some(x) => Some(x.clone()), None => None } } }
     impl<T> Default for Option<T> { #[inline] fn default() -> Option<T> { None } }
     impl<T> From<T> for Option<T> { #[inline] fn from(x: T) -> Option<T> { Some(x) } }
@@ -727,12 +727,12 @@ pub mod result {
     use self::Result::*;
     #[lang = "Result"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Result<T, E> { Ok(T), Err(E) }
     impl<T, E> Result<T, E> {
-        #[inline] pub fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
-        #[inline] pub fn is_err(&self) -> bool { !self.is_ok() }
+        #[inline] pub const fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
+        #[inline] pub const fn is_err(&self) -> bool { !self.is_ok() }
         #[inline] pub fn ok(self) -> Option<T> { match self { Ok(x) => Some(x), Err(_) => None } }
         #[inline] pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(x) => Some(x) } }
-        #[inline] pub fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
-        #[inline] pub fn as_mut(&mut self) -> Result<&mut T, &mut E> { match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x) } }
+        #[inline] pub const fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
+        #[inline] pub const fn as_mut(&mut self) -> Result<&mut T, &mut E> { match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x) } }
         #[inline] pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
         #[inline] pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Ok(x) => f(x), Err(_) => default } }
         #[inline] pub fn map_err<G, O: FnOnce(E) -> G>(self, f: O) -> Result<T, G> { match self { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
@@ -754,10 +754,10 @@ mod slice_ {
         #[inline] pub const fn as_mut_ptr(&mut self) -> *mut T { self as *mut [T] as *mut T }
         #[inline] pub fn iter(&self) -> Iter<'_, T> { Iter { p: if self.len() == 0 { 0 as *const T } else { &self[0] as *const T }, n: self.len() } }
         #[inline] pub fn iter_mut(&mut self) -> IterMut<'_, T> { let n = self.len(); IterMut { p: if n == 0 { 0 as *mut T } else { &mut self[0] as *mut T }, n } }
-        #[inline] pub fn first(&self) -> Option<&T> { if self.len() == 0 { None } else { Some(&self[0]) } }
-        #[inline] pub fn last(&self) -> Option<&T> { let n = self.len(); if n == 0 { None } else { Some(&self[n - 1]) } }
-        pub fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
-        pub fn reverse(&mut self) { let n = self.len(); let mut i = 0; while i < n / 2 { self.swap(i, n - 1 - i); i += 1; } }
+        #[inline] pub const fn first(&self) -> Option<&T> { if self.len() == 0 { None } else { Some(&self[0]) } }
+        #[inline] pub const fn last(&self) -> Option<&T> { let n = self.len(); if n == 0 { None } else { Some(&self[n - 1]) } }
+        pub const fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
+        pub const fn reverse(&mut self) { let n = self.len(); let mut i = 0; while i < n / 2 { self.swap(i, n - 1 - i); i += 1; } }
         pub fn contains(&self, x: &T) -> bool where T: PartialEq { for i in 0..self.len() { if self[i] == *x { return true; } } false }
         pub fn fill(&mut self, v: T) where T: Clone { for i in 0..self.len() { self[i] = v.clone(); } }
     }
