@@ -221,8 +221,9 @@ pub const XCRATE: u8 = 4;
 #[derive(Clone, Copy)]
 pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, pub uns: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
 
+impl Obj { /** The address at `off`. */ pub fn reloc(&self, off: usize) -> Option<&(u32, u32, u32)> { self.relocs.binary_search_by_key(&off, |r| r.0 as usize).ok().map(|i| &self.relocs[i]) } }
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
+pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend; in this order */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -320,6 +321,8 @@ pub struct G {
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
+    /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
+    pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
@@ -529,6 +532,8 @@ impl Entry<'_> {
     pub fn define(self, ns: usize, x: Def, vis: u32) -> bool { self.update(ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some(x as u64 | (vis as u64) << 32) } else { None }) }
     /// Enters `x`, or makes it visible within `vis` too if it is there.
     pub fn widen(self, g: &G, ns: usize, x: Def, vis: u32) { self.update(ns, |w| if w == 0 || g.is_visible(vis, (w >> 32) as u32) { Some(x as u64 | (vis as u64) << 32) } else { None }); }
+    /// Another definition for the same name.
+    pub fn mean(self, ns: usize, x: Def) { self.update(ns, |w| Some(w >> 32 << 32 | x as u64)); }
     /// Notes that an import may define the name.
     #[inline]
     pub fn hold(self, ns: usize) { self.update(ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some((w | mkdef(d::IMPORT, 0) as u64) + (1 << 32)) } else { None }); }

@@ -61,7 +61,8 @@ and constants of §6.6, and the path `core::mem::size_of`.
 - **Identifiers**: XID, compared in NFC; `r#name` for any but `crate self super Self _`. Names directly before `"`, `'` or `#` are reserved prefixes, but for those of literals.
 - **Keywords** (never identifiers): `as async await break const continue crate dyn else enum extern false fn for if impl
   in let loop match mod move mut pub ref return Self self static struct super trait true type unsafe use where while`,
-  and reserved: `abstract become box do final macro override priv try typeof unsized virtual yield`.
+  and reserved: `abstract become box do final macro override priv try typeof unsized virtual yield`. With `forced_keywords`, from 2021 on, `k#fn` is the keyword; of another word it is something nothing can begin with, which is what the real core
+  needs. Macros do not tell `k#type` from `type`, and rustc does. The feature must be named in the same file.
 - **Lifetimes / labels**: `'` identifier, not followed by `'`. `'a'` is a char literal; `'a` is a lifetime.
 - **Integer literals**: decimal, `0x`, `0o`, `0b`; `_` allowed between digits; optional suffix `i8 .. i128 isize u8 .. u128 usize`,
   and `f32 f64` for decimal ones. The value must fit in 128 unsigned bits.
@@ -477,7 +478,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
 - `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
   wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
-- `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Atomic ones take the ordering as a type (`core::intrinsics::ord`) until there are const parameters.
+- `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Without a body (`fn name(..);`) the name means the fn of `core::intrinsics` or, in core itself, the one in `crate::intrinsics_`; only the compiler's own can be called if there is none. In a program it must be one that rustc knows, with the same safety and numbers of generics, parameters and results (`intrinsics.txt`, made from the real core); types are not compared, and the bounds are those of our fn. Atomic ones take the ordering as a const parameter, `AtomicOrdering`, as in the real core; if it is not known where the body is read, the strongest is used.
 
 ## 8. Evaluation
 
@@ -611,7 +612,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Instantiation is keyed by (item, concrete type arguments), collected transitively from `main`. Non-generic fns
   unreachable from `main` need type checking but not code. Polymorphic recursion without bound: error at a depth limit
   (rustc's is 128), not a hang.
-- **Constants as parameters** (`const N: usize`): of an integer type, `bool` or `char`. An argument is a literal, with `-` or not, a block, or a name; a name
+- **Constants as parameters** (`const N: usize`): of an integer type, `bool` or `char`; with `adt_const_params` also an enum without fields (that it derives `ConstParamTy` is not checked). An argument is a literal, with `-` or not, a block, or a name; a name
   that is also a type means the type. A parameter may be used alone (`N`, `{ N }`) as a length or argument, and anywhere in bodies and in associated constants; `[T; N + 1]` in a type is an error, as in rustc. Lengths and arguments may be `_` in
   bodies, also in `[x; _]`, and patterns on arrays say how long these are. Two instances with the same value are one type, whatever expression it came from.
   Unsupported: a macro that expands to a parameter as argument (`Buf<{ n!() }>` with `N`), and in generic items lengths that mention other parameters without needing them (`[0; Self::ASSOC]`), against which rustc warns.

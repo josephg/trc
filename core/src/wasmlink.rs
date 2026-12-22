@@ -60,7 +60,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     }
     for &f in g.lates.lock().unwrap().iter() { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
-    if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.import & crate::attr::OWN != 0 {
+    if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;
         if imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
         fidx[f] = fidx[y as usize];

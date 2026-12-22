@@ -15,7 +15,7 @@ pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
-    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_clean", "rustc_const_stable",
+    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_allow_const_fn_unstable", "rustc_allowed_through_unstable_modules", "rustc_clean", "rustc_const_stable", "rustc_const_stable_indirect", "rustc_intrinsic_const_stable_indirect", "rustc_no_writable", "rustc_nounwind",
     "rustc_const_unstable", "rustc_deprecated_safe_2024", "rustc_diagnostic_item", "rustc_dummy", "rustc_no_mir_inline", "rustc_on_unimplemented", "rustc_promotable", "sanitize",
     "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "used", "windows_subsystem"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
