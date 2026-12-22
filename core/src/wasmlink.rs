@@ -22,7 +22,7 @@ fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![];
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
-    let fnobjs = g.fnobjs.lock().unwrap();
+    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
     let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
@@ -38,7 +38,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     let mut imports: Vec<(&str, usize)> = vec![];
     // Unlike elsewhere, a call only works with the types that the fn has.
     let mut seen: HashMap<&str, Sig> = HashMap::new();
-    let clash: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); let s = imported(g, f as u32); s != *seen.entry(n).or_insert_with(|| find(n).map(|f| imported(g, f as u32)).or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i])).unwrap_or(s)) }).collect();
+    let clash: Vec<usize> = ext.iter().copied().filter(|&f| g.fns[f].cabi && { let n = g.link_name(&g.fns[f]); let s = imported(g, f as u32); s != *seen.entry(n).or_insert_with(|| find(n).map(|f| imported(g, f as u32)).or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i])).unwrap_or(s)) }).collect();
     if !outside.is_empty() || !clash.is_empty() {
         // Only those that something refers to: a module does not start if one of its imports does not exist.
         let mut used = vec![false; g.fns.len()];
@@ -62,7 +62,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.intr == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;
-        if imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
+        if x.cabi && imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
         fidx[f] = fidx[y as usize];
     } } }
     let help = [base, find(HELP[1]).map_or(0, |f| fidx[f]), find(HELP[2]).map_or(0, |f| fidx[f])];
@@ -78,7 +78,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     let mut sec_fn = vec![];
     for s in OWNSIG.iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
     let mut oaddr = vec![0u32; g.objs.len()];
-    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = enter(x.1); } }
+    // Threads made these objects, those for vtables in any order.
+    let mut l: Vec<_> = fnobjs.iter().filter(|x| x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX).collect();
+    l.sort_by_key(|x| func(x.1));
+    for x in l { oaddr[x.0 as usize] = enter(x.1); }
     let mut ity: Vec<Vec<u32>> = cgs.iter().map(|c| vec![NONE; c.isigs.len()]).collect();
     for b in &all {
         let c = &cgs[b.worker as usize];

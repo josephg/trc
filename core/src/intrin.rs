@@ -41,9 +41,11 @@ impl Fx<'_> {
         let v = match fun.intr {
             intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
             intr::DROP => {
-                let (p, t0) = self.args[base];
+                let ((p, t0), m) = (self.args[base], self.args.get(base + 1).copied());
                 self.args.truncate(base);
+                if t0 >= ARGT && t0 != NONE { if self.dr { let F(p, m) = self.unpack(E::new(t0 & !ARGT, L(p, 0))).v() else { unreachable!() }; self.drop_with(ty, p, m); } return Some(Self::unit()); }
                 self.hz(p, t0);
+                if let Some((m, t1)) = m { self.hz(m, t1); if self.dr { self.drop_with(ty, p, m); } return Some(Self::unit()); }
                 if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
                 return Some(Self::unit());
             }
@@ -61,7 +63,7 @@ impl Fx<'_> {
                 // By instance: so much per element, or of a fixed size.
                 if a.1 >= ARGT && a.1 != NONE {
                     let F(_, m) = self.unpack(E::new(a.1 & !ARGT, L(a.0, 0))).v() else { unreachable!() };
-                    if fun.intr != intr::SIZE_VAL { let v = self.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0); return Some(E::new(ret, S(v))); }
+                    if fun.intr != intr::SIZE_VAL { let v = self.align_with(ty, m); return Some(E::new(ret, S(v))); }
                     let v = self.size_with(ty, m);
                     return Some(E::new(ret, S(v)));
                 }
@@ -77,6 +79,7 @@ impl Fx<'_> {
                         // Its pointer is fat, but what it is may only be known later.
                         if el != NONE { self.e2(op::WMUL, t::USIZE, n, size) } else { self.size_with(ty, n) }
                     }
+                    Some((n, t1)) if el == NONE => { self.hz(n, t1); self.align_with(ty, n) }
                     _ => size,
                 }
             }

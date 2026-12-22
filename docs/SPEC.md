@@ -281,7 +281,7 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
   `rustc_macro_transparency`: `opaque` and `semiopaque`, of a `macro`. `lint::..` with the feature `register_tool`: nothing;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
-- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
+- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
@@ -468,7 +468,8 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
 - Static promotion: `&` before a constant expression in a body refers to a static of its own (`return &5;`, `&[N, 1]`, `&None`). The expression may consist of literals, consts, constructors and operators on numbers
-  The same holds where such an expression is borrowed without `&`: by a method (`[1, 2].iter()`) or by a `ref` in the pattern of a `let`, `if let` or `match`. Not yet: an operator without parentheses before `ref` (`let ref x = 1 + 2;`).
+  The same holds where such an expression is borrowed without `&`: by a method (`[1, 2].iter()`) or by a `ref` in the pattern of a `let`, `if let` or `match`.
+  A macro call counts as what it expands to, a block (`unsafe` or not) as its last expression if all in it is constant, `const { .. }` as a constant whatever is in it. So do ranges, casts to numbers and pointers, `..BASE` in a struct, division by a constant that is not 0 (or -1), and calls of `size_of`, `align_of`, `null` and `null_mut`.
   (`/` and `%` only by a literal that is not 0), not of statics, calls or anything with `Drop`. `&mut` only extends the life of a temporary.
 - `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
 - A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.
@@ -650,7 +651,12 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   constant parameters of the same kinds, and its bounds must follow from those of the trait. Each use gives all arguments, and must meet the bounds;
   constraints may too (`X: Fam<Of<u8> = u16>`). For a type parameter `X`, `X::Of<A>` and `X::Of<B>` are the same type exactly if `A` and `B` are.
   Not checked: that the number of lifetimes agrees, and that `where Self: 'a` is written where rustc asks for it.
-- No `dyn`, no higher-ranked bounds, no specialisation, no operator overloading.
+- **`dyn A + Send`**: at most one trait that is no auto trait, all of its associated types (also those of supertraits) given unless they have `where Self: Sized` or a supertrait bound fixes them.
+  The trait must be fit for it by rustc's rules (E0038, checked where the type is written). A pointer to it is an address and the address of a vtable. Pointers to a type that
+  implements all of it coerce to it, `dyn B` to `dyn A` if `A` is a supertrait, structs by their last field, and auto traits can be dropped. `dyn A` has the methods of `A` and its supertraits
+  without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. Unsupported: receivers other than `self`, `&self` and
+  `&mut self`, calls of `self` by value.
+- No higher-ranked bounds except in `dyn` and `Fn`, no specialisation.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
   bounds), else find the unique impl whose header unifies with it, then prove that impl's own bounds recursively. If
   inference variables leave more than one impl possible, defer and retry as types become known; error if still ambiguous

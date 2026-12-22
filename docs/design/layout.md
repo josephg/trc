@@ -10,7 +10,7 @@ Code: `core/src/layout.rs`.
 - *Fields* are sorted by alignment, where a larger size that is a multiple of a higher power of two counts as such, then the field with the largest niche comes first. If its niche is then
   neither at the start nor at the end, the order that puts it last is tried too. Behind a tag the order is ascending. `repr(C)`, `packed`, and enums with `repr(int)` have rules of
   their own; an unsized (or `?Sized`) last field stays last
-  (`Adt.tail`, decided by the definition and not by the arguments, so that `S<[u8; 4]>` can be seen as `S<[u8]>`). The size of a type without one is the offset of that field.
+  (`Adt.tail`, decided by the definition and not by the arguments, so that `S<[u8; 4]>` can be seen as `S<[u8]>`). The size of a type without one is the offset of that field. A pointer to `dyn` has a niche in the vtable, also a raw one.
 - *Enums*. A variant that holds something uninhabited and has no size is absent. With one variant left the enum is laid out as a struct and has no tag. Else two layouts compete, and the smaller one
   wins, then the one with the larger niche left, then the tagged one:
   *tagged*: tag at 0, as wide as the alignment behind it allows; *niche*: the largest variant keeps its place, all others fit before or after its niche, which holds their number.
