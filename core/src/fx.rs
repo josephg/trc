@@ -12,6 +12,8 @@ mod assign;
 mod fxmac;
 #[path = "pat.rs"]
 mod pat;
+#[path = "iconst.rs"]
+mod iconst;
 #[path = "exh.rs"]
 mod exh;
 #[path = "ops.rs"]
@@ -134,6 +136,13 @@ pub struct Fx<'g> {
     pk: bool, unal: Vec<(Ref, u32, Ty, u32)>,
     d: drops::Drops,
     pclos: Vec<clo::PClo>,
+    iconsts: Vec<iconst::IConst>,
+    /// What the references lead to that a constant in a pattern is being followed through.
+    cpin: Vec<(u32, u32, Ty)>,
+    /// May the constant contain a `&mut`?
+    pub cmut: bool,
+    /// Where the last branch that is not taken began.
+    cold: u32,
     pool: Vec<Body>,
     later: Vec<(Ty, u32)>, // cast to an integer: (type, token), checked at the end
     divs: Vec<Ty>, // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
@@ -204,7 +213,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            pk: false, unal: vec![], iconsts: vec![], cpin: vec![], cmut: false, cold: NONE, pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -303,7 +312,7 @@ impl<'g> Fx<'g> {
     fn unscope(&mut self) { (self.own, self.trown, self.kb, self.pl, self.wh, self.supq) = (NONE, NONE, (0, 0), 0, 0, 0); }
     pub fn reset(&mut self) {
         self.dr = *self.g.dr;
-        self.pn.clear(); self.chk.clear();
+        self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.cmut = false; self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
@@ -1386,9 +1395,11 @@ impl<'g> Fx<'g> {
     fn label(&mut self) -> u32 { self.b.labels.push(Lab { refs: 0, alias: 0 }); self.b.labels.len() as u32 - 1 }
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
     fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { self.dead = false; self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
+    /// What follows is not reached because a condition is known.
+    fn dead_branch(&mut self) { self.cold = self.pos(); if self.gener { self.raw(op::NOP, DEADB, 0, 0, 0); self.b.deadb = true; } }
     fn jmp(&mut self, l: u32) { self.lref(l); self.raw(op::JMP, 0, 0, l, 0); self.dead = true; }
     fn br(&mut self, sense: bool, c: Ref, l: u32) {
-        if let Some(v) = self.b.cval(c) { if (v != 0) == sense { self.jmp(l); } return; }
+        if let Some(v) = self.b.cval(c) { if (v != 0) == sense { let live = !self.dead; self.jmp(l); if live { self.dead_branch(); } } return; }
         self.lref(l);
         if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() { let i = &mut self.b.insts[ri(c)]; if (op::EQ..=op::GE).contains(&i.op) && i.uses == 0 { i.x = FUSED; } }
         self.u(c);
@@ -1804,6 +1815,11 @@ impl<'g> Fx<'g> {
                 let kd = if m { MUTREF } else { REF };
                 let mut iw = NONE;
                 if want != NONE { let w = self.sh(want); if mods(w) != 0 { let (_, i) = self.der(w); let i = self.sh(i); iw = if t == k::ANDAND { if mods(i) != 0 { self.der(i).1 } else { NONE } } else { i }; } }
+                if !m && !raw && !self.cmode && self.promotable() {
+                    if t == k::ANDAND { self.p -= 1; return self.promoted2(want); }
+                    let e = self.promoted(iw);
+                    return E { ty: self.ptr_to(self.sh(e.ty), REF), v: self.addr_of(e) };
+                }
                 let ext = DR && self.d.ext;
                 if DR { self.d.under = ext; }
                 let e = self.unary::<DR>(iw, ND);
@@ -1811,6 +1827,7 @@ impl<'g> Fx<'g> {
                 if DR { self.d.extm = ext; }
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
+                if self.cmode && m { self.cmut = true; }
                 let v = self.addr_of(e);
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty); }
@@ -1861,7 +1878,7 @@ impl<'g> Fx<'g> {
             k::MACID => q += (self.peek(2) >> 6) + 3,
             k::LIFE => q = self.stmt_end(q + 2),
             k::IDENT | k::KW | k::LT | k::SHL => {
-                if t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::UNSAFE | s::LOOP) { q = self.stmt_end(q); } else {
+                if t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::UNSAFE | s::LOOP | s::CONST) { q = self.stmt_end(q); } else {
                     q = if t == k::LT || t == k::SHL { self.g.skip_angles(q) } else { q + 1 };
                     while self.g.tok(q) == k::PATH { if matches!(self.g.tok(q + 1), k::LT | k::SHL) { q = self.g.skip_angles(q + 1); } else { q += 2; } }
                     let u = self.g.tok(q);
@@ -2485,9 +2502,10 @@ impl<'g> Fx<'g> {
         (a, self.inst(k.ty, gv))
     }
     fn const_place(&mut self, c: usize) -> E {
-        crate::ceval::need(self.g, c);
+        // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it. Nothing is read of
+        // a value without size, but it may be a cycle.
+        if self.cmode && self.g.consts[c].kind != 0 { crate::ceval::declare(self.g, c); if self.cls(self.g.consts[c].ty) == Cls::Unit { crate::ceval::need(self.g, c); } } else { crate::ceval::need(self.g, c); }
         let c = &self.g.consts[c];
-        if self.cmode && c.kind != 0 { self.err("constants cannot refer to statics"); }
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);
         E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }
@@ -2520,9 +2538,11 @@ impl<'g> Fx<'g> {
                 s::IF => self.if_(want, dst),
                 s::MATCH => self.match_(want, dst),
                 s::MOVE => self.closure(want, dst),
+                s::CONST if self.peek(1) & 63 == k::LC => self.inline_const(want),
                 s::UNSAFE => { self.p += 1; self.block(want, dst) }
                 s::LOOP | s::WHILE | s::FOR => self.looplike(0, want, dst),
                 s::RETURN => {
+                    if self.cmode { self.err("return statement outside of function body"); }
                     self.p += 1;
                     let rt = self.ret;
                     let mut d = self.rdst;
@@ -2880,14 +2900,14 @@ impl<'g> Fx<'g> {
         let old = std::mem::replace(&mut self.cmode, true);
         let dr = std::mem::replace(&mut self.dr, false);
         let holes = std::mem::replace(&mut self.holes, true);
-        let (p, checks) = (self.p, self.chk.len());
+        let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
         let e = self.expr(t::USIZE, ND);
         let e = self.coerce(e, t::USIZE);
         (self.cmode, self.holes) = (old, holes);
         self.dr = dr;
         let r = self.s(e);
-        // What does not fold on the way is run; so is what has a pattern to check, which only the end of a body does.
-        let known = self.b.cval(r).filter(|_| self.chk.len() == checks);
+        // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
+        let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
         self.chk.truncate(checks);
         let v = known.unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, self.self_ty, t::USIZE).0);
         if (0..1 << 31).contains(&v) { v as u32 } else { self.err("expected constant array length") }
@@ -2969,6 +2989,7 @@ impl<'g> Fx<'g> {
         loop {
             self.p += 1;
             let mark = self.undo.len();
+            let live = !self.dead;
             let f = self.cond();
             if std::mem::take(&mut self.div) { div = div.or(Some(true)); }
             let scr = self.d.scr;
@@ -2994,7 +3015,7 @@ impl<'g> Fx<'g> {
             }
             if !self.dead { self.jmp(m.out); }
             self.bind(f);
-            if f != 0 && self.b.labels[f as usize].refs == 0 { self.dead = true; }
+            if f != 0 && self.b.labels[f as usize].refs == 0 { self.dead = true; if live { self.dead_branch(); } }
             self.not_variant(f);
             self.p += 1;
             if self.t() == kw(s::IF) { continue; }
@@ -3143,7 +3164,7 @@ impl<'g> Fx<'g> {
         let (mut q, mut alts) = (self.p, false);
         loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => { let inner = self.ambiguous(self.p, q, false); return (alts || inner).then_some((q, inner)); } _ => {} } q += 1; }
     }
-    fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) }
+    fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) || t == kw(s::CONST) && self.g.tok(p + 1) & 63 == k::LC }
     fn enter_loop(&mut self, label: u32, want: Ty, dst: Dst, is_loop: bool) -> u32 {
         self.d.tail = u32::MAX;
         let id = self.b.loops.len() as u32;
@@ -3380,7 +3401,7 @@ impl<'g> Fx<'g> {
                     k::LP | k::LB | k::NTO => { q += (t >> 6) + 1; due = false; }
                     k::EOF | k::RC => return q,
                     k::KW => match t >> 6 {
-                        s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => { q = self.stmt_end(q); due = false; }
+                        s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE | s::CONST => { q = self.stmt_end(q); due = false; }
                         s::LET => q = self.pat_end(q, k::EQ),
                         x => { q += 1; due = !matches!(x, s::TRUE | s::FALSE | s::SELF | s::SELFTY); }
                     },
@@ -3756,17 +3777,19 @@ impl<'g> Fx<'g> {
         if calls || self.b.locals.iter().any(|l| holds(l.ty)) { fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed"); }
     }
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
-    pub fn const_init(&mut self, ty: Ty) -> Option<i64> {
+    pub fn const_init(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, false, false).1 }
+    /// Reads an expression into local 0, or if `one` an operand, for which `ty` is but a hint, or just a `block`. Returns its type, and the value if that is a known number.
+    fn const_expr(&mut self, ty: Ty, one: bool, block: bool) -> (Ty, Option<i64>) {
         (self.d.ext, self.d.lim) = (self.dr, 0);
         self.holes = true;
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
-        let e = self.expr(ty, d);
-        let e = self.coerce(e, ty);
+        let e = if block { self.primary(ty, d) } else if !one { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
+        let e = if one { self.b.locals[0].ty = e.ty; e } else { self.coerce(e, ty) };
         let e = self.rv(e);
         self.leave(0);
         self.cinit = e.v;
-        if let S(r) = e.v { self.b.cval(r) } else { None }
+        (e.ty, if let S(r) = e.v { self.b.cval(r) } else { None })
     }
     pub fn store_init(&mut self, ty: Ty) { let v = self.cinit; self.put(Dst { p: mk(ADDR, 0), off: 0 }, E { ty, v }); }
     /// Resolves inference results for codegen.
@@ -3785,6 +3808,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.elab(); }
         if !self.later.is_empty() { self.check_later(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
+        if !self.iconsts.is_empty() { self.finish_consts(); }
     }
     #[cold]
     fn unsolved(&self) {

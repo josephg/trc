@@ -129,7 +129,7 @@ fn close(g: &G) {
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() { g.clos.at(i).kept = std::ptr::null(); }
     // Also those of other crates, which this one may have asked for.
-    for i in 0..g.consts.len() { let c = g.consts.at(i); if c.state != 0 && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
+    for i in 0..g.consts.len() { let c = g.consts.at(i); if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
     for t in b.tys as usize..g.tys.len() {
         let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
