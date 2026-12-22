@@ -166,6 +166,10 @@ impl<'g> Fx<'g> {
     #[inline]
     fn assoc(&self, ty: Ty, sym: u32) -> Def { self.cached(TYOWN | ty, sym, 1, || self.g.names.get(TYOWN | ty, sym).val) }
     fn member(&self, x: Def, sym: u32, ns: usize) -> Def { match dk(x) { d::MOD => self.lookup(di(x) as u32, sym, ns), d::TYPE => self.assoc(di(x) as u32, sym), _ => 0 } }
+    /// The last segment of a path in both namespaces. Of a value, the type of that name matters only before a `{`; most have
+    /// none, which takes a search of all globs to find out.
+    #[inline]
+    fn both(&self, x: Def, sym: u32) -> P { let v = self.member(x, sym, 1); P::Def(if v == 0 || self.t() & 63 == k::LC { self.member(x, sym, 0) } else { 0 }, v) }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]
     fn first(&self, m: u32, sym: u32, ns: usize) -> Def { if sym < s::NPRE { self.cached(m, sym | 1 << 30, ns, || self.g.first(m, sym, ns)) } else { self.lookup(m, sym, ns) } }
@@ -1937,7 +1941,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH {
-            if t & 63 == k::IDENT { let v = self.scope[sym as usize]; if v != 0 { return P::Var(v - 1); } return P::Def(self.lookup(self.module, sym, 0), self.lookup(self.module, sym, 1)); }
+            if t & 63 == k::IDENT { let v = self.scope[sym as usize]; if v != 0 { return P::Var(v - 1); } return self.both(mkdef(d::MOD, self.module), sym); }
             if sym == s::SELF { let v = self.scope[sym as usize]; if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }
             if t == k::LT || t == k::SHL { self.p -= 1; self.open_lt(); return self.qpath(); }
@@ -1981,7 +1985,7 @@ impl<'g> Fx<'g> {
                     }
                     return P::Def(0, r); }
                 if dk(cur) == d::TRAIT { return P::Def(0, self.g.names.get(TROWN | di(cur) as u32, t >> 6).val); }
-                return P::Def(self.member(cur, t >> 6, 0), self.member(cur, t >> 6, 1));
+                return self.both(cur, t >> 6);
             }
             cur = self.member(cur, t >> 6, 0);
         }
