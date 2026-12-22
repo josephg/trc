@@ -121,6 +121,10 @@ def holds(m, f):
     if n == 'FnPtr': return m.start(), e + 1, t
     if n == 'Unsize': return m.start(), e + 1, t + ' impl<T: ?Sized, U: ?Sized> Unsize<U> for T {}'
     return m.start(), e + 1, t + f' {"unsafe " if "unsafe" in m.group() else ""}impl<T: ?Sized> {n} for T {{ {ty} }}'
+def sizes(m, f):
+    """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
+    b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
+    return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 RULES = [
     ('raw strings', r'~+(?<!^)', raw),
     ('attributes that change nothing for a right program', r'(?:(?<=\[)|(?<=\[unsafe\())(?P<x>' + IGN + r')(?=[\s(\]=])', 'stable'),
@@ -131,8 +135,8 @@ RULES = [
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
     ('extern crate self as core', r'extern crate self as core;', ''),
     ('extern crate self as core', r'(?<![\w:$])(?:::)?core(?=::)', 'crate'),
-    ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(partial_eq='eq', eq='Eq', debug='Debug').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
-    ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Default|Hash|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator").get(m[1], m[1])}"] ' + m[0]),
+    ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
+    ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('prelude_import', attr('prelude_import'), ''),
     ('lang items that derust does not know', attr('lang'), lang),
     ('macros that are built in, by path', r'\b(?:crate|core)::(?=(?:' + NATIVE + r')!)', ''),
@@ -141,6 +145,7 @@ RULES = [
     ('traits that derust knows by name: definition', r'\btrait\s+(?=' + BUILTIN + r'\b)', whole),
     ('traits that derust knows by name: `use`', r'(?:\bpub(?:\([^)]*\))?\s+)?\buse\s[^;]*\b' + BUILTIN + r'\b[^;]*;', use),
     ('traits that derust knows by name: paths', r'\b(?:(?:crate|core|super)::)?(?:marker|ops|clone|function)::(?=' + BUILTIN + r'\b(?!\s*;))', ''),
+    ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?<=[:+])\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
     ('`?Sized` for associated types', r'\btype\s+\w+(?P<x>\s*:\s*\?\s*Sized)\s*[;=]', ''),
     ('`?Sized` for associated types', r'\btype\s+\w+\s*:[^;=]*?(?P<x>\+\s*\?\s*Sized)\s*[;=]', ''),
     ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),

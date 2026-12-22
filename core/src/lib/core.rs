@@ -28,6 +28,7 @@ pub mod ops {
     #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
     #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
     #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
+    #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
     #[lang = "not"] pub const trait Not { type Output; fn not(self) -> Self::Output; }
@@ -73,6 +74,11 @@ pub mod cmp {
         #[inline] pub fn is_lt(self) -> bool { (self as i8) < 0 } #[inline] pub fn is_gt(self) -> bool { self as i8 > 0 }
         #[inline] pub fn is_le(self) -> bool { self as i8 <= 0 } #[inline] pub fn is_ge(self) -> bool { self as i8 >= 0 }
     }
+    use super::ops::FnPtr;
+    impl<F: FnPtr> PartialEq for F { #[inline] fn eq(&self, other: &F) -> bool { self.addr() == other.addr() } }
+    impl<F: FnPtr> Eq for F {}
+    impl<F: FnPtr> PartialOrd for F { #[inline] fn partial_cmp(&self, other: &F) -> Option<Ordering> { self.addr().partial_cmp(&other.addr()) } }
+    impl<F: FnPtr> Ord for F { #[inline] fn cmp(&self, other: &F) -> Ordering { self.addr().cmp(&other.addr()) } }
     #[lang = "partial_ord"] pub const trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
         #[inline] fn lt(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Less) => true, _ => false } }
@@ -233,6 +239,7 @@ pub mod hash {
     macro_rules! ints { ($($t:ty, $f:ident;)*) => { $( impl Hash for $t { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.$f(*self) }
         #[inline] fn hash_slice<H: Hasher>(data: &[$t], state: &mut H) { state.write(unsafe { slice::from_raw_parts(data.as_ptr() as *const u8, mem::size_of_val(data)) }) } } )* } }
     ints! { u8, write_u8; u16, write_u16; u32, write_u32; u64, write_u64; usize, write_usize; i8, write_i8; i16, write_i16; i32, write_i32; i64, write_i64; isize, write_isize; u128, write_u128; i128, write_i128; }
+    impl<F: super::ops::FnPtr> Hash for F { fn hash<H: Hasher>(&self, state: &mut H) { state.write_usize(self.addr()) } }
     impl Hash for bool { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u8(*self as u8) } }
     impl Hash for char { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self as u32) } }
     impl Hash for str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self) } }
@@ -505,7 +512,8 @@ pub mod mem {
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
-    use super::{cmp::Ordering, intrinsics};
+    use super::{cmp::Ordering, intrinsics, ops::FnPtr};
+    #[inline] pub fn fn_addr_eq<T: FnPtr, U: FnPtr>(f: T, g: U) -> bool { f.addr() == g.addr() }
     #[inline] pub const fn null<T>() -> *const T { 0 as *const T }
     #[inline] pub const fn null_mut<T>() -> *mut T { 0 as *mut T }
     #[inline] pub const fn dangling<T>() -> *const T { super::mem::align_of::<T>() as *const T }
@@ -583,7 +591,7 @@ pub mod ptr {
         impl<T> super::hash::Hash for $P { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { state.write_usize(*self as usize) } }
     )* } }
     raw! { *const T; *mut T; }
-    #[repr(transparent)] pub struct NonNull<T: ?Sized> { pointer: *const T }
+    #[lang = "non_null"] #[repr(transparent)] pub struct NonNull<T: ?Sized> { pointer: *const T }
     impl<T: ?Sized> !Send for NonNull<T> {} impl<T: ?Sized> !Sync for NonNull<T> {}
     impl<T: ?Sized> Copy for NonNull<T> {}
     impl<T: ?Sized> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
@@ -670,11 +678,11 @@ pub mod option {
     impl bool { #[inline] pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } } #[inline] pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } } }
     #[lang = "Option"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Option<T> { None, Some(T) }
     impl<T> Option<T> {
-        #[inline] pub fn is_some(&self) -> bool { matches!(*self, Some(_)) }
-        #[inline] pub fn is_none(&self) -> bool { !self.is_some() }
+        #[inline] pub const fn is_some(&self) -> bool { matches!(*self, Some(_)) }
+        #[inline] pub const fn is_none(&self) -> bool { !self.is_some() }
         #[inline] pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => false, Some(x) => f(x) } }
         #[inline] pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => true, Some(x) => f(x) } }
-        #[inline] pub fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
+        #[inline] pub const fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
         #[inline] pub fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
         #[inline] pub fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
         #[inline] pub fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
@@ -710,11 +718,11 @@ pub mod result {
     use self::Result::*;
     #[lang = "Result"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Result<T, E> { Ok(T), Err(E) }
     impl<T, E> Result<T, E> {
-        #[inline] pub fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
-        #[inline] pub fn is_err(&self) -> bool { !self.is_ok() }
+        #[inline] pub const fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
+        #[inline] pub const fn is_err(&self) -> bool { !self.is_ok() }
         #[inline] pub fn ok(self) -> Option<T> { match self { Ok(x) => Some(x), Err(_) => None } }
         #[inline] pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(x) => Some(x) } }
-        #[inline] pub fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
+        #[inline] pub const fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
         #[inline] pub fn as_mut(&mut self) -> Result<&mut T, &mut E> { match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x) } }
         #[inline] pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
         #[inline] pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Ok(x) => f(x), Err(_) => default } }

@@ -335,6 +335,7 @@ impl Emit for Cg<X64> {
         let f = (ins.op == op::BRF) as u32;
         if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
             let c = b.insts[ri(ins.a)];
+            if c.op == op::ISVAR { return self.branch_variant(g, b, c, ins); }
             let k = self.k(g, b, c.ty);
             if k & FL != 0 {
                 let cc = self.fcmp(b, k, c) ^ f;
@@ -593,7 +594,19 @@ impl Emit for Cg<X64> {
     }
     fn tail(&mut self, target: u32) { self.e(0xe9, 1); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
     fn unless_flag(&mut self, off: i32) -> usize { self.rm(0, 0x80, 7, RSP, off); self.e(0, 1); self.jcc(EQ); self.code.n - 4 }
-    fn unless_tag(&mut self, k: u8, r: u32, v: i64) -> usize { if v as i32 as i64 == v || k & 3 < 3 { self.alu(7, k, false, r, Src::I(v as i32)); } else { self.movi(B, v); self.alu(7, k, false, r, Src::R(B)); } self.jcc(NE); self.code.n - 4 }
+    fn among(&mut self, k: u8, r: u32, v: i64, n: u32) -> u32 {
+        if n == 1 { if v == 0 { self.rr(wd(k), 0x85, r, r); } else if v as i32 as i64 == v || k & 3 < 3 { self.alu(7, k, false, r, Src::I(v as i32)); } else { self.movi(B, v); self.alu(7, k, false, r, Src::R(B)); } return EQ; }
+        self.mov(A, r);
+        if v as i32 as i64 == v || k & 3 < 3 { self.alu(5, k, false, A, Src::I(v as i32)); } else { self.movi(B, v); self.alu(5, k, false, A, Src::R(B)); }
+        self.small(A, k & !4);
+        self.alu(7, k, false, A, Src::I(n as i32));
+        LO
+    }
+    fn skip_always(&mut self) -> usize { self.e(0xe9, 5); self.code.n - 4 }
+    fn skip_if(&mut self, cc: u32) -> usize { self.jcc(cc); self.code.n - 4 }
+    fn jump_if(&mut self, b: &Ir, l: u32, cc: u32) { self.to_label(b, l, cc); }
+    fn set_if(&mut self, d: u32, cc: u32) { self.rr(0, 0x900f | cc << 8, 0, A); self.rr(0, MOVZX, d, A); }
+    fn sext(&mut self, r: u32) { self.rr(W, 0x63, r, r); }
     fn count_down(&mut self, r: u32, top: u32) { self.alu(5, KPTR, false, r, Src::I(1)); self.jcc(NE); let at = self.code.n - 4; self.patch(at, top); }
     fn glue_enter(&mut self, n: u32) { for r in &Self::KEEP[..n as usize] { self.push(*r); } if n == 2 { self.push(RAX); } }
     fn glue_leave(&mut self, n: u32) { if n == 2 { self.pop(RCX); } for r in Self::KEEP[..n as usize].iter().rev() { self.pop(*r); } }

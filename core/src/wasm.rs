@@ -43,7 +43,7 @@ const BLOCK: u8 = 2; const LOOP: u8 = 3; const IF: u8 = 4; const END: u8 = 0xb; 
 const DROP_: u8 = 0x1a; const GET: u8 = 0x20; const SETL: u8 = 0x21; const TEE: u8 = 0x22; const GGET: u8 = 0x23; const GSET: u8 = 0x24;
 const EQZ: u8 = 0x45; const EQ: u8 = 0x46; const LT: u8 = 0x48; const GT: u8 = 0x4a; const LE: u8 = 0x4c; const GE: u8 = 0x4e; // unsigned: + 1
 const ADD: u8 = 0x6a; const SUB: u8 = 0x6b; const MUL: u8 = 0x6c; const DIV: u8 = 0x6d; const REM: u8 = 0x6f; const AND: u8 = 0x71; const OR: u8 = 0x72; const XOR: u8 = 0x73; const SHL: u8 = 0x74; const SHR: u8 = 0x75;
-const WRAP: u8 = 0xa7; const EXT_S: u8 = 0xac; const EXT_U: u8 = 0xad; const X32: u8 = 0xc4;
+const SELECT: u8 = 0x1b; const WRAP: u8 = 0xa7; const EXT_S: u8 = 0xac; const EXT_U: u8 = 0xad; const X32: u8 = 0xc4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tk_ { Dead, Stack, Local, Frame } // a value: on the stack | in wasm local `n` | nowhere yet, an address in the frame; each plus `off`
@@ -121,7 +121,7 @@ impl Gen for Wasm {
                 op::JMP => { let l = root(b, ins.a); if !self.falls(b, p, l) { self.br(BR, l); } p = self.skip(b, p, &mut next); continue; }
                 op::BRT | op::BRF => {
                     let l = root(b, ins.b);
-                    if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; let k = self.k(g, b, c.ty); let no = ins.op == op::BRF; let nan = k & FL != 0 && c.op > op::NE; self.cmp(b, k, if no && !nan { not(c.op) } else { c.op }, c.a, c.b); if no && nan { self.op(EQZ); } }
+                    if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; if c.op == op::ISVAR { self.on_variant(g, b, c); if ins.op == op::BRF { self.op(EQZ); } } else { let k = self.k(g, b, c.ty); let no = ins.op == op::BRF; let nan = k & FL != 0 && c.op > op::NE; self.cmp(b, k, if no && !nan { not(c.op) } else { c.op }, c.a, c.b); if no && nan { self.op(EQZ); } } }
                     else { self.take(b, &[od(ins.a, I32)]); if ins.op == op::BRF { self.op(EQZ); } }
                     self.br(BR_IF, l);
                     self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
@@ -148,6 +148,13 @@ impl Gen for Wasm {
                     else if h >= 0 { self.take1(b, ins.b, wt(self.kinds[l])); self.set(h as u32); }
                     else { let k = self.kinds[l]; self.store(b, k, od(ins.b, wt(k)), (self.fp, !h)); }
                 }
+                op::SETVAR => {
+                    let Some((o, k, v, wide)) = g.says(res(g, b.ltres, ins.ty), ins.b) else { self.drop1(b, ins.a); p += 1; continue };
+                    let at = self.at(b, ins.a);
+                    let o = at.1 + ins.x as i32 + o as i32;
+                    self.get(at.0); self.cons(wt(k), v); self.mem(true, k, o);
+                    if wide { self.get(at.0); self.cons(I64, v >> 63); self.mem(true, 11, o + 8); }
+                }
                 op::STORE => {
                     let k = self.k(g, b, ins.ty);
                     // The address was often computed first.
@@ -163,7 +170,7 @@ impl Gen for Wasm {
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => { crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); }
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -203,6 +210,13 @@ impl Gen for Wasm {
         self.get(f); self.addi(o as i32); self.bl(target);
         self.get(f); self.i32(z); self.op(ADD); self.op2(GSET, 0);
         self.end(n0, r0, 1 << 3, 0);
+    }
+    fn same(&mut self, g: &G, t: Ty) {
+        let n0 = self.begin(); let r0 = self.relocs.len();
+        let (r, a) = (result(g, t), agg(g, t));
+        (self.nloc, self.frame, self.cold) = (1 + a as u32, 0, false);
+        if a { self.get(1); self.get(0); self.mem(true, g.pk, 0); } else { self.get(0); }
+        self.end(n0, r0, r | (1 + a as u64) << 3, 0);
     }
     fn routine(&mut self, g: &G, n: u32) { let n0 = self.code.n as u32; let sig = append(g, n, &mut self.code, &mut self.relocs, self.depth); self.fns.push((n0, sig)); }
     fn sig_at(&self, at: u32) -> u64 { self.fns[self.fns.partition_point(|f| f.0 < at)].1 }
@@ -388,7 +402,7 @@ impl Wasm {
         j
     }
     /// The kind of what an instruction makes.
-    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE => 8, _ => g.pk } }
+    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE | op::ISVAR => 8, op::DISC => 15, _ => g.pk } }
     fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
         let n = b.locals.len();
         self.leaf = b.ncalls == 0;
@@ -613,6 +627,8 @@ impl Wasm {
                 let off = if self.pending(b, y) && !self.pending(b, x) { self.take1(b, y, I32); self.scale(sz); let o = self.push(b, od(x, I32), true); self.op(ADD); o } else { let o = self.take(b, &[od(x, I32), od(y, I32)]); self.scale(sz); self.op(ADD); o };
                 return self.out(b, i, I32, off);
             }
+            op::ISVAR => { self.on_variant(g, b, ins); return self.out(b, i, I32, 0); }
+            op::DISC => { self.disc(g, b, ins); return self.out(b, i, I64, 0); }
             op::SIZEOF => { self.i32(g.about(ins.a, res(g, b.ltres, ins.ty)) as i32); return self.out(b, i, I32, 0); }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
@@ -861,8 +877,44 @@ impl Wasm {
     /// Unless `v` is NONE: opens an `if` for the case that the enum at `a` is of that variant.
     fn if_variant(&mut self, g: &G, t: Ty, v: u32, a: At) {
         if v == NONE { return; }
-        let k = g.adt(t).unwrap().tag;
-        self.load(k, a); self.cons(wt(k), g.variants[v as usize].disc); self.num(EQ, wt(k)); self.op2(IF, 0x40);
+        let is = g.is_variant(t, v);
+        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.load(k, (a.0, a.1 + o as i32)); }
+        self.says(is); self.op2(IF, 0x40);
+    }
+    /// Takes the scalar that tells the variant, if one does: is it the one of `is`?
+    fn says(&mut self, is: Is) {
+        let (Is::In(_, k, v, n) | Is::Out(_, k, v, n)) = is else { return self.i32((is == Is::Always) as i32) };
+        self.among(k, v, n);
+        if let Is::Out(..) = is { self.op(EQZ); }
+    }
+    fn among(&mut self, k: u8, v: i64, n: u32) {
+        let ty = wt(k);
+        if n == 1 { if v == 0 { return self.num(EQZ, ty); } self.cons(ty, v); return self.num(EQ, ty); }
+        self.less(k, v); self.cons(ty, n as i64); self.num(LT + 1, ty);
+    }
+    /// Subtracts `v`.
+    fn less(&mut self, k: u8, v: i64) { if v != 0 { self.cons(wt(k), v); self.num(SUB, wt(k)); if k & 3 < 2 { self.ext(k & !4); } } }
+    fn on_variant(&mut self, g: &G, b: &Ir, ins: Inst) {
+        let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
+        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let at = self.take(b, &[od(ins.a, I32)]); self.mem(false, k, at + o as i32); } else { self.drop1(b, ins.a); }
+        self.says(is);
+    }
+    /// The discriminant, as an i64.
+    fn disc(&mut self, g: &G, b: &Ir, ins: Inst) {
+        let t = res(g, b.ltres, ins.ty);
+        let e = g.enc(t);
+        if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
+        let at = self.take(b, &[od(ins.a, I32)]);
+        self.mem(false, e.kind, at + e.off as i32);
+        let ty = wt(e.kind);
+        if e.big == NONE { if ty == I32 { self.op(if e.kind & 4 != 0 { EXT_S } else { EXT_U }); } return; }
+        let l = self.local(ty);
+        self.less(e.kind, e.start); self.set(l);
+        self.get(l); if ty == I32 { self.op(EXT_U); } self.cons(I64, e.from as i64); self.num(ADD, I64);
+        self.cons(I64, e.big as i64);
+        self.get(l); self.cons(ty, e.n as i64); self.num(LT + 1, ty);
+        self.op(SELECT);
+        self.free(l, ty);
     }
     fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
