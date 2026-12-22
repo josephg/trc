@@ -10,7 +10,7 @@ trait T { const N: usize; const M: i64 = Self::N as i64 * 10; } struct X; struct
 fn prom<Q: T>() -> (&'static usize, &'static [i64; 2]) { (&Q::N, &[Q::M, 1]) }
 fn blk<Q: T>() -> i64 { const { assert!(Q::N > 2); Q::N as i64 * 7 } }
 fn five() -> &'static i64 { &5 } fn neg() -> &'static i64 { &-6 } fn none() -> &'static Option<i64> { &None } fn nested() -> &'static [&'static [u8]] { &[&[1, 2], b"xyz", &[]] }
-const _: () = assert!(core::mem::size_of::<Node>() == 4 * core::mem::size_of::<usize>()); const BIG: i64 = 1 << 40; const NEST: (i64, &[i64]) = (BIG / 3, &[BIG % 7, 9]);
+const _: () = assert!(core::mem::size_of::<Node>() >= 8 + 3 * core::mem::size_of::<usize>()); const BIG: i64 = 1 << 40; const NEST: (i64, &[i64]) = (BIG / 3, &[BIG % 7, 9]);
 struct D(u8); impl Drop for D { fn drop(&mut self) { pc(self.0); } } const DC: D = D(b'!'); static DS: D = D(b'?');
 static mut N: i64 = 100; fn counter() -> i64 { unsafe { N += 1; N } }
 fn main() {

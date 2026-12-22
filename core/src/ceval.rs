@@ -371,7 +371,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool, into: u32) -> u32 {
     let relocated = |mem: &[Mem], p: Cv, off: usize| { let at = p.v as usize + off; if p.obj >= GLOB { object(g, p.obj - GLOB, tk, into != NONE).relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && mem[p.obj as usize - 1].relocs.iter().any(|r| r.0 as usize == at) } };
     macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     let putv = |mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv| {
-        if p.obj == 0 || p.obj >= GLOB { fail(tk, "modifying a static's initial value from another constant"); }
+        if p.obj == 0 || p.obj >= GLOB { fail(tk, "modifying a static's initial value from another static's initializer"); }
         let at = p.v as usize + off;
         let m = &mut mem[p.obj as usize - 1];
         if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
