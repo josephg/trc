@@ -145,6 +145,8 @@ pub struct Fx<'g> {
     pub need_safe: bool,
     /// Where a type last came from nothing but what was expected; whether that was for the right side of an arithmetic operator, which
     /// expects nothing in rustc; `strict`: in a pass that only checks that it was not needed, with the operands it was needed for.
+    /// Expected of arguments for parameters of a type not known yet: see `expect`; and of the method call that comes next.
+    hints: Vec<(Ty, Ty)>, mwant: Ty,
     hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
     /// Bindings from here on may be bound again by the alternative that is read (`usize::MAX`: this is the first); those that were.
     alt_lo: usize, again: Vec<u32>,
@@ -325,7 +327,7 @@ impl<'g> Fx<'g> {
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
-            need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
+            need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
@@ -447,7 +449,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.reps.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.reps.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -2589,7 +2591,7 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 let x = self.vars[self.scope[(t >> 6) as usize] as usize - 1];
                 if DR { self.d.extm = self.d.under; (self.d.ext, self.d.under) = (false, false); }
-                let e = self.postfix::<DR>(x);
+                let e = self.postfix::<DR>(x, want);
                 if DR { self.d.extm = false; }
                 e
             }
@@ -2598,17 +2600,18 @@ impl<'g> Fx<'g> {
                 let next = self.t();
                 let ty = self.intty(if next == k::DOT || next == kw(s::AS) { NONE } else { want });
                 let e = self.int(ty, (t >> 6) as u128, self.p - 1);
-                self.postfix::<DR>(e)
+                self.postfix::<DR>(e, NONE)
             }
             _ => {
                 // No destination for a number or a pointer: this may be the left side of an operator that makes one of a struct.
+                let whole = want;
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) || self.lone() { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
-                if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }
+                if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e, whole); }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
                 if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
                 let e = self.primary(want, dst);
                 if DR { self.d.extm = under; }
-                let e = self.postfix::<DR>(e);
+                let e = self.postfix::<DR>(e, whole);
                 if DR { self.d.extm = false; }
                 e
             }
@@ -2644,9 +2647,10 @@ impl<'g> Fx<'g> {
         let u = self.g.tok(q);
         // A block must have the type that is expected of it. Before `>` it may be a constant argument.
         let blk = !matches!(u, k::GT | k::SHR) && (t & 63 == k::LC || matches!(t, x if x == kw(s::IF) || x == kw(s::MATCH) || x == kw(s::UNSAFE) || x == kw(s::LOOP)));
-        u == k::DOT || u == odd::QUEST || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want == NONE || blk && self.on() || { let w = self.sh(want); w == t::BOOL || self.on() && (!self.prim(w) || self.is_var(w)) })
+        u == k::DOT || u == odd::QUEST || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || matches!(u, k::DOT2 | k::DOT2EQ) && !self.prim(want) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want == NONE || blk && self.on() || { let w = self.sh(want); w == t::BOOL || self.on() && (!self.prim(w) || self.is_var(w)) })
     }
-    fn postfix<const DR: bool>(&mut self, mut e: E) -> E {
+    /// `want`: what is expected of the whole.
+    fn postfix<const DR: bool>(&mut self, mut e: E, want: Ty) -> E {
         let ext = DR && std::mem::take(&mut self.d.extm);
         loop {
             match self.t() & 63 {
@@ -2656,7 +2660,7 @@ impl<'g> Fx<'g> {
                     let t = self.t();
                     self.p += 1;
                     if t & 63 == k::INT { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
-                    else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); self.targs = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { e = self.method(e, t >> 6); } else { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); self.targs = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { if want != NONE { self.expect_call(want); } e = self.method(e, t >> 6); self.mwant = NONE; } else { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
                     else if t & 63 == k::FLOAT { if DR { self.d.extm = ext; } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else { self.p -= 1; self.err("expected field or method name"); }
                 }
@@ -2666,6 +2670,12 @@ impl<'g> Fx<'g> {
                 _ => return e,
             }
         }
+    }
+    /// The method call with the arguments at the cursor is told what is expected of it, unless something follows that makes another type of it.
+    #[inline]
+    fn expect_call(&mut self, want: Ty) {
+        let u = self.g.tok(self.p + (self.t() >> 6) + 1);
+        if !(matches!(u & 63, k::DOT | k::LB | k::LP | k::DOT2 | k::DOT2EQ) || u == odd::QUEST || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3) { self.mwant = want; }
     }
     /// Place of component `i` of a tuple-like whose layout may not be known yet.
     fn sub(&mut self, p: Ref, off: u32, agg: Ty, i: u32, ty: Ty) -> E {
@@ -2835,12 +2845,12 @@ impl<'g> Fx<'g> {
 
     // ---- calls
     /// Evaluates one argument for a parameter of type `pt`, queueing its registers.
-    /// `by`: the type of the result of the call, and the one expected, if they may tell more.
-    fn arg(&mut self, pt: Ty, by: (Ty, Ty)) {
+    /// `h`: where in `hints` those for this call begin.
+    fn arg(&mut self, pt: Ty, h: usize) {
         if self.is_var(pt) {
-            let w = if self.has_clo() { pt } else { NONE };
+            let w = self.hint(pt, h);
+            let w = if w == NONE && self.has_clo() { pt } else { w };
             let e = self.expr(w, ND);
-            let e = if by.1 != NONE && e.ty() >= t::NPRIM { self.as_expected(e, pt, by) } else { e };
             let e = self.coerce(e, pt);
             let e = self.rv(e);
             if self.sh(e.ty()) == t::NEVER { return; }
@@ -2856,23 +2866,55 @@ impl<'g> Fx<'g> {
             self.push_mem(d.p, pt);
         } else { let e = self.expr(pt, ND); let e = self.coerce(e, pt); let e = self.rv(e); self.push_arg(e); }
     }
-    /// A fn or closure for a parameter of open type `pt` becomes a fn pointer where the expected type of the result says so, before `pt` is known: `expected_inputs_for_expected_output`.
-    fn as_expected(&mut self, e: E, pt: Ty, (ret, want): (Ty, Ty)) -> E {
-        let t = self.sh(e.ty());
-        if mods(t) != 0 || t < t::NPRIM || !(matches!(self.lk_any(t), Lt::FnDef(..)) || t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..))) { return e; }
-        let pt = self.sh(pt);
-        let mut l = vec![(ret, want)];
+    /// What the type `want`, expected of the result `ret` of a call of fn `f`, says about its arguments: rustc's `expected_inputs_for_expected_output`.
+    /// An argument is coerced to the type expected of it if that has a size, and then its parameter has this type. So type arguments that
+    /// occur in one are known before the arguments are read. If not, it is only a hint for the argument itself, see `hint`.
+    fn expect(&mut self, f: usize, gv: u32, ret: Ty, want: Ty, skip: u32) {
+        let (r, w) = (self.sh(ret), self.sh(want));
+        if r & LOCAL == 0 || r == w || w == t::NEVER || self.is_var(w) || self.unsized_(w) { return; }
+        // Perhaps only the type of the left operand.
+        if self.is_var(r) { if w < t::NPRIM { self.hints.push((r, w)); } else { self.expect_var(f, gv, r, w, skip); } return; }
+        self.expect_in(f, gv, r, w, skip);
+    }
+    #[inline(never)]
+    fn expect_in(&mut self, f: usize, gv: u32, r: Ty, w: Ty, skip: u32) {
+        let (mut l, mut found) = (vec![(r, w)], vec![]);
         while let Some((r, w)) = l.pop() {
             let (r, w) = (self.sh(r), self.sh(w));
-            if r == pt { return if mods(w) == 0 && w >= t::NPRIM && !self.is_var(w) && matches!(self.lk_any(w), Lt::FnPtr(_)) { self.coerce(e, w) } else { e }; }
-            if r < LOCAL || self.is_var(w) || self.is_var(r) { continue; }
-            if mods(r) != 0 { if mods(w) != 0 { l.push((self.der(r).1, self.der(w).1)); } continue; }
-            if mods(w) != 0 { continue; }
-            let (a, n) = match (self.lk_any(r), self.lk_any(w)) { (Lt::App(a, x, n), Lt::App(b, y, _)) if a == b => ((x, y), n), (Lt::Tuple(x, n), Lt::Tuple(y, m)) if n == m => ((x, y), n), _ => continue };
-            for i in 0..n { l.push((self.telem(r, a.0, i), self.telem(w, a.1, i))); }
+            if r == w || self.is_var(w) { continue; }
+            if self.is_var(r) { match found.iter().find(|x: &&(Ty, Ty)| x.0 == r) { None => found.push((r, w)), Some(x) if x.1 == w => {} _ => return } continue; }
+            if mods(r) != 0 || mods(w) != 0 { if mods(r) == 0 || mods(w) == 0 { return; } let ((a, r), (b, w)) = (self.der(r), self.der(w)); if a != b { return; } l.push((r, w)); continue; }
+            let (a, b, n) = match (self.lk_any(r), self.lk_any(w)) {
+                (Lt::App(d, a, n), Lt::App(e, b, _)) if d == e => (a, b, n),
+                (Lt::Tuple(a, n), Lt::Tuple(b, m)) if n == m => (a, b, n),
+                (Lt::Array(x, _), Lt::Array(y, _)) | (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x), Lt::FnPtr(y)) => { l.push((x, y)); continue; }
+                (Lt::Dyn(d, x), Lt::Dyn(e, y)) | (Lt::Opq(d, x), Lt::Opq(e, y)) if d == e => { l.push((x, y)); continue; }
+                (Lt::IntVar | Lt::FloatVar, _) | (_, Lt::IntVar | Lt::FloatVar) => continue,
+                _ => return,
+            };
+            for i in 0..n { l.push((self.telem(r, a, i), self.telem(w, b, i))); }
         }
-        e
+        for (r, w) in found { self.expect_var(f, gv, r, w, skip); }
     }
+    fn expect_var(&mut self, f: usize, gv: u32, r: Ty, w: Ty, skip: u32) {
+        let fun = &self.g.fns[f];
+        let mut hint = false;
+        for i in skip..fun.nparams {
+            let t = self.g.tylist[(fun.params + i) as usize];
+            let whole = t.wrapping_sub(t::PARAM0) < t::NPARAM;
+            if whole { if self.sh(self.ltl[(gv + t - t::PARAM0) as usize]) != r { continue; } } else if !self.g.hasp(t) || { let t = self.inst(t, gv); !self.occurs(r, t) } { continue; }
+            // The type of a fn item or closure is known from the place where it is expected, nothing is coerced to it.
+            if whole && (self.unsized_(w) || matches!(self.lk_any(w), Lt::FnDef(..))) { hint = true; continue; }
+            // rustc complains here; but `want` may come from the left side of a comparison, of which it says nothing.
+            if self.unsized_(w) && !(0..fun.np as u32).any(|i| self.sh(self.ltl[(gv + i) as usize]) == r && i < 64 && self.relaxed_of(f) >> i & 1 != 0) { return; }
+            self.hinted += 1; self.unify(r, w);
+            return;
+        }
+        if hint { self.hints.push((r, w)); }
+    }
+    /// What is expected of an argument for a parameter of open type `pt`: found behind `h` in `hints`.
+    #[inline]
+    fn hint(&self, pt: Ty, h: usize) -> Ty { if self.hints.len() == h { return NONE; } let t = self.sh(pt); self.hints[h..].iter().find(|x| self.sh(x.0) == t).map_or(NONE, |x| x.1) }
     /// Queues an argument passed by address, or a value of open type living at `p`.
     fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
     fn push_arg(&mut self, mut e: E) {
@@ -2890,20 +2932,24 @@ impl<'g> Fx<'g> {
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p += 1;
+        let h = self.hints.len();
+        let want = if skip == 0 { want } else { std::mem::replace(&mut self.mwant, NONE) };
+        if want != NONE && fun.np != 0 && skip < fun.nparams { self.expect(f, gv, ret, want, skip); }
         let mut obliged = false;
         for i in skip..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
-            if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv); obliged = true; break; }
+            if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv, h); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
-            self.arg(pt, if fun.np != 0 { (ret, want) } else { (NONE, NONE) });
+            self.arg(pt, h);
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
         if self.t() == k::HASH { self.elem(); }
         let rest = if fun.vari { self.c_rest() } else { vec![] };
         if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
+        self.hints.truncate(h);
         if fun.vari {
             // Goes with the call like type arguments.
             let a = self.b.gargs.len() as u32;
@@ -4626,7 +4672,7 @@ impl<'g> Fx<'g> {
                 let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
                 let mut e = self.primary(w, d);
-                if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e); e = self.binary_since::<DR>(e, 1, w, s0); if self.t() & 63 == k::EQ { self.err("unsupported assignment form"); } } else {
+                if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e, NONE); e = self.binary_since::<DR>(e, 1, w, s0); if self.t() & 63 == k::EQ { self.err("unsupported assignment form"); } } else {
                     if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
                     if self.t() != k::SEMI { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
                     self.p += 1; self.discard::<DR>(e); continue;
