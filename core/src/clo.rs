@@ -373,7 +373,7 @@ impl Fx<'_> {
                 loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB | k::OROR => self.err("expected `|`"), _ => self.p += 1 } }
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());
                 let t = if self.eat(k::COLON) {
-                    let t = if self.eat(kw(s::UNDERSCORE)) { self.newvar(false) } else { self.ty() };
+                    let t = self.ty();
                     if let Some(e) = e { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } }
                     t
                 } else { match e { Some(e) => self.sh(e), None => self.newvar(false) } };
@@ -382,7 +382,7 @@ impl Fx<'_> {
                 if !self.eat(k::COMMA) && self.t() != k::OR { self.err("expected `,` or `|`"); }
             }
         }
-        let ret = if self.eat(k::ARROW) { let t = if self.eat(kw(s::UNDERSCORE)) { self.newvar(false) } else { self.ty() }; if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
+        let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
         let ptys = tys.clone();
         self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             let body = s.p;

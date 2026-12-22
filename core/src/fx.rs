@@ -114,6 +114,8 @@ pub struct Fx<'g> {
     /// source: of the trait `trown` itself, those already read (`kb`), a parameter list, a `where` (or the `(` of the fn it
     /// belongs to) and a list of supertraits.
     inbody: bool,
+    /// Types may have `_`: in bodies, not in signatures.
+    holes: bool,
     trown: u32,
     kb: (u32, u32),
     pl: u32,
@@ -154,7 +156,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            own: NONE, owna: 0, inbody: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -206,7 +208,7 @@ impl<'g> Fx<'g> {
         self.dr = *self.g.dr;
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
-        self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
+        self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
@@ -1022,7 +1024,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR) {
-            if self.t() & 63 == k::LIFE { self.p += 1; } else if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { let n = self.ident(); self.p += 1; self.used = true; let t = self.ty(); self.binds.push((n, t)); } else if self.eat(kw(s::UNDERSCORE)) { let v = self.newvar(false); l.push(v); } else { let t = self.ty(); l.push(t); }
+            if self.t() & 63 == k::LIFE { self.p += 1; } else if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { let n = self.ident(); self.p += 1; self.used = true; let t = self.ty(); self.binds.push((n, t)); } else { let t = self.ty(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -1354,6 +1356,14 @@ impl<'g> Fx<'g> {
         if kf == kt || kf & 3 == 3 && kt & 3 == 3 { return E { ty: to, v: S(r) }; }
         E { ty: to, v: S(self.e1(op::CAST, to, r, from)) }
     }
+    /// `e as T` where `T` has a `_`: what is around it says more, if the cast is all there is, or else `e` does.
+    #[cold]
+    fn open_cast(&mut self, e: E, ty: Ty, want: Ty) {
+        if !self.is_var(ty) { return; }
+        if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] == 0) { self.unify(ty, want); return; }
+        if self.is_var(e.ty) || mods(self.sh(e.ty)) != 0 { return; }
+        self.err("type annotations needed");
+    }
     fn array_ptr(&mut self, f: Ty, t: Ty) -> bool { let f = self.sh(f); if mods(f) != 0 { return false; } match self.lk(f) { Lt::Array(e, _) => self.unify(e, t), _ => false } }
     #[cold]
     fn bad_cast(&self, f: Ty, t: Ty) -> E { let m = format!("invalid cast from `{}` to `{}`", self.tn(f), self.tn(t)); self.err(m) }
@@ -1425,7 +1435,7 @@ impl<'g> Fx<'g> {
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize) -> E {
         loop {
             let t = self.t();
-            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); l = self.cast(l, ty); if self.t() == k::LT || self.t() == k::SHL { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); if ty & LOCAL != 0 { self.open_cast(l, ty, want); } l = self.cast(l, ty); if self.t() == k::LT || self.t() == k::SHL { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
@@ -2460,9 +2470,10 @@ impl<'g> Fx<'g> {
         if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
         let old = std::mem::replace(&mut self.cmode, true);
         let dr = std::mem::replace(&mut self.dr, false);
+        let holes = std::mem::replace(&mut self.holes, true);
         let e = self.expr(t::USIZE, ND);
         let e = self.coerce(e, t::USIZE);
-        self.cmode = old;
+        (self.cmode, self.holes) = (old, holes);
         self.dr = dr;
         let r = self.s(e);
         match self.b.cval(r) { Some(v) if (0..1 << 31).contains(&v) => v as u32, _ => self.err("expected constant array length") }
@@ -2917,7 +2928,7 @@ impl<'g> Fx<'g> {
         if self.eat(k::COLON) { ty = self.ty(); }
         if self.eat(k::SEMI) {
             if !simple { self.err("pattern without initialiser"); }
-            if ty == NONE { ty = self.newvar(false); let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); self.push_var(nt >> 6, ty, Var(l)); self.slow = true; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
+            if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); self.push_var(nt >> 6, ty, Var(l)); self.slow = true; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
             let v = self.storage(ty); self.push_var(nt >> 6, ty, v); if DR { self.declare(ty, v, false); } return;
         }
         self.want(k::EQ, "`=`");
@@ -3139,10 +3150,10 @@ impl<'g> Fx<'g> {
         if self.nolazy { self.deferred = true; return t::UNIT; }
         if al.state == 1 { fail(al.tok, "cycle in type alias"); }
         al.state = 1;
-        let save = (self.p, self.module, self.self_ty);
-        (self.p, self.module, self.self_ty) = (al.tok, al.module, NONE);
+        let save = (self.p, self.module, self.self_ty, self.holes);
+        (self.p, self.module, self.self_ty, self.holes) = (al.tok, al.module, NONE, false);
         let ty = self.ty();
-        (self.p, self.module, self.self_ty) = save;
+        (self.p, self.module, self.self_ty, self.holes) = save;
         al.ty = ty; al.state = 2;
         ty
     }
@@ -3166,8 +3177,9 @@ impl<'g> Fx<'g> {
         if self.t() & 63 != k::LB { return self.ty(); }
         let (mut q, e) = (self.p + 1, self.p + (self.t() >> 6));
         while q < e { match self.g.tok(q) & 63 { k::SEMI => return self.ty(), k::LB | k::LP => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
-        self.p += 1; let e = self.ty(); self.want(k::RB, "`]`"); self.intern(Tk::Slice(e))
+        self.p += 1; let e = self.ty(); self.want(k::RB, "`]`"); self.slice(e)
     }
+    fn slice(&mut self, e: Ty) -> Ty { if e & LOCAL == 0 { self.intern(Tk::Slice(e)) } else { self.mkslice(e) } }
     pub fn ty(&mut self) -> Ty {
         let t = self.t();
         let start = self.p;
@@ -3176,12 +3188,13 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 if self.t() & 63 == k::LIFE { self.p += 1; }
                 let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
-                let inner = if self.t() & 63 == k::LB && { let e = self.p + (self.t() >> 6); let mut q = self.p + 1; loop { let x = self.g.tok(q); if q >= e { break true; } match x & 63 { k::SEMI => break false, k::LB | k::LP => q += x >> 6, _ => {} } q += 1; } } { self.p += 1; let e = self.ty(); self.want(k::RB, "`]`"); self.intern(Tk::Slice(e)) } else { self.ty() };
+                let inner = if self.t() & 63 == k::LB && { let e = self.p + (self.t() >> 6); let mut q = self.p + 1; loop { let x = self.g.tok(q); if q >= e { break true; } match x & 63 { k::SEMI => break false, k::LB | k::LP => q += x >> 6, _ => {} } q += 1; } } { self.p += 1; let e = self.ty(); self.want(k::RB, "`]`"); self.slice(e) } else { self.ty() };
                 let r = self.g.ptr_to(inner, m);
                 if t == k::ANDAND { self.g.ptr_to(r, REF) } else { r }
             }
+            k::KW if t == kw(s::UNDERSCORE) => { if !self.holes { self.err("the placeholder `_` is not allowed here"); } self.p += 1; self.newvar(false) }
             k::STAR => { self.p += 1; let m = if self.eat(kw(s::MUT)) { MPTR } else { self.want(kw(s::CONST), "`const` or `mut`"); CPTR }; let i = self.ty(); self.g.ptr_to(i, m) }
-            k::LB => { self.p += 1; let e = self.ty(); self.want(k::SEMI, "`;`"); let n = self.const_usize(); self.want(k::RB, "`]`"); self.intern(Tk::Array(e, n)) }
+            k::LB => { self.p += 1; let e = self.ty(); self.want(k::SEMI, "`;`"); let n = self.const_usize(); self.want(k::RB, "`]`"); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { let e = self.norm(e, false); self.newlt(Lt::Array(e, n)) } }
             k::LP => {
                 let end = self.p + (t >> 6);
                 self.p += 1;
@@ -3189,7 +3202,7 @@ impl<'g> Fx<'g> {
                 let mut l = vec![]; let mut comma = false;
                 while self.p < end { l.push(self.ty()); comma = self.eat(k::COMMA); if !comma && self.p != end { self.err("expected `,` or `)`"); } }
                 self.p += 1;
-                if l.len() == 1 && !comma { l[0] } else { self.intern_tuple(&l) }
+                if l.len() == 1 && !comma { l[0] } else { self.tuple(&l) }
             }
             k::BANG => { self.p += 1; t::NEVER }
             k::LT | k::SHL => {
@@ -3296,7 +3309,7 @@ impl<'g> Fx<'g> {
         self.late.clear(); self.slow = false;
         let g = self.g;
         let mut fun = g.fns[f];
-        self.inbody = true;
+        (self.inbody, self.holes) = (true, true);
         self.gener = fun.np != 0;
         if fun.np != 0 { self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); }
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(&fun); } self.assume_fn(&fun); }
@@ -3348,6 +3361,7 @@ impl<'g> Fx<'g> {
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
     pub fn const_init(&mut self, ty: Ty) -> Option<i64> {
         (self.d.ext, self.d.lim) = (self.dr, 0);
+        self.holes = true;
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
         let e = self.expr(ty, d);
