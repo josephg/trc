@@ -42,7 +42,7 @@ struct LoopCx { due: usize, broken: bool /* there is a `break`, not counting tho
 /// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`)
 /// went to memory, so the others do too.
 struct Merge { ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */ }
-enum P { Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool) }
+enum P { Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
 pub struct Fx<'g> {
     pub g: &'g G,
@@ -1958,6 +1958,12 @@ impl<'g> Fx<'g> {
         let m = g.iitems[(g.timpls[s.im as usize - 1].items + f as u32 - g.traits[fun.tr as usize - 1].f0) as usize];
         (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
     }
+    /// Is `name` a safe builtin method of `x`?
+    fn has_builtin(&mut self, x: Ty, name: u32) -> bool {
+        if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG | s::LEN | s::AS_BYTES | s::IS_NULL) { return false; }
+        let x = self.sh(x);
+        self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
+    }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if mods(x) != 0 { return rm == 0 && self.g.deref(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
@@ -2042,7 +2048,7 @@ impl<'g> Fx<'g> {
                 self.targs = l;
             }
             if self.t() != k::PATH {
-                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); }
+                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); }
                     if r == 0 && self.g.tsym.raw_get(t >> 6) != 0 {
                         if self.pty == NONE { self.pty = match self.adt_of(ty) { Some(a) if self.g.adts[a as usize].np != 0 => { let n = self.g.adts[a as usize].np; let s = self.fresh(n); self.newlt(Lt::App(a, s, n)) } _ => ty }; }
                         r = self.trait_item(self.pty, t >> 6, self.p - 1);
@@ -2082,6 +2088,7 @@ impl<'g> Fx<'g> {
         let ty = self.sh(ty);
         self.pty = ty;
         if mods(ty) == 0 && is_int(ty) && (sym == s::MIN || sym == s::MAX) { return P::MinMax(ty, sym == s::MAX); }
+        if self.has_builtin(ty, sym) { return P::Method(ty, sym); }
         let mut r = match self.adt_of(ty) { Some(a) => self.assoc(self.g.adts[a as usize].ty, sym), _ => 0 };
         if dk(r) == d::CANDS { r = self.pick(r, ty, tk); }
         if r == 0 { r = self.trait_item(ty, sym, tk); }
@@ -2236,6 +2243,7 @@ impl<'g> Fx<'g> {
             P::SizeOf(ty) => { if self.t() & 63 != k::LP || self.peek(1) != k::RP { self.err("expected `()`"); } self.p += 2; let v = if self.conc(ty) { let n = self.g.layout(ty).size; self.imm(n as i64) } else { self.raw(op::SIZEOF, 0, ty, 0, 0) }; return E { ty: t::USIZE, v: S(v) }; }
             P::MinMax(ty, max) => { let kd = self.g.layout(ty).kind; let bits = 8 << (kd & 3); let v = if kd & 4 != 0 { let m = i64::MIN >> (64 - bits); if max { !m } else { m } } else if max { (u64::MAX >> (64 - bits)) as i64 } else { 0 }; return E { ty, v: S(self.imm(v)) }; }
             P::Def(a, b) => (a, b),
+            P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
         let own = self.pty;
         let nx = self.t() & 63;

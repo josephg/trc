@@ -139,6 +139,30 @@ impl Fx<'_> {
         let a = self.tuple(&l);
         E { ty: self.mkfndef(f as u32, a), v: Unit }
     }
+    /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`.
+    #[cold]
+    pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
+        let ty = self.sh(ty);
+        let (ps, ret) = match name {
+            s::WNEG => (vec![ty], ty),
+            s::LEN => (vec![self.g.ptr_to(ty, REF)], t::USIZE),
+            s::AS_BYTES => (vec![t::STR | REF << 24], self.intern(Tk::Slice(t::U8)) | REF << 24),
+            s::IS_NULL => (vec![ty], t::BOOL),
+            _ => (vec![ty, ty], ty),
+        };
+        self.closure_with(tk, false, &ps, ret, ND, |s, v| {
+            let a = s.rv(E { ty: ps[0], v: v[0] });
+            match (name, a.v) {
+                (s::LEN | s::AS_BYTES, F(p, n)) => E { ty: ret, v: if name == s::LEN { S(n) } else { F(p, n) } },
+                (_, S(a)) => {
+                    let z = s.imm(0);
+                    let b = if ps.len() == 2 { let b = s.rv(E { ty, v: v[1] }); s.s(b) } else { z };
+                    E { ty: ret, v: S(match name { s::WNEG => s.bin(op::WSUB, ty, z, a), s::IS_NULL => s.bin(op::EQ, t::USIZE, a, z), s::WADD => s.bin(op::WADD, ty, a, b), s::WSUB => s.bin(op::WSUB, ty, a, b), _ => s.bin(op::WMUL, ty, a, b) }) }
+                }
+                _ => unreachable!(),
+            }
+        })
+    }
     /// A tuple struct or variant as a fn: `|a, b| x(a, b)`.
     pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: u32, n: u32, tk: u32) -> E {
         let ty = self.sh(ty);
