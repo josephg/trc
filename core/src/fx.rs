@@ -1523,6 +1523,22 @@ impl<'g> Fx<'g> {
                 if t == k::ANDAND { let v = self.addr_of(r); r = E { ty: self.g.ptr_to(r.ty, REF), v }; }
                 r
             }
+            // Half of all operands are variables and small numbers: no expected type or destination matters to the first, and nothing to follow it needs a look ahead.
+            k::IDENT | k::KW if self.scope[(t >> 6) as usize] != 0 && self.peek(1) != k::PATH && !self.slow => {
+                self.p += 1;
+                let x = self.vars[self.scope[(t >> 6) as usize] as usize - 1];
+                if DR { self.d.extm = self.d.under; (self.d.ext, self.d.under) = (false, false); }
+                let e = self.postfix::<DR>(E { ty: x.ty, v: x.v });
+                if DR { self.d.extm = false; }
+                e
+            }
+            k::INT if !DR => {
+                self.p += 1;
+                let next = self.t();
+                let ty = self.intty(if next == k::DOT || next == kw(s::AS) { NONE } else { want });
+                let e = E { ty, v: S(self.imm((t >> 6) as i64)) };
+                self.postfix::<DR>(e)
+            }
             _ => {
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }
