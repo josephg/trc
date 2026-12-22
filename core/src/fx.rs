@@ -198,7 +198,7 @@ pub struct Fx<'g> {
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
     binds: Vec<(u32, Ty)>, // set by `trait_ref`: `Item = Type`
     pub sized: bool, // `Sized` was asked of the first parameter
-    rlx: u64, // parameters with `?Sized`
+    pub rlx: u64, // parameters with `?Sized`
     gener: bool, // in a fn with type parameters
     used: bool, // the fields for traits and bounds need a reset
     halfo: bool, // the first `<` of a `<<` token has been consumed
@@ -868,6 +868,7 @@ impl<'g> Fx<'g> {
         }
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
         if tr <= FN && !(tr <= CLONE && *g.hc && self.adt_of(me).is_some_and(|a| g.adts[a as usize].derive >> (HAND + tr) & 1 != 0)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { self.fn_sel(tr, me, args) }; }
+        if g.is_auto(tr) { return match self.auto(tr, args) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin }; }
         if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         if args & LOCAL == 0 { return self.select_impl(tr, args, me, depth); }
@@ -921,6 +922,13 @@ impl<'g> Fx<'g> {
         }
         hit
     }
+    /// `G::auto` for a type in this body.
+    #[cold]
+    #[inline(never)]
+    fn auto(&self, tr: u32, t: Ty) -> u8 {
+        let t = self.norm(t, false);
+        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![], 0)
+    }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
     pub fn builtin(&self, tr: u32, t: Ty) -> u8 {
         let t = self.sh(t);
@@ -949,6 +957,7 @@ impl<'g> Fx<'g> {
             if !self.unify(r, t) { fail(tk, format!("type mismatch resolving an associated type: expected `{}`, found `{}`", self.tn(t), self.tn(r))); }
             return true;
         }
+        if g.is_auto(tr) { match self.auto(tr, a) { 0 => self.unproved(tr, a, tk), r => return r == 2 } }
         let p = if self.conc(a) { if g.holds(tr, a, 0) { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
         match p {
             Pick::No => self.unproved(tr, a, tk),

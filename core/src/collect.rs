@@ -237,7 +237,10 @@ impl<'g> Collect<'g> {
         let vis = self.vis();
         let g = self.g;
         let mut t = self.t();
-        if t == kw(s::UNSAFE) && matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) { self.p += 1; t = self.t(); }
+        let uns = t == kw(s::UNSAFE) && (matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) || g.tok(self.p + 1) == tok(k::IDENT, s::AUTO) && g.tok(self.p + 2) == kw(s::TRAIT));
+        if uns { self.p += 1; t = self.t(); }
+        let auto = t == tok(k::IDENT, s::AUTO) && g.tok(self.p + 1) == kw(s::TRAIT);
+        if auto { self.p += 1; t = self.t(); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
@@ -308,23 +311,28 @@ impl<'g> Collect<'g> {
             }
             s::IMPL => {
                 let (gt, _) = self.skip_generics();
+                let neg = self.t() == k::BANG && !matches!(g.tok(self.p + 1), x if x & 63 == k::LC || x == kw(s::FOR)) && self.eat(k::BANG);
                 let ty_tok = self.p;
                 let mut for_tok = 0;
                 while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
+                if for_tok == 0 && (neg || uns) { fail(ty_tok, if neg { "inherent impls cannot be negative" } else { "inherent impls cannot be unsafe" }); }
                 let items = self.o.assoc.len() as u32;
                 if !self.block(first, |c, e| c.impl_items(e, for_tok != 0)) { return; }
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id });
+                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id, neg, uns });
             }
             s::TRAIT => {
                 let name = self.ident(); let (gt, n) = self.skip_generics();
                 let id = self.o.traits.len() as u32;
-                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false };
+                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false, auto, uns };
+                if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
+                if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
                 while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
                 if !self.block(first, |c, e| c.trait_items(e, id)) { return; }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
+                if auto && a.nf + a.nc + a.nt != 0 { fail(at, "auto traits cannot have associated items"); }
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }

@@ -136,6 +136,8 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - `unsafe` of fn pointers is not checked: an extern fn becomes a safe `extern "C" fn` pointer, and calling an `unsafe` pointer needs no `unsafe` block. `putchar as extern "C" fn(..)` etc. are fine otherwise.
 - `T: ?Sized` is read, and arguments, bindings, fields and signatures are checked for sizes, but a fn cannot be used with an unsized type (`f::<str>`), nor may the last field of a struct be unsized. Provided methods on `str` and `[T]`: see traits.md.
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
+- An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).
+- Auto traits (`G::auto`): an impl for the type constructor decides, else what a value holds. `Send`/`Sync` messages do not say which part is at fault. Negative impls and `auto trait` need no feature gate here.
 - A static is known by its object (`ceval::place`), so constants may refer to statics whose value is not known yet; it is evaluated when a constant reads it. `static A: () = A;` is accepted, though rustc rejects it.
 - `where` clauses about types without parameters are not relied on (`where W<'a>: A` in a fn that nothing calls); `impl T for fn(&'static u8)` next to `impl T for for<'a> fn(&'a u8)` is a conflict.
 - Types that only `!` was given to become `!`, as in rustc 1.100.1 in every edition. Older versions, and older notes here, say `()`.
