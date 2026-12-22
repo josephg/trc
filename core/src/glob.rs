@@ -2,7 +2,8 @@
 //! read lock-free by the body workers.
 use crate::{lex::*, util::*};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering::*};
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::Mutex;
 
 // ---------------------------------------------------------------- types
@@ -48,11 +49,15 @@ pub type Def = u32;
 pub mod d {
     pub const NONE: u32 = 0; pub const MOD: u32 = 1; pub const TYPE: u32 = 2; pub const VARIANT: u32 = 3; pub const ALIAS: u32 = 4;
     pub const FN: u32 = 5; pub const CONST: u32 = 6; pub const CTOR: u32 = 7; pub const IMPORT: u32 = 8;
+    /// Associated items of one name on one type, from impls for different arguments: head of a list in `G::cands`.
+    pub const CANDS: u32 = 9;
 }
 pub fn mkdef(k: u32, i: u32) -> Def { k << 28 | i }
 pub fn dk(x: Def) -> u32 { x >> 28 }
 pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 
+#[derive(Clone, Copy)]
+pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 pub struct Module { pub parent: u32, pub globs: u32 /* head of glob list + 1 */ }
 #[derive(Clone, Copy)]
@@ -92,14 +97,15 @@ pub struct G {
     pub tys: VArr<Tk>,
     pub lay: VArr<Layout>,
     pub tylist: VArr<Ty>,
-    pub tymap: Mutex<HashMap<Tk, Ty, Bh>>,
+    pub tymap: Ids,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`.
     pub gp: VArr<u8>,
     /// Per `App` type with a layout: start of its field offsets in `offs`.
     pub appoff: VArr<u32>,
     pub offs: VArr<u32>,
     pub insts: VArr<Instance>,
-    pub instmap: Mutex<HashMap<(u32, Ty), u32, Bh>>,
+    pub instmap: Ids,
+    pub cands: VArr<Cand>,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
     pub arena: VArr<u64>,
@@ -117,6 +123,7 @@ pub struct G {
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up.
     pub patsym: VArr<u8>,
     pub objs: VArr<*const Obj>,
+    pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
     pub nimports: AtomicU32,
     pub main: Phase<u32>,
@@ -138,6 +145,41 @@ impl std::hash::Hasher for Hh {
     fn write_u64(&mut self, v: u64) { self.0 = mix(self.0 ^ v, 0x9E37_79B9_7F4A_7C15) }
     fn write_usize(&mut self, v: usize) { self.write_u64(v as u64) }
     fn write_isize(&mut self, v: isize) { self.write_u64(v as u64) }
+}
+
+/// Hash set of ids whose keys are stored elsewhere. Lookups take no lock: slots are published once and a table that
+/// has been outgrown stays readable, so at worst a reader misses a new entry and looks again under the lock.
+pub struct Ids { tab: AtomicPtr<AtomicU64>, n: Mutex<usize> } // word 0: mask; then hash (upper half) | id + 1
+impl Default for Ids { fn default() -> Self { Ids { tab: AtomicPtr::new(Self::table(1 << 12)), n: Mutex::new(0) } } }
+impl Ids {
+    fn table(cap: usize) -> *mut AtomicU64 { let p = reserve(cap * 8 + 8) as *mut AtomicU64; unsafe { (*p).store(cap as u64 - 1, Relaxed); } p }
+    #[inline]
+    fn find(&self, h: u64, eq: impl Fn(u32) -> bool) -> Option<u32> {
+        let t = self.tab.load(Acquire);
+        unsafe {
+            let m = (*t).load(Relaxed) as usize;
+            let mut i = (h >> 32) as usize;
+            loop { let e = (*t.add(1 + (i & m))).load(Acquire); if e == 0 { return None; } if e >> 32 == h >> 32 && eq(e as u32 - 1) { return Some(e as u32 - 1); } i += 1; }
+        }
+    }
+    /// The id of the key with hash `h`; `new` creates it, one caller at a time.
+    #[inline]
+    fn get(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 { if let Some(i) = self.find(h, &eq) { i } else { self.add(h, eq, new) } }
+    #[inline(never)]
+    fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
+        let mut n = self.n.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = self.find(h, eq) { return i; }
+        let id = new();
+        let put = |t: *mut AtomicU64, e: u64| unsafe { let m = (*t).load(Relaxed) as usize; let mut i = (e >> 32) as usize; while (*t.add(1 + (i & m))).load(Relaxed) != 0 { i += 1; } (*t.add(1 + (i & m))).store(e, Release); };
+        let mut t = self.tab.load(Relaxed);
+        *n += 1;
+        unsafe {
+            let m = (*t).load(Relaxed) as usize;
+            if *n * 2 > m { let u = Self::table((m + 1) * 4); for i in 0..=m { let e = (*t.add(1 + i)).load(Relaxed); if e != 0 { put(u, e); } } self.tab.store(u, Release); t = u; }
+        }
+        put(t, h >> 32 << 32 | (id + 1) as u64);
+        id
+    }
 }
 
 /// Open-addressed (owner, symbol) -> definitions table. Owners are modules or, with `TYOWN`, types.
@@ -185,15 +227,13 @@ impl G {
 
     // ---- types
     pub fn intern(&self, k: Tk) -> Ty {
-        let mut m = self.tymap.lock().unwrap();
-        if let Some(&t) = m.get(&k) { return t; }
-        self.lay.push(UNSET);
-        self.gp.push(match k { Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.hasp(e) as u8, _ => 0 });
-        let t = self.tys.push(k);
-        if t >= LOCAL { fail(0, "too many types"); }
-        m.insert(k, t);
-        t
+        self.tymap.get(Bh.hash_one(k), |t| self.tys[t as usize] == k, || {
+            self.lay.push(UNSET);
+            self.gp.push(match k { Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.hasp(e) as u8, _ => 0 });
+            self.push_ty(k)
+        })
     }
+    fn push_ty(&self, k: Tk) -> Ty { let t = self.tys.push(k); if t >= LOCAL - 1 { fail(0, "too many types"); } t }
     /// Does a generic parameter occur in this (global) type?
     #[inline]
     pub fn hasp(&self, t: Ty) -> bool { self.gp[(t & BASE) as usize] & 1 != 0 }
@@ -205,26 +245,15 @@ impl G {
     pub fn intern_app(&self, adt: u32, l: &[Ty]) -> Ty { self.intern_list(adt, l) }
     /// Tuple (`adt == NONE`) or applied generic type.
     fn intern_list(&self, adt: u32, l: &[Ty]) -> Ty {
-        // The map is keyed by content through a probe entry: find an equal list first.
-        let mut h = adt as u64;
+        let mut h = mix(adt as u64 ^ 0x243f_6a88_85a3_08d3, 0x9E37_79B9_7F4A_7C15);
         for x in l { h = mix(h ^ *x as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15); }
-        let mut probe = h as u32 | 1 << 31;
-        loop {
-            let key = if adt == NONE { Tk::Tuple(probe, u32::MAX) } else { Tk::App(adt, probe, u32::MAX) };
-            let mut m = self.tymap.lock().unwrap();
-            if let Some(&t) = m.get(&key) {
-                if let Tk::Tuple(a, n) | Tk::App(_, a, n) = self.tys[t as usize] { if self.tylist.slice(a as usize, n as usize) == l { return t; } }
-                probe = probe.wrapping_add(1) | 1 << 31;
-                continue;
-            }
+        self.tymap.get(h, |t| match self.tys[t as usize] { Tk::Tuple(a, n) if adt == NONE => self.tylist.slice(a as usize, n as usize) == l, Tk::App(d, a, n) if d == adt => self.tylist.slice(a as usize, n as usize) == l, _ => false }, || {
             let a = self.tylist.extend(l);
             self.lay.push(UNSET);
             let canon = adt != NONE && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
             self.gp.push(l.iter().any(|t| self.hasp(*t)) as u8 | (canon as u8) << 1);
-            let t = self.tys.push(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) });
-            m.insert(key, t);
-            return t;
-        }
+            self.push_ty(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) })
+        })
     }
     /// Re-applies pointer levels to a base type.
     pub fn remod(&self, mut b: Ty, ms: u32) -> Ty { if ms & 7 != 0 { b = self.ptr_to(b, ms & 7); } if ms >> 3 != 0 { b = self.ptr_to(b, ms >> 3); } b }
@@ -244,8 +273,10 @@ impl G {
     }
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
-        let mut m = self.instmap.lock().unwrap();
-        *m.entry((f, args)).or_insert_with(|| { if depth > 128 { fail(self.fns[f as usize].sig, "reached the recursion limit while instantiating a generic function"); } self.insts.push(Instance { f, args, depth }) })
+        self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
+            if depth > 128 { fail(self.fns[f as usize].sig, "reached the recursion limit while instantiating a generic function"); }
+            self.insts.push(Instance { f, args, depth })
+        })
     }
     /// Pushes a pointer level.
     #[inline]
@@ -433,7 +464,7 @@ impl G {
             _ => { let r = self.lookup(m, sym, ns); if r == 0 && ns == 0 { prim(sym) } else { r } }
         }
     }
-    pub fn obj(&self, o: Obj) -> u32 { let _g = self.tymap.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
+    pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
         let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(&self.src, self.syms.names[sym as usize] as usize); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false }) });
