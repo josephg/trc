@@ -2421,6 +2421,8 @@ impl<'g> Fx<'g> {
     fn const_place(&mut self, c: usize) -> E {
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it.
         if self.g.consts[c].state != 2 { if self.cmode && self.g.consts[c].kind != 0 { crate::ceval::declare(self.g, c); } else { crate::ceval::eval(self.g, c); } }
+        // Nothing is read of a value without size, but it may be a cycle.
+        if self.cmode && self.g.consts[c].kind != 0 && self.cls(self.g.consts[c].ty) == Cls::Unit { crate::ceval::eval(self.g, c); }
         let c = &self.g.consts[c];
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);

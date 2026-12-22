@@ -121,7 +121,7 @@ impl Fx<'_> {
         let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes);
         let saved = (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.unal.len());
-        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode) = (0, 0, 0, false, false, false, true);
+        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode) = (0, 0, 0, false, false, one && flow.5, true);
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, (NOREF, 0, NOREF), false, 0, *g.dr);
         if self.dr { self.reset_drops(); }
         // Variables are not to be seen in here, macros are.

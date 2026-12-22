@@ -17,5 +17,7 @@ fn main() {
     let (x1, x2, x3, x4, x5, x6, x7, x8, x9) = (a1(), a2(), a3(), a4(), a5(), a6(), a7(), a8(), a9()); let (y1, y2, y3, y4, y5, y6, y7, y8, y9) = (b1(), b2(), b3(), b4(), b5::<u8>(), b6::<u16>(), b7(), b8(), b9()); let (z1, z2, z3, z4, z5, z7) = (c1(), c2(true), c3(), c4(), c5(), c7());
     stomp();
     w(*x1); w(x2[0] + x2[2]); w(*x3); w(*x4); w(x5.a + x5.b.0 as i32 + x5.b.1 as i32); w(x6.0); w(x6.1.unwrap()); w(x7.is_none() as i32); w(**x8); w(*x9 as i32); w(y1[1].len() as i32); w(*y2); w(y3[3]); w(*y4 as i32); w(*y5); w(y6[0] + y6[1]); w(*y7 as i32); w(*y8 as i32); w(*y9 as i32);
-    w(z1.is_none() as i32); w(z2.len() as i32); w(z3.len() as i32); w(*z4 as i32); w(z5.len() as i32); if let Some(p) = &z5[1] { w(p.a); } w(z7[2] as i32); lo(); lm();
+    w(z1.is_none() as i32); w(z2.len() as i32); w(z3.len() as i32); w(*z4 as i32); w(z5.len() as i32); if let Some(p) = &z5[1] { w(p.a); } w(z7[2] as i32); lo(); lm(); w(cond());
 }
+struct Z { a: i32 }
+fn cond() -> i32 { let z = 5; if &z == &5 { } match &&C { c => **c } }
