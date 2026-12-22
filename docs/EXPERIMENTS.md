@@ -369,6 +369,10 @@ The first version that passed all tests needed +18% on r100m and +33 to +66% on 
 **Bugs that only random programs found**: the text of tokens after a bracket that was opened before the closest call was lost (7 of 1,500 programs of `tools/macrofuzz.py`, introduced by the
 first change in the table above, unseen by all other tests); `$e:expr` starting with `m!{..}` at the start of a statement was cut in two; a match arm `=> { r }.me(),` was rejected, in main too.
 
+**Checked at the merge** (M1, PGO as shipped, load 7-9). Instructions against main before (350bab9): k100 +0.49%, m1 +0.61%, r100 +0.57%, **r1m +1.15%**; times equal within noise, except perhaps r1m
+at `-j 1` (minimum +3%, median +1%). Macros against the hand-expanded twin: r100m 49.7 against 46.8 ms (+6%) at `-j 1`, 16.5 against 14.3 (+15%) at `-j 8`; k1-s1 5.75 against 3.96 (+45%),
+2.91 against 1.79 (+63%); k8-s1 10.66 against 8.81 (+21%), 4.13 against 2.98 (+39%).
+
 ## 25. A workload with macros
 **What there is.** `minigen --profile macros` is a stress test: every module defines 17 macros or more (operands, statements, items, types, patterns, a token muncher, a list
 with callbacks, a macro that makes macros) and calls each `--uses` times. `real --macros` mixes calls and definitions into `real` at measured rates; `r100m` is made with it.
