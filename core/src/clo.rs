@@ -191,7 +191,7 @@ impl Fx<'_> {
         let (x, y) = (self.sh(l[0]), self.sh(l[1]));
         let shift = o == op::SHL || o == op::SHR;
         if self.is_var(x) { return false; }
-        if x == t::NEVER { return true; }
+
         if x & LOCAL != 0 && matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) { return false; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
@@ -199,7 +199,7 @@ impl Fx<'_> {
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
         let ptr = mods(x) != 0 && self.g.deref(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
-        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
         true
     }
@@ -219,7 +219,7 @@ impl Fx<'_> {
         let mut e = self.autoderef(e);
         if self.learn(e.ty) { e = self.autoderef(e); }
         let ty = self.sh(e.ty);
-        if ty == t::NEVER { self.group_skip(); return e; }
+
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.cmode { fail(tk, "calls are not allowed in constants"); }
         let base = self.args.len();
@@ -408,11 +408,11 @@ impl Fx<'_> {
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         let outer = replace(&mut self.b, inner);
-        let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base);
+        let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base);
         let up = (self.incl, self.slow, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
         (self.incl, self.slow, self.vbase) = (true, true, self.vars.len() as u32);
-        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, (NOREF, 0, NOREF));
+        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
@@ -428,8 +428,7 @@ impl Fx<'_> {
             vals.push(v);
         }
         let e = f(self, &vals);
-        if !self.dead { self.ret_(e); }
-        if self.is_var(ret) && self.sh(ret) == ret { self.divs.push(ret); }
+        if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
         let id = g.clos.extend(&[Clo { tok: tk, caps: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null() }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
@@ -442,7 +441,7 @@ impl Fx<'_> {
         // Back in the enclosing body.
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.slow, self.vbase) = (up.0, up.1, up.2);
