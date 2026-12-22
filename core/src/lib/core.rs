@@ -105,9 +105,9 @@ pub mod cmp {
     impl<A: Eq> Eq for &[A] {}
     impl<A: PartialOrd<B>, B> PartialOrd<&B> for &A { #[inline] fn partial_cmp(&self, o: &&B) -> Option<Ordering> { PartialOrd::partial_cmp(*self, *o) } }
     impl<A: Ord> Ord for &A { #[inline] fn cmp(&self, o: &Self) -> Ordering { Ord::cmp(*self, *o) } }
-    impl PartialEq for str { fn eq(&self, o: &str) -> bool { *self.as_bytes() == *o.as_bytes() } }
+    impl PartialEq for str { fn eq(&self, o: &str) -> bool { *self.as_bytes() == *o.as_bytes() } fn ne(&self, o: &str) -> bool { !(*self.as_bytes() == *o.as_bytes()) } }
     impl Eq for str {}
-    impl PartialOrd for str { fn partial_cmp(&self, o: &str) -> Option<Ordering> { Some(self.as_bytes().cmp(o.as_bytes())) } }
+    impl PartialOrd for str { fn lt(&self, o: &str) -> bool { *self.as_bytes() < *o.as_bytes() } fn le(&self, o: &str) -> bool { *self.as_bytes() <= *o.as_bytes() } fn gt(&self, o: &str) -> bool { *self.as_bytes() > *o.as_bytes() } fn ge(&self, o: &str) -> bool { *self.as_bytes() >= *o.as_bytes() } fn partial_cmp(&self, o: &str) -> Option<Ordering> { Some(self.as_bytes().cmp(o.as_bytes())) } }
     impl PartialEq<&str> for str { fn eq(&self, o: &&str) -> bool { *self.as_bytes() == *o.as_bytes() } }
     impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
         fn eq(&self, o: &[B]) -> bool { if self.len() != o.len() { return false; } for i in 0..self.len() { if self[i] != o[i] { return false; } } true }
@@ -152,7 +152,7 @@ pub mod default {
 }
 pub mod hash {
     pub trait Hasher { fn finish(&self) -> u64; fn write(&mut self, bytes: &[u8]);
-        #[inline] fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) } #[inline] fn write_u32(&mut self, i: u32) { self.write_u64(i as u64) } fn write_u64(&mut self, i: u64); #[inline] fn write_usize(&mut self, i: usize) { self.write_u64(i as u64) } #[inline] fn write_isize(&mut self, i: isize) { self.write_u64(i as u64) } }
+        #[inline] fn write_u8(&mut self, i: u8) { self.write_u64(i as u64) } #[inline] fn write_u32(&mut self, i: u32) { self.write_u64(i as u64) } fn write_u64(&mut self, i: u64) { self.write(&[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8, (i >> 32) as u8, (i >> 40) as u8, (i >> 48) as u8, (i >> 56) as u8]) } #[inline] fn write_usize(&mut self, i: usize) { self.write_u64(i as u64) } #[inline] fn write_isize(&mut self, i: isize) { self.write_u64(i as u64) } }
     #[lang = "Hash"] pub trait Hash { fn hash<H: Hasher>(&self, state: &mut H); }
     macro_rules! ints { ($($t:ty)*) => { $( impl Hash for $t { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u64(*self as u64) } } )* } }
     ints! { bool char i8 i16 i32 i64 isize u8 u16 u32 u64 usize }

@@ -16,7 +16,7 @@ impl<'g> Fx<'g> {
         self.ltl.extend(tys);
         self.fresh_more(self.g.fns[f].np as u32 - tys.len() as u32);
         if self.cmode { self.err("calls are not allowed in constants"); }
-        if tys.len() == 1 && self.g.traits[tr as usize].np == 1 { if let Some(f) = self.direct(f, tys[0]) { return self.call_end(f, base, dst, 0, want); } }
+        if tys.len() == 1 && self.g.traits[tr as usize].np == 1 && tr != self.lang(La::DEREF) { if let Some(f) = self.direct(f, tys[0]) { return self.call_end(f, base, dst, 0, want); } }
         self.call_end(f, base, dst, gv, want)
     }
     /// Queues a value.
@@ -75,6 +75,8 @@ impl<'g> Fx<'g> {
         }
         let (a, b) = (self.sh(l.ty), self.sh(r.ty));
         if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); let (x, y) = (self.s(l), self.s(r)); return E { ty: t::BOOL, v: S(self.bin(o, self.sh(a), x, y)) }; }
+        // `[T; N]`, until there are const generics.
+        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if n == m { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let n = self.imm(n as i64); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E { ty: x, v: F(p, n) }, E { ty: y, v: F(q, n) }); } } }
         let base = self.args.len();
         self.push_ref(l); self.push_ref(r);
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };
@@ -172,6 +174,9 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn for_iter(&mut self, label: u32, pat: u32, a: E, tk: u32) -> E {
         let div = self.div;
+        let mut a = a;
+        let t = self.sh(a.ty);
+        if mods(t) != 0 { let (kd, i) = self.g.deref(t); let i = self.sh(i); if mods(i) == 0 { if let (Lt::Array(el, _), true) = (self.lk(i), kd <= MUTREF) { let s = self.mkslice(el); let w = self.g.ptr_to(s, kd); a = self.coerce(a, w); } } }
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty);
@@ -232,7 +237,7 @@ impl<'g> Fx<'g> {
         let rt = if self.is_var(self.ret) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); let r = self.ret; self.unify(r, t); t } else { self.sh(self.ret) };
         if self.adt_of(rt) != ai { fail(tk, "the `?` operator can only be used in a function that returns the same kind of type"); }
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
-        let dst = if self.dr { ND } else { self.rdst };
+        let dst = if self.dr || self.incl { ND } else { self.rdst };
         let (d, v) = self.aggdst(rt, dst);
         let mut pay = None;
         if !opt {

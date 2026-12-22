@@ -3697,7 +3697,7 @@ impl<'g> Fx<'g> {
             for c in &self.b.gcalls {
                 // Only `Self` of a trait may be unsized.
                 let skip = self.g.fns[c.0 as usize].of_trait().is_some() as u32;
-                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r == t::STR || mods(r) == 0 && matches!(self.g.tys[r as usize], Tk::Slice(_)) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
+                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if !self.on() && (r == t::STR || mods(r) == 0 && matches!(self.g.tys[r as usize], Tk::Slice(_))) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
             }
     }
 }
