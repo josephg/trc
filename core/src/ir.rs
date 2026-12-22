@@ -87,10 +87,12 @@ pub struct Path { pub par: u32, pub fld: u32, pub ty: u32 }
 #[derive(Default)]
 pub struct Body {
     pub insts: Vec<Inst>, pub extra: Vec<u32>, pub locals: Vec<Local>, pub labels: Vec<Lab>, pub loops: Vec<LoopRange>,
-    pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ncalls: u32, pub unsorted: bool, pub max_stack_args: u32,
+    pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub unsorted: bool, pub max_args: u32,
     pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
+    /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order written.
+    pub hops: Vec<(u32, u32)>,
     /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
     pub paths: Vec<Path>, pub lroot: Vec<u32>, pub ndrops: u32,
     /// What is left of this thread's part of the arena.
@@ -101,8 +103,8 @@ pub struct Body {
 #[derive(Clone, Copy)]
 pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
-    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path],
-    pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub ndrops: u32, pub unsorted: bool,
+    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)],
+    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool,
 }
 pub type Kept = Ir<'static>;
 /// Copies a list to `*p`, which has room for it, and moves `*p` past it.
@@ -140,6 +142,7 @@ impl Body {
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { slot(&mut i.b); }
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
         }
+        slot(&mut self.ret);
         for l in &mut self.locals { slot(&mut l.ty); }
         for p in &mut self.paths { slot(&mut p.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
@@ -155,6 +158,7 @@ impl Body {
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { f(&mut i.b); }
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
         }
+        f(&mut self.ret);
         for l in &mut self.locals { f(&mut l.ty); }
         for p in &mut self.paths { f(&mut p.ty); }
         self.ltres = lt;
@@ -162,7 +166,7 @@ impl Body {
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
         let head = std::mem::size_of::<Kept>() / 8;
-        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.paths);
+        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.paths) + words(&self.hops);
         // Each thread fills a part of its own, so that their page faults do not meet.
         const PART: usize = 16 << 10;
         let (k, left) = match self.room { Some(r) if r.1 >= n => r, _ => { let n = n.max(PART); let p = g.arena.alloc(n); crate::util::soon_used(p as *mut u8, n * 8); (p, n) } };
@@ -170,19 +174,19 @@ impl Body {
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), ndrops: self.ndrops, sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
     pub fn clear(&mut self) {
-        self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear();
+        self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
-        self.sret = NOREF; self.ncalls = 0; self.unsorted = false; self.max_stack_args = 0;
+        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
     pub fn ir(&self) -> Ir<'_> {
-        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, ndrops: self.ndrops,
-            sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted }
+        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, ndrops: self.ndrops,
+            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted }
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }

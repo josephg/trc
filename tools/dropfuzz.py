@@ -404,16 +404,23 @@ def program(seed):
     return out + 'fn main() {\n' + main + '    ch(10);\n}\n'
 
 def run(cmd, **k): return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **k)
+def same(a, x, y):
+    """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
+    wasm and with glibc; there `stdbuf` helps."""
+    want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
+    return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
+def setup(a):
+    a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
 def one(a, seed):
     b = f'{a.tmp}/d{seed}'
     open(b + '.rs', 'w').write(program(seed))
-    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort', b + '.rs', '-o', b + '.ref'])
+    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort'] + a.t + [b + '.rs', '-o', b + '.ref'])
     if r.returncode: res = 'rejected', r.stderr.decode()
     else:
-        m = run([a.cc, b + '.rs', '-o', b + '.out'])
+        m = run([a.cc] + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
-            try: x, y = run([b + '.ref'], timeout=20), run([b + '.out'], timeout=20); res = ('ok', '') if (x.stdout, x.returncode) == (y.stdout, -6 if y.returncode == 101 else y.returncode) else ('DIFF', '')
+            try: x, y = run(a.ref + [b + '.ref'], timeout=20), run(a.run + [b + '.out'], timeout=20); res = ('ok', '') if same(a, (x.returncode, x.stdout), (y.returncode, y.stdout)) else ('DIFF', '')
             except subprocess.TimeoutExpired as e: res = 'timeout', ''
     if res[0] in ('ok', 'rejected') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
@@ -423,7 +430,8 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`')
-    a = p.parse_args(); LET_ELSE = a.let_else; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):

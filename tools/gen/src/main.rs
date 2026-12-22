@@ -9,7 +9,7 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --profile closures --lines N [--instances K] [--uses U] [--handwritten] [--mix] [--seed S] [-o FILE]
        minigen --profile drop --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile macros --lines N [--uses U] [--handwritten] [--seed S] [-o FILE]
-       minigen --fuzz [--panics] [--lines N] [--seed S] [-o FILE]
+       minigen --fuzz [--panics] [--ptr32] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures drop
@@ -88,6 +88,7 @@ fn main() {
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
             "--panics" => panics = true,
+            "--ptr32" => minigen::world::PTR.store(32, std::sync::atomic::Ordering::Relaxed),
             _ => die(&format!("unknown argument {a}")),
         }
     }

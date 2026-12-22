@@ -1,13 +1,9 @@
 //! Direct Mach-O executable writer (arm64 macOS), including the ad-hoc signature. No linker.
-use crate::{cg::*, glob::*, par::par, util::*};
+use crate::{cg::*, glob::*, link::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;
 const BASE: u64 = 0x1_0000_0000;
-
-/// A run of consecutive functions compiled by one worker.
-#[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, pub f0: u32, pub f1: u32 }
 
 struct W(Vec<u8>);
 impl W {
@@ -18,81 +14,19 @@ impl W {
     fn seg(&mut self, n: &str, va: u64, vs: u64, fo: u64, fs: u64, prot: u32, nsec: u32) { self.u32(0x19); self.u32(72 + 80 * nsec); self.n16(n); self.u64(va); self.u64(vs); self.u64(fo); self.u64(fs); self.u32(prot); self.u32(prot); self.u32(nsec); self.u32(0) }
     fn sect(&mut self, n: &str, s: &str, va: u64, sz: u64, off: u32, al: u32, fl: u32) { self.n16(n); self.n16(s); self.u64(va); self.u64(sz); for v in [off, al, 0, 0, fl, 0, 0, 0] { self.u32(v) } }
 }
-fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
-/// Raw image pointer shared by the parallel copy/patch/hash passes (disjoint ranges).
-struct Img(*mut u8);
-unsafe impl Sync for Img {}
-
 /// Room for the Mach-O header in front of the code.
 pub const HDR: usize = 0x400;
 
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
-/// `fnpos[f]` holds (batch, word offset) for compiled functions.
-pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
-    // Imports and stubs, in declaration order.
-    let mut imps: Vec<u32> = vec![];
-    let mut imp_names = vec![];
-    for i in 0..g.fns.len() {
-        let f = &g.fns[i];
-        if f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = imp_names.iter().position(|x| *x == n).unwrap_or_else(|| { imp_names.push(n); imp_names.len() - 1 }); g.fns.at(i).import = j as u32; }
-        let _ = &mut imps;
-    }
-    let exit = imp_names.iter().position(|x| *x == "exit").unwrap_or_else(|| { imp_names.push("exit"); imp_names.len() - 1 });
-    let fnobjs = g.fnobjs.lock().unwrap();
-    // Generic instances and string literals were numbered in whatever order the workers met them.
-    // Walk references breadth-first from the ordinary functions: that order is reproducible.
-    let mut all = batches.to_vec();
-    let lit = *g.nstr1 as usize;
-    let mut lits: Vec<usize> = vec![];
-    let mut ipos = vec![u32::MAX; g.insts.len()];
-    {
-        let mut seen = vec![false; g.objs.len()];
-        // Code that the values of constants point to.
-        let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } };
-        for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
-        let mut i = 0;
-        while i < all.len() {
-            let b = all[i];
-            i += 1;
-            for r in &cgs[b.worker as usize].relocs[b.r0 as usize..b.r1 as usize] {
-                if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); for x in fnobjs.iter() { if lits[n..].contains(&(x.0 as usize)) { add(x.1, &mut all); } } } }
-                else if r.target >> 30 != 2 { add(r.target, &mut all); }
-            }
-        }
-    }
-    let batches = &all[..];
-    // Text layout.
-    let mut bases = Vec::with_capacity(batches.len());
-    let mut at = HDR;
-    for b in batches { bases.push(at); at += (b.end - b.start) as usize * 4; }
-    let stubs = at;
-    at += imp_names.len() * 12;
-    let panic = at;
-    at += 8;
-    // Objects: pointer-free, immutable byte strings go to text, the rest to data.
-    let nobj = g.objs.len();
-    let mut oaddr = vec![0u64; nobj];
+/// `fnpos[f]` holds (batch, offset) for compiled functions.
+pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+    let (imp_names, exit) = imports(g);
     let ob = |i: usize| unsafe { &*g.objs[i] };
-    let cstart = at;
-    let code = |t: u32| if t & RINST != 0 { bases[ipos[(t & (RINST - 1)) as usize] as usize] } else { let fi = &g.fns[t as usize]; if fi.body == 0 { stubs + fi.import as usize * 12 } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize * 4 } };
-    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code(x.1) as u64; } }
-    for i in 1..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
-    // String literals of function bodies were numbered in whatever order the workers met them. Laying
-    // them out by first use makes the output reproducible and drops those used only by dead code.
-    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() { oaddr[i] = at as u64; at += o.bytes.len(); } }
-    let text = a(at, PAGE);
+    let ni = imp_names.len();
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, oaddr } = place(g, cgs, batches, fnpos, insts, Shape { hdr: HDR, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
+    let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
-    let mut dat = text;
-    let got = dat;
-    dat += imp_names.len() * 8;
-    let mut zeros = vec![];
-    for i in 1..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
-    // Values of associated consts, evaluated for instances.
-    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty()) { dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
-    let dend = a(dat, PAGE);
-    let mut vend = dend;
-    for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
-    let vend = a(vend, PAGE);
+    let code = |t: u32| code_at(g, batches, bases, &ipos, fnpos, stubs, 12, t);
     // Linkedit: chained fixups.
     let npages = (dend - text) / PAGE;
     let mut names = vec![0u8];
@@ -121,15 +55,14 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     let total = sig + hoff + nslots * 32;
     // Code that is already contiguous and in order (one worker) stays where it was generated: the image is
     // built around it, in the room `Code` keeps in front of its buffer and after it.
-    let c0 = &cgs[batches[0].worker as usize].code;
+    let c0 = cgs[batches[0].worker as usize].code();
     let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
-    let img = Img(if inplace { c0.clear_tail(); unsafe { (c0.p as *mut u8).sub(HDR) } } else { let p = reserve(total); crate::util::all_used(threads, &[(p, total)]); p });
+    let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(HDR) } } else { let p = reserve(total); crate::util::all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
     for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11, 0, 0x00200085, 0] { h.u32(v); }
-    let mainb = fnpos[*g.main as usize];
-    let main = bases[mainb.0 as usize] + (mainb.1 - batches[mainb.0 as usize].start) as usize * 4;
+    let main = code(*g.main);
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2);
     h.sect("__text", "__TEXT", BASE + HDR as u64, (cstart - HDR) as u64, HDR as u32, 2, 0x80000400);
@@ -165,15 +98,14 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
         let n = (b.end - b.start) as usize;
-        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]) as *mut u32; if !inplace { std::ptr::copy_nonoverlapping(c.code.p.add(b.start as usize), o, n); } o };
-        for r in &c.relocs[b.r0 as usize..b.r1 as usize] {
+        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); if !inplace { std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, n); } o };
+        for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
-            let pc = bases[i] + w * 4;
+            let pc = bases[i] + w;
             unsafe {
-                let p = o.add(w);
+                let p = o.add(w) as *mut u32;
                 match r.target >> 30 {
-                    0 if r.target & RINST != 0 => { let t = bases[ipos[(r.target & !RINST) as usize] as usize]; *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
-                    0 => { let f = r.target as usize; let fi = &g.fns[f]; let t = if fi.body == 0 { stubs + fi.import as usize * 12 } else { let q = fnpos[f]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize * 4 }; *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
+                    0 => { let t = code(r.target); *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     _ => *p |= ((panic as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
@@ -207,11 +139,3 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     }
     (img.0, total)
 }
-/// Lists object `o`, made while bodies were compiled, and all it points to.
-fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
-    if o < lit || seen[o] { return; }
-    seen[o] = true; lits.push(o);
-    for r in unsafe { &(*g.objs[o]).relocs } { reach(g, r.1 as usize, lit, seen, lits); }
-}
-/// Objects backing `static`s must stay writable/addressable in data.
-fn g_static(g: &G, i: usize) -> bool { g.consts.len() > 0 && i >= *g.nstr0 as usize && i < *g.nstr1 as usize }

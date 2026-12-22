@@ -9,8 +9,8 @@ pub struct Cfg { pub list: Vec<String>, set: OnceLock<Vec<(u32, u32)>> }
 /// Room that the text of all names needs, in front of what macros make.
 pub const TEXT: usize = 1 << 14;
 impl Cfg {
-    pub fn new(more: &[String]) -> Self {
-        let mut list: Vec<String> = ["debug_assertions", "unix", "target_os=\"macos\"", "target_family=\"unix\"", "target_arch=\"aarch64\"", "target_pointer_width=\"64\"", "target_endian=\"little\"", "target_vendor=\"apple\"", "panic=\"abort\"", "target_env=\"\""].map(String::from).to_vec();
+    pub fn new(target: &crate::target::Target, more: &[String]) -> Self {
+        let mut list = target.cfgs();
         list.extend_from_slice(more);
         Cfg { list, set: OnceLock::new() }
     }

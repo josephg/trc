@@ -1138,7 +1138,7 @@ impl<'g> Fx<'g> {
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else { Cls::Scalar }; }
         match self.g.tys[t as usize] { Tk::Enum(_) if self.g.layout(t).kind != 0 => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
     }
-    fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { KPTR } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
+    fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { self.g.pk } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
 
     // ------------------------------------------------------------ IR building
     #[inline]
@@ -1274,14 +1274,14 @@ impl<'g> Fx<'g> {
             Var(l) => {
                 let mem = self.b.locals[l as usize].flags & MEM != 0;
                 match self.cls(e.ty) {
-                    Cls::Fat => if mem { let a = mk(ADDR, l); F(self.load(t::USIZE, a, 0), self.load(t::USIZE, a, 8)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); F(self.e2(op::WADD, t::USIZE, mk(LOC, l), z), self.e2(op::WADD, t::USIZE, mk(LOC, l + 1), z)) } else { F(mk(LOC, l), mk(LOC, l + 1)) },
+                    Cls::Fat => if mem { let a = mk(ADDR, l); F(self.load(t::USIZE, a, 0), self.load(t::USIZE, a, self.g.pw)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); F(self.e2(op::WADD, t::USIZE, mk(LOC, l), z), self.e2(op::WADD, t::USIZE, mk(LOC, l + 1), z)) } else { F(mk(LOC, l), mk(LOC, l + 1)) },
                     Cls::Unit => Unit,
                     Cls::Agg if mem => M(mk(ADDR, l), 0),
                     _ => if mem { S(self.load(e.ty, mk(ADDR, l), 0)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); S(self.e2(op::OR, e.ty, mk(LOC, l), z)) } else { S(mk(LOC, l)) },
                 }
             }
             M(..) if self.opent.get() == 0 => e.v,
-            L(p, off) | M(p, off) => match self.cls(e.ty) { Cls::Unit => Unit, Cls::Scalar => S(self.load(e.ty, p, off)), Cls::Fat => { let a = self.load(if self.incl { e.ty } else { t::USIZE }, p, off); F(a, self.load(t::USIZE, p, off + 8)) } Cls::Agg => M(p, off) },
+            L(p, off) | M(p, off) => match self.cls(e.ty) { Cls::Unit => Unit, Cls::Scalar => S(self.load(e.ty, p, off)), Cls::Fat => { let a = self.load(if self.incl { e.ty } else { t::USIZE }, p, off); F(a, self.load(t::USIZE, p, off + self.g.pw)) } Cls::Agg => M(p, off) },
             v => v,
         };
         E { ty: e.ty, v }
@@ -1302,7 +1302,7 @@ impl<'g> Fx<'g> {
     fn s(&mut self, e: E) -> Ref { match self.rv(e).v { S(r) => r, _ if self.dead || self.sh(e.ty) == t::NEVER => self.imm(0), L(p, o) | M(p, o) if self.is_var(e.ty) => self.load(e.ty, p, o), _ => { let m = format!("expected scalar value, found `{}`", self.tn(e.ty)); self.err(m) } } }
     /// Writes a value to memory.
     fn put(&mut self, d: Dst, e: E) {
-        match self.rv(e).v { Unit | Done => {} S(r) => self.store(e.ty, d.p, d.off, r), F(a, b) => { self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + 8, b) } M(p, o) | L(p, o) => self.copy(e.ty, d.p, d.off, p, o), _ => unreachable!() }
+        match self.rv(e).v { Unit | Done => {} S(r) => self.store(e.ty, d.p, d.off, r), F(a, b) => { self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + self.g.pw, b) } M(p, o) | L(p, o) => self.copy(e.ty, d.p, d.off, p, o), _ => unreachable!() }
     }
     fn memlocal(&mut self, ty: Ty) -> Dst { let l = self.newlocal(ty, MEM); Dst { p: mk(ADDR, l), off: 0 } }
     fn temp(&mut self, e: E) -> E { let d = self.memlocal(e.ty); self.put(d, e); E { ty: e.ty, v: L(d.p, 0) } }
@@ -1808,7 +1808,9 @@ impl<'g> Fx<'g> {
     }
     /// Queues an argument passed by address, or a value of open type living at `p`.
     fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
-    fn push_arg(&mut self, e: E) {
+    fn push_arg(&mut self, mut e: E) {
+        // Operands on a wasm stack have a type, which a constant alone does not tell.
+        if self.g.pw == 4 { if let S(a) = e.v { if matches!(rk(a), IMM | BIG) { e.v = S(self.raw(op::CAST, 0, e.ty, a, e.ty)); } } }
         let t0 = self.pos();
         match e.v { S(a) => self.args.push((a, t0)), F(a, b) => { self.args.push((a, t0)); self.args.push((b, t0)); } _ => {} }
     }
@@ -1858,7 +1860,7 @@ impl<'g> Fx<'g> {
         }
         if typed { for i in 0..n { let t = self.args[base + i].1; self.b.extra.push(if t < ARGT || t == NONE { NONE } else { t & !ARGT }); } }
         self.args.truncate(base);
-        self.b.max_stack_args = self.b.max_stack_args.max((if typed { 2 * n } else { n }).saturating_sub(8) as u32);
+        self.b.max_args = self.b.max_args.max((if typed { 2 * n } else { n }) as u32);
         let r = self.raw(if typed { op::CALLG } else { op::CALL }, 0, ret, target, x);
         self.b.ncalls += 1;
         self.last_call = r; self.last_side = self.pos();
@@ -3645,6 +3647,7 @@ impl<'g> Fx<'g> {
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
+        self.b.ret = fun.ret;
         if self.cls(fun.ret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
             if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }

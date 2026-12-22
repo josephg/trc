@@ -12,6 +12,8 @@ pub enum P {
 }
 use P::*;
 
+/// Bits of a pointer on the target (`--ptr32`).
+pub static PTR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(64);
 impl P {
     pub fn name(self) -> S {
         match self {
@@ -31,6 +33,7 @@ impl P {
             I8 | U8 | Bool => 8,
             I16 | U16 => 16,
             I32 | U32 | Char => 32,
+            Isize | Usize => PTR.load(std::sync::atomic::Ordering::Relaxed),
             _ => 64,
         }
     }
