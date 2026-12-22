@@ -11,6 +11,8 @@ pub fn ri(r: Ref) -> usize { (r & 0x1fff_ffff) as usize }
 #[inline]
 pub fn mk(k: u32, i: u32) -> Ref { k << 29 | i }
 
+/// What `UN` does. In the order of `glob::intr`, from `CTPOP` on.
+pub mod un { pub const CTPOP: u32 = 0; pub const CLZ: u32 = 1; pub const CTZ: u32 = 2; pub const BSWAP: u32 = 3; pub const BITREV: u32 = 4; pub const SQRT: u32 = 5; pub const ABS: u32 = 6; pub const FLOOR: u32 = 7; pub const CEIL: u32 = 8; pub const TRUNC: u32 = 9; pub const RINT: u32 = 10; pub const ROUND: u32 = 11; }
 macro_rules! ops { ($($n:ident)*) => { #[allow(clippy::upper_case_acronyms, non_camel_case_types)] #[repr(u8)] enum O_ {$($n),*} pub const OPS: &[&str] = &[$(stringify!($n)),*]; pub mod op { use super::O_; $(pub const $n: u8 = O_::$n as u8;)* } } }
 ops! {
   MUL DIV REM ADD SUB SHL SHR AND XOR OR // checked; token order
@@ -41,6 +43,9 @@ ops! {
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
+  UN        // `un` b of a, of 32 or 64 bits
+  ROR       // a rotated right by b, which is of the same type
+  BITS      // the bits of a as a value of ty: from an integer to a float, or back
   // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
   // variant b, or not if b has the top bit
   INITP MOVEP VARP

@@ -13,6 +13,8 @@ mod fxmac;
 #[path = "wide.rs"]
 pub mod wide;
 use wide::is_wide;
+#[path = "intrin.rs"]
+pub mod intrin;
 #[path = "pat.rs"]
 mod pat;
 #[path = "iconst.rs"]
@@ -2231,29 +2233,10 @@ impl<'g> Fx<'g> {
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
-        if fun.intr != 0 { return self.intrinsic(&fun, base, gv); }
+        if fun.intr != 0 { if let Some(e) = self.intrinsic(&fun, base, gv) { return e; } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(&fun) as u32 } else { 0 };
         self.emit_call(target, fun.ret, base, dst, how)
-    }
-    #[cold]
-    #[inline(never)]
-    fn intrinsic(&mut self, fun: &Func, base: usize, gv: u32) -> E {
-        let ty = self.sh(self.ltl[gv as usize]);
-        let v = match fun.intr {
-            intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E { ty, v: L(d.p, 0) }); return e; }
-            intr::DROP => {
-                let (p, t0) = self.args[base];
-                self.args.truncate(base);
-                self.hz(p, t0);
-                if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
-                return Self::unit();
-            }
-            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Self::unit(); }
-            // What it is may not be known yet.
-            what => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
-        };
-        E { ty: fun.ret, v: S(v) }
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
@@ -2460,7 +2443,7 @@ impl<'g> Fx<'g> {
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
     #[cold]
     #[inline(never)]
-    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, _ => return NONE } }; if self.assoc(o, name) != 0 { o } else { NONE } }
+    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, _ => return NONE } }; if !(is_int(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG)) && self.assoc(o, name) != 0 { o } else { NONE } }
     /// Is `name` a safe builtin method of `x`?
     fn has_builtin(&mut self, x: Ty, name: u32) -> bool {
         if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG | s::LEN | s::AS_BYTES | s::IS_NULL) { return false; }

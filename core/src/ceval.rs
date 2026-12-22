@@ -1,6 +1,6 @@
 //! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
 //! fold on the way is run by this small IR interpreter.
-use crate::{fx::wide::{native, shape}, routines::UMULH, fx::*, glob::*, ir::*, lex::*};
+use crate::{fx::{intrin::{fold_ror, fold_un}, wide::{native, shape}}, routines::UMULH, fx::*, glob::*, ir::*, lex::*};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 // Boxed: they are large, and move for each constant.
@@ -491,6 +491,9 @@ impl Vm<'_> {
                     tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0 } }
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: val!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
+                op::UN => tmp[pc] = Cv { v: fold_un(i.b, val!(i.a).v, kd(ty)), obj: 0 },
+                op::ROR => tmp[pc] = Cv { v: fold_ror(val!(i.a).v, val!(i.b).v, kd(ty)), obj: 0 },
+                op::BITS => { let k = kd(ty); let v = val!(i.a).v; tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0 } }
                 op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[val!(i.a).v as u64 as u128, val!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0 },
                 op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0 },
                 op::WNEG => tmp[pc] = Cv { v: wrap(val!(i.a).v.wrapping_neg(), kd(ty)), obj: 0 },

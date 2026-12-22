@@ -160,5 +160,27 @@ fn rt_clz(x: u64) -> u64 {
     if x >> 63 == 0 { n |= 1; }
     n
 }
+fn rt_bits(x: f64) -> u64 { unsafe { *(&x as *const f64 as *const u64) } }
+fn rt_float(x: u64) -> f64 { unsafe { *(&x as *const u64 as *const f64) } }
+// To a whole number, for targets without an instruction for it: down, up, to 0, to the nearest (if there are two: the even one, or that further from 0).
+fn rt_floor(x: f64) -> f64 { let t = rt_trunc(x); if t > x { t - 1.0 } else { t } }
+fn rt_ceil(x: f64) -> f64 { let t = rt_trunc(x); if t < x { t + 1.0 } else { t } }
+fn rt_trunc(x: f64) -> f64 {
+    let b = rt_bits(x);
+    let e = b >> 52 & 2047;
+    if e == 2047 { return x + x; }
+    if e >= 1075 { return x; }
+    rt_float(if e < 1023 { b & 1 << 63 } else { b & !(0xf_ffff_ffff_ffff >> (e - 1023)) })
+}
+fn rt_rint(x: f64) -> f64 {
+    let b = rt_bits(x);
+    let e = b >> 52 & 2047;
+    if e == 2047 { return x + x; }
+    if e >= 1075 { return x; }
+    let s = b & 1 << 63;
+    let c = rt_float(s | 0x4330_0000_0000_0000);
+    rt_float(rt_bits(x + c - c) | s)
+}
+fn rt_round(x: f64) -> f64 { let t = rt_trunc(x); let d = x - t; if d >= 0.5 { t + 1.0 } else if d <= -0.5 { t - 1.0 } else { t } }
 
 fn main() {}

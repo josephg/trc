@@ -67,8 +67,9 @@ impl Cg<Arm64> {
         let ins = b.insts[i];
         if ins.op == op::FCONST { let v = b.cval(if k == KF32 { ins.b } else { ins.a }).unwrap(); let d = self.fdst(b, i); self.movi(d, v); return self.ffin(b, i, d); }
         if (op::EQ..=op::GE).contains(&ins.op) { self.fcmp(b, k, ins.a, ins.b); let d = self.dst(b, i); self.w(0x1a9f07e0 | d | (Self::fcc(ins.op) ^ 1) << 12); return self.fin(b, i, d); }
+        if ins.op == op::BITS { let n = self.ireg(b, ins.a, A); let d = self.fdst(b, i); self.w(if k == KF32 { 0x1e270000 } else { 0x9e670000 } | n << 5 | d & 31); return self.ffin(b, i, d); }
         let n = self.freg(b, ins.a, Self::FA) & 31;
-        let w = match ins.op { op::NEG => 0x1e214000 | n << 5, o => { let m = self.freg(b, ins.b, Self::FB) & 31; rrr(match o { op::ADD => 0x1e202800, op::SUB => 0x1e203800, op::MUL => 0x1e200800, op::DIV => 0x1e201800, _ => unreachable!("op {o} of floats") }, 0, n, m) } };
+        let w = match ins.op { op::UN => [0x1e21c000, 0x1e20c000, 0x1e254000, 0x1e24c000, 0x1e25c000, 0x1e244000, 0x1e264000][(ins.b - un::SQRT) as usize] | n << 5, op::NEG => 0x1e214000 | n << 5, o => { let m = self.freg(b, ins.b, Self::FB) & 31; rrr(match o { op::ADD => 0x1e202800, op::SUB => 0x1e203800, op::MUL => 0x1e200800, op::DIV => 0x1e201800, _ => unreachable!("op {o} of floats") }, 0, n, m) } };
         let d = self.fdst(b, i); self.w(w | fty(k) | d & 31); self.ffin(b, i, d);
     }
     #[inline(never)]
@@ -281,6 +282,22 @@ impl Emit for Cg<Arm64> {
                 } else { self.w(word | d | s | fl); if chk { self.trap_if(if sg { VS } else if isub { LO } else { HS }); } }
                 self.fin(b, i, d);
             }
+            op::UN => {
+                let n = self.reg(b, x, A); let d = self.dst(b, i);
+                match y {
+                    un::CTPOP => { self.w(0x1e270000 | (s >> 31) * 0x80400000 | n << 5); self.w(0x0e205800); self.w(0x0e31b800); self.w(0x1e260000 | d); } // fmov, cnt, addv
+                    un::CTZ => { self.w(0x5ac00000 | s | n << 5 | X8); self.w(0x5ac01000 | s | X8 << 5 | d); }
+                    _ => self.w(match y { un::CLZ => 0x5ac01000, un::BSWAP => 0x5ac00800 | s >> 31 << 10, _ => 0x5ac00000 } | s | n << 5 | d),
+                }
+                self.fin(b, i, d);
+            }
+            op::ROR => {
+                let n = self.reg(b, x, A);
+                if let Some(v) = b.cval(y) { let d = self.dst(b, i); self.w(0x13800000 | s | s >> 9 | n << 16 | (v as u32) << 10 | n << 5 | d); return self.fin(b, i, d); }
+                let m = self.reg(b, y, B); let d = self.dst(b, i);
+                self.w(rrr(0x1ac02c00 | s, d, n, m)); self.fin(b, i, d);
+            }
+            op::BITS => { let n = self.freg(b, x, Self::FA) & 31; let d = self.dst(b, i); self.w(if s != 0 { 0x9e660000 } else { 0x1e260000 } | n << 5 | d); self.fin(b, i, d); }
             op::UMULH => { let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i); self.w(rrr(0x9bc07c00, d, n, m)); self.fin(b, i, d); }
             op::MUL | op::WMUL => {
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i);

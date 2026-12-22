@@ -112,7 +112,12 @@ impl Cg<X64> {
         let ins = b.insts[i];
         let f = fp(k);
         if ins.op == op::FCONST { let v = b.cval(if k == KF32 { ins.b } else { ins.a }).unwrap(); let d = self.fdst(b, i); self.movi(d, v); return self.ffin(b, i, d); }
+        if ins.op == op::BITS { let n = self.ireg(b, ins.a, A); let d = self.fdst(b, i); self.rr(P16 | (k & 3 == 3) as u32 * W, 0x6e0f, d & 31, n); return self.ffin(b, i, d); }
         let n = self.freg(b, ins.a, XA);
+        if ins.op == op::UN {
+            if ins.b == un::SQRT { let d = self.fdst(b, i); self.vv(f, 0x510f, d, n); return self.ffin(b, i, d); }
+            self.movi(XB, i64::MAX >> if k == KF32 { 32 } else { 0 }); let d = self.fdst(b, i); self.mov(d, n); self.vv(0, 0x540f, d, XB); return self.ffin(b, i, d);
+        }
         if ins.op == op::NEG { self.movi(XB, 1 << ((8 << (k & 3)) - 1)); let d = self.fdst(b, i); self.mov(d, n); self.vv(0, 0x570f, d, XB); return self.ffin(b, i, d); }
         let m = self.freg(b, ins.b, XB);
         if (op::EQ..=op::GE).contains(&ins.op) {
@@ -191,6 +196,12 @@ impl Cg<X64> {
         let d = self.dst(b, i);
         if to & 3 != 3 { self.rr(0, 0x89, A, d); } else { self.mov(d, A); }
         self.fin(b, i, d);
+    }
+    /// Shifts rax, in the way `o`, by the low bits of register `m`.
+    fn by_cl(&mut self, o: u32, k: u8, m: u32) {
+        if m == RCX { self.rr(wd(k), 0xd3, o, A); }
+        else if m == B { self.rr(W, 0x87, RCX, B); self.rr(wd(k), 0xd3, o, A); self.rr(W, 0x87, RCX, B); }
+        else { self.mov(B, RCX); self.mov(RCX, m); self.rr(wd(k), 0xd3, o, A); self.mov(RCX, B); }
     }
     fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
     fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
@@ -422,6 +433,22 @@ impl Emit for Cg<X64> {
                 if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
+            op::UN => {
+                let n = self.reg(b, x, A); let f = wd(k);
+                match y {
+                    un::BSWAP => { let d = self.dst(b, i); self.mov(d, n); self.e((0x40 | f / W * 8 | d >> 3 | 0x0f << 8 | (0xc8 | d & 7) << 16) as u64, 3); self.fin(b, i, d); }
+                    // bsr, bsf: of 0 they give nothing.
+                    _ => { let w = 8 << (k & 3); self.movi(B, if y == un::CLZ { 2 * w - 1 } else { w }); self.rr(f, if y == un::CLZ { 0xbd0f } else { 0xbc0f }, A, n); self.rr(0, 0x440f, A, B); if y == un::CLZ { self.alu(6, 10, false, A, Src::I(w as i32 - 1)); } let d = self.dst(b, i); self.mov(d, A); self.fin(b, i, d); }
+                }
+            }
+            op::ROR => {
+                let n = self.reg(b, x, A);
+                if let Some(v) = b.cval(y) { let d = self.dst(b, i); self.mov(d, n); self.rr(wd(k), 0xc1, 1, d); self.e(v as u64, 1); return self.fin(b, i, d); }
+                let m = self.reg(b, y, B);
+                self.mov(A, n); self.by_cl(1, k, m);
+                let d = self.dst(b, i); self.mov(d, A); self.fin(b, i, d);
+            }
+            op::BITS => { let n = self.freg(b, x, XA); let d = self.dst(b, i); self.rr(P16 | wd(k), 0x7e0f, n & 31, d); self.fin(b, i, d); }
             op::UMULH => {
                 let n = self.reg(b, x, A); let mut m = self.reg(b, y, B);
                 self.mov(A, n);
@@ -479,10 +506,7 @@ impl Emit for Cg<X64> {
                         let m = self.reg(b, y, B);
                         // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
                         self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS);
-                        self.mov(A, n);
-                        if m == RCX { self.rr(wd(k), 0xd3, o, A); }
-                        else if m == B { self.rr(W, 0x87, RCX, B); self.rr(wd(k), 0xd3, o, A); self.rr(W, 0x87, RCX, B); }
-                        else { self.mov(B, RCX); self.mov(RCX, m); self.rr(wd(k), 0xd3, o, A); self.mov(RCX, B); }
+                        self.mov(A, n); self.by_cl(o, k, m);
                         if small && o == 4 { self.ext(A, A, k); }
                         let d = self.dst(b, i); self.mov(d, A);
                         self.fin(b, i, d);

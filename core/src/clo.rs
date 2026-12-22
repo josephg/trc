@@ -660,8 +660,8 @@ impl Fx<'_> {
                 // Locals that hold an address for good, as patterns make them, stand for it.
                 op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }
-                op::CAST | op::NEG | op::NOT | op::WNEG | op::BRT | op::BRF => val!(ins.a),
-                op::MUL..=op::GE | op::CHKIDX | op::CHKLE => { val!(ins.a); val!(ins.b); }
+                op::CAST | op::NEG | op::NOT | op::WNEG | op::UN | op::BITS | op::BRT | op::BRF => val!(ins.a),
+                op::MUL..=op::GE | op::UMULH | op::ROR | op::CHKIDX | op::CHKLE => { val!(ins.a); val!(ins.b); }
                 _ => {}
             }
         }
