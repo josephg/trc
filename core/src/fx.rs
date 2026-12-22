@@ -4547,7 +4547,7 @@ impl<'g> Fx<'g> {
         self.p = self.tail;
         if !self.dead { if self.sh(e.ty()) == t::UNIT && rt != t::UNIT { self.must(rt, e.ty()); } self.ret_(e); } else if e.ty() != rt { self.coerce(e, rt); }
         self.finish();
-        if byval { self.check_unsized(fun.body); }
+        if byval { self.check_unsized(fun.body); } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) { self.check_values(fun.body); }
         if fun.konst && self.b.ndrops != 0 { self.const_drops(fun.body); }
     }
     /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
@@ -4562,8 +4562,20 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let holds = |t: Ty| { let t = self.norm(t, true); g.holds_self(t, true) };
         // `Self` itself may go where the callee takes it.
-        let calls = self.b.gcalls.iter().any(|&(f, a, n)| { let own = g.fns[f as usize].of_trait().is_some() as u32; (own..n).any(|i| { let t = self.b.gargs[(a + i) as usize]; holds(t) && !(self.norm(t, true) == t::PARAM0 && i < 64 && self.relaxed_of(f as usize) >> i & 1 != 0) }) });
+        let calls = self.b.gcalls.iter().any(|&(f, a, n)| { let own = (g.fns[f as usize].of_trait().is_some() && !g.fns[f as usize].sized) as u32; (own..n).any(|i| { let t = self.b.gargs[(a + i) as usize]; holds(t) && !(self.norm(t, true) == t::PARAM0 && i < 64 && self.relaxed_of(f as usize) >> i & 1 != 0) }) });
         if calls || self.b.locals.iter().any(|l| holds(l.ty)) { fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed"); }
+    }
+    /// Rejects a body that has a value whose type is a parameter that may have no size.
+    #[inline(never)]
+    fn check_values(&self, tk: u32) {
+        let mut own = None;
+        for l in &self.b.locals {
+            let mut t = l.ty;
+            if t < t::PARAM0 || t == NONE || mods(t) != 0 { continue; }
+            if t & LOCAL != 0 { t = self.norm(t, true); }
+            let i = t.wrapping_sub(t::PARAM0);
+            if i < 64 && *own.get_or_insert_with(|| self.relaxed_of(self.cur as usize)) >> i & 1 != 0 && !self.g.asks_size(t, &self.env) { self.no_size(t, tk); }
+        }
     }
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
     pub fn const_init(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, false, false).1 }
@@ -4591,9 +4603,9 @@ impl<'g> Fx<'g> {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
             if un & LOCAL != 0 { self.unsolved(); }
-            self.settle_calls();
             for &(v, _) in &self.late { if self.norm(self.vars[v as usize].ty(), true) & LOCAL != 0 { fail(self.p - 1, "type annotations needed"); } }
         }
+        if !self.b.gcalls.is_empty() { self.settle_calls(); }
         for &(ty, tk) in &self.negs { let t = self.norm(ty, true); if !is_signed(t) && !is_float(t) && t != t::NEVER { fail(tk, format!("cannot apply unary operator `-` to type `{}`", self.g.tyname(t))); } }
         for &(ty, v, tk) in &self.lits { let t = self.norm(ty, true); if is_int(t) { self.fits(t, v, tk); } }
         if !self.chk.is_empty() { self.check_matches(); }
@@ -4614,8 +4626,9 @@ impl<'g> Fx<'g> {
             for i in 0..self.b.gargs.len() { let r = self.norm(self.b.gargs[i], true); if r & LOCAL != 0 { fail(self.p.saturating_sub(1), "type annotations needed"); } self.b.gargs[i] = r; }
             let mut own = None;
             for c in &self.b.gcalls {
-                // Only `Self` of a trait may be unsized.
-                let skip = self.g.fns[c.0 as usize].of_trait().is_some() as u32;
+                // `Self` of a trait may have no size, unless the fn says so; bounds of the trait are looked at elsewhere.
+                let f = &self.g.fns[c.0 as usize];
+                let skip = (f.of_trait().is_some() && !f.sized) as u32;
                 for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 { self.passes(r, c.0, i - c.1, &mut own); } if self.g.no_size(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
             }
     }

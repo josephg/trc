@@ -37,6 +37,7 @@ impl Fx<'_> {
         };
         if fun.np < tys || fun.nparams != args { return None; }
         let ty = self.sh(self.ltl[gv as usize]);
+        if matches!(fun.intr, intr::SIZE | intr::ALIGN) && !self.g.in_core(self.module) && self.cur != u32::MAX { let i = ty.wrapping_sub(t::PARAM0); if i < 64 && self.relaxed_of(self.cur as usize) >> i & 1 != 0 && !self.g.asks_size(ty, &self.env) { self.no_size(ty, self.p - 1); } }
         let v = match fun.intr {
             intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
             intr::DROP => {
