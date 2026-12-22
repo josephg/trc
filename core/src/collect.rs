@@ -406,13 +406,13 @@ struct Mods { base: u32, up: Vec<u32> }
 impl Mods {
     /// The number of module or visibility `m`, for an item in module `of`.
     #[inline]
-    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => self.up.get((m & !IN) as usize).copied().unwrap_or(0), AT => m & !IN, _ => within(g, of, m & !IN) } }
+    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => *self.up.get((m & !IN) as usize).expect("a chunk leaves more modules than are open"), AT => m & !IN, _ => within(g, of, m & !IN) } }
 }
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 fn within(g: &G, m: u32, mut q: u32) -> u32 {
     if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && m != ROOT { return g.modules[m as usize].parent; }
     let mut up = vec![m];
-    while *up.last().unwrap() != ROOT { up.push(g.modules[*up.last().unwrap() as usize].parent); }
+    while *up.last().unwrap() > ROOT { up.push(g.modules[*up.last().unwrap() as usize].parent); }
     let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ => fail(q, "relative paths are not supported in visibilities") };
     while g.tok(q + 1) == k::PATH {
         q += 2;
@@ -454,7 +454,7 @@ pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
     let mut mods = vec![];
     for c in &chunks {
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
-        while cur != ROOT { cur = g.modules[cur as usize].parent; m.up.push(cur); }
+        while cur > ROOT { cur = g.modules[cur as usize].parent; m.up.push(cur); }
         for x in &c.mods { g.modules.push(Module { parent: m.get(g, x.parent, 0), ..*x }); }
         cur = m.get(g, c.end, 0);
         mods.push(m);

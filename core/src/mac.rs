@@ -1292,7 +1292,7 @@ impl G {
         self.new_text(&v)
     }
     fn module_path(&self, m: u32) -> String {
-        if m != ROOT { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        if m > ROOT { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         std::path::Path::new(&self.path).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))
     }
     pub fn tok_text(&self, t: u32) -> String {
