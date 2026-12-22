@@ -111,22 +111,19 @@ pub mod cmp {
     impl Eq for () {}
     impl PartialOrd for () { #[inline] fn partial_cmp(&self, _: &()) -> Option<Ordering> { Some(Equal) } }
     impl Ord for () { #[inline] fn cmp(&self, _: &()) -> Ordering { Equal } }
-    impl<A: PartialEq<B>, B> PartialEq<&B> for &A { #[inline] fn eq(&self, o: &&B) -> bool { PartialEq::eq(*self, *o) } }
-    impl<A: PartialEq<B>, B> PartialEq<&mut B> for &mut A { #[inline] fn eq(&self, o: &&mut B) -> bool { PartialEq::eq(&**self, &**o) } }
-    impl<A: Eq> Eq for &A {}
-    // Those below are here because a parameter cannot be unsized.
-    impl PartialEq for &str { fn eq(&self, o: &&str) -> bool { *self.as_bytes() == *o.as_bytes() } }
-    impl Eq for &str {}
-    impl PartialOrd for &str { fn partial_cmp(&self, o: &&str) -> Option<Ordering> { Some(self.as_bytes().cmp(o.as_bytes())) } }
-    impl Ord for &str { fn cmp(&self, o: &&str) -> Ordering { self.as_bytes().cmp(o.as_bytes()) } }
-    impl<A: PartialEq<B>, B> PartialEq<&[B]> for &[A] { fn eq(&self, o: &&[B]) -> bool { **self == **o } }
-    impl<A: Eq> Eq for &[A] {}
-    impl<A: PartialOrd<B>, B> PartialOrd<&B> for &A { #[inline] fn partial_cmp(&self, o: &&B) -> Option<Ordering> { PartialOrd::partial_cmp(*self, *o) } }
-    impl<A: Ord> Ord for &A { #[inline] fn cmp(&self, o: &Self) -> Ordering { Ord::cmp(*self, *o) } }
+    impl<A: ?Sized + PartialEq<B>, B: ?Sized> PartialEq<&B> for &A { #[inline] fn eq(&self, o: &&B) -> bool { PartialEq::eq(*self, *o) } }
+    impl<A: ?Sized + PartialEq<B>, B: ?Sized> PartialEq<&mut B> for &mut A { #[inline] fn eq(&self, o: &&mut B) -> bool { PartialEq::eq(&**self, &**o) } }
+    impl<A: ?Sized + Eq> Eq for &A {}
+    impl<A: ?Sized + PartialEq<B>, B: ?Sized> PartialEq<&mut B> for &A { #[inline] fn eq(&self, o: &&mut B) -> bool { PartialEq::eq(*self, &**o) } }
+    impl<A: ?Sized + PartialEq<B>, B: ?Sized> PartialEq<&B> for &mut A { #[inline] fn eq(&self, o: &&B) -> bool { PartialEq::eq(&**self, *o) } }
+    impl<A: ?Sized + Eq> Eq for &mut A {}
+    impl<A: ?Sized + PartialOrd<B>, B: ?Sized> PartialOrd<&B> for &A { #[inline] fn partial_cmp(&self, o: &&B) -> Option<Ordering> { PartialOrd::partial_cmp(*self, *o) } }
+    impl<A: ?Sized + Ord> Ord for &A { #[inline] fn cmp(&self, o: &Self) -> Ordering { Ord::cmp(*self, *o) } }
+    impl<A: ?Sized + PartialOrd<B>, B: ?Sized> PartialOrd<&mut B> for &mut A { #[inline] fn partial_cmp(&self, o: &&mut B) -> Option<Ordering> { PartialOrd::partial_cmp(&**self, &**o) } }
+    impl<A: ?Sized + Ord> Ord for &mut A { #[inline] fn cmp(&self, o: &Self) -> Ordering { Ord::cmp(&**self, &**o) } }
     impl PartialEq for str { fn eq(&self, o: &str) -> bool { *self.as_bytes() == *o.as_bytes() } fn ne(&self, o: &str) -> bool { !(*self.as_bytes() == *o.as_bytes()) } }
     impl Eq for str {}
     impl PartialOrd for str { fn lt(&self, o: &str) -> bool { *self.as_bytes() < *o.as_bytes() } fn le(&self, o: &str) -> bool { *self.as_bytes() <= *o.as_bytes() } fn gt(&self, o: &str) -> bool { *self.as_bytes() > *o.as_bytes() } fn ge(&self, o: &str) -> bool { *self.as_bytes() >= *o.as_bytes() } fn partial_cmp(&self, o: &str) -> Option<Ordering> { Some(self.as_bytes().cmp(o.as_bytes())) } }
-    impl PartialEq<&str> for str { fn eq(&self, o: &&str) -> bool { *self.as_bytes() == *o.as_bytes() } }
     impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
         fn eq(&self, o: &[B]) -> bool { if self.len() != o.len() { return false; } for i in 0..self.len() { if self[i] != o[i] { return false; } } true }
         fn ne(&self, o: &[B]) -> bool { !PartialEq::eq(self, o) }
@@ -137,6 +134,8 @@ pub mod cmp {
         fn lt(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Less)) } fn le(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Less | Equal)) }
         fn gt(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Greater)) } fn ge(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Greater | Equal)) }
     }
+    impl<A: Ord> Ord for [A] { fn cmp(&self, o: &[A]) -> Ordering { let n = if self.len() < o.len() { self.len() } else { o.len() }; for i in 0..n { match self[i].cmp(&o[i]) { Equal => {} x => return x } } self.len().cmp(&o.len()) } }
+    impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { Ord::cmp(self.as_bytes(), o.as_bytes()) } }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct Reverse<T>(pub T);
     impl<T: PartialOrd> PartialOrd for Reverse<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { o.0.partial_cmp(&self.0) } }
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
@@ -144,8 +143,18 @@ pub mod cmp {
 pub mod convert {
     #[lang = "From"] pub trait From<T> { fn from(value: T) -> Self; }
     pub trait Into<T> { fn into(self) -> T; }
-    pub trait AsRef<T> { fn as_ref(&self) -> &T; }
-    pub trait AsMut<T> { fn as_mut(&mut self) -> &mut T; }
+    pub trait AsRef<T: ?Sized> { fn as_ref(&self) -> &T; }
+    pub trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
+    impl<T: ?Sized + AsRef<U>, U: ?Sized> AsRef<U> for &T { #[inline] fn as_ref(&self) -> &U { <T as AsRef<U>>::as_ref(*self) } }
+    impl<T: ?Sized + AsRef<U>, U: ?Sized> AsRef<U> for &mut T { #[inline] fn as_ref(&self) -> &U { <T as AsRef<U>>::as_ref(*self) } }
+    impl<T: ?Sized + AsMut<U>, U: ?Sized> AsMut<U> for &mut T { #[inline] fn as_mut(&mut self) -> &mut U { (*self).as_mut() } }
+    impl<T> AsRef<[T]> for [T] { #[inline(always)] fn as_ref(&self) -> &[T] { self } }
+    impl<T> AsMut<[T]> for [T] { #[inline(always)] fn as_mut(&mut self) -> &mut [T] { self } }
+    impl AsRef<str> for str { #[inline(always)] fn as_ref(&self) -> &str { self } }
+    impl AsMut<str> for str { #[inline(always)] fn as_mut(&mut self) -> &mut str { self } }
+    impl AsRef<[u8]> for str { #[inline] fn as_ref(&self) -> &[u8] { self.as_bytes() } }
+    impl<T, const N: usize> AsRef<[T]> for [T; N] { #[inline] fn as_ref(&self) -> &[T] { self } }
+    impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
     impl<T, U: From<T>> Into<U> for T { #[inline] fn into(self) -> U { U::from(self) } }
     pub trait TryFrom<T>: Sized { type Error; fn try_from(value: T) -> Result<Self, Self::Error>; }
@@ -169,7 +178,7 @@ pub mod fmt {
     #[lang = "Debug"] pub trait Debug {}
     macro_rules! debug { ($($t:ty)*) => { $( impl Debug for $t {} )* } }
     debug! { () i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool char str f32 f64 }
-    impl Debug for &str {} impl<T: Debug> Debug for &T {} impl<T: Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: Debug> Debug for &[T] {} impl<T> Debug for *const T {} impl<T> Debug for *mut T {}
+    impl<T: ?Sized + Debug> Debug for &T {} impl<T: ?Sized + Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: ?Sized> Debug for *const T {} impl<T: ?Sized> Debug for *mut T {}
 }
 pub mod default {
     #[lang = "Default"] pub trait Default: Sized { fn default() -> Self; }
@@ -229,11 +238,8 @@ pub mod hash {
     impl Hash for str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self) } }
     impl Hash for ! { #[inline] fn hash<H: Hasher>(&self, _: &mut H) { *self } }
     impl Hash for () { #[inline] fn hash<H: Hasher>(&self, _: &mut H) {} }
-    impl<T: Hash> Hash for &T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
-    impl<T: Hash> Hash for &mut T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
-    // Until a type argument may be `?Sized`.
-    impl Hash for &str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self) } }
-    impl<T: Hash> Hash for &[T] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
+    impl<T: ?Sized + Hash> Hash for &T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
+    impl<T: ?Sized + Hash> Hash for &mut T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
     impl<T: Hash> Hash for [T] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_length_prefix(self.len()); Hash::hash_slice(self, state) } }
 }
 /// What rustc compiles to instructions, under its names. The bodies are for backends that do not know them.
@@ -419,7 +425,7 @@ pub mod intrinsics {
     // The rest is not of rustc's: an error unless both types have the same size; a value that is not there yet.
     #[rustc_intrinsic] pub const fn same_size<A, B>() { same_size::<A, B>() }
     #[rustc_intrinsic] pub const fn uninit<T>() -> T { uninit::<T>() }
-    #[rustc_intrinsic] pub unsafe fn drop_in_place<T>(p: *mut T) { drop_in_place(p) }
+    #[rustc_intrinsic] pub unsafe fn drop_in_place<T: ?Sized>(p: *mut T) { drop_in_place(p) }
 }
 pub mod marker {
     #[lang = "sized"] pub trait Sized {}
@@ -525,14 +531,17 @@ pub mod ptr {
     pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) { let mut i = 0; while i < count { dst.add(i).write(src.add(i).read()); i += 1; } }
     pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) { if dst as *const T <= src { copy_nonoverlapping(src, dst, count) } else { let mut i = count; while i > 0 { i -= 1; dst.add(i).write(src.add(i).read()); } } }
     pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) { let (p, n) = (dst as *mut u8, count * super::mem::size_of::<T>()); let mut i = 0; while i < n { p.add(i).write(val); i += 1; } }
-    #[inline] pub unsafe fn drop_in_place<T>(to_drop: *mut T) { intrinsics::drop_in_place(to_drop) }
-    #[inline] pub fn eq<T>(a: *const T, b: *const T) -> bool { a == b }
-    #[inline] pub fn addr_eq<T, U>(p: *const T, q: *const U) -> bool { p as *const u8 == q as *const u8 }
-    macro_rules! pointer { ($P:ty, $k:ident, $($m:tt)*) => { impl<T> $P {
+    #[inline] pub unsafe fn drop_in_place<T: ?Sized>(to_drop: *mut T) { intrinsics::drop_in_place(to_drop) }
+    #[inline] pub fn eq<T: ?Sized>(a: *const T, b: *const T) -> bool { a == b }
+    #[inline] pub fn addr_eq<T: ?Sized, U: ?Sized>(p: *const T, q: *const U) -> bool { p as *const u8 == q as *const u8 }
+    macro_rules! pointer { ($P:ty, $k:ident, [$($a:tt)*] $($m:tt)*) => { impl<T: ?Sized> $P {
         #[inline] pub const fn is_null(self) -> bool { self as *const u8 == 0 as *const u8 }
         #[inline] pub const fn cast<U>(self) -> pointer!(@ $k U) { self as pointer!(@ $k U) }
-        #[inline] pub fn addr(self) -> usize { self as usize }
-        #[inline] pub fn expose_provenance(self) -> usize { self as usize }
+        #[inline] pub fn addr(self) -> usize { self as *const u8 as usize }
+        #[inline] pub fn expose_provenance(self) -> usize { self as *const u8 as usize }
+        #[inline] pub const unsafe fn as_ref<'a>(self) -> Option<&'a T> { if self.is_null() { None } else { Some(&*self) } }
+        $($a)*
+    } impl<T> $P {
         #[inline] pub const unsafe fn offset(self, count: isize) -> $P { self.add(count as usize) }
         #[inline] pub const unsafe fn sub(self, count: usize) -> $P { self.add(count.wrapping_neg()) }
         #[inline] pub const fn wrapping_offset(self, count: isize) -> $P { unsafe { self.add(count as usize) } }
@@ -550,15 +559,15 @@ pub mod ptr {
         #[inline] pub unsafe fn read_volatile(self) -> T { self.read() }
         #[inline] pub const unsafe fn copy_to(self, dest: *mut T, count: usize) { copy(self as *const T, dest, count) }
         #[inline] pub const unsafe fn copy_to_nonoverlapping(self, dest: *mut T, count: usize) { copy_nonoverlapping(self as *const T, dest, count) }
-        #[inline] pub const unsafe fn as_ref<'a>(self) -> Option<&'a T> { if self.is_null() { None } else { Some(&*self) } }
         #[inline] pub fn is_aligned(self) -> bool { self as usize % super::mem::align_of::<T>() == 0 }
         #[inline] pub fn align_offset(self, align: usize) -> usize { let (a, s) = (self as usize, super::mem::size_of::<T>()); let mut n = 0; while n < align { if a.wrapping_add(n.wrapping_mul(s)) % align == 0 { return n; } n += 1; } usize::MAX }
         $($m)*
     } }; (@ c $U:ty) => { *const $U }; (@ m $U:ty) => { *mut $U } }
-    pointer! { *const T, c, #[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T } }
-    pointer! { *mut T, m,
+    pointer! { *const T, c, [#[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T }] }
+    pointer! { *mut T, m, [
         #[inline] pub const fn cast_const(self) -> *const T { self as *const T }
         #[inline] pub const unsafe fn as_mut<'a>(self) -> Option<&'a mut T> { if self.is_null() { None } else { Some(&mut *self) } }
+        #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self) }]
         #[inline] pub const unsafe fn write_unaligned(self, val: T) { self.write(val) }
         #[inline] pub unsafe fn write_volatile(self, val: T) { self.write(val) }
         #[inline] pub const unsafe fn write_bytes(self, val: u8, count: usize) { write_bytes(self, val, count) }
@@ -566,27 +575,25 @@ pub mod ptr {
         #[inline] pub const unsafe fn copy_from_nonoverlapping(self, src: *const T, count: usize) { copy_nonoverlapping(src, self, count) }
         #[inline] pub const unsafe fn replace(self, src: T) -> T { replace(self, src) }
         #[inline] pub const unsafe fn swap(self, with: *mut T) { swap(self, with) }
-        #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self) }
     }
     macro_rules! raw { ($($P:ty;)*) => { $(
-        impl<T> PartialEq for $P { #[inline] fn eq(&self, o: &$P) -> bool { *self == *o } } impl<T> Eq for $P {}
+        impl<T: ?Sized> PartialEq for $P { #[inline] fn eq(&self, o: &$P) -> bool { *self == *o } } impl<T: ?Sized> Eq for $P {}
         impl<T> PartialOrd for $P { #[inline] fn partial_cmp(&self, o: &$P) -> Option<Ordering> { Some(self.cmp(o)) } }
         impl<T> Ord for $P { #[inline] fn cmp(&self, o: &$P) -> Ordering { (*self as usize).cmp(&(*o as usize)) } }
         impl<T> super::hash::Hash for $P { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { state.write_usize(*self as usize) } }
     )* } }
     raw! { *const T; *mut T; }
-    #[repr(transparent)] pub struct NonNull<T> { pointer: *const T }
-    impl<T> !Send for NonNull<T> {} impl<T> !Sync for NonNull<T> {}
-    impl<T> Copy for NonNull<T> {}
-    impl<T> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
-    impl<T> PartialEq for NonNull<T> { #[inline] fn eq(&self, o: &Self) -> bool { self.pointer == o.pointer } }
-    impl<T> Eq for NonNull<T> {}
+    #[repr(transparent)] pub struct NonNull<T: ?Sized> { pointer: *const T }
+    impl<T: ?Sized> !Send for NonNull<T> {} impl<T: ?Sized> !Sync for NonNull<T> {}
+    impl<T: ?Sized> Copy for NonNull<T> {}
+    impl<T: ?Sized> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
+    impl<T: ?Sized> PartialEq for NonNull<T> { #[inline] fn eq(&self, o: &Self) -> bool { self.pointer == o.pointer } }
+    impl<T: ?Sized> Eq for NonNull<T> {}
     impl<T> PartialOrd for NonNull<T> { #[inline] fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self.pointer.partial_cmp(&o.pointer) } }
     impl<T> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
     impl<T> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
-    impl<T> super::fmt::Debug for NonNull<T> {}
-    impl<T> NonNull<T> {
-        #[inline] pub const fn dangling() -> NonNull<T> { NonNull { pointer: dangling() } }
+    impl<T: ?Sized> super::fmt::Debug for NonNull<T> {}
+    impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
         #[inline] pub const fn from_ref(r: &T) -> NonNull<T> { NonNull { pointer: r } }
@@ -595,15 +602,18 @@ pub mod ptr {
         #[inline] pub const unsafe fn as_ref<'a>(&self) -> &'a T { &*self.pointer }
         #[inline] pub const unsafe fn as_mut<'a>(&mut self) -> &'a mut T { &mut *(self.pointer as *mut T) }
         #[inline] pub const fn cast<U>(self) -> NonNull<U> { NonNull { pointer: self.pointer as *const U } }
+        #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self.as_ptr()) }
+    }
+    impl<T> NonNull<T> {
+        #[inline] pub const fn dangling() -> NonNull<T> { NonNull { pointer: dangling() } }
         #[inline] pub const unsafe fn add(self, count: usize) -> NonNull<T> { NonNull { pointer: self.pointer.add(count) } }
         #[inline] pub const unsafe fn sub(self, count: usize) -> NonNull<T> { NonNull { pointer: self.pointer.sub(count) } }
         #[inline] pub const unsafe fn offset(self, count: isize) -> NonNull<T> { NonNull { pointer: self.pointer.offset(count) } }
         #[inline] pub const unsafe fn read(self) -> T { self.pointer.read() }
         #[inline] pub const unsafe fn write(self, val: T) { self.as_ptr().write(val) }
-        #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self.as_ptr()) }
     }
-    impl<T> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
-    impl<T> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
+    impl<T: ?Sized> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
+    impl<T: ?Sized> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
 pub mod panic {
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
@@ -734,7 +744,6 @@ pub mod slice {
         pub fn reverse(&mut self) { let n = self.len(); let mut i = 0; while i < n / 2 { self.swap(i, n - 1 - i); i += 1; } }
         pub fn contains(&self, x: &T) -> bool where T: PartialEq { for i in 0..self.len() { if self[i] == *x { return true; } } false }
         pub fn fill(&mut self, v: T) where T: Clone { for i in 0..self.len() { self[i] = v.clone(); } }
-        pub fn cmp(&self, o: &[T]) -> super::cmp::Ordering where T: Ord { let n = if self.len() < o.len() { self.len() } else { o.len() }; for i in 0..n { match self[i].cmp(&o[i]) { super::cmp::Ordering::Equal => {} x => return x } } self.len().cmp(&o.len()) }
     }
     #[inline] pub const unsafe fn from_raw_parts<'a, T>(data: *const T, len: usize) -> &'a [T] { &*super::ptr::slice_from_raw_parts(data, len) }
     #[inline] pub const unsafe fn from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T] { &mut *super::ptr::slice_from_raw_parts_mut(data, len) }
