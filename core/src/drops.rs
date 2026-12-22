@@ -236,7 +236,8 @@ impl Fx<'_> {
     pub(super) fn drop_old(&mut self, pl: E, path: u32) {
         if !self.nd(pl.ty) { return; }
         let (p, off) = match pl.v { L(p, o) => (p, o), Var(l) => (mk(ADDR, l), 0), _ => return };
-        self.drop_at(pl.ty, p, off, path, 0);
+        let x = if self.pk && self.unaligned(pl.ty, p, off) != NONE { DF_PACK } else { 0 };
+        self.drop_at(pl.ty, p, off, path, x);
     }
     pub(super) fn filled(&mut self, path: u32) { if path != NONE { self.ev(op::INITP, path, 0); } }
 

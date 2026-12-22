@@ -137,6 +137,8 @@ fn derives(g: &'static G) {
             if a.gt & GC != 0 { g.generics(a.gt, |_, q| skip.push(g.tok(q - 1) == lex::kw(lex::s::CONST))); }
             let mut b: Vec<Bound> = l.iter().enumerate().filter(|x| skip.get(x.0) != Some(&true)).map(|x| x.1).map(|t| Bound { tr, args: if x.np == 1 { *t } else { g.intern_tuple(&[*t, *t]) } }).collect();
             for (i, _) in skip.iter().enumerate().filter(|x| *x.1) { b.extend([COPY, CLONE].map(|tr| Bound { tr, args: l[i] })); }
+            // It works on copies of the fields.
+            if a.repr & attr::PACKED != 0 { b.extend(l.iter().enumerate().filter(|x| skip.get(x.0) != Some(&true)).map(|x| Bound { tr: COPY, args: *x.1 })); }
             let hash = lang == La::HASH;
             let nb = b.len();
             if hash { b.push(Bound { tr: hasher, args: t::PARAM0 + a.np }); }
@@ -197,7 +199,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         let a = g.adt(ty).unwrap();
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); }
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -228,7 +230,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                         let ins = g.inst_at(i);
                         let mut r = link::Batch { worker: w as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            if ins.f < NBF { c.depth(ins.depth); return if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            if ins.f < NBF { c.depth(ins.depth); return if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
                                 let x = &g.fns[ins.f as usize];
@@ -317,7 +319,7 @@ fn builtin(g: &G) {
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
     g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
-    for _ in FRT..NBF { g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] }); }
+    for _ in FMOVED..NBF { g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] }); }
     g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
 }
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.
@@ -651,6 +653,7 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
     let l = g.trargs(tr, &args);
     let adt = |t: Ty| match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a), _ => None };
     if tr < NBT && !adt(l[0]).is_some_and(|a| a < g.base.adts) { return; }
+    if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.tys[(l[0] & BASE) as usize], Tk::Param(_)) { fail(tk, format!("cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type", g.name(g.traits[tr as usize].name))); }
     for t in l {
         // `&T` is as local as `T`.
         let mut t = *t;
@@ -725,21 +728,35 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
 fn link_impl(g: &'static G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     // Nothing implements a trait unless something says so, but for auto traits.
-    if im.neg && !g.is_auto(x.tr) { return; }
+    if im.neg && !g.is_auto(x.tr) { x.next = 0; return; }
+    if im.neg { whole(g, x.args, x.np, im.ty_tok, &format!("!{}", g.name(g.traits[x.tr as usize].name))); }
     if x.tr == DROP { drop_impl(g, x.args, im.id, x.np, im); }
     if x.tr <= CLONE { hand_impl(g, x.tr, x.args, im); }
     let head = x.next;
     x.next = g.names.get(TROWN | x.tr, head).val;
     g.names.set(TROWN | x.tr, head, 1, im.id + 1);
 }
+/// Fails if an impl of `tr` is for `ty` but not for all types of its kind.
+fn whole(g: &G, ty: Ty, np: u32, tk: u32, tr: &str) {
+    if let (0, Tk::App(_, s, n)) = (mods(ty), g.tys[(ty & BASE) as usize]) {
+        let l = g.tylist.slice(s as usize, n as usize);
+        if n != np || l.iter().enumerate().any(|(i, t)| t.wrapping_sub(t::PARAM0) >= t::NPARAM || l[..i].contains(t)) { fail(tk, format!("`{tr}` impls cannot be specialized")); }
+    }
+}
+/// Fails if impl `im`, for all types of kind `a`, has bounds that the definition of `a` does not have.
+fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
+    if im.nb == 0 { return; }
+    // From the parameters of the impl to those of the type.
+    let mut to = vec![0; im.np as usize];
+    if let Tk::App(_, s, n) = g.tys[im.args as usize] { for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() { to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32; } }
+    fx.enter_wf(a.b0, a.nb, None);
+    for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
+}
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
     let x = g.adts.at(a as usize);
-    if let Tk::App(_, s, n) = g.tys[ty as usize] {
-        let l = g.tylist.slice(s as usize, n as usize);
-        if n != np || l.iter().enumerate().any(|(i, t)| t.wrapping_sub(t::PARAM0) >= t::NPARAM || l[..i].contains(t)) { fail(im.ty_tok, "`Drop` impls cannot be specialized"); }
-    }
+    whole(g, ty, np, im.ty_tok, "Drop");
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
@@ -758,6 +775,11 @@ fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
 fn copies(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
+        if a.derive & 3 == 1 << CLONE && a.repr & attr::PACKED != 0 {
+            fx.enter_wf(a.b0, a.nb, None);
+            fx.assume_all(&(0..a.np).map(|i| Bound { tr: COPY, args: t::PARAM0 + i }).collect::<Vec<_>>());
+            for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); fx.demand(COPY, t, a.tok - 1); }
+        }
         if a.derive & 3 != 1 << COPY { continue; }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
         fx.enter_wf(a.b0, a.nb, None);
@@ -766,7 +788,7 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
     }
     for i in g.base.timpls as usize..g.timpls.len() {
         let im = g.timpls[i];
-        if im.tr != COPY { continue; }
+        if im.tr != COPY || im.neg { continue; }
         let a = g.adt(im.args).unwrap();
         if a.drop != 0 { fail(im.tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
         let l = if let Tk::App(_, s, n) = g.tys[im.args as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
@@ -779,14 +801,7 @@ fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
         let a = &g.adts[i];
         if a.derive >> COPY & 1 != 0 && g.nd(if a.np == 0 { a.ty } else { g.intern_app(i as u32, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()) }) == 2 { fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop"); }
-        if a.drop == 0 { continue; }
-        let im = g.timpls[a.drop as usize - 1];
-        if im.nb == 0 { continue; }
-        // From the parameters of the impl to those of the type.
-        let mut to = vec![0; im.np as usize];
-        if let Tk::App(_, s, n) = g.tys[im.args as usize] { for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() { to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32; } }
-        fx.enter_wf(a.b0, a.nb, None);
-        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
+        if a.drop != 0 { same_bounds(g, fx, a, &g.timpls[a.drop as usize - 1]); }
     }
 }
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
@@ -829,6 +844,15 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
+        if a.neg {
+            if !g.is_auto(a.tr) {
+                // In no list. The real core has `impl<T: ?Sized> !Clone for &mut T`.
+                if a.tr <= CLONE && mods(a.args) != 0 && g.deref(a.args).0 == MUTREF { fail(a.tok, "conflicting implementations of trait `Clone`"); }
+                for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && (if b.neg { j < i && a.args == b.args } else { fx.conflict(&a, &b) }) { fail(a.tok, format!("conflicting implementations of trait `{}`", g.name(g.traits[a.tr as usize].name))); } }
+                continue;
+            }
+            if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
+        }
         let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) { let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
         if head(&a) == ANY { for j in 0..g.timpls.len() { let b = &g.timpls[j]; if b.tr == a.tr && j != i && (j < i || head(b) != ANY) { test(j); } } }
         else { let mut c = a.next; while c != 0 { test(c as usize - 1); c = g.timpls[c as usize - 1].next; }
@@ -853,6 +877,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx) {
     }
     for i in g.base.timpls as usize..g.timpls.len() {
         let m = g.timpls[i];
+        if m.neg { continue; }
         let t = g.traits[m.tr as usize];
         fx.enter_wf(m.b0, m.nb, None);
         for t in g.trargs(m.tr, &m.args) { let t = fx.nz(*t); fx.wf(t, m.tok); }
@@ -987,7 +1012,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2) { well_formed(g, &mut fx); }
     if *g.dr { drop_bounds(g, &mut fx); }
-    if *g.hc { copies(g, &mut fx); }
+    if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }
     if !lib { let mf = g.fns[*g.main as usize]; if mf.nparams != 0 || mf.ret != t::UNIT { fail(mf.sig, "`main` must take no arguments and return `()`"); } }
     *g.nstr0.get_mut() = g.objs.len() as u32;
     ceval::all(g);
