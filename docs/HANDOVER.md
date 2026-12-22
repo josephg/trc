@@ -76,6 +76,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
+- `difftest --fuzz N --numbers`: programs of floats, 128 bits, methods of numbers and atomics (`tools/gen/src/numbers.rs`). rustc fails on some itself (LLVM: "Unable to copy EFLAGS"): INVALID.
 - Numbers against rustc, random, all with `-n N -s SEED`: `tools/litfuzz.py` float literals, `tools/numfuzz.py` arithmetic and casts of all types (`-t TARGET`), `tools/lexfuzz.py` text for the lexer. `tools/unicode.py` makes the tables of `unicode.rs`.
 - `core/rt/routines.rs`: what the machines lack (128-bit `*`, `/`, `%`, shifts, conversions; `%` of floats), in the language itself. `tools/routines.sh COMPILER` compiles it into `core/src/routines.rs`. **After any change of codegen**: build, run it,
   build, run it, build; `tools/check.sh` fails if the file is not what the compiler makes.

@@ -184,8 +184,9 @@ impl<'w> Gen<'w> {
             if t.starts_with('f') { E::B("/", e.bx(), E::A("16.0").bx()) } else { e }
         }).collect();
         let e = E::Call(f, args);
-        let t = Ty::P(P::U32);
-        self.declare(t, X { iv: self.inv(t), ..val(if ret == "u32" { e } else { E::C(e.bx(), "u32") }) }, out, false);
+        // Numbers in variables are smaller than their types allow.
+        let x = self.fit(P::U32, int(if ret == "u32" { e } else { E::C(e.bx(), "u32") }, P::U32.full()), P::U32.inv());
+        self.declare(Ty::P(P::U32), x, out, false);
         Some(())
     }
 
@@ -472,7 +473,14 @@ impl<'w> Gen<'w> {
             }
             1 => {
                 let n = self.quiet(|g| g.gen(u, 1, true).e);
-                let (name, i) = self.sum_var(q);
+                // Not a name that `n` uses, which comes after it in the text.
+                let (name, i) = loop {
+                    let r = self.sum_var(q);
+                    if !format!("{n:?}").contains(&format!("A(\"{}\")", r.0)) {
+                        break r;
+                    }
+                    self.locals.pop();
+                };
                 let c = self.closure(&[(p, false)], p, true, 8);
                 let E::Clo(ps, body) = c else { unreachable!() };
                 let set = E::Asg("=", E::A(name).bx(), body);
