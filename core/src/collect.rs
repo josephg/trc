@@ -472,7 +472,8 @@ impl<'g> Collect<'g> {
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait.
     fn func(&mut self, kind: u32) -> (u32, Def) {
-        let name = self.ident(); let (gt, _) = self.skip_generics();
+        let at = self.p; let name = self.ident(); let (gt, np) = self.skip_generics();
+        if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {

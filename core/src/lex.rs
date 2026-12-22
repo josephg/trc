@@ -179,6 +179,7 @@ impl Syms {
         b[..n.len()].copy_from_slice(n.as_bytes());
         let key = key_of(&b, 0, n.len());
         self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| s.id.load(Acquire) - 1) }) })
+            .or_else(|| self.old.and_then(|(keys, tab)| crate::image::symbol(keys, tab, key)))
     }
     #[cold]
     #[inline(never)]

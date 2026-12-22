@@ -225,7 +225,8 @@ fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
 }
 
 fn report(g: &G, e: &CompileError) {
-    let tok = g.srcpos(e.tok);
+    // Without a place: that of the crate.
+    let tok = g.srcpos(if e.tok == 0 { g.crates.last().map_or(0, |c| c.tok) } else { e.tok });
     let (file, (line, col)) = match e.at { Some((f, o)) => (&f.path, g.line(f, o)), None => (g.cut(tok).map_or(&g.path, |c| &c.file.path), g.place(tok)) };
     opts::error(&e.msg, &format!("\n --> {file}:{line}:{col}"));
 }

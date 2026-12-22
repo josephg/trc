@@ -23,9 +23,11 @@ pub fn get(x: i32) -> Result<i32, a::E> { let y = a::odd(x)?; Ok(y + 1) }
 extern crate core as c;
 extern crate std;
 use a::{E, G, P};
+#[derive(Hash)] struct W(u8, i32);
 struct V(i32);
 impl core::ops::Add<P> for V { type Output = i32; fn add(self, p: P) -> i32 { self.0 + p.x } }
 fn main() {
+    io::n((a::hash(&W(1, 2)) == a::hash(&(1u8, 2i32))) as i64);
     let (p, q) = (P::new(1, 2), P::new(1, 3));
     io::n((p == q) as i64); io::n((p < q) as i64); io::n((p.max(q) == q) as i64); io::n((P::default().x) as i64);
     io::n((a::hash(&p) == a::hash(&p.clone())) as i64); io::n((a::hash(&p) == a::hash(&q)) as i64);
@@ -37,6 +39,7 @@ fn main() {
     io::n((V(4) + p) as i64); io::n((a::some!(3) == c::option::Option::Some(3)) as i64); io::n(::std::cmp::min(4, 3) as i64);
 }
 //@ expected
+1
 0
 1
 1
