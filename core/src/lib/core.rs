@@ -373,7 +373,7 @@ pub mod ptr {
         impl<T> super::hash::Hash for $P { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { state.write_usize(*self as usize) } }
     )* } }
     raw! { *const T; *mut T; }
-    #[repr(transparent)] pub struct NonNull<T> { pointer: *const T }
+    #[lang = "non_null"] #[repr(transparent)] pub struct NonNull<T> { pointer: *const T }
     impl<T> !Send for NonNull<T> {} impl<T> !Sync for NonNull<T> {}
     impl<T> Copy for NonNull<T> {}
     impl<T> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
