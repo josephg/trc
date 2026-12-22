@@ -35,3 +35,18 @@ fn main() {
     for x in a::ALL { io::n(x.area()); }
     let v: &dyn Solid<Of = u8> = &s; io::n(v.volume(10)); io::n(v.of() as i64); io::n(b::up(v).tag()); io::n(b::up(&r).tag()); let t: &dyn Shape = b::show(); io::n(t.area());
 }
+//@ expected
+37
+15
+rect12
+hidden12
+12
+10
+6
+4
+9
+160
+3
+40
+41
+14
