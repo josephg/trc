@@ -112,14 +112,15 @@ pub const OFF: u32 = 1 << 5;
 const DERIVED: u32 = 1 << COPY | 1 << CLONE | 127 << 8;
 const NODERIVE: &str = "`derive` may only be applied to `struct`s and `enum`s";
 /// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
-pub fn attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1) }
+pub fn attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1, 0) }
+/// The same before a variant, where there may be `#[default]`.
+pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1, attr::HELPER) }
 /// The same for those like `#![..]`, where a file or a block starts.
-pub fn inner(g: &G, p: u32) -> (u32, u32) { attrs1(g, p, 2) }
+pub fn inner(g: &G, p: u32) -> (u32, u32) { attrs1(g, p, 2, 0) }
 #[cold]
 fn misplaced(p: u32) -> ! { fail(p, "an inner attribute is not permitted in this context") }
 /// `n`: 2 with `!`, or 1.
-fn attrs1(g: &G, mut p: u32, n: u32) -> (u32, u32) {
-    let mut r = 0;
+fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
         p += n;
         if g.tok(p) & 63 != k::LB { fail(p, "expected `[`"); }
@@ -285,8 +286,15 @@ impl<'g> Collect<'g> {
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
+                    let dd = a.der >> DEFAULT & 1 != 0;
+                    let mut given = false;
                     while self.p < end {
-                        if self.attrs() & OFF != 0 { self.p = g.skip_variant(self.p); continue; }
+                        let (at, mut r) = (self.p, 0);
+                        if self.t() == k::HASH { (self.p, r) = variant_attrs(g, at); }
+                        if r & OFF != 0 { self.p = g.skip_variant(self.p); continue; }
+                        let dflt = r & attr::DEFAULT != 0;
+                        if dflt && !dd { fail(at, "cannot find attribute `default` in this scope: the enum does not derive `Default`"); }
+                        if dflt && std::mem::replace(&mut given, true) { fail(at, "multiple declared defaults"); }
                         if self.p == end { break; }
                         let vn = self.ident();
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
@@ -294,10 +302,12 @@ impl<'g> Collect<'g> {
                         let mut tok = 0;
                         if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); }
                         if self.p != end && self.t() != k::COMMA { fail(self.p, "expected one of `,` or `}`"); }
-                        self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, tok, kind, state: 0 });
+                        if dflt && kind != 2 { fail(at, "the `#[default]` attribute may only be used on unit enum variants"); }
+                        self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, tok, kind, state: 0, dflt });
                         self.p += 1; a.nvariants += 1;
                     }
                     self.p = end + 1;
+                    if dd && !given { fail(start, "`#[derive(Default)]` on enum with no `#[default]`"); }
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     let vs = &self.o.variants[a.variants as usize..];
                     if vs.iter().any(|v| v.kind != 2) && a.repr >> 8 == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }

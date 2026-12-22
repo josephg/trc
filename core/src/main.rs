@@ -143,6 +143,8 @@ fn derives(g: &'static G) {
             for (i, _) in skip.iter().enumerate().filter(|x| *x.1) { b.extend([COPY, CLONE].map(|tr| Bound { tr, args: l[i] })); }
             // It works on copies of the fields.
             if a.repr & attr::PACKED != 0 { b.extend(l.iter().enumerate().filter(|x| skip.get(x.0) != Some(&true)).map(|x| Bound { tr: COPY, args: *x.1 })); }
+            // The value has no fields.
+            if lang == La::DEFAULT && a.kind == 3 { b.clear(); }
             let hash = lang == La::HASH;
             let nb = b.len();
             if hash { b.push(Bound { tr: hasher, args: t::PARAM0 + a.np }); }
@@ -178,6 +180,7 @@ fn derived_bounds(g: &'static G, from: usize) {
         if im.np == 0 { continue; }
         let np = g.traits[im.tr as usize].np;
         let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
@@ -201,6 +204,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         if im.tr == g.lang[La::DEBUG as usize] { continue; }
         let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
         let a = g.adt(ty).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None);
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }

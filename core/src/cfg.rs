@@ -138,7 +138,7 @@ impl G {
     }
     /// Skips attributes and all that they cut out, up to `end`: the position of what stays, or `end`. `skip`: finds the end of what is cut out.
     pub fn present(&self, mut p: u32, end: u32, skip: impl Fn(u32) -> u32) -> u32 {
-        while p < end && self.tok(p) == k::HASH { let (q, r) = crate::collect::attrs(self, p); self.attributed(q, end); if r & OFF == 0 { return q; } p = skip(q); }
+        while p < end && self.tok(p) == k::HASH { let (q, r) = if end == NONE { crate::collect::variant_attrs(self, p) } else { crate::collect::attrs(self, p) }; self.attributed(q, end); if r & OFF == 0 { return q; } p = skip(q); }
         p
     }
 }
