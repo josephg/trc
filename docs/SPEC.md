@@ -608,7 +608,10 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   that is in another crate. The body must return one type per `impl`, which meets the bounds. A fn may call itself: that value has the opaque type;
   if nothing else tells the type it is `()`, and a type that would hold itself is an error.
   `impl A + use<'a, T>` must name all type and constant parameters; what it says of lifetimes is not checked. `impl A + ?Sized` may only stand behind a pointer.
-  Unsupported, with an error: in results of fns of traits and their impls, opaque values in constants, and in one expression both a value of the opaque
+  In the result of a trait's fn each `impl` is an associated type without a name, whose parameters are those of the fn. An impl gives it by the result of its
+  own fn: a type of the same shape, with any type that meets the bounds in the place of the `impl`, or again `impl A`. Who calls the fn of a known impl sees that
+  type. A provided fn defines an opaque type for each impl that does not have the fn. `use<..>` must name `Self` there.
+  Unsupported, with an error: opaque values in constants, and in one expression both a value of the opaque
   type and one of the type behind it (`if n == 0 { 5u8 } else { f(n - 1) }`; with `return` it works).
 - **Associated types with parameters** (`type Item<'a> where Self: 'a;`, `type Of<T: Copy, const N: usize>: Bound;`): the impl must give as many type and
   constant parameters of the same kinds, and its bounds must follow from those of the trait. Each use gives all arguments, and must meet the bounds;

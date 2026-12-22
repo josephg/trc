@@ -830,6 +830,8 @@ impl G {
     }
     // ---- opaque types
     #[inline]
+    /// The opaque type that the body of a trait's fn defines, for the associated type `it` that an `impl` in its result stands for.
+    pub fn defined(&self, it: u32) -> u32 { let x = &self.atys[it as usize]; if x.name == crate::lex::s::IMPL && x.tr & OPAQUE == 0 && x.hid != 0 { x.hid - 1 } else { it } }
     pub fn opaque(&self, it: u32) -> bool { self.atys[it as usize].tr & OPAQUE != 0 }
     /// `t`, with opaque types replaced by what they are if this thread may know. All that is memoised while bodies were checked may have some.
     #[inline]
@@ -1347,7 +1349,7 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head && n != 0 => fail(q, "lifetime parameters must be declared prior to type and const parameters"), k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head && n != 0 => fail(q, "lifetime parameters must be declared prior to type and const parameters"), k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
             match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
