@@ -16,6 +16,7 @@ also on back edges of loops that have not been read. In a generic body it is not
    its value; `VARP` says which variant a pattern has found. They are no code.
 3. *Elaboration* (`Fx::elab`), once per body, closures separately: a forward dataflow with two bits per path, "may be there" and "may be gone". It runs only if
    the body has a `DROP` and a `MOVEP`. Each `DROP` becomes nothing, a plain drop, a drop behind a flag, or an "open" drop with a state per part.
+   A type with a `drop` of its own is never opened: its fields may have paths (they are mentioned), but do not count as parts.
    Only paths whose two bits differ at some `DROP` get a flag, and only their `INITP` and `MOVEP` become stores to it.
 4. *Codegen, per instance*. `DROP` of a type that needs none is nothing, nor is its flag. If all calls of a body were such drops, the instance is a leaf
    again. Otherwise it is a call of the drop glue, an instance `(FDROP, type)` made on demand; if a type needs just one `drop` in all, that is called directly.
@@ -45,7 +46,8 @@ From rustc, by experiment; `tools/dropfuzz.py` checks it.
 ## Closures
 Path 0 of a closure's body is what it captured by value; the captured places hang below it. At each exit the body has a `DROP` of all that. When the kind is
 known, it stays only in a closure that is no more than `FnOnce`. Any other is dropped by who called it by value (`DF_ONCE`): in a generic fn only
-the instance knows. Parts of one variable are ordered by field, variables by first mention. A move out of a type with `Drop` captures that whole value.
+the instance knows. Parts of one variable are ordered by field, variables by first use
+(`let _ = x` and `match x { _ => {} }` are none). A move out of a type with `Drop` captures that whole value.
 
 ## Constants
 Their drops go through the same machinery and are checked by the interpreter: reaching one that would do something is an error (E0493).
@@ -68,9 +70,9 @@ Instructions at `-j 1`, PGO, M1; time differences are within the noise of a shar
 
 | | r100 | r1m | k100 | m1 | r100c | closures k1 | gen k8 | traits l1-k1 |
 |---|---|---|---|---|---|---|---|---|
-| against main at 96e4e72, both as shipped | +0.6% | +0.7% | +0.7% | +0.7% | +0.1% | +1.1% | +0.7% | +0.2% |
-| the same training programs for both | +0.9% | +1.0% | +1.3% | +1.3% | +0.7% | +1.7% | +0.4% | +0.6% |
-| against b2e0b12 (before traits), same training | - | - | +2.2% | +2.6% | - | - | -10.7% | - |
+| against main at 96e4e72, both as shipped | +0.5% | +0.6% | +0.9% | +0.9% | +0.6% | +1.2% | +0.2% | +0.4% |
+| the same training programs for both | +0.8% | +0.9% | +1.3% | +1.4% | +0.8% | +1.6% | +0.9% | +0.8% |
+| against b2e0b12 (before traits), this one as shipped | - | - | +3.9% | +3.5% | - | - | -8.4% | - |
 
 The way from an expression to its operands (`expr1`, `binary_since`, `unary`, `postfix`, `block1`, `let_`) is compiled twice, with and without drops. That took a
 third off the overhead; doing it for all of `Fx` would leave about 0.5% (plain build), for twice the code.

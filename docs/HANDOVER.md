@@ -80,7 +80,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 ## Known gaps and bugs
 - Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md.
 - Found while testing `Drop`, all older: the type arguments of `Opt::None::<P>` are ignored; a `T` that only `return` or an endless loop could settle is
-  an error (rustc takes `()`); a pattern that takes apart a value of type `!` is rejected.
+  an error (rustc takes `()`); a pattern that takes apart a value of type `!` is rejected; `_ = x;` is rejected.
 - `tools/dropfuzz.py --cc COMPILER -n N -s SEED` writes random programs about moves and drops and compares with rustc. A tenth are rejected by rustc and skipped.
 - `_` inside a written type (`(i64, _)`, `P<_>`) is not supported. Two bindings of one name in a pattern or in the parameters of a
   `fn` are accepted (E0415, E0416); closures check their parameters.
