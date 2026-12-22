@@ -1247,6 +1247,8 @@ impl<'g> Fx<'g> {
         let r = if !tup { self.expr(want, dst) } else {
             let w = if want == NONE { NONE } else { self.norm(want, false) };
             let known = w != NONE && w & LOCAL == 0 && self.conc(w) && mods(w) == 0 && matches!(self.g.tys[w as usize], Tk::Tuple(..));
+            // Without a layout yet (parameters, inference variables) elements still coerce.
+            let part = if known || w == NONE || mods(w) != 0 { None } else if let Lt::Tuple(a, n) = self.lk(w) { Some((a, n)) } else { None };
             let (ds, v) = self.aggdst(w, dst);
             let mut tys = vec![];
             let mut fix = vec![];
@@ -1257,7 +1259,9 @@ impl<'g> Fx<'g> {
                 if known { let Tk::Tuple(a, n) = self.g.tys[w as usize] else { unreachable!() }; if i >= n { self.err("tuple has too many elements"); } et = self.g.tylist[(a + i) as usize]; }
                 if known { let l = self.g.layout(et); off = up(off, l.align); self.init(et, Dst { p: ds.p, off: ds.off + off as u32 }); off += l.size as u64; tys.push(et); }
                 else {
-                    let e = self.expr(NONE, ND);
+                    if let Some((a, n)) = part { if i < n { et = self.telem(w, a, i); if self.is_var(et) { et = NONE; } } }
+                    let e = self.expr(et, ND);
+                    let e = self.coerce(e, et);
                     let e = self.rv(e);
                     if self.sh(e.ty) == t::NEVER { self.p = end; self.nostruct = ns; self.p += 1; return e; }
                     let n = self.norm(e.ty, false);
