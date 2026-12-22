@@ -230,7 +230,7 @@ impl Wasm {
     fn bl(&mut self, target: u32) { self.op(0x10); self.rel(target, 4); }
     /// Traps if what is on the stack is not 0.
     fn trap(&mut self) { self.br(BR_IF, NONE - 1); }
-    fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 { 1 } else { self.ctrl.iter().rposition(|x| *x == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
+    fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 || self.pos[l as usize] == NONE { 1 } else { self.ctrl.iter().rposition(|x| *x == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
     // ---- functions
     fn begin(&mut self) -> usize { let n = self.code.n; self.code.n += GAP; self.groups.clear(); for l in &mut self.idle { l.clear(); } self.dying.clear(); self.st.clear(); self.setat = 0; n }
     /// Completes the function that `begin` began at `n0`: header, and moves the body up to it.
@@ -302,6 +302,7 @@ impl Wasm {
         for e in 0..self.evs.len() {
             let (i, l) = self.evs[e];
             let li = l as usize;
+            if self.pos[li] == NONE { self.cold = true; continue; } // no label: nothing gets there
             // Positions: 2i is before instruction i, 2i + 1 after it.
             let (s, end) = if self.pos[li] == i { if self.first[li] == NONE { continue; } (self.first[li], 2 * i) } else if self.last[li] == i + 1 { (2 * self.pos[li] + 1, 2 * i + 2) } else { continue };
             let lp = self.pos[li] != i;
