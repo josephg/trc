@@ -51,6 +51,7 @@ pub mod d {
     pub const FN: u32 = 5; pub const CONST: u32 = 6; pub const CTOR: u32 = 7; pub const IMPORT: u32 = 8;
     /// Associated items of one name on one type, from impls for different arguments: head of a list in `G::cands`.
     pub const CANDS: u32 = 9;
+    pub const TRAIT: u32 = 10;
 }
 pub fn mkdef(k: u32, i: u32) -> Def { k << 28 | i }
 pub fn dk(x: Def) -> u32 { x >> 28 }
@@ -69,7 +70,29 @@ pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub f
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
 #[derive(Clone, Copy)]
-pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub has_self: bool, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */, pub nig: u32, pub np: u32 /* parameters: of the impl, in total */ }
+pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool }
+pub const IMPLF: u32 = 1 << 31;
+impl Func {
+    /// The trait that declares this fn.
+    #[inline]
+    pub fn of_trait(&self) -> Option<u32> { if self.tr != 0 && self.tr & IMPLF == 0 { Some(self.tr - 1) } else { None } }
+}
+/// A trait's parameter 0 is `Self`. Its fns and consts are consecutive in their tables. Bounds: `ns` supertraits, then others.
+#[derive(Clone, Copy)]
+pub struct Trait { pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub b0: u32, pub ns: u32, pub nb: u32 }
+/// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Bound { pub tr: u32, pub args: Ty }
+/// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn and const of the trait, or 0.
+#[derive(Clone, Copy)]
+pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32 }
+/// A trait item, listed by name.
+#[derive(Clone, Copy)]
+pub struct TItem { pub def: Def, pub tr: u32, pub next: u32 }
+/// Memoised `G::select` for concrete types: impl + 1 and its arguments (a tuple).
+#[derive(Clone, Copy)]
+pub struct Sel { pub tr: u32, pub args: Ty, pub im: u32, pub iargs: Ty }
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
@@ -80,7 +103,7 @@ pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty, pub state: u8, pub
 /// Import directive: path tokens at `tok`, prefix already resolved lazily.
 #[derive(Clone)]
 pub struct Import { pub module: u32, pub path: Vec<(u32, u32)> /* (token payload sym, tok index) */, pub name: u32, pub vis: u32, pub glob: bool, pub type_only: bool, pub done: bool }
-pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub items: Vec<(u32, Def)> }
+pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: Vec<(u32, Def)> }
 
 /// Static data object (string, static, promoted constant).
 pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32, pub cst: bool /* value of a `const` */ }
@@ -106,6 +129,15 @@ pub struct G {
     pub insts: VArr<Instance>,
     pub instmap: Ids,
     pub cands: VArr<Cand>,
+    pub traits: VArr<Trait>,
+    pub bounds: VArr<Bound>,
+    pub timpls: VArr<TImpl>,
+    pub iitems: VArr<Def>,
+    /// Per symbol: list of the trait items with that name in `titems` (index + 1).
+    pub tsym: VArr<u32>,
+    pub titems: VArr<TItem>,
+    pub sels: VArr<Sel>,
+    pub selmap: Ids,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
     pub arena: VArr<u64>,
@@ -185,6 +217,13 @@ impl Ids {
 /// Open-addressed (owner, symbol) -> definitions table. Owners are modules or, with `TYOWN`, types.
 pub struct Names { slots: Vec<NameSlot>, mask: usize, n: usize }
 pub const TYOWN: u32 = 1 << 31;
+/// Owner of a trait's items and, under `HEAD | G::head`, of its impls (index + 1).
+pub const TROWN: u32 = 1 << 30;
+pub const HEAD: u32 = 1 << 28;
+/// `SCOPE | trait` is defined in the modules where the trait is in scope.
+pub const SCOPE: u32 = 1 << 29;
+/// `G::head` of a type parameter: impls for every type.
+pub const ANY: u32 = 1 << 25 | 8;
 const NIL: NameSlot = NameSlot { key: 0, ty: 0, val: 0, tvis: 0, vvis: 0 };
 impl Names {
     pub fn new(cap: usize) -> Self { let c = (cap * 2).next_power_of_two().max(1024); Names { slots: vec![NIL; c], mask: c - 1, n: 0 } }
@@ -277,6 +316,88 @@ impl G {
             if depth > 128 { fail(self.fns[f as usize].sig, "reached the recursion limit while instantiating a generic function"); }
             self.insts.push(Instance { f, args, depth })
         })
+    }
+    // ---- traits
+    /// The outermost constructor of a type.
+    pub fn head(&self, t: Ty) -> u32 {
+        if mods(t) != 0 { return 1 << 25 | 2 + self.deref(t).0; }
+        match self.tys[t as usize] { Tk::Param(_) => ANY, Tk::App(a, ..) => self.adts[a as usize].ty, Tk::Tuple(_, n) => 1 << 24 | n, Tk::Array(..) => 1 << 25, Tk::Slice(_) => 1 << 25 | 1, _ => t }
+    }
+    /// The arguments of trait reference `args`, `Self` first.
+    pub fn trargs(&self, tr: u32, args: &Ty) -> &[Ty] {
+        if self.traits[tr as usize].np == 1 { return unsafe { std::slice::from_raw_parts(args, 1) }; }
+        let Tk::Tuple(a, n) = self.tys[*args as usize] else { unreachable!() };
+        self.tylist.slice(a as usize, n as usize)
+    }
+    /// Does parameter `i` occur in `t`?
+    pub fn occurs(&self, t: Ty, i: u32) -> bool {
+        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.occurs(e, i), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
+    }
+    /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
+    fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
+        if !self.hasp(p) { return p == t; }
+        if mods(p) != 0 { if mods(t) == 0 { return false; } let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t)); return kp == kt && self.mat(ip, it, b); }
+        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t; }
+        if mods(t) != 0 { return false; }
+        let mut list = |a: u32, c: u32, n: u32| (0..n).all(|i| self.mat(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b));
+        match (self.tys[p as usize], self.tys[t as usize]) {
+            (Tk::Array(e, n), Tk::Array(f, m)) => n == m && self.mat(e, f, b),
+            (Tk::Slice(e), Tk::Slice(f)) => self.mat(e, f, b),
+            (Tk::App(d, a, n), Tk::App(e, c, _)) => d == e && list(a, c, n),
+            (Tk::Tuple(a, n), Tk::Tuple(c, m)) => n == m && list(a, c, n),
+            _ => false,
+        }
+    }
+    /// The impl that proves `args: tr` for concrete types, if any.
+    pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
+        let h = mix((tr as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+        let eq = |i: u32| { let x = &self.sels[i as usize]; (x.tr, x.args) == (tr, args) };
+        let i = self.selmap.find(h, eq).unwrap_or_else(|| { let s = self.find_impl(tr, args, depth); self.selmap.add(h, eq, || self.sels.push(s)) });
+        let s = self.sels[i as usize];
+        if s.im != 0 { Some(s) } else { None }
+    }
+    #[inline(never)]
+    fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
+        if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
+        let h = self.head(self.trargs(tr, &args)[0]);
+        let mut r = Sel { tr, args, im: 0, iargs: 0 };
+        for h in [h, ANY] {
+            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
+            while c != 0 {
+                let im = self.timpls[c as usize - 1];
+                let mut b = vec![NONE; im.np as usize];
+                if self.mat(im.args, args, &mut b) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.select(x.tr, self.subst(x.args, &b), depth + 1).is_some()) {
+                    if r.im != 0 { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
+                    (r.im, r.iargs) = (c, self.intern_tuple(&b));
+                }
+                c = im.next;
+            }
+        }
+        r
+    }
+    pub fn brname(&self, tr: u32, args: Ty) -> String {
+        let l = if args & LOCAL != 0 { &[] } else { self.trargs(tr, &args) };
+        let n = self.name(self.traits[tr as usize].name);
+        match l { [] => n.into(), [s] => format!("{}: {n}", self.tyname(*s)), [s, r @ ..] => format!("{}: {n}<{}>", self.tyname(*s), r.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }
+    }
+    /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
+    pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
+        let Tk::Tuple(a, n) = self.tys[args as usize] else { unreachable!() };
+        let l = self.tylist.slice(a as usize, n as usize);
+        let tr = self.fns[f as usize].tr - 1;
+        let t = self.traits[tr as usize];
+        let (own, rest) = l.split_at(t.np as usize);
+        let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
+        let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
+        let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
+        if m == 0 {
+            if own[0] == t::STR || mods(own[0]) == 0 && matches!(self.tys[own[0] as usize], Tk::Slice(_)) { fail(0, "unsupported: provided method on an unsized type"); }
+            return Err(self.instance(f, args, depth));
+        }
+        let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
+        let mut l = self.tylist.slice(a as usize, n as usize).to_vec();
+        l.extend(rest);
+        if l.is_empty() { Ok(di(m) as u32) } else { Err(self.instance(di(m) as u32, self.intern_tuple(&l), depth)) }
     }
     /// Pushes a pointer level.
     #[inline]
@@ -536,7 +657,8 @@ impl Collect<'_> {
         let start = self.p;
         let vis = self.vis();
         let g = self.g;
-        let t = self.t();
+        let mut t = self.t();
+        if t == kw(s::UNSAFE) && matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) { self.p += 1; t = self.t(); }
         if t & 63 != k::KW { fail(self.p, "expected item"); }
         self.p += 1;
         match t >> 6 {
@@ -554,10 +676,10 @@ impl Collect<'_> {
                 self.eat(kw(s::EXTERN)); if self.t() & 63 != k::STR { fail(self.p, "expected ABI string"); } self.p += 1;
                 if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                 let end = self.p + (self.t() >> 6); self.p += 1;
-                while self.p < end { self.attrs(); let vis = self.vis(); self.want(kw(s::FN), "`fn`"); let (n, f) = self.func(0, true); self.define(self.m, n, 0, f, vis); }
+                while self.p < end { self.attrs(); let vis = self.vis(); self.want(kw(s::FN), "`fn`"); let (n, f) = self.func(1); self.define(self.m, n, 0, f, vis); }
                 self.p = end + 1;
             }
-            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let (n, f) = self.func(0, false); if n == s::MAIN && self.m == 0 { *g.main.get_mut() = di(f) as u32; } self.define(self.m, n, 0, f, vis); }
+            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let (n, f) = self.func(0); if n == s::MAIN && self.m == 0 { *g.main.get_mut() = di(f) as u32; } self.define(self.m, n, 0, f, vis); }
             s::STRUCT | s::ENUM => {
                 let tk = self.p; let name = self.ident(); let (gt, np) = self.skip_generics(); self.skip_where();
                 let id = g.adts.len() as u32;
@@ -594,36 +716,57 @@ impl Collect<'_> {
             s::IMPL => {
                 let (gt, _) = self.skip_generics();
                 let ty_tok = self.p;
-                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
+                let mut for_tok = 0;
+                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) && for_tok == 0 { for_tok = self.p; } self.p += 1; }
                 let end = self.p + (self.t() >> 6); self.p += 1;
                 let mut items = vec![];
                 while self.p < end {
                     self.attrs(); self.vis();
-                    if self.eat(kw(s::CONST)) { items.push(self.konst(0)); } else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); items.push(self.func(0, false)); }
+                    if self.eat(kw(s::CONST)) { items.push(self.konst(0)); } else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); items.push(self.func(0)); }
                 }
                 self.p = end + 1;
-                g.impls.get_mut().push(Impl { module: self.m, gt, ty_tok, items });
+                g.impls.get_mut().push(Impl { module: self.m, gt, ty_tok, for_tok, items });
+            }
+            s::TRAIT => {
+                let name = self.ident(); let (gt, n) = self.skip_generics();
+                let id = g.traits.len() as u32;
+                let mut a = Trait { name, module: self.m, gt, tok: self.p, np: n + 1, f0: g.fns.len() as u32, nf: 0, c0: g.consts.len() as u32, nc: 0, b0: 0, ns: 0, nb: 0 };
+                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
+                let end = self.p + (self.t() >> 6); self.p += 1;
+                while self.p < end {
+                    self.attrs(); self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`");
+                    let (n, x) = self.func(2);
+                    let f = g.fns.at(di(x)); (f.tr, f.self_ty, f.igt) = (id + 1, t::PARAM0, gt);
+                    self.define(TROWN | id, n, 0, x, 0);
+                    g.tsym.set(n as usize, g.titems.push(TItem { def: x, tr: id, next: g.tsym.raw_get(n) }) + 1);
+                }
+                self.p = end + 1;
+                a.nf = g.fns.len() as u32 - a.f0; a.nc = g.consts.len() as u32 - a.c0;
+                g.traits.push(a);
+                self.define(self.m, name, mkdef(d::TRAIT, id), 0, vis);
+                self.define(self.m, SCOPE | id, mkdef(d::TRAIT, id), 0, vis);
             }
             s::CONST => { let (n, c) = self.konst(0); self.mark(n); self.define(self.m, n, 0, c, vis); }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let (n, c) = self.konst(1 + m as u8); self.define(self.m, n, 0, c, vis); }
-            s::TYPE => { let n = self.ident(); self.skip_generics(); self.want(k::EQ, "`=`"); let a = g.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, self_ty: 0 }); self.define(self.m, n, mkdef(d::ALIAS, a), 0, vis); self.skip_to_semi(); }
+            s::TYPE => { let n = self.ident(); self.skip_generics(); self.want(k::EQ, "`=`"); let a = g.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, self_ty: NONE }); self.define(self.m, n, mkdef(d::ALIAS, a), 0, vis); self.skip_to_semi(); }
             _ => fail(start, "expected item"),
         }
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = self.ident();
-        let c = self.g.consts.push(Konst { name, module: self.m, self_ty: 0, tok: self.p, ty: 0, state: 0, kind, val: 0, obj: 0, scalar: false });
+        let c = self.g.consts.push(Konst { name, module: self.m, self_ty: NONE, tok: self.p, ty: 0, state: 0, kind, val: 0, obj: 0, scalar: false });
         self.skip_to_semi();
         (name, mkdef(d::CONST, c))
     }
-    fn func(&mut self, self_ty: Ty, ext: bool) -> (u32, Def) {
+    /// `kind`: 0 with a body, 1 extern, 2 in a trait.
+    fn func(&mut self, kind: u32) -> (u32, Def) {
         let name = self.ident(); let (gt, _) = self.skip_generics();
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
-        let body = if ext { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
-            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
-            let b = self.p; self.skip_group(); b };
-        let f = self.g.fns.push(Func { name, module: self.m, self_ty, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, import: 0, igt: 0, gt, nig: 0, np: 0 });
+        let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
+            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
+            if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); b } };
+        let f = self.g.fns.push(Func { name, module: self.m, self_ty: NONE, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, import: 0, igt: 0, gt, tr: 0, b0: 0, nb: 0, nig: 0, np: 0 });
         (name, mkdef(d::FN, f))
     }
     fn use_tree(&mut self, mut path: Vec<(u32, u32)>, vis: u32) {
@@ -641,7 +784,7 @@ impl Collect<'_> {
                     let only = sym == s::SELF && !path.is_empty();
                     if !only { path.push((sym, tk)); }
                     if self.eat(k::PATH) { continue; }
-                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { return; } self.ident() } else { path.last().unwrap().0 };
+                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { self.push_import(path, s::UNDERSCORE, vis, false, true); return; } self.ident() } else { path.last().unwrap().0 };
                     self.push_import(path, name, vis, false, only); return;
                 }
                 _ => fail(tk, "expected path"),
@@ -691,6 +834,7 @@ pub fn resolve_imports(g: &G) {
             let mut set = false;
             if a != 0 && (dk(e.ty) == d::IMPORT || e.ty == 0) { e.ty = a; e.tvis = im.vis; set = true; }
             if b != 0 && !im.type_only && (dk(e.val) == d::IMPORT || e.val == 0) { e.val = b; e.vvis = im.vis; set = true; }
+            if dk(a) == d::TRAIT { let e = g.names.get_mut().slot(im.module, SCOPE | di(a) as u32); if e.ty == 0 || im.vis == 0 { e.ty = a; e.tvis = im.vis; } }
             if set { progress = true; if b != 0 && matches!(dk(b), d::CONST | d::CTOR | d::VARIANT) { g.patsym.set(im.name as usize, 1); } }
             // Keep retrying until stable: the other namespace may appear later through a glob.
             im.done = a != 0 && b != 0 || a != 0 && im.type_only;

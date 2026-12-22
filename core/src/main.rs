@@ -143,7 +143,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         src, toks, syms, path: input.to_string(), chunks,
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), cands: VArr::new(cap), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(nsym + 1), titems: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -248,6 +248,11 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     fx.nolazy = false;
     let base = g.tylist.extend(&out);
     for f in fs { g.fns.at(f).params += base; }
+    if !fx.sigf.is_empty() {
+        let base = g.bounds.extend(&fx.sigb);
+        for &(f, b, n) in &fx.sigf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (base + b, n as u16); }
+        fx.sigb.clear(); fx.sigf.clear();
+    }
     late
 }
 /// Resolves function signatures in parallel. Aliases are resolved up front; whatever needs a constant
@@ -289,20 +294,86 @@ fn subt(n: &str) {
     if let Some(t) = L.lock().unwrap().replace(now) { eprintln!("    {n} {:.2}", (now - t).as_secs_f64() * 1e3); }
 }
 
+/// Resolves supertraits and other bounds of traits.
+fn traits(g: &'static G, fx: &mut fx::Fx) {
+    for i in 0..g.traits.len() {
+        let t = *g.traits.at(i);
+        fx.reset(); (fx.module, fx.self_ty) = (t.module, NONE);
+        fx.generics(t.gt, 0, true);
+        let mut l = vec![];
+        fx.super_bounds(t.tok, &mut l);
+        // Those on `Self` in a `where` are supertraits too.
+        let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.trargs(b.tr, &b.args)[0] == t::PARAM0);
+        let ns = sup.len() as u32;
+        sup.extend(rest); fx.param_bounds(t.gt, &mut sup);
+        let x = g.traits.at(i);
+        (x.b0, x.ns, x.nb) = (g.bounds.extend(&sup), ns, sup.len() as u32);
+        for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (x.b0 + ns, (x.nb - ns) as u16); }
+    }
+    // Supertraits must not form a cycle.
+    let mut state = vec![0u8; g.traits.len()];
+    fn visit(g: &G, i: usize, state: &mut [u8]) {
+        let t = g.traits[i];
+        if state[i] == 1 { fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name))); }
+        if state[i] == 2 { return; }
+        state[i] = 1;
+        for b in g.bounds.slice(t.b0 as usize, t.ns as usize) { visit(g, b.tr as usize, state); }
+        state[i] = 2;
+    }
+    for i in 0..state.len() { visit(g, i, &mut state); }
+}
+/// Resolves the header of a trait impl, matches its items with the trait's and enters it in the index.
+fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
+    use lex::{k, kw, s};
+    fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, NONE);
+    let np = if im.gt != 0 { fx.generics(im.gt, 0, false).1 } else { 0 };
+    let ty = fx.ty();
+    fx.self_ty = ty;
+    if g.tok(fx.p) & 63 != k::LC && g.tok(fx.p) != kw(s::WHERE) { fail(fx.p, "expected `{`"); }
+    let mut l = vec![];
+    fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l);
+    fx.p = im.ty_tok;
+    let Bound { tr, args } = fx.trait_ref(ty);
+    if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
+    for i in 0..np { if !g.occurs(args, i) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); } }
+    let t = g.traits[tr as usize];
+    let id = g.timpls.len() as u32;
+    let mut items = vec![0; (t.nf + t.nc) as usize];
+    let b0 = g.bounds.extend(&l);
+    for &(n, x) in &im.items {
+        let tx = g.names.get(TROWN | tr, n).val;
+        if tx == 0 || dk(tx) != dk(x) { fail(im.ty_tok, format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
+        let f = g.fns.at(di(x)); (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id);
+        let slot = &mut items[di(tx) - t.f0 as usize];
+        if *slot != 0 { fail(im.ty_tok, format!("duplicate definitions with name `{}`", g.name(n))); }
+        *slot = x;
+    }
+    for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
+    let e = g.names.get_mut().slot(TROWN | tr, HEAD | g.head(g.trargs(tr, &args)[0]));
+    let mut c = e.val;
+    while c != 0 { let o = g.timpls[c as usize - 1]; if o.args == args { fail(im.ty_tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(t.name), g.tyname(ty))); } c = o.next; }
+    g.timpls.push(TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: e.val, tok: im.ty_tok });
+    e.val = id + 1;
+}
+
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 fn signatures(g: &'static G, threads: usize) {
     let mut fx = fx::Fx::new(g);
+    if g.traits.len() != 0 { traits(g, &mut fx); }
     for im in g.impls.get_mut().iter() {
-        fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, 0);
-        if im.gt != 0 { fx.generics(im.gt, 0); }
+        if im.for_tok != 0 { trait_impl(g, &mut fx, im); continue; }
+        fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
+        if im.gt != 0 { fx.generics(im.gt, 0, false); }
         let ty = fx.ty();
         if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
+        let (mut b0, mut nb) = (0, 0);
+        if im.gt != 0 { let mut l = vec![]; fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l); if !l.is_empty() { (b0, nb) = (g.bounds.extend(&l), l.len() as u16); } }
         if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) { fail(im.ty_tok, "impl target must be a struct or enum"); }
         let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else { ty };
         for &(n, x) in &im.items {
-            if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; } else { g.consts.at(di(x)).self_ty = ty; g.patsym.set(n as usize, 1); }
+            if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else { g.consts.at(di(x)).self_ty = ty; g.patsym.set(n as usize, 1); }
             let e = g.names.get_mut().slot(TYOWN | owner, n);
-            if e.val == 0 { e.val = x; continue; }
+            if e.val == 0 { e.val = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.push(Cand { def: x, next: 0 })) } else { x }; continue; }
             // Another impl has the name too: fine if it is for different arguments.
             let old = if dk(e.val) == d::CANDS { di(e.val) as u32 } else { let c = g.cands.push(Cand { def: e.val, next: 0 }); e.val = mkdef(d::CANDS, c); c };
             let mut c = old;
@@ -329,8 +400,8 @@ fn signatures(g: &'static G, threads: usize) {
             p = c.p;
             if g.tok(p) == lex::kw(lex::s::PUB) { p += 1; if g.tok(p) & 63 == lex::k::LP && matches!(g.tok(p + 1), x if x == lex::kw(lex::s::CRATE) || x == lex::kw(lex::s::SUPER) || x == lex::kw(lex::s::SELF) || x == lex::kw(lex::s::IN)) { p += (g.tok(p) >> 6) + 1; } }
             let name = if kind == 0 { if g.tok(p) & 63 != lex::k::IDENT || g.tok(p + 1) != lex::k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { n };
-            fx.reset(); (fx.p, fx.module, fx.self_ty) = (p, m, if gt == 0 { ty } else { 0 });
-            if gt != 0 { fx.generics(gt, 0); }
+            fx.reset(); (fx.p, fx.module, fx.self_ty) = (p, m, if gt == 0 { ty } else { NONE });
+            if gt != 0 { fx.generics(gt, 0, false); }
             let fty = fx.ty();
             if kind == 0 { for j in first..first + n { if g.fields[j as usize].name == name { fail(p - 2, "field is already declared"); } } }
             g.fields.push(Field { name, ty: fty, off: 0 });
@@ -375,6 +446,7 @@ fn signatures(g: &'static G, threads: usize) {
     subt("layouts");
     fn_signatures(g, &mut fx, threads);
     subt("fnsigs");
+    for i in 0..g.timpls.len() { fx.check_impl(&g.timpls[i]); }
     let mf = g.fns[*g.main as usize];
     if mf.nparams != 0 || mf.ret != t::UNIT { fail(mf.sig, "`main` must take no arguments and return `()`"); }
     *g.nstr0.get_mut() = g.objs.len() as u32;

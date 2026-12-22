@@ -647,7 +647,7 @@ impl Cg {
             self.owner[j] = u32::MAX;
         }
         if sret != NOREF { let (n, off) = self.base(b, sret, X8); self.addi(X8, n, off as i64); }
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | RINST | self.instance(g, f, t) };
+        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         self.relocs.push(Reloc { at: self.code.n as u32, target });
         self.w(0x94000000);
         self.free |= 0xff;
@@ -662,13 +662,14 @@ impl Cg {
             else if ins.uses != 0 { self.free &= !1; self.owner[0] = i as u32; self.loc[i] = Loc { k: Lk::Reg, own: true, r: 0, off: 0 }; if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 { self.free &= !2; let r = self.alloc(i as u32); self.mov(r, 0); self.loc[i].r = r as u8; self.free |= 3; } }
         }
     }
-    fn instance(&mut self, g: &G, f: u32, t: Ty) -> u32 {
+    /// Relocation target for generic fn `f` applied to the tuple `t`.
+    fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 255;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let id = g.instance(f, t, self.depth + 1);
-        self.icache[c] = (f, t, id + 1);
-        id
+        let r = if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        self.icache[c] = (f, t, r + 1);
+        r
     }
     fn copy(&mut self, d: u32, mut doff: i32, s: u32, mut soff: i32, size: u32) {
         let mut n = size;
