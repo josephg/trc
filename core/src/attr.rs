@@ -10,6 +10,8 @@ pub const INTR: u32 = 1 << 4;
 pub const INERT: u32 = 1 << 15;
 /// From `attrs`: `#[repr]`.
 pub const REPR: u32 = 1 << 3;
+/// Before a variant; there was `#[default]`.
+pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
@@ -43,6 +45,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "link" => link(g, p, end),

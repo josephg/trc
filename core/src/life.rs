@@ -255,8 +255,7 @@ impl W<'_> {
         if a.kind != 3 { if a.kind != 2 { self.fields(a.tok); let q = a.tok + (self.t(a.tok) >> 6) + 1; if self.t(q) == kw(s::WHERE) { let e = self.semi(q); self.scan(q + 1, e, M::Bound); } } return; }
         let (mut p, end) = (a.tok + 1, a.tok + (self.t(a.tok) >> 6));
         while p < end {
-            p = g.present(p, end, |q| g.skip_variant(q));
-            if p >= end { break; }
+            if self.t(p) == k::HASH { let (q, r) = crate::collect::variant_attrs(g, p); p = if r & crate::collect::OFF != 0 { g.skip_variant(q) } else { q }; continue; }
             p += 1;
             if matches!(self.t(p) & 63, k::LP | k::LC) { self.fields(p); p += (self.t(p) >> 6) + 1; }
             if self.t(p) == k::EQ { p = g.skip_expr(p + 1); }

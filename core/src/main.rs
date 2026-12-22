@@ -118,6 +118,14 @@ fn prelude_of(g: &G, edition: &str) {
 /// Finds what the compiler must know of core.
 fn lang_items(g: &G) {
     prelude_of(g, "2021");
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = g.fns.at(i);
+        if f.intr != 0 { continue; }
+        f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
+            ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
+            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("intrinsics", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+        };
+    }
     let l = g.lang.get_mut();
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
@@ -143,6 +151,8 @@ fn derives(g: &'static G) {
             for (i, _) in skip.iter().enumerate().filter(|x| *x.1) { b.extend([COPY, CLONE].map(|tr| Bound { tr, args: l[i] })); }
             // It works on copies of the fields.
             if a.repr & attr::PACKED != 0 { b.extend(l.iter().enumerate().filter(|x| skip.get(x.0) != Some(&true)).map(|x| Bound { tr: COPY, args: *x.1 })); }
+            // The value has no fields.
+            if lang == La::DEFAULT && a.kind == 3 { b.clear(); }
             let hash = lang == La::HASH;
             let nb = b.len();
             if hash { b.push(Bound { tr: hasher, args: t::PARAM0 + a.np }); }
@@ -179,6 +189,7 @@ fn derived_bounds(g: &'static G, from: usize) {
         if im.np == 0 { continue; }
         let np = g.traits[im.tr as usize].np;
         let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
@@ -205,6 +216,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         let im = g.timpls[i];
         let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
         let a = g.adt(ty).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None);
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if im.tr == g.lang[La::DEBUG as usize] && !shows(g, t) { continue; } fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
@@ -1019,8 +1031,9 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     let owner = g.owner(ty);
     for &(n, x, vis) in g.items(im) {
-        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
+        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n, 1); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
         let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
+        if own && g.adt(ty).is_none() { g.mark(n, 2); }
         if !g.names.at(TYOWN | owner, n).define(1, y, 0) { clash.push((owner, n, x)); }
     }
 }

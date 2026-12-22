@@ -114,7 +114,7 @@ impl Fx<'_> {
         false
     }
     /// Do the alternatives that start at these tokens begin with different variants or literals?
-    fn disjoint(&mut self, l: &[u32]) -> bool {
+    pub(super) fn disjoint(&mut self, l: &[u32]) -> bool {
         let mut seen = vec![];
         for &q in l {
             let t = self.g.tok(q);
@@ -204,7 +204,7 @@ impl Fx<'_> {
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && self.g.syms.find("bindings_with_variant_name").is_none() { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
-    fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
+    fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) & 1 != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
     /// `&pat` or `&mut pat` for a value of unknown type.
     #[cold]
     fn ref_shape(&mut self, ty: Ty, m: u32) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, m); self.unify(ty, r); r }
@@ -218,7 +218,7 @@ impl Fx<'_> {
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
                 let q = self.p; let n = self.ident(); self.no_shadow(q, n); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } if self.g.patsym.raw_get(t >> 6) != 0 && mode == 0 && self.peek(1) != k::AT { self.like_variant(e.ty(), t >> 6); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) & 1 == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } if self.g.patsym.raw_get(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT { self.like_variant(e.ty(), t >> 6); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
                 self.p += 1; let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let q = self.p;
