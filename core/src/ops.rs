@@ -8,7 +8,7 @@ impl<'g> Fx<'g> {
     fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
-    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
+    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
         if self.cmode { self.err("calls are not allowed in constants"); }

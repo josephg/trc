@@ -674,7 +674,16 @@ impl<'g> Fx<'g> {
     }
     /// Can `args: tr` be ruled out? Used on bounds of impls that are only considered.
     fn may(&mut self, tr: u32, args: Ty, depth: u32) -> bool {
-        if tr & BIND == 0 { return !matches!(self.select(tr, args, depth), Pick::No); }
+        if tr & BIND == 0 {
+            if matches!(self.select(tr, args, depth), Pick::No) { return false; }
+            let t = self.g.traits[tr as usize];
+            if !self.coh || t.ns == 0 { return true; }
+            // An impl elsewhere would need those of the supertraits too.
+            let args = self.sh(args);
+            let gv = self.ltl.len() as u32;
+            if t.np == 1 { self.ltl.push(args); } else { for i in 0..t.np { let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() }; let a = self.telem(args, s, i); self.ltl.push(a); } }
+            return self.g.bounds.slice(t.b0 as usize, t.ns as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
+        }
         let (a, t) = self.pair(args);
         let a = self.norm(a, false);
         match self.try_proj(tr & !BIND, a, self.p) { Some(x) => self.same(x, t) != 0, None => true }
@@ -1723,7 +1732,7 @@ impl<'g> Fx<'g> {
                     if let M(..) = l.v { l = self.known(l); }
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty, ND);
-                    let r = if self.sh(r.ty) == t::NEVER { self.coerce(r, l.ty) } else { r };
+                    let r = if self.sh(r.ty) == t::NEVER || l.ty >= t::NPRIM && matches!(self.lk_any(l.ty), Lt::FnPtr(_)) { self.coerce(r, l.ty) } else { r };
                     if l.ty & LOCAL != 0 && self.is_var(l.ty) { let r = self.rv(r); self.hzv(l.v, t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty, r.ty);
                     let ty = self.sh(l.ty);
