@@ -17,7 +17,8 @@ pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)], all: 
     if !*g.has_externs { return l; }
     let mut seen = vec![false; g.base.fns as usize];
     let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
-    let taken = |ob: usize, add: &mut dyn FnMut(u32)| for x in fnobjs { if x.0 as usize == ob { add(x.1); } };
+    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    let taken = |ob: usize, add: &mut dyn FnMut(u32)| if let Some(x) = code.get(&(ob as u32)) { add(*x); };
     for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if matches!(r.target >> 30, 0 | 3) { add(r.target & 0x3fff_ffff); } } }
     for ob in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { taken(ob, &mut add); }
     l
@@ -58,7 +59,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
-    let code: HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = vec![*g.main];
     while let Some(t) = todo.pop() {
@@ -124,12 +125,13 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     lates.sort_unstable();
     for f in lates { add(RINST | fnpos[f as usize].1, &mut all); }
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
+    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let mut i = 0;
     while i < all.len() {
         let b = all[i];
         i += 1;
         for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] {
-            if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); for x in fnobjs.iter() { if lits[n..].contains(&(x.0 as usize)) { add(x.1, &mut all); } } } }
+            if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); if !code.is_empty() { for o in &lits[n..] { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } } } }
             else if r.target >> 30 != 2 { add(r.target, &mut all); }
         }
     }

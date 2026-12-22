@@ -22,7 +22,7 @@ fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![];
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
-    let fnobjs = g.fnobjs.lock().unwrap();
+    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
     let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);

@@ -43,7 +43,8 @@ impl G {
     /// All that holds for `dyn` type `t` because it is one: its trait with the supertraits, what its associated types are, its auto traits.
     pub fn dyn_bounds(&self, t: Ty) -> &'static [Bound] {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if let Some(l) = self.dynb.lock().unwrap().get(&t) { return l; }
+        let p = self.dynb.read(t);
+        if p != 0 { return unsafe { *(p as *const &'static [Bound]) }; }
         if DEPTH.get() > 16 { DEPTH.set(0); fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object"); }
         DEPTH.set(DEPTH.get() + 1);
         let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
@@ -58,7 +59,9 @@ impl G {
         }
         out.extend(autos.iter().map(|a| Bound { tr: *a, args: t }));
         DEPTH.set(DEPTH.get() - 1);
-        self.dynb.lock().unwrap().entry(t).or_insert(Box::leak(out.into_boxed_slice()))
+        let l: &'static [Bound] = Box::leak(out.into_boxed_slice());
+        self.dynb.publish(t as usize, Box::leak(Box::new(l)) as *const _ as u64);
+        l
     }
     /// Adds the supertraits of all in `out`, and what they say of associated types.
     pub fn supers(&self, out: &mut Vec<Bound>) {

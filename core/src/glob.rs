@@ -248,7 +248,7 @@ pub struct G {
     /// See object.rs.
     /// Shapes the text names, where, and which have been checked: before the signatures are known they can only be noted.
     pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
-    pub shapes: VArr<u32>, pub shapemap: Mutex<HashMap<Vec<u32>, u32>>, pub dynb: Mutex<HashMap<Ty, &'static [Bound]>>, pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
+    pub shapes: VArr<u32>, pub shapemap: Mutex<HashMap<Vec<u32>, u32>>, /** Per type, memoised: the address of the list `dyn_bounds`. */ pub dynb: VArr<u64>, pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
     pub insts: VArr<Instance>,
     pub instmap: Ids<16>,
     pub cands: VArr<Cand>,
@@ -310,7 +310,7 @@ pub struct G {
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
-    pub fnobjs: Mutex<Vec<(u32, u32)>>,
+    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32>)>, // object and target; the way back
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Fns with a name for the linker, see `attr::symbol`.
@@ -712,10 +712,13 @@ impl G {
     }
     /// The object that stands for the code `target`.
     pub fn fn_obj(&self, target: u32) -> u32 {
-        let mut m = self.fnobjs.lock().unwrap();
-        if let Some(x) = m.iter().find(|x| x.1 == target) { return x.0; }
+        let mut l = self.fnobjs.lock().unwrap();
+        let (l, m) = &mut *l;
+        // Those from an image are not in the map yet.
+        if m.len() != l.len() { m.extend(l.iter().map(|x| (x.1, x.0))); }
+        if let Some(x) = m.get(&target) { return *x; }
         let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
-        m.push((o, target));
+        l.push((o, target)); m.insert(target, o);
         o
     }
     // ---- drop
