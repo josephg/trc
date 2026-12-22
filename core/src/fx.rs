@@ -522,8 +522,8 @@ impl<'g> Fx<'g> {
     fn proj(&mut self, it: u32, args: Ty, tk: u32) -> Ty {
         let g = self.g;
         let a = self.norm(args, false);
-        if !self.inbody { return if a & LOCAL != 0 { self.newvar(false) } else if g.hasp(a) || *g.ready != 2 { g.intern(Tk::Proj(it, a)) } else { self.proj_conc(it, a, tk) }; }
-        if self.conc(a) && *g.ready == 2 { return self.proj_conc(it, a, tk); }
+        if !self.inbody { return if a & LOCAL != 0 { self.newvar(false) } else if g.hasp(a) || *g.ready < 2 { g.intern(Tk::Proj(it, a)) } else { self.proj_conc(it, a, tk) }; }
+        if self.conc(a) && *g.ready >= 2 { return self.proj_conc(it, a, tk); }
         if let Some(t) = self.try_proj(it, a, tk) { return t; }
         let v = self.newvar(false);
         if !self.spec { self.used = true; let args = self.tuple(&[a, v]); let watch = self.open_var(a); self.pending.push(Ob { tr: BIND | it, args, watch, tk }); }
@@ -1032,7 +1032,7 @@ impl<'g> Fx<'g> {
         match self.g.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a), _ => None }
     }
     /// Is the (nominal) type an enum without fields, held in a register?
-    fn is_cenum(&self, ty: Ty) -> bool { ty & LOCAL == 0 && !matches!(self.g.tys[ty as usize], Tk::App(..)) && self.g.layout(ty).kind != 0 }
+    fn is_cenum(&self, ty: Ty) -> bool { ty & LOCAL == 0 && self.g.is_cenum(ty) }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
     fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
         let f = self.g.fields[fi as usize];
@@ -1096,7 +1096,7 @@ impl<'g> Fx<'g> {
         if mods(t) != 0 { return if self.is_fat(t) { Cls::Fat } else { Cls::Scalar }; }
         if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::IntVar => Cls::Scalar, Lt::Var => { if self.opent.get() == 0 { self.opent.set(self.p); } Cls::Agg } Lt::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }; }
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else { Cls::Scalar }; }
-        match self.g.tys[t as usize] { Tk::Enum(_) if self.g.layout(t).kind != 0 => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
+        match self.g.tys[t as usize] { Tk::Enum(_) if self.g.is_cenum(t) => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
     }
     fn kind(&self, t: Ty) -> u8 { let t = self.sh(t); if mods(t) != 0 { self.g.pk } else if t & LOCAL != 0 || !self.g.plain(t) { 0 } else { self.g.layout(t).kind } }
 
@@ -1386,9 +1386,11 @@ impl<'g> Fx<'g> {
         } else if fp { self.g.deref(from).0 >= CPTR && is_int(to) && self.cls(from) != Cls::Fat } else if tp { is_int(from) && self.g.deref(to).0 >= CPTR && self.cls(to) != Cls::Fat }
         else { self.cls(from) == Cls::Scalar && (is_int(to) || from == to || to == t::CHAR && from == t::U8) };
         if !ok { return self.cast_fn(e, from, to); }
+        if self.cmode && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
         let S(r) = e.v else { return E { ty: to, v: e.v } };
-        let (kf, kt) = (self.kind(from), self.kind(to));
+        let kt = self.kind(to);
         if let Some(v) = self.b.cval(r) { return E { ty: to, v: S(self.imm(wrap(v, kt))) }; }
+        let kf = self.kind(from);
         // Same-width, or a widening whose register form is already canonical.
         if kf == kt || kf & 3 == 3 && kt & 3 == 3 { return E { ty: to, v: S(r) }; }
         E { ty: to, v: S(self.e1(op::CAST, to, r, from)) }
@@ -1507,6 +1509,7 @@ impl<'g> Fx<'g> {
                     self.must(l.ty, r.ty);
                     let ty = self.sh(l.ty);
                     if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
+                    if self.cmode && self.cls(ty) == Cls::Scalar && ty > t::NPRIM { self.err("pointers cannot be compared in constants"); }
                     self.hzv(l.v, t0);
                     let (a, b) = (self.s(l), self.s(r));
                     l = E { ty: t::BOOL, v: S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)) };
@@ -1678,6 +1681,7 @@ impl<'g> Fx<'g> {
         let ty = e.ty;
         if mods(ty) == 0 {
             if let Some(a) = self.adt_of(ty) {
+                if *self.g.ready < 3 { self.g.early(a); }
                 let a = self.g.adts[a as usize];
                 if idx == (a.kind == 1) && a.kind != 3 {
                     let i = if idx { if name < a.nfields { name } else { a.nfields } } else { self.g.fields.slice(a.fields as usize, a.nfields as usize).iter().position(|f| f.name == name).map_or(a.nfields, |x| x as u32) };
@@ -1979,7 +1983,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let fun = &g.fns[f];
         let x = self.sh(x);
-        if fun.np != 1 || fun.nb != 0 || fun.tr & IMPLF != 0 || fun.tr <= NBT || !self.conc(x) || *g.ready != 2 || !self.targs.is_empty() || !self.tq.is_empty() { return None; }
+        if fun.np != 1 || fun.nb != 0 || fun.tr & IMPLF != 0 || fun.tr <= NBT || !self.conc(x) || *g.ready < 2 || !self.targs.is_empty() || !self.tq.is_empty() { return None; }
         let s = g.select(fun.tr - 1, x, 0)?;
         let m = g.iitems[(g.timpls[s.im as usize - 1].items + f as u32 - g.traits[fun.tr as usize - 1].f0) as usize];
         (m != 0 && g.fns[di(m)].np == 0).then_some(di(m))
@@ -2009,7 +2013,7 @@ impl<'g> Fx<'g> {
         // Bounds on a parameter bring its methods with them; those on other types do not.
         if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM) && tr > CLONE && tr != self.own && self.lookup(self.module, SCOPE | tr, 0) == 0 { return false; }
         if env { return true; }
-        if self.g.traits[tr as usize].np == 1 && *self.g.ready == 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
+        if self.g.traits[tr as usize].np == 1 && *self.g.ready >= 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
         let (l, m) = (self.ltl.len(), self.lt.len());
         let a = self.fresh_on(x, self.g.traits[tr as usize].np);
         let a = self.trref(tr, a);
@@ -2278,6 +2282,7 @@ impl<'g> Fx<'g> {
         if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td }; let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
         match dk(vd) {
             d::FN => {
+                if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(vd)); }
                 let b = self.args.len();
                 if self.cmode && nx == k::LP { self.err("calls are not allowed in constants"); }
                 let f = &self.g.fns[di(vd)];
@@ -2315,7 +2320,7 @@ impl<'g> Fx<'g> {
                     return E { ty, v };
                 }
                 if kind != 2 { if kind != 1 { fail(tk, "constructor used without arguments"); } return self.ctor_value(vd, ty, fields, n, tk); }
-                if dk(vd) == d::VARIANT && self.is_cenum(ty) { return E { ty, v: S(self.imm(self.g.variants[di(vd)].disc)) }; }
+                if dk(vd) == d::VARIANT && self.is_cenum(ty) { return E { ty, v: S(self.imm(self.g.disc(di(vd)))) }; }
                 // `E::A.method()`: `dst` is for the method's result.
                 let (ds, v) = self.aggdst(ty, if nx == k::DOT { ND } else { dst });
                 self.tag(vd, ds);
@@ -2350,9 +2355,10 @@ impl<'g> Fx<'g> {
     /// unless `own` already applies them.
     fn ctor(&mut self, x: Def, own: Ty) -> (Ty, u32, u32, u8) {
         let ai = if dk(x) == d::VARIANT { self.g.variants[di(x)].adt } else { di(x) as u32 };
+        if *self.g.ready < 3 { self.g.early(ai); }
         let a = self.g.adts[ai as usize];
         let own = if self.targs.is_empty() { own } else { self.ctor_targs(a.ty, own) };
-        let ty = if a.np == 0 { self.g.layout(a.ty); a.ty } else if own != NONE && self.adt_of(self.sh(own)) == Some(ai) { own } else { let s = self.fresh(a.np); let t = self.newlt(Lt::App(ai, s, a.np)); if a.nb != 0 { self.wf_app(ai, t, self.p - 1); } t };
+        let ty = if a.np == 0 { a.ty } else if own != NONE && self.adt_of(self.sh(own)) == Some(ai) { own } else { let s = self.fresh(a.np); let t = self.newlt(Lt::App(ai, s, a.np)); if a.nb != 0 { self.wf_app(ai, t, self.p - 1); } t };
         if dk(x) == d::VARIANT { let v = &self.g.variants[di(x)]; (ty, v.fields, v.nfields, v.kind) } else { (ty, a.fields, a.nfields, a.kind) }
     }
     /// `None::<T>` and `S::<T>(..)` give the arguments of the type after the constructor.
@@ -2363,7 +2369,7 @@ impl<'g> Fx<'g> {
         self.apply(self.p - 1, ty, &l)
     }
     fn tagty(&self, adt: u32) -> Ty { let kd = self.g.adts[adt as usize].tag; (if kd & 4 != 0 { t::I8 } else { t::U8 }) + (kd & 3) as u32 }
-    fn tag(&mut self, x: Def, ds: Dst) { if dk(x) == d::VARIANT { let v = self.g.variants[di(x)]; let c = self.imm(v.disc); let ty = self.tagty(v.adt); self.store(ty, ds.p, ds.off, c); } }
+    fn tag(&mut self, x: Def, ds: Dst) { if dk(x) == d::VARIANT { let v = self.g.variants[di(x)]; let c = self.imm(self.g.disc(di(x))); let ty = self.tagty(v.adt); self.store(ty, ds.p, ds.off, c); } }
     fn struct_lit(&mut self, x: Def, dst: Dst, own: Ty, want: Ty) -> E {
         let tk = self.p - 1;
         let x = if dk(x) == d::TYPE { match (di(x) >= t::NPRIM as usize).then(|| self.g.tys[di(x)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(tk, "expected struct") } } else { x };
@@ -2372,7 +2378,7 @@ impl<'g> Fx<'g> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
-        if self.is_cenum(ty) { self.p = end + 1; self.nostruct = ns; return E { ty, v: S(self.imm(self.g.variants[di(x)].disc)) }; }
+        if self.is_cenum(ty) { self.p = end + 1; self.nostruct = ns; return E { ty, v: S(self.imm(self.g.disc(di(x)))) }; }
         let (ds, v) = self.aggdst(ty, dst);
         self.tag(x, ds);
         let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
@@ -2525,8 +2531,6 @@ impl<'g> Fx<'g> {
         if dst.p == NOREF { self.b.locals[ri(ds.p)].ty = ty; }
         E { ty, v }
     }
-    /// Enum discriminant expression (type `isize`).
-    pub fn const_disc(&mut self) -> i64 { self.cmode = true; self.dr = false; let e = self.expr(t::ISIZE, ND); let e = self.coerce(e, t::ISIZE); let r = self.s(e); self.b.cval(r).unwrap_or_else(|| self.err("expected constant")) }
     pub fn const_usize(&mut self) -> u32 {
         let t = self.t();
         if t & 63 == k::INT && self.peek(1) == k::RB { self.p += 1; return t >> 6; }
@@ -2534,12 +2538,15 @@ impl<'g> Fx<'g> {
         let old = std::mem::replace(&mut self.cmode, true);
         let dr = std::mem::replace(&mut self.dr, false);
         let holes = std::mem::replace(&mut self.holes, true);
+        let p = self.p;
         let e = self.expr(t::USIZE, ND);
         let e = self.coerce(e, t::USIZE);
         (self.cmode, self.holes) = (old, holes);
         self.dr = dr;
         let r = self.s(e);
-        match self.b.cval(r) { Some(v) if (0..1 << 31).contains(&v) => v as u32, _ => self.err("expected constant array length") }
+        // What does not fold on the way is run.
+        let v = self.b.cval(r).unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, self.self_ty, t::USIZE).0);
+        if (0..1 << 31).contains(&v) { v as u32 } else { self.err("expected constant array length") }
     }
 
     // ---- control flow
@@ -3324,7 +3331,7 @@ impl<'g> Fx<'g> {
                 if !scalar { pl = self.place(e); }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
                     let v = self.g.variants[di(x)];
-                    let c = self.imm(v.disc);
+                    let c = self.imm(self.g.disc(di(x)));
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }

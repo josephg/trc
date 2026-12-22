@@ -41,6 +41,113 @@ pub fn eval(g: &G, c: usize) {
     kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
+/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
+pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    fx.reset();
+    (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true);
+    let v = fx.const_init(ty);
+    let v = v.unwrap_or_else(|| {
+        fx.finish();
+        fx.store_init(ty);
+        let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, false) as usize] };
+        let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
+        let n = 1 << (kd & 3);
+        x[..n].copy_from_slice(&o.bytes[..n]);
+        wrap(i64::from_le_bytes(x), kd)
+    });
+    let p = fx.p;
+    POOL.with(|p| p.borrow_mut().push(fx));
+    (v, p)
+}
+/// See `G::disc`. Serial, like `fields`: later on all are known.
+#[cold]
+pub fn disc(g: &G, v: usize) -> i64 {
+    let a = g.adts[g.variants[v].adt as usize];
+    let cycle = |v: usize| fail(g.variants[v].tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{}::{}`", g.name(a.name), g.name(g.variants[v].name)));
+    // The last one at or before `v` that is known or written.
+    let mut i = v;
+    while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
+    let x = g.variants.at(i);
+    if x.state == 1 { cycle(i); }
+    if x.state == 0 && x.tok != 0 {
+        x.state = 1;
+        let (d, p) = anon(g, x.tok, a.module, a.ty, t::ISIZE);
+        if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
+        x.disc = d;
+    }
+    x.state = 2;
+    let (mut d, top) = (x.disc, if g.pw == 8 { i64::MAX } else { i32::MAX as i64 });
+    for j in i + 1..=v {
+        if d == top { fail(a.tok, format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
+        d += 1;
+        let x = g.variants.at(j);
+        (x.disc, x.state) = (d, 2);
+    }
+    d
+}
+/// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same result.
+#[cold]
+pub fn early_sig(g: &G, f: usize) {
+    if f < NBF as usize { return; }
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    crate::sig_batch(g, &mut fx, f..f + 1, false);
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// Reads the fields of `adt`, unless that is done. Serial until all are read.
+#[inline]
+pub fn fields(g: &G, adt: u32) { if g.adts[adt as usize].state != 2 { read_fields(g, adt); } }
+#[inline(never)]
+fn read_fields(g: &G, adt: u32) {
+    let x = g.adts.at(adt as usize);
+    let a = *x;
+    if a.state == 1 { fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name))); }
+    x.state = 1;
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    // Those of all variants, in one range of `G::fields`. Others may be read in between.
+    let mut l: Vec<Field> = vec![];
+    if a.gt != 0 { fx.enter_adt(&a); }
+    let mut list = |mut p: u32, kind: u8| -> (u32, u32) {
+        let first = l.len();
+        if kind == 2 { return (first as u32, 0); }
+        let end = p + (g.tok(p) >> 6);
+        p += 1;
+        while p < end {
+            p = g.present(p, end, |q| g.skip_field(q, end));
+            if p >= end { break; }
+            if g.tok(p) == kw(s::PUB) { p += 1; if g.tok(p) & 63 == k::LP && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::SELF) || x == kw(s::IN)) { p += (g.tok(p) >> 6) + 1; } }
+            let name = if kind == 0 { if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { (l.len() - first) as u32 };
+            if a.gt == 0 { fx.reset_sig(); }
+            (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { NONE });
+            let ty = fx.ty();
+            if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
+            l.push(Field { name, ty, off: 0 });
+            p = fx.p;
+            if p < end { if g.tok(p) != k::COMMA { fail(p, "expected `,`"); } p += 1; }
+        }
+        (first as u32, (l.len() - first) as u32)
+    };
+    if a.kind != 3 { (x.fields, x.nfields) = list(a.tok, a.kind); } else {
+        let mut p = a.tok + 1;
+        for v in a.variants..a.variants + a.nvariants {
+            p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
+            let v = g.variants.at(v as usize);
+            (v.fields, v.nfields) = list(p, v.kind);
+            if v.kind != 2 { p += (g.tok(p) >> 6) + 1; }
+            if v.tok != 0 { p = g.skip_expr(p + 1); }
+            p += 1;
+        }
+    }
+    let f0 = g.fields.extend(&l);
+    (x.f0, x.nf) = (f0, l.len() as u32);
+    x.fields += f0;
+    if a.kind == 3 { for v in a.variants..a.variants + a.nvariants { g.variants.at(v as usize).fields += f0; } }
+    x.state = 2;
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
 /// Enters the scope of a const and reads its type.
 fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
     fx.enter_const(kc);

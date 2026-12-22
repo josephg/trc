@@ -614,6 +614,16 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
     out
 }
 
+/// Evaluates the discriminants of enum `a`; no two may be the same.
+fn discs(g: &G, a: &Adt) {
+    for v in a.variants..a.variants + a.nvariants { g.disc(v as usize); }
+    let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
+    if vs.iter().all(|v| v.tok == 0) { return; }
+    let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
+    l.sort_unstable();
+    for w in l.windows(2) { if w[0].0 == w[1].0 { fail(w[1].1.max(a.tok), format!("discriminant value `{}` assigned more than once", w[0].0)); } }
+}
+
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 fn signatures(g: &'static G, threads: usize) {
     let mut fx = fx::Fx::new(g);
@@ -638,63 +648,15 @@ fn signatures(g: &'static G, threads: usize) {
         if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; }
     }
     subt("impls");
-    // Two rounds: field types first (enum discriminants may use consts), then discriminants.
-    let mut fields = |mut p: u32, a: &Adt, kind: u8| -> (u32, u32) {
-        let (m, ty, gt) = (a.module, a.ty, a.gt);
-        let first = g.fields.len() as u32;
-        if kind == 2 { return (first, 0); }
-        let end = p + (g.tok(p) >> 6);
-        p += 1;
-        let mut n = 0;
-        while p < end {
-            p = g.present(p, end, |q| g.skip_field(q, end));
-            if p >= end { break; }
-            if g.tok(p) == lex::kw(lex::s::PUB) { p += 1; if g.tok(p) & 63 == lex::k::LP && matches!(g.tok(p + 1), x if x == lex::kw(lex::s::CRATE) || x == lex::kw(lex::s::SUPER) || x == lex::kw(lex::s::SELF) || x == lex::kw(lex::s::IN)) { p += (g.tok(p) >> 6) + 1; } }
-            let name = if kind == 0 { if g.tok(p) & 63 != lex::k::IDENT || g.tok(p + 1) != lex::k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { n };
-            if gt != 0 { fx.enter_adt(a); } else { fx.reset(); }
-            (fx.p, fx.module, fx.self_ty) = (p, m, if gt == 0 { ty } else { NONE });
-            let fty = fx.ty();
-            if kind == 0 { for j in first..first + n { if g.fields[j as usize].name == name { fail(p - 2, "field is already declared"); } } }
-            g.fields.push(Field { name, ty: fty, off: 0 });
-            n += 1; p = fx.p;
-            if p < end { if g.tok(p) != lex::k::COMMA { fail(p, "expected `,`"); } p += 1; }
-        }
-        (first, n)
-    };
-    for i in 0..g.adts.len() {
-        let a = *g.adts.at(i);
-        let f0 = g.fields.len() as u32;
-        if a.kind != 3 { let (f, n) = fields(a.tok, g.adts.at(i), a.kind); let x = g.adts.at(i); x.fields = f; x.nfields = n; } else {
-            let mut p = a.tok + 1;
-            for v in a.variants..a.variants + a.nvariants {
-                p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-                let kd = g.variants[v as usize].kind;
-                let (f, n) = fields(p, g.adts.at(i), kd);
-                let x = g.variants.at(v as usize); x.fields = f; x.nfields = n;
-                if kd != 2 { p += (g.tok(p) >> 6) + 1; }
-                while g.tok(p) != lex::k::COMMA && g.tok(p) & 63 != lex::k::RC { if matches!(g.tok(p) & 63, lex::k::LP | lex::k::LB | lex::k::LC) { p += g.tok(p) >> 6; } p += 1; }
-                p += 1;
-            }
-        }
-        let x = g.adts.at(i); x.f0 = f0; x.nf = g.fields.len() as u32 - f0;
-    }
-    let mut fx = fx::Fx::new(g);
-    for i in 0..g.adts.len() {
-        let a = *g.adts.at(i);
-        if a.kind != 3 { continue; }
-        let mut p = a.tok + 1;
-        let mut next = 0i64;
-        for v in a.variants..a.variants + a.nvariants {
-            p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-            if g.variants[v as usize].kind != 2 { p += (g.tok(p) >> 6) + 1; }
-            if g.tok(p) == lex::k::EQ { fx.reset(); (fx.p, fx.module, fx.self_ty) = (p + 1, a.module, a.ty); next = fx.const_disc(); p = fx.p; }
-            g.variants.at(v as usize).disc = next; next += 1;
-            if g.tok(p) == lex::k::COMMA { p += 1; }
-        }
-    }
+    // A constant that one of these needs may need others.
+    for i in 0..g.adts.len() { ceval::fields(g, i as u32); }
+    subt("fields");
+    for a in g.adts.slice(0, g.adts.len()) { if a.nvariants != 0 { discs(g, a); } }
     subt("discs");
     for i in 0..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
     subt("layouts");
+    *g.ready.get_mut() = 3;
+    let mut fx = fx::Fx::new(g);
     fn_signatures(g, &mut fx, threads);
     subt("fnsigs");
     cabi::check(g);
