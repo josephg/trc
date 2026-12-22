@@ -207,7 +207,7 @@ impl Fx<'_> {
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
                 let q = self.p; let n = self.ident(); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) & 1 == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
                 self.p += 1; self.eat(kw(s::MUT));
                 let q = self.p;

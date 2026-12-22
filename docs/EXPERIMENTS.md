@@ -1002,4 +1002,15 @@ Points of cycles that each step took off the distance to 4e0b906, in the order m
 | The code generator reads instructions by reference | 0.9 | 1.5 | 1.5 | 1.3 |
 
 No gain, left out: remembering that a name does not exist; lists of types filled in place; copying runs of a string at once, and a table of which fns have code for the linker; `E` with a packed `V` (+6% instructions).
-What is left is not explained. 8 to 9 points of instructions came between 05a014e and d6b253d, after the measurements above, and nobody has looked for them yet. Random function orders, to tell layout from work, have not been run for this.
+Where the 8 to 9 points of instructions between 05a014e and d6b253d came from: nearly all were there at 75a9367, that is with floats, 128-bit integers and the whole lexical grammar. On m1, in points of the instructions of 4e0b906 (cycles in brackets):
+
+| | lexer | bodies | code | items | rest |
+|---|---|---|---|---|---|
+| 05a014e | 0.7 (1.7) | 5.7 (7.8) | 0.2 (0.7) | 0.3 (0.0) | 0.5 |
+| d6b253d | 5.9 (3.9) | 7.8 (9.1) | 0.7 (0.8) | 0.9 (0.6) | 0.7 |
+| with the steps above | 2.9 (2.2) | 6.8 (7.4) | 0.8 (0.5) | 1.3 (0.4) | 1.1 |
+
+Two more steps, together about 1 point of cycles on all four files: string literals without `\` and CR are copied as a whole, not character by character through a closure; and a bit per name (`G::patsym`, 2) says if an inherent impl on a type that is neither struct nor enum has a fn of that name, so most calls of methods need not ask.
+Against 4e0b906: m1 +10.0% cycles (+13.4% instructions), k100 +11.4% (+13.0%), r100 +12.0% (+12.0%), r1m +11.0% (+11.9%). In the same run 05a014e was at +10.4, +11.4, +9.8 and +9.9%: m1 and k100 are back at that level, r100 and r1m 1 to 2 points above it. The goal, half of the whole loss, is not reached.
+Tried and worse: looking for CR and bytes above 127 in the lexer's blocks, to save the second pass over the text. That pass is 0.2% of the instructions; one more value alive in the lexer's loop cost 1.3%, as it has more of them than there are registers. The pass before the lexer instead of after it: no gain.
+What is left is mostly in bodies, spread over many places without a single large one: methods look through longer lists since core declares its traits, calls and paths know more cases. Random function orders, to tell layout from work, have not been run for this.
