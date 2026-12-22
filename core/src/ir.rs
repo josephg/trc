@@ -97,6 +97,35 @@ fn keep<T: Copy>(p: &mut *mut u64, v: &[T]) -> &'static [T] {
 }
 #[inline]
 fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
+/// Builds `ltres` and `shape` of a kept body.
+struct Slots<'a> { g: &'a crate::glob::G, old: &'a [u32], new: Vec<u32>, shape: Vec<u32>, memo: [(u32, u32); 32] /* direct-mapped: type -> its entry */ }
+impl Slots<'_> {
+    /// `u`: is a value of the type used (`BYVAL`), or only its name (0)?
+    #[inline(always)]
+    fn slot(&mut self, t: &mut u32, u: u32) {
+        use crate::glob::{mods, BASE, LOCAL, NONE};
+        if *t & LOCAL != 0 { if *t == NONE { return; } *t = self.res(*t); }
+        // Unresolved is fine where it does not matter.
+        if *t & LOCAL == 0 && !self.g.hasp(*t) { return; }
+        let (b, m) = (*t & BASE, mods(*t));
+        let (k, mut i) = self.memo[(b & 31) as usize];
+        if k != b { i = self.find(b); }
+        self.shape[i as usize] |= if u == BYVAL && m != 0 { BYPTR } else { u };
+        *t = LOCAL | i | m << 24;
+    }
+    #[inline]
+    fn res(&self, t: u32) -> u32 {
+        use crate::glob::{mods, LOCAL};
+        let r = self.old[(t & (LOCAL - 1)) as usize];
+        if mods(t) == 0 { r } else { self.g.remod(r, mods(t)) }
+    }
+    #[inline(never)]
+    fn find(&mut self, b: u32) -> u32 {
+        let i = self.new.iter().position(|x| *x == b).unwrap_or_else(|| { self.new.push(b); self.shape.push(0); self.new.len() - 1 }) as u32;
+        self.memo[(b & 31) as usize] = (b, i);
+        i
+    }
+}
 /// What an instance has of its own (see `Kept`); reused between instances.
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32>, pub sig: Vec<u64> }
@@ -104,40 +133,24 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) -> bool {
-        use crate::glob::{mods, res, Ty, BASE, LOCAL, NONE};
+        use crate::glob::{mods, LOCAL};
         let old = std::mem::take(&mut self.ltres);
-        let mut new = std::mem::take(&mut self.slots);
-        new.clear();
-        let shape = &mut self.shape;
-        shape.clear();
+        let mut x = Slots { g, old: &old, new: std::mem::take(&mut self.slots), shape: std::mem::take(&mut self.shape), memo: [(0, 0); 32] };
+        x.new.clear(); x.shape.clear();
         let mut plain = true;
-        let mut memo = [(0u32, 0u32); 32]; // direct-mapped: type -> its entry
-        let lt = Ir { ltres: &old, insts: &[], extra: &[], locals: &[], labels: &[], loops: &[], bigs: &[], params: &[], bigcross: &[], gcalls: &[], gargs: &[], sret: 0, ncalls: 0, max_stack_args: 0, unsorted: false, shape: None };
-        // `u`: is a value of the type used, or only its name?
-        let mut slot = |t: &mut Ty, u: u32| {
-            if *t == NONE { return; }
-            if *t & LOCAL != 0 { *t = res(g, &lt, *t); }
-            // Unresolved is fine where it does not matter.
-            if *t & LOCAL == 0 && !g.hasp(*t) { return; }
-            let b = *t & BASE;
-            let m = &mut memo[(b & 31) as usize];
-            if m.0 != b { *m = (b, new.iter().position(|x| *x == b).unwrap_or_else(|| { new.push(b); shape.push(0); new.len() - 1 }) as u32); }
-            shape[m.1 as usize] |= if u == BYVAL && mods(*t) != 0 { BYPTR } else { u };
-            *t = LOCAL | m.1 | mods(*t) << 24;
-        };
         for i in &mut self.insts {
-            slot(&mut i.ty, if i.op == op::FIELD { BYVAL | FIELDS } else { BYVAL });
-            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR) { plain &= i.op == op::CAST; slot(&mut i.b, if i.op == op::CAST { BYVAL } else { 0 }); }
-            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t, BYVAL); } }
+            x.slot(&mut i.ty, if i.op == op::FIELD { BYVAL | FIELDS } else { BYVAL });
+            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR) { plain &= i.op == op::CAST; x.slot(&mut i.b, if i.op == op::CAST { BYVAL } else { 0 }); }
+            if i.op == op::CALLG { let e = i.b as usize; let n = (self.extra[e] & !GRET) as usize; for t in &mut self.extra[e + 2 + n..e + 2 + 2 * n] { x.slot(t, BYVAL); } }
         }
         // Codegen does not look at locals that are never used, unless they are parameters or the second half of a pair.
         let mut pair = false;
-        for l in &mut self.locals { slot(&mut l.ty, if l.end | l.weight != 0 || pair { BYVAL } else { 0 }); pair = l.flags & PAIR != 0; }
-
-        for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t, 0); *c = (c.0, t, TUPLE); }
-        plain &= new.iter().all(|t| t & LOCAL == 0);
-        for p in &self.params { if p & PARAMT != 0 { let t = self.locals[(p & !PARAMT) as usize].ty; if t & LOCAL != 0 { self.shape[(t & (LOCAL - 1)) as usize] |= if mods(t) != 0 { BYPTR } else { BYVAL }; } } }
-        (self.ltres, self.slots) = (new, old);
+        for l in &mut self.locals { x.slot(&mut l.ty, if l.end | l.weight != 0 || pair { BYVAL } else { 0 }); pair = l.flags & PAIR != 0; }
+        for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); x.slot(&mut t, 0); *c = (c.0, t, TUPLE); }
+        plain &= x.new.iter().all(|t| t & LOCAL == 0);
+        for p in &self.params { if p & PARAMT != 0 { let t = self.locals[(p & !PARAMT) as usize].ty; if t & LOCAL != 0 { x.shape[(t & (LOCAL - 1)) as usize] |= if mods(t) != 0 { BYPTR } else { BYVAL }; } } }
+        (self.ltres, self.shape) = (x.new, x.shape);
+        self.slots = old;
         plain
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {

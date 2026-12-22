@@ -298,11 +298,24 @@ impl Cg {
                 self.relocs.push(r);
             }
             self.stats.words += n;
+            #[cfg(debug_assertions)]
+            self.check_copy(g, k, ins, own, n);
             return;
         }
         let g0 = self.sigs.len() as u32;
         self.sigs.extend(&own.sig);
         self.seen[c] = Seen { g: [g0, self.sigs.len() as u32], ..self.fresh(g, k, ins, own) };
+    }
+    /// Debug builds: the last `n` words, a copy, must be what codegen makes of the instance.
+    #[cfg(debug_assertions)]
+    fn check_copy(&mut self, g: &G, k: &Kept, ins: &Instance, own: &mut Own, n: usize) {
+        let (c0, r0, s0) = (self.code.n, self.relocs.len(), self.sites.len());
+        let x = self.fresh(g, k, ins, own);
+        let at = |i: usize| unsafe { *self.code.p.add(i) };
+        assert!((x.c[1] - x.c[0]) as usize == n && (0..n).all(|i| at(c0 - n + i) == at(c0 + i)), "instance of `{}`: the signature misses something", g.name(g.fns[ins.f as usize].name));
+        let m = r0 - (self.relocs.len() - r0);
+        assert!((m..r0).all(|i| self.relocs[i].target == self.relocs[i + r0 - m].target && self.relocs[i].at + n as u32 == self.relocs[i + r0 - m].at));
+        self.code.hi = self.code.hi.max(self.code.n); self.code.n = c0; self.relocs.truncate(r0); self.sites.truncate(s0);
     }
     fn fresh(&mut self, g: &G, k: &Kept, ins: &Instance, own: &mut Own) -> Seen {
         let (r0, s0) = (self.relocs.len() as u32, self.sites.len() as u32);
