@@ -249,6 +249,7 @@ impl Skim<'_> {
         }
     }
     /// The end of `if`, `match`, a loop or a block.
+    fn at_block(&self, q: u32) -> bool { blocklike(self.t(q)) || self.is(q, s::CONST) && self.t(q + 1) & 63 == k::LC }
     fn block_like(&mut self, mut q: u32) -> u32 {
         let t = self.t(q);
         if t & 63 == k::LIFE { q = self.want(q + 1, k::COLON, "`:`"); if !blocklike(self.t(q)) { fail(q, "expected `while`, `for`, `loop` or `{` after a label"); } return self.block_like(q); }
@@ -262,7 +263,7 @@ impl Skim<'_> {
             },
             s::WHILE | s::MATCH => { q = self.expr(q + 1, true); self.body(q) }
             s::FOR => { q = self.pat(q + 1, true); q = self.want(q, kw(s::IN), "`in`"); q = self.expr(q, true); self.body(q) }
-            _ => self.body(q + 1), // `loop`, `unsafe`
+            _ => self.body(q + 1), // `loop`, `unsafe`, `const`
         }
     }
     fn operand(&mut self, mut q: u32, ns: bool) -> u32 {
@@ -468,7 +469,7 @@ impl Skim<'_> {
         }
         if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.t(q) == UNI && self.t(q + 1) & 63 == k::IDENT || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
         if self.g.tok(q) & 63 == k::MACID && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LC { let e = self.group(q + 2); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
-        if blocklike(self.t(q)) { let e = self.block_like(q); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
+        if self.at_block(q) { let e = self.block_like(q); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
         self.expr(q, false)
     }
     fn meta(&mut self, q: u32) -> u32 {
@@ -552,7 +553,7 @@ impl G {
         if x.is(q, s::IF) { q = x.expr(q + 1, false); }
         q = x.attrs(x.want(q, k::FATARROW, "`=>`"));
         let mut e = q;
-        if blocklike(x.t(q)) { e = x.block_like(q); }
+        if x.at_block(q) { e = x.block_like(q); }
         let block = e != q && x.t(e) != k::DOT && x.t(e) != odd::QUEST;
         if !block { e = x.expr(q, false); }
         if e < end && self.tok(e) == k::COMMA { e + 1 } else if e < end && !block { fail(e, "expected `,` or `}`") } else { e }
