@@ -47,9 +47,11 @@ pub fn all(g: &G) {
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     fx.retry(|fx| {
-        let r = f(fx);
-        if !fx.need_safe { return r; }
-        fx.safe = true; let r = f(fx); fx.safe = false;
+        fx.unfat();
+        let mut r = f(fx);
+        if fx.need_safe { fx.safe = true; r = f(fx); }
+        r = fx.settle_fat(r, &mut f);
+        fx.safe = false;
         r
     })
 }
@@ -254,7 +256,7 @@ fn read_fields(g: &G, adt: u32) {
             let vis = if a.kind != 3 { crate::collect::vis_at(g, a.module, &mut p) } else if g.tok(p) == kw(s::PUB) { fail(p, "visibility qualifiers are not permitted here") } else { 0 };
             let name = if kind == 0 { if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { (l.len() - first) as u32 };
             if a.gt == 0 { fx.reset_sig(); }
-            (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { NONE });
+            (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { fx.self_ty });
             let ty = fx.ty_unsized();
             if fx.unsized_(ty) { if a.kind != 3 && fx.p + 1 >= end { fail(p, "unsupported: field of an unsized type"); } fx.no_size(ty, p); }
             if ty.wrapping_sub(t::PARAM0) < t::NPARAM && (a.kind == 3 || fx.p + 1 < end) && fx.relaxed(adt, ty - t::PARAM0) && !g.asks_size(ty, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
@@ -477,6 +479,7 @@ impl Vm<'_> {
             if *g.ready < 3 { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             crate::image::within(g, fun.module, || fx.func(f as usize));
+            if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
             let k = fx.b.keep(g) as usize;
             POOL.with(|p| p.borrow_mut().push(fx));
             g.cbodies.lock().unwrap().insert(f, k);

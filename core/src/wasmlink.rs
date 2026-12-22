@@ -23,7 +23,7 @@ fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = g.fnobjs.lock().unwrap();
-    let o = order(g, cgs, batches, insts, &fnobjs);
+    let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
     if let Some(x) = cells(g, cgs, &o, &mut vec![]).first() { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; let k = &g.consts[c as usize]; fail(k.tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", g.link_name_of(k))); }
@@ -55,9 +55,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
         first.push(base + (OWN.len() + sigs.len()) as u32);
         let c = &cgs[b.worker as usize];
         let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
-        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 { fidx[f as usize] = n; n += 1; } } }
+        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 && fnpos[f as usize].0 != LATE { fidx[f as usize] = n; n += 1; } } }
         sigs.extend(c.fns[x..y].iter().map(|f| f.1));
     }
+    for &f in g.lates.lock().unwrap().iter() { fidx[f as usize] = first[ipos[fnpos[f as usize].1 as usize] as usize]; }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;

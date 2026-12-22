@@ -56,7 +56,15 @@ impl Fx<'_> {
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
                 let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
                 let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
-                match n { Some((n, t1)) if el != NONE && what == intr::SIZE as u32 => { self.hz(n, t1); self.e2(op::WMUL, t::USIZE, n, size) } _ => size }
+                match n {
+                    Some((n, t1)) if what == intr::SIZE as u32 => {
+                        self.hz(n, t1);
+                        // Its pointer is fat, but what it is may only be known later.
+                        let u = if el != NONE { size } else { self.raw(op::SIZEOF, 0, ty, intr::UNIT as u32, 0) };
+                        self.e2(op::WMUL, t::USIZE, n, u)
+                    }
+                    _ => size,
+                }
             }
             // What it is may not be known yet.
             what if what <= intr::NEEDS_DROP => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },

@@ -1,0 +1,1 @@
+use std::cell::Cell; trait Tr {} struct C(Cell<i32>); impl Tr for C {} struct R(*const u8); impl Tr for R {} fn send<T: Send>(_: T) {} fn sync<T: Sync>(_: T) {} impl<T: Tr> Tr for (T, u8) {} fn f<T: Tr>(t: T) -> impl Tr { (t, 1) } fn g<T: Tr>(t: T) { send(f(t)); } fn main() {}

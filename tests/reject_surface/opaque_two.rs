@@ -1,0 +1,1 @@
+trait Tr { fn a(&self) -> i32; } struct S(i32); impl S { fn own(&self) -> i32 { 1 } } impl Tr for S { fn a(&self) -> i32 { self.0 } } fn f() -> impl Tr { S(1) } impl Tr for i32 { fn a(&self) -> i32 { 1 } } fn g(b: bool) -> impl Tr { if b { return 5; } S(1) } fn main() {}

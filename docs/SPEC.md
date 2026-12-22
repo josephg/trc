@@ -609,7 +609,19 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Required and provided methods, static methods, associated types, associated consts, supertraits, type parameters on
   traits (`Conv<T>`). Impls for any type, including primitives, references, tuples and blanket `impl<T: A> B for T`.
   `Self`, `Self::Item`, `T::Item` and `<T as Tr>::Item` denote what they do in Rust.
-- No `dyn`, no `impl Trait`, no GATs, no higher-ranked bounds, no specialisation, no operator overloading.
+- **`impl Trait`.** As the type of a parameter of a fn, also within it (`&[impl A]`): a type parameter without a name. Such a fn takes explicit arguments
+  for its named parameters only. In the result of a free fn or an inherent method, also within it (`Option<impl A>`): an opaque type, one for each fn, place and
+  list of the fn's generic arguments. Users of the fn see its bounds and nothing else, but for auto traits: it has those of the type behind it, also if
+  that is in another crate. The body must return one type per `impl`, which meets the bounds. A fn may call itself: that value has the opaque type;
+  if nothing else tells the type it is `()`, and a type that would hold itself is an error.
+  `impl A + use<'a, T>` must name all type and constant parameters; what it says of lifetimes is not checked. `impl A + ?Sized` may only stand behind a pointer.
+  Unsupported, with an error: in results of fns of traits and their impls, opaque values in constants, and in one expression both a value of the opaque
+  type and one of the type behind it (`if n == 0 { 5u8 } else { f(n - 1) }`; with `return` it works).
+- **Associated types with parameters** (`type Item<'a> where Self: 'a;`, `type Of<T: Copy, const N: usize>: Bound;`): the impl must give as many type and
+  constant parameters of the same kinds, and its bounds must follow from those of the trait. Each use gives all arguments, and must meet the bounds;
+  constraints may too (`X: Fam<Of<u8> = u16>`). For a type parameter `X`, `X::Of<A>` and `X::Of<B>` are the same type exactly if `A` and `B` are.
+  Not checked: that the number of lifetimes agrees, and that `where Self: 'a` is written where rustc asks for it.
+- No `dyn`, no higher-ranked bounds, no specialisation, no operator overloading.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
   bounds), else find the unique impl whose header unifies with it, then prove that impl's own bounds recursively. If
   inference variables leave more than one impl possible, defer and retry as types become known; error if still ambiguous
@@ -695,7 +707,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 |---|---|
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
-| `dyn Trait`, `async`, GATs, `impl Trait` | Large and separable; after Tier 1. |
+| `dyn Trait`, `async` | Large and separable; after Tier 1. |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |

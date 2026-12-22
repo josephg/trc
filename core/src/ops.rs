@@ -114,6 +114,7 @@ impl<'g> Fx<'g> {
         let tr = self.lang(l);
         if tr == 0 || mods(t) != 0 { return false; }
         if let Some(a) = self.adt_of(t) { return self.g.names.get(TROWN | tr, HEAD | self.g.adts[a as usize].ty).val != 0; }
+        if matches!(self.lk_any(t), Lt::Opq(..)) { self.know(t); }
         self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2)
     }
     /// `*e` for a type with `Deref`.
@@ -397,7 +398,7 @@ impl<'g> Fx<'g> {
             let h = g.deref(ptys[1]).1;
             let hash = |s: &mut Self, t: Ty, r: Ref| { let base = s.args.len(); s.push_arg(E { ty: s.ptr_to(t, REF), v: S(r) }); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, a, &mut |s, fi| {
-                if fi == NONE { let tt = s.tagty(ai); let x = s.load(tt, a.0, a.1); let c = s.e1(op::CAST, t::ISIZE, x, tt); let e = s.temp(E { ty: t::ISIZE, v: S(c) }); let L(p, _) = e.v else { unreachable!() }; hash(s, t::ISIZE, p); return; }
+                if fi == NONE { let tt = s.tagty(ai); let x = s.load(tt, a.0, a.1); let dt = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, dt, x, tt); let e = s.temp(E { ty: dt, v: S(c) }); let L(p, _) = e.v else { unreachable!() }; hash(s, dt, p); return; }
                 let (ft, p, o) = s.part_at(ty, a.0, a.1, fi);
                 match s.addr_of(E { ty: ft, v: L(p, o) }) { S(p) => hash(s, s.sh(ft), p), _ => {} }
             });

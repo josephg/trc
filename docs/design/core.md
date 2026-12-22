@@ -165,7 +165,7 @@ The 7 patterns that fail need features: `impl Trait` as argument and result (4),
 
 **The largest hole is not inference but `?Sized`**: next section.
 
-## 6. `?Sized` (nothing of this is built or measured)
+## 6. `?Sized` (first thoughts; dyn.md answers the questions and replaces this)
 The IR of generic bodies takes `&T` for a thin pointer. The real core has 529 lines with `?Sized` [M]; `str == str`, `Borrow<str>`, `AsRef<[T]>`, `Box<dyn ..>`, `Hash for str` need it, and all of `dyn` behind generics.
 
 **Proposal.** A pointer (`&`, `&mut`, `*const`, `*mut`) to a parameter that is `?Sized`, or to a type whose tail is one, has a size that only the instance knows. Generic bodies already have such values: those of parameter type. So it gets their class: kept in memory, passed as
