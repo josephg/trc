@@ -9,7 +9,13 @@
 - Targets are eventually arm64 (this laptop) and x86_64. Later correction: focus on the performant core; no x86 emission
   for now (**withdrawn 2026-12-22**, see next point). Copying all of rustc's optimisations is not of interest yet.
 - 2026-12-22: Linux/x86-64 and wasm are required targets (SPEC 0). `leaf` may be used again, for building, testing and benchmarks.
-- Speed: features may cost at most 5% in total; PGO iterations should take under 20 s.
+- PGO iterations should take under 20 s.
+- 2026-12-23: **work on autonomously** (add features, review, test, fix, extend the benchmarks) until the user says otherwise.
+  - Speed: may regress more than 5%. With the whole language in, up to 30%, even 50% if needed, against the baseline (b2e0b12: `k100`, `m1`), above all with
+    borrow checking on. That is room for features, not a reason to stop measuring.
+  - Where the spec is unclear, rustc's source decides: `~/3rdparty/rust` (read-only for us; 1.103 development version, our oracle is the installed rustc).
+  - Goal: pass more or less all relevant upstream tests: `tests/ui` and the library tests of rustc, tests of gccrs and other ports.
+  - The borrow checker comes late: users have `cargo check`, and it changes nothing in what a program does. Porting, vendoring or using rustc's is fine. Leave it out of benchmarks for now.
 
 ## Order of work (approved 2026-12-22)
 Goal: Rust's real standard library, preprocessed into a mapped blob with bodies compiled on demand (docs/research/next-features.md).
@@ -18,7 +24,8 @@ Goal: Rust's real standard library, preprocessed into a mapped blob with bodies 
 2. Several files and crates, `cfg`, dependency bodies on demand, blob format. Designed together with 1, built alongside the backends.
 3. A small core of our own: `?`, `for`, operator traits, derives, ranges, items in fns, `const fn`. 4. Inlining of tiny fns.
 5. `dyn`, unsized types, Box/Vec/String/Rc. 6. Formatting, floats, i128, const generics, `impl Trait`. 7. The real core/alloc/std.
-From 3 on, every feature is done when it works on all three targets.
+8. The rest of the language by what upstream tests and real crates need: threads, atomics, unwinding, async, proc macros. 9. Borrow checker.
+From 3 on, every feature is done when it works on all three targets. The share of upstream tests that pass is measured from now on.
 
 
 ## Where things stand
