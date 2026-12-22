@@ -360,7 +360,7 @@ fn expand(g: &G, holes: &[Hole], threads: usize) -> Vec<Result<Filled, CompileEr
 
 /// Where the numbers in a piece start, by table and by kind of definition (`shift`).
 #[derive(Clone, Copy, Default)]
-struct Base { chunk: usize, fns: u32, consts: u32, adts: u32, ty: u32, variants: u32, aliases: u32, traits: u32, atys: u32, titems: u32, impls: u32, timpls: u32, assoc: u32, imports: u32, steps: u32 }
+struct Base { fns: u32, consts: u32, adts: u32, ty: u32, variants: u32, aliases: u32, traits: u32, atys: u32, titems: u32, impls: u32, timpls: u32, assoc: u32, imports: u32, steps: u32 }
 /// Numbers of modules in a chunk: what to add, and the modules around its start, from the inside out. For expansions, which know the final numbers, 0 and none.
 #[derive(Default)]
 struct Mods { base: u32, up: Vec<u32> }
@@ -487,10 +487,10 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
 /// Gives the items of `list`, pairs of a chunk and a piece, their numbers and enters them in the tables. Returns the holes left.
 fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<Hole> {
     if list.is_empty() { return vec![]; }
-    let mut b = Base { fns: g.fns.len() as u32, consts: g.consts.len() as u32, adts: g.adts.len() as u32, ty: g.tys.len() as u32, variants: g.variants.len() as u32, aliases: g.aliases.len() as u32, traits: g.traits.len() as u32, atys: g.atys.len() as u32, titems: g.titems.len() as u32, impls: g.impls.len() as u32, timpls: g.timpls.len() as u32, assoc: g.assoc.len() as u32, imports: g.imports.len() as u32, steps: g.steps.len() as u32, chunk: 0 };
+    let mut b = Base { fns: g.fns.len() as u32, consts: g.consts.len() as u32, adts: g.adts.len() as u32, ty: g.tys.len() as u32, variants: g.variants.len() as u32, aliases: g.aliases.len() as u32, traits: g.traits.len() as u32, atys: g.atys.len() as u32, titems: g.titems.len() as u32, impls: g.impls.len() as u32, timpls: g.timpls.len() as u32, assoc: g.assoc.len() as u32, imports: g.imports.len() as u32, steps: g.steps.len() as u32 };
     let (mut names, t0) = (0, b.titems);
-    let bases: Vec<Base> = list.iter().map(|(c, p)| {
-        let r = Base { chunk: *c, ..b };
+    let bases: Vec<Base> = list.iter().map(|(_, p)| {
+        let r = b;
         b.fns += p.fns.len() as u32; b.consts += p.consts.len() as u32; b.adts += p.adts.len() as u32; b.ty += p.adts.len() as u32; b.variants += p.variants.len() as u32; b.aliases += p.aliases.len() as u32; b.traits += p.traits.len() as u32; b.atys += p.atys.len() as u32;
         b.titems += p.titems.len() as u32; b.impls += p.impls.len() as u32; b.timpls += p.ntimpls; b.assoc += p.assoc.len() as u32; b.imports += p.imports.len() as u32; b.steps += p.steps.len() as u32;
         // All that will ever be entered for these items, here, by imports (without the scopes of traits), and by impls.

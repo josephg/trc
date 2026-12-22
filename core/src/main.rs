@@ -1,7 +1,7 @@
 mod ceval; mod cg; mod collect; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod mac; mod macho; mod par; mod sha; mod util;
 use glob::*;
 use par::par;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 use std::time::Instant;
 use util::*;
@@ -89,10 +89,12 @@ fn report(g: &G, e: &CompileError) {
     let (line, col) = if g.chunks.iter().enumerate().any(|(i, c)| tok as usize >= c.0 + i && tok as usize <= c.0 + i + c.2) { g.place(tok) } else { (0, 1) };
     eprintln!("error: {}\n --> {}:{}:{}", e.msg, g.path, line, col);
 }
+/// More than there are chunks: the tokens of each start one further from its bytes than those of the one before.
+const GAPS: usize = 1024;
 /// Where to cut the source: after a `}` in column 0. Pieces that fit in the cache together with their tokens are walked while they are there.
 fn chunks(src: &[u8], len: usize, threads: usize) -> Vec<(usize, usize, usize)> {
-    // For tests: chunks of a few bytes.
-    let want = std::env::var("CHUNK").ok().and_then(|x| x.parse().ok()).unwrap_or(if threads > 1 { (len / (threads * 4)).clamp(64 << 10, 256 << 10) } else { 256 << 10 });
+    // `CHUNK` is for tests: chunks of a few bytes. There is room for `GAPS` of them.
+    let want = std::env::var("CHUNK").ok().and_then(|x| x.parse().ok()).unwrap_or(if threads > 1 { (len / (threads * 4)).clamp(64 << 10, 256 << 10) } else { 256 << 10 }).max(len / (GAPS - 2));
     let (mut v, mut s) = (vec![], 0);
     while s < len || v.is_empty() {
         let mut e = (s + want).min(len);
@@ -143,7 +145,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     mark!("read");
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind them is room for the macros of `core` and for expansions.
-    let ptok = len + 1024;
+    let ptok = len + GAPS;
     let x0 = ptok + mac::PTOKS;
     if x0 >= lex::XMAX / 2 { eprintln!("error: {input}: file too large"); return 1; }
     let more = (2 * lex::XMAX - ptok) * 4;
@@ -584,15 +586,12 @@ fn signatures(g: &'static G, threads: usize) {
     if tr { traits(g); }
     let impls = g.impls.slice(0, g.impls.len());
     let clash = each(g, &mut fx, threads, impls.len(), |fx, i, clash| if impls[i].for_tok != 0 { trait_impl(g, fx, &impls[i]) } else { inherent_impl(g, fx, &impls[i], clash) });
-    subt(" heads");
     cands(g, &mut fx, &clash);
     for im in impls { if im.for_tok != 0 { link_impl(g, im); } }
-    subt(" link");
     if *g.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, FDROP), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr;
     *g.ready.get_mut() = 1;
     if tr { for im in impls { if im.for_tok != 0 { impl_types(g, &mut fx, im, im.id as usize); } } }
-    subt(" types");
     *g.ready.get_mut() = 2;
     for i in 0..g.adts.len() {
         let a = *g.adts.at(i);
