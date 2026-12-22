@@ -663,6 +663,12 @@ variant's fields for enums). References and raw pointers never drop.
   operand of `&&` and `||` drop theirs at once; `match` and `if let` scrutinee temporaries live to the end of the
   statement; those in the head of a `for` until the loop ends. `let x = &temp;` extends the temporary to the block.
   `let _ = value();` drops at once.
+- **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
+  condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
+- **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot
+  stand beside a `let`, and `e` ends at `&&` or `||`. If a part fails, what those before it left is dropped, last first, then what `else`, the next arm or the
+  end of the loop does follows. In an arm, what a `let` in the guard binds drops before what the pattern binds. Unsupported, with an error: such a guard
+  behind alternatives of which several may match a value.
 - An exit in the middle of an expression drops finished owned operands first, then temporaries.
 - By-value captures are fields of the closure: dropped in the order of first use, parts of one variable in field order. With
   `move`, a `Copy` field is copied and its owner stays outside. Moving out of a type with `Drop` captures all of it.
