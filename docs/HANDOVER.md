@@ -53,7 +53,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `load.rs` files and chunks, positions of tokens; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
-  pass, with `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
+  pass, with `wide.rs` `i128` and `u128`, `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
   `image.rs` libraries and their images, `opts.rs` command line, `lib/core.rs` our core (docs/design/core.md); `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (see "In flight"). `experiments/` one-off measurements.
 - `tests/run*`, `panic`, `spec_*` must behave as with rustc; `reject*`, `spec_*_err` must be rejected (`tests/reject.sh`); `tests/chunks.sh`: the place of the cuts between chunks does not matter.
@@ -66,6 +66,9 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
+- Numbers against rustc, random, all with `-n N -s SEED`: `tools/litfuzz.py` float literals, `tools/numfuzz.py` arithmetic and casts of all types (`-t TARGET`), `tools/lexfuzz.py` text for the lexer. `tools/unicode.py` makes the tables of `unicode.rs`.
+- `core/rt/routines.rs`: what the machines lack (128-bit `*`, `/`, `%`, shifts, conversions; `%` of floats), in the language itself. `tools/routines.sh COMPILER` compiles it into `core/src/routines.rs`. **After any change of codegen**: build, run it,
+  build, run it, build; `tools/check.sh` fails if the file is not what the compiler makes.
 - A test in `run_files`, `reject_files`, `spec_files*` is a directory with a `main.rs`; all test scripts take directories.
 - `tools/cutfile.py FILE.rs OUTDIR` cuts a program at its modules into a tree of files of 1 to 100 KB. `tools/filefuzz.py` makes random trees out of tests (`--vis`, `--flat`), `tools/skipcheck.py` checks that what `cfg` leaves out is skipped right.
 - `tools/race.py COMPILER files..` compiles again and again with several threads and compares the outputs.
@@ -134,7 +137,8 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
-- Not checked in strings: see SPEC 10. No raw strings or `r#name`, also in `#[path = r".."]` and `mod r#type;`.
+- Numbers: `%` of floats in a closure whose type is only known later is rejected ("annotate it"). C strings have no type yet. rustc takes some literals with unknown suffixes as arguments of macros; we do not.
+  `stringify!` of a doc comment gives `#[doc = ".."]`. `r#foo` and `foo` are the same to the rules of a macro. EXPERIMENTS 35.
 - Two globs with different items of one name (E0659) are found where the name is used in a body or signature, but not when `use a::f;` names it through module `a`, nor for macros: there one of the two is taken.
 - Diagnostics are minimal and there is no borrow checking.
 
