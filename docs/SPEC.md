@@ -138,16 +138,18 @@ for example on `fn pick<'a>(a: &'a T, b: &'a T) -> &'a T` and `struct P<'a> { s:
 Pattern   = "|"? PatNoAlt ( "|" PatNoAlt )*
 PatNoAlt  = "_"
           | LitPat
-          | RangeEnd "..=" RangeEnd
+          | RangeEnd ( "..=" | ".." ) RangeEnd | RangeEnd ".." | ( "..=" | ".." ) RangeEnd
+          | "[" PatList "]"                      (* an element `X..` needs parentheses *)
           | "ref"? "mut"? IDENT ( "@" PatNoAlt )?
           | PathExpr                            (* const, unit struct or unit variant *)
           | PathExpr "(" PatList ")"
           | PathExpr "{" ( FieldPat ( "," FieldPat )* ( "," ".."? )? | ".."? ) "}"
           | "(" PatList ")"                     (* one Pattern without a comma = parentheses *)
           | ( "&" | "&&" ) "mut"? PatNoAlt      (* operand may not be a bare range *)
-PatList   = ( Pattern ( "," Pattern )* ( "," ".."? )? | ".."? )
+PatList   = ( Elem ( "," Elem )* ","? )?       (* one ".." at most *)
+Elem      = Pattern | ".." | "ref"? "mut"? IDENT "@" ".."      (* the last form only in "[ ]" *)
 FieldPat  = IDENT ":" Pattern | "ref"? "mut"? IDENT
-LitPat    = "-"? INT | CHAR | BYTE | "true" | "false"
+LitPat    = "-"? INT | CHAR | BYTE | STR | BSTR | "true" | "false"
 RangeEnd  = "-"? INT | CHAR | BYTE | PathExpr
 ```
 
@@ -282,7 +284,7 @@ Not checked: whether an attribute fits the kind of item (but for `repr`), its ar
 ### 4.6 Patterns and locals
 An identifier pattern without `ref`, `mut` or `@` that resolves in the value namespace (§4.3 steps 2–3) to a const, unit
 struct or unit variant is a path pattern, not a binding. So each such identifier costs one module-scope lookup. A
-binding may shadow a fn. Shadowing a static or tuple struct is an error (unchecked). `let` bindings are in scope from
+binding may shadow a fn. Shadowing a static or tuple struct is an error. `let` bindings are in scope from
 the *end* of the `let` statement. All alternatives of an or-pattern bind the same names with the same types. Otherwise a
 name may occur once in a pattern, and once in a parameter list.
 
@@ -421,13 +423,16 @@ Builtin methods and constants:
 Matching uses Rust's **default binding modes**. The mode starts as *move*. When a non-reference pattern (struct, tuple,
 variant, literal, range, path) meets a value of type `&U` or `&mut U`, the reference is stripped (repeatedly) and the
 mode becomes *ref* or *ref mut*; once *ref*, it stays *ref*. A plain binding then has type `U`, `&U` or `&mut U`
-according to the mode. Under a non-move mode, explicit `ref`, `mut` and `&` patterns are an error (unchecked). `_`,
-bindings and `&p` do not strip references.
-- Literal and range patterns take the type of the scrutinee. Range ends are inclusive, ordered per that type.
-- Const patterns are allowed for integer, `bool` and `char` consts.
+according to the mode. `ref`, `ref mut` and `mut` before a name set the mode for it, `mut` to *move*, and what is behind `&p` starts with *move* again (edition 2021). `_`,
+bindings, `&p`, constants and string literals do not strip references: a string literal has type `&str`, a byte string `&[u8; N]` or, if a `&[u8]` is matched, that.
+- Literal and range patterns take the type of the scrutinee. Ranges are ordered per that type, must not be empty, and may lack either end.
+- `[..]` matches arrays and slices. Of a slice it tests the length; an array must have a length that fits. `x @ ..` binds the rest: a slice, or an array of what is left. Elements of an array
+  can be moved out one by one, unless `x @ ..` takes them together. What is left goes from the last to the first, where a run of elements that nothing takes out counts as one value.
+- Const patterns are taken apart: numbers, `bool`, `char`, references, tuples, arrays, slices and text. Structs and enums need a derived `PartialEq`, which does not exist yet, so they are an error. So are constants
+  that depend on type parameters; one from an impl for all types would do for rustc if it does not, here it is "unsupported".
 - Arms are tried top to bottom, first match wins; guards are evaluated after their pattern matches.
-- Non-exhaustive `match`, and refutable patterns in `let`/`for`/parameters, are unchecked. Emitting a trap for the "no
-  arm matched" edge is recommended.
+- A `match` must be exhaustive, and patterns in `let`, `for` and parameters irrefutable, by the rules of rustc: arms with guards do not count, `usize` and `isize` end nowhere (only `0..` covers all), variants with a
+  field of an empty type may be left out if the place surely holds a value (not behind a reference or pointer, nor in a static). Unreachable arms are fine. `exh.rs`; an error comes after those of types.
 
 ## 7. Constants and statics
 
@@ -530,7 +535,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
   initialisation, mutability, `unsafe`.
 - Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
-- Exhaustiveness and reachability of patterns; refutable patterns where irrefutable ones are required.
+- Reachability of patterns.
 - `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
   the deny-by-default lints of §9.
 
@@ -665,8 +670,8 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
-| Borrow checking, exhaustiveness checking | Per-fn analyses on an IR that parallelise trivially. They will add time to a real compiler; benchmark conclusions should allow for that. |
-| Items in fn bodies, `const fn`, let chains, slice patterns, string patterns, exclusive range patterns | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
+| Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
+| Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Several crates, incremental builds, debug info | docs/design/crates.md; not there yet. |
 
 ## 13. Representativeness
