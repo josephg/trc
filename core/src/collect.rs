@@ -728,8 +728,8 @@ impl<'g> Collect<'g> {
             let tk = self.p; let t = self.t();
             match t & 63 {
                 // `::`: a step of its own, see `imports::first`.
-                k::PATH if up == 0 => { self.p += 1; self.o.steps.push(Step { up, sym: s::UNDERSCORE, tok: tk }); up = self.o.steps.len() as u32; if self.t() == k::STAR { fail(tk, "cannot glob-import all possible crates"); } if self.t() & 63 != k::LC { continue; } }
-                k::STAR => { self.p += 1; if up == 0 { fail(tk, "bare glob"); } return self.import(up, 0, vis, GLOB); }
+                k::PATH if up == 0 => { self.p += 1; let root = self.g.e15.0 && self.t() == k::STAR; self.o.steps.push(Step { up, sym: if root { s::CRATE } else { s::UNDERSCORE }, tok: tk }); up = self.o.steps.len() as u32; if self.t() == k::STAR && !root { fail(tk, "cannot glob-import all possible crates"); } if self.t() & 63 != k::LC { continue; } }
+                k::STAR => { self.p += 1; if up == 0 { if !self.g.e15.0 { fail(tk, "bare glob"); } self.o.steps.push(Step { up, sym: s::CRATE, tok: tk }); up = self.o.steps.len() as u32; } return self.import(up, 0, vis, GLOB); }
                 k::LC => {
                     let end = self.p + (t >> 6); self.p += 1;
                     // `a::{}`: there must be an `a`.
@@ -745,6 +745,24 @@ impl<'g> Collect<'g> {
                     if more { self.p += 1; continue; }
                     let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { let l = self.o.steps[up as usize - 1]; if self.g.tok(l.tok) & 63 == k::KW { fail(tk, "imports of a crate root or a parent module need to be explicitly named: `use .. as name`"); } l.sym };
                     return self.import(up, name, vis, if only || name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
+                }
+                // `$p:path`
+                k::NTO if up == 0 => {
+                    let end = tk + (t >> 6);
+                    self.p += 1;
+                    if self.t() == k::PATH { self.o.steps.push(Step { up, sym: s::UNDERSCORE, tok: self.p }); up = self.o.steps.len() as u32; self.p += 1; }
+                    loop {
+                        let t = self.t();
+                        if self.p >= end || !matches!(t & 63, k::IDENT | k::KW) { fail(self.p, "expected identifier"); }
+                        self.o.steps.push(Step { up, sym: t >> 6, tok: self.p }); up = self.o.steps.len() as u32; self.p += 1;
+                        if self.p >= end || self.t() != k::PATH { break; }
+                        self.p += 1;
+                    }
+                    if self.p < end { fail(self.p, "unexpected generic arguments in path"); }
+                    self.p = end + 1;
+                    if self.eat(k::PATH) { continue; }
+                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { self.o.steps[up as usize - 1].sym };
+                    return self.import(up, name, vis, if name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
                 }
                 _ => fail(tk, "expected path"),
             }
@@ -849,9 +867,10 @@ fn within(g: &G, m: u32, mut q: u32) -> u32 {
     if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && g.real(m) != *g.root { return g.real(g.modules[g.real(m) as usize].parent); }
     let mut up = vec![g.real(m)];
     while *up.last().unwrap() != *g.root { up.push(g.real(g.modules[*up.last().unwrap() as usize].parent)); }
-    let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ if g.is_root(g.tok(q)) => up.len() - 1, _ => fail(q, "relative paths are not supported in visibilities") };
-    while g.tok(q + 1) == k::PATH {
-        q += 2;
+    let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ if g.is_root(g.tok(q)) => up.len() - 1, _ if g.e15.0 => up.len(), _ => fail(q, "relative paths are not supported in visibilities") };
+    let mut rel = i == up.len();
+    if rel { i -= 1; }
+    while std::mem::take(&mut rel) || g.tok(q + 1) == k::PATH && { q += 2; true } {
         let sym = g.tok(q) >> 6;
         if sym == s::SUPER { i += 1; continue; }
         if i >= up.len() { fail(q, NOTAROUND); }

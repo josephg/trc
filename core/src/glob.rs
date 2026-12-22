@@ -365,6 +365,8 @@ pub struct G {
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
     pub has_externs: Phase<bool>,
+    /// Edition 2015, in which `use a::b` and `::a::b` start at the root: is this crate of it, and is any crate?
+    pub e15: Phase<(bool, bool)>,
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
 }
@@ -1622,6 +1624,16 @@ impl G {
     pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r, _ => self.outside(m, sym) } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
+    /// The root of the crate of module `m` if that is of edition 2015.
+    #[inline]
+    pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
+    #[cold]
+    fn root15_(&self, m: u32) -> Option<u32> { let r = self.crate_of(m); self.crates.iter().any(|c| c.root == r && c.edition == "2015").then_some(r) }
+    /// What `::sym` is in module `m`, in namespace `ns`.
+    pub fn colons(&self, m: u32, sym: u32, ns: usize) -> Def { match self.root15(m).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
+    /// The edition of the crate with the token `q`; that of our core for the macros that are built in.
+    #[cold]
+    pub fn edition(&self, q: u32) -> &str { self.crates.iter().rev().find(|c| q >= if q >= crate::load::X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool { crate::mac::dollar(t) && self.names.get(0, t >> 6).ty == mkdef(d::MOD, *self.root) }
     /// The root of the crate that module `m` is in.

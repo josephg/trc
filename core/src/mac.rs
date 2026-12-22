@@ -603,10 +603,11 @@ impl Def_<'_> {
                 if (f >> 6).wrapping_sub(s::FR_BLOCK) > fr::VIS || f & 63 != k::IDENT { fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f >> 6))); }
                 if self.arm.vars.iter().any(|v| v.sym == n >> 6) { fail(q + 1, "duplicate matcher binding"); }
                 let v = self.arm.vars.len() as u32;
-                self.arm.vars.push(MVar { sym: n >> 6, kind: (f >> 6) - s::FR_BLOCK, depth: reps.len() as u32, base: self.arm.nlv as u32 });
+                let kind = match (f >> 6) - s::FR_BLOCK { fr::PAT if matches!(g.edition(g.srcpos(q)), "2015" | "2018") => fr::PATP, x => x };
+                self.arm.vars.push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
                 self.arm.nlv += reps.len() + 1;
                 for r in &*reps { self.arm.reps[*r as usize].vars.push(v); }
-                self.arm.ops.push(Op::Frag((f >> 6) - s::FR_BLOCK, v));
+                self.arm.ops.push(Op::Frag(kind, v));
                 q += 4;
             } else if matches!(t & 63, k::LP | k::LB | k::LC) {
                 self.arm.ops.push(Op::Open(t & 63));
@@ -981,7 +982,7 @@ impl<'g> X<'g> {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
             if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 || x == mkdef(d::MOD, g.core.0) }) { return (core(), q, q + 2); } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
-            let mut x = if a != p { g.outside(from, g.tok(a) >> 6) } else { g.first(from, g.tok(a) >> 6, 0) };
+            let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, from) }; a += 2; }
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
@@ -1685,7 +1686,7 @@ pub fn macro_imports(g: &G) -> bool {
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
         // At the root an exported macro has its name already.
-        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
+        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
         if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
         // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
         let own = if im.up != 0 || new { v } else if g.mac_of(di(x)).exported { 0 } else { *g.root };
