@@ -132,13 +132,6 @@ pub mod cmp {
         fn lt(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Less)) } fn le(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Less | Equal)) }
         fn gt(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Greater)) } fn ge(&self, o: &[A]) -> bool { matches!(PartialOrd::partial_cmp(self, o), Some(Greater | Equal)) }
     }
-    macro_rules! tuples { ($(($($T:ident $i:tt)*))*) => { $(
-        impl<$($T: PartialEq),*> PartialEq for ($($T,)*) { #[inline] fn eq(&self, o: &Self) -> bool { $(self.$i == o.$i)&&* } }
-        impl<$($T: Eq),*> Eq for ($($T,)*) {}
-        impl<$($T: PartialOrd),*> PartialOrd for ($($T,)*) { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { $(match self.$i.partial_cmp(&o.$i) { Some(Equal) => {} x => return x })* Some(Equal) } }
-        impl<$($T: Ord),*> Ord for ($($T,)*) { fn cmp(&self, o: &Self) -> Ordering { $(match self.$i.cmp(&o.$i) { Equal => {} x => return x })* Equal } }
-    )* } }
-    tuples! { (A 0) (A 0 B 1) (A 0 B 1 C 2) (A 0 B 1 C 2 D 3) (A 0 B 1 C 2 D 3 E 4) }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct Reverse<T>(pub T);
     impl<T: PartialOrd> PartialOrd for Reverse<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { o.0.partial_cmp(&self.0) } }
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
@@ -172,8 +165,6 @@ pub mod fmt {
     macro_rules! debug { ($($t:ty)*) => { $( impl Debug for $t {} )* } }
     debug! { () i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool char str f32 f64 }
     impl Debug for &str {} impl<T: Debug> Debug for &T {} impl<T: Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: Debug> Debug for &[T] {} impl<T> Debug for *const T {} impl<T> Debug for *mut T {}
-    macro_rules! tuples { ($($($T:ident)*;)*) => { $( impl<$($T: Debug),*> Debug for ($($T,)*) {} )* } }
-    tuples! { A; A B; A B C; A B C D; A B C D E; A B C D E F; }
 }
 pub mod default {
     #[lang = "Default"] pub trait Default: Sized { fn default() -> Self; }
@@ -184,7 +175,6 @@ pub mod default {
     impl Default for char { #[inline] fn default() -> char { '\0' } }
     impl Default for () { #[inline] fn default() {} }
     impl Default for &str { #[inline] fn default() -> Self { "" } }
-    impl<A: Default, B: Default> Default for (A, B) { fn default() -> (A, B) { (A::default(), B::default()) } }
 }
 pub mod num {
     #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
@@ -260,9 +250,6 @@ pub mod hash {
     impl Hash for &str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self) } }
     impl<T: Hash> Hash for &[T] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
     impl<T: Hash> Hash for [T] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_length_prefix(self.len()); Hash::hash_slice(self, state) } }
-    macro_rules! tuples { ($($($T:ident $i:tt)*;)*) => { $( impl<$($T: Hash),*> Hash for ($($T,)*) { #[inline] fn hash<S: Hasher>(&self, state: &mut S) { $( self.$i.hash(state); )* } } )* } }
-    tuples! { A 0; A 0 B 1; A 0 B 1 C 2; A 0 B 1 C 2 D 3; A 0 B 1 C 2 D 3 E 4; A 0 B 1 C 2 D 3 E 4 F 5; A 0 B 1 C 2 D 3 E 4 F 5 G 6; A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7; A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8;
-        A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9; A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10; A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11; }
 }
 /// What rustc compiles to instructions, under its names. The bodies are for backends that do not know them.
 pub mod intrinsics {
@@ -793,13 +780,37 @@ floats! {
     f32 [MANTISSA_DIGITS u32 = 24; DIGITS u32 = 6; EPSILON f32 = 1.19209290e-07; MIN f32 = -3.40282347e+38; MIN_POSITIVE f32 = 1.17549435e-38; MAX f32 = 3.40282347e+38; MIN_EXP i32 = -125; MAX_EXP i32 = 128; MIN_10_EXP i32 = -37; MAX_10_EXP i32 = 38;]
     f64 [MANTISSA_DIGITS u32 = 53; DIGITS u32 = 15; EPSILON f64 = 2.2204460492503131e-16; MIN f64 = -1.7976931348623157e+308; MIN_POSITIVE f64 = 2.2250738585072014e-308; MAX f64 = 1.7976931348623157e+308; MIN_EXP i32 = -1021; MAX_EXP i32 = 1024; MIN_10_EXP i32 = -307; MAX_10_EXP i32 = 308;]
 }
+mod tuple {
+    use super::{cmp::Ordering::{self, Equal}, default::Default, fmt::Debug, hash::{Hash, Hasher}};
+    macro_rules! tuples {
+        ([$($done:tt)*]) => {};
+        ([$($T:ident $i:tt)*] $U:ident $j:tt $($rest:tt)*) => { tuples! { @ $($T $i)* $U $j } tuples! { [$($T $i)* $U $j] $($rest)* } };
+        (@ $($T:ident $i:tt)*) => {
+            impl<$($T: PartialEq),*> PartialEq for ($($T,)*) { #[inline] fn eq(&self, o: &Self) -> bool { $(self.$i == o.$i)&&* } #[inline] fn ne(&self, o: &Self) -> bool { $(self.$i != o.$i)||* } }
+            impl<$($T: Eq),*> Eq for ($($T,)*) {}
+            impl<$($T: PartialOrd),*> PartialOrd for ($($T,)*) { #[inline] fn partial_cmp(&self, o: &Self) -> Option<Ordering> { $(match self.$i.partial_cmp(&o.$i) { Some(Equal) => {} x => return x })* Some(Equal) } }
+            impl<$($T: Ord),*> Ord for ($($T,)*) { #[inline] fn cmp(&self, o: &Self) -> Ordering { $(match self.$i.cmp(&o.$i) { Equal => {} x => return x })* Equal } }
+            impl<$($T: Default),*> Default for ($($T,)*) { #[inline] fn default() -> Self { ($($T::default(),)*) } }
+            impl<$($T: Hash),*> Hash for ($($T,)*) { #[inline] fn hash<S: Hasher>(&self, state: &mut S) { $( self.$i.hash(state); )* } }
+            impl<$($T: Debug),*> Debug for ($($T,)*) {}
+        }
+    }
+    tuples! { [] A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11 }
+}
+// The one of a crate is that of its edition.
 pub mod prelude {
-    pub use super::cmp::{Eq, Ord, PartialEq, PartialOrd};
-    pub use super::convert::{AsMut, AsRef, From, Into, TryFrom, TryInto};
-    pub use super::default::Default;
-    pub use super::marker::{Send, Sync, Unpin};
-    pub use super::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
-    pub use super::option::Option::{self, None, Some};
-    pub use super::result::Result::{self, Err, Ok};
-    pub use super::mem::{align_of, align_of_val, drop, size_of, size_of_val};
+    pub mod v1 {
+        pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
+        pub use crate::convert::{AsMut, AsRef, From, Into};
+        pub use crate::default::Default;
+        pub use crate::marker::{Send, Sync, Unpin};
+        pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, IntoIterator, Iterator};
+        pub use crate::option::Option::{self, None, Some};
+        pub use crate::result::Result::{self, Err, Ok};
+        pub use crate::mem::{align_of, align_of_val, drop, size_of, size_of_val};
+    }
+    pub mod rust_2015 { pub use super::v1::*; }
+    pub mod rust_2018 { pub use super::v1::*; }
+    pub mod rust_2021 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
+    pub mod rust_2024 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
 }
