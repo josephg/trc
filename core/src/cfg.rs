@@ -5,18 +5,15 @@ use crate::{collect::OFF, glob::*, lex::*};
 use std::sync::OnceLock;
 
 /// What is set: `name` or `name="value"`. As symbols (name, literal or 0), made when the first predicate is met.
-pub struct Cfg { pub list: Vec<String>, set: Phase_ }
-type Phase_ = crate::util::Phase<OnceLock<Vec<(u32, u32)>>>;
+pub struct Cfg { pub list: Vec<String>, set: OnceLock<Vec<(u32, u32)>> }
 /// Room that the text of all names needs, in front of what macros make.
 pub const TEXT: usize = 1 << 14;
 impl Cfg {
     pub fn new(more: &[String]) -> Self {
         let mut list: Vec<String> = ["debug_assertions", "unix", "target_os=\"macos\"", "target_family=\"unix\"", "target_arch=\"aarch64\"", "target_pointer_width=\"64\"", "target_endian=\"little\"", "target_vendor=\"apple\"", "panic=\"abort\"", "target_env=\"\""].map(String::from).to_vec();
         list.extend_from_slice(more);
-        Cfg { list, set: Phase_::new(OnceLock::new()) }
+        Cfg { list, set: OnceLock::new() }
     }
-    /// To be called when symbols start anew.
-    pub fn reset(&self) { *self.set.get_mut() = OnceLock::new(); }
 }
 impl G {
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.

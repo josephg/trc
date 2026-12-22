@@ -107,7 +107,6 @@ fn chunks(src: &[u8], len: usize, threads: usize) -> Vec<(usize, usize, usize)> 
 /// Lexes all chunks and walks the items in each. If anything is wrong and there are several, then maybe with the guess where to
 /// cut, and all is done again in one piece: so errors never depend on the number of threads.
 fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, CompileError> {
-    let mut scale = 1;
     loop {
         *g.mac.offsets.get_mut() = g.chunks.iter().map(|_| Default::default()).collect();
         let tp = g.toks as usize;
@@ -115,10 +114,9 @@ fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, Com
             let (s, e, _) = g.chunks[i];
             let (base, mut l) = (s + i, lex::Loose::default());
             let n = lex::lex(g.src, s, e, unsafe { (tp as *mut u32).add(base) }, &g.syms, None, Some(&mut l)).map_err(|e| Some(e))?;
-            if g.syms.full.load(Relaxed) || l.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != lex::kw(lex::s::MOD)) { return Err(None); }
+            if l.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != lex::kw(lex::s::MOD)) { return Err(None); }
             Ok((n, l, guard(|| collect::walk(g, base as u32, (base + n) as u32))))
         });
-        if g.syms.full.load(Relaxed) { scale *= 8; *g.syms.get_mut() = lex::Syms::new(len, scale, threads == 1); g.cfg.reset(); continue; }
         let one = g.chunks.len() == 1;
         let (mut loose, mut walks, mut bad) = (vec![], vec![], None);
         for (i, r) in res.into_iter().enumerate() {
@@ -153,7 +151,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool, cfgs: &[String]) 
     let toks = if threads > 1 && len < 4 << 20 { reserve(ptok * 4 + more) } else { reserve_more(ptok * 4, len / 2, more) } as *mut u32;
     let cap = len + (1 << 22); // a token has at least a byte; macros make more than there is in the source
     let g = G {
-        src, toks, syms: Phase::new(lex::Syms::new(len, 1, threads == 1)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
+        src, toks, syms: Phase::new(lex::Syms::new(len)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),

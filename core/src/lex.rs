@@ -1,7 +1,7 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
 use crate::util::*;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 macro_rules! kinds { ($($n:ident)*) => { #[allow(non_camel_case_types, clippy::upper_case_acronyms)] #[repr(u32)] enum K_ {$($n),*} pub mod k { use super::K_; $(pub const $n: u32 = K_::$n as u32;)* } } }
 kinds! { EOF IDENT KW INT INTBIG CHAR BYTE STR BSTR LIFE
@@ -57,16 +57,14 @@ pub const XMAX: usize = 1 << 28;
 pub const UNMATCHED: &str = "unmatched closing bracket";
 /// Symbols that macros may add, see `Syms::fresh`.
 const FRESH: usize = 1 << 25;
-/// Lock-free symbol table. Names of up to 8 bytes are their own key (exact); longer ones use a
-/// 63-bit hash with the top bit set. Ids are dense but schedule-dependent: never order by them.
+/// Lock-free symbol table in levels, each four times the size of the one before. A name lives within `WIN` slots of its home, in the first level
+/// where these are not all taken by others. Slots are never freed, so all threads agree on where that is, and nothing ever moves. Names of up to 8
+/// bytes are their own key (exact); longer ones use a 63-bit hash with the top bit set. Ids are dense but schedule-dependent: never order by them.
 pub struct Syms {
-    slots: AtomicPtr<Slot>, // these two change only in `grow`
-    mask: AtomicU64,
-    solo: bool,
+    tabs: [(*mut Slot, u64); LEVELS],
     /// Every new name writes this, every name read needs the fields around it.
     next: Alone<AtomicU32>,
     pub names: VArr<u32>,
-    pub full: std::sync::atomic::AtomicBool,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
 }
@@ -77,22 +75,19 @@ struct Slot {
 }
 unsafe impl Sync for Syms {}
 unsafe impl Send for Syms {}
+const LEVELS: usize = 5;
+const WIN: u64 = 16;
+#[inline]
+fn home(key: u64) -> u64 { key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20 }
 impl Syms {
-    /// `solo`: only one thread will add symbols, so the table can grow in place. Otherwise it reports `full`.
-    pub fn new(src_len: usize, scale: usize, solo: bool) -> Self {
+    pub fn new(src_len: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
-        // to spare costs a few page faults; too little for several threads means lexing twice.
-        let few = if solo { 4096 } else { (src_len / 50).clamp(4096, 16384) };
-        let cap = ((src_len / 400).max(few) * scale).next_power_of_two();
-        let t = Syms {
-            slots: AtomicPtr::new(reserve(cap * 16) as *mut Slot),
-            mask: AtomicU64::new(cap as u64 - 1),
-            solo,
-            next: Alone(AtomicU32::new(0)),
-            names: VArr::new(if solo { src_len + PRE.len() + 2 } else { cap + 1 } + FRESH),
-            full: false.into(),
-            macs: false.into(),
-        };
+        // to spare costs a few page faults, too little a second probe for some names.
+        let cap = (src_len / 400).max(4096).next_power_of_two();
+        // One reservation: levels that are not needed cost nothing.
+        let at = |i: usize| cap * ((1 << (2 * i)) - 1) / 3 + i * WIN as usize;
+        let p = reserve(at(LEVELS) * 16) as *mut Slot;
+        let t = Syms { tabs: std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1)), next: Alone(AtomicU32::new(0)), names: VArr::new(src_len + PRE.len() + 2 + FRESH), macs: false.into() };
         for (i, n) in PRE.iter().enumerate() {
             let mut b = [0u8; 40];
             b[..n.len()].copy_from_slice(n.as_bytes());
@@ -110,67 +105,39 @@ impl Syms {
         self.names.set(id as usize, off);
         Some(id)
     }
-    /// Moves to a table four times the size. Ids stay the same.
-    #[cold]
-    #[inline(never)]
-    fn grow(&self) {
-        let (old, n) = (self.slots.load(Relaxed), self.mask.load(Relaxed) + 1);
-        let new = reserve(n as usize * 4 * 16) as *mut Slot;
-        for i in 0..n as usize {
-            let s = unsafe { &*old.add(i) };
-            let key = s.key.load(Relaxed);
-            if key == 0 { continue; }
-            let mut i = key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
-            let d = loop { let d = unsafe { &*new.add((i & (n * 4 - 1)) as usize) }; if d.key.load(Relaxed) == 0 { break d; } i += 1; };
-            d.key.store(key, Relaxed);
-            d.id.store(s.id.load(Relaxed), Relaxed);
-        }
-        self.slots.store(new, Relaxed);
-        self.mask.store(n * 4 - 1, Relaxed);
-    }
     #[inline]
     pub fn intern(&self, key: u64, off: u32) -> u32 {
-        let mut i = key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
-        loop {
-            let mask = self.mask.load(Relaxed);
-            let s = unsafe { &*self.slots.load(Relaxed).add((i & mask) as usize) };
+        let (t, mask) = self.tabs[0];
+        self.probe(t, home(key) & mask, key, off).unwrap_or_else(|| self.higher(key, off))
+    }
+    /// Looks through the `WIN` slots from `i` on, and enters the name if one is free.
+    #[inline(always)]
+    fn probe(&self, t: *mut Slot, mut i: u64, key: u64, off: u32) -> Option<u32> {
+        let end = i + WIN;
+        while i < end {
+            let s = unsafe { &*t.add(i as usize) };
             let cur = s.key.load(Acquire);
             if cur == key {
                 loop {
                     let id = s.id.load(Acquire);
-                    if id != 0 {
-                        return id - 1;
-                    }
+                    if id != 0 { return Some(id - 1); }
                     std::hint::spin_loop();
                 }
             }
             if cur == 0 {
-                // Claim nothing more once full: with no free slot left, probing would never end.
-                if self.full.load(Relaxed) {
-                    return 0;
-                }
-                if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
-                    continue;
-                }
+                if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
                 let id = self.next.0.fetch_add(1, Relaxed);
-                if id as u64 > mask / 4 * 3 {
-                    if self.solo {
-                        self.names.set(id as usize, off);
-                        s.id.store(id + 1, Release);
-                        self.grow();
-                        return id;
-                    }
-                    self.full.store(true, Relaxed);
-                    s.id.store(1, Release);
-                    return 0;
-                }
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);
-                return id;
+                return Some(id);
             }
             i += 1;
         }
+        None
     }
+    #[cold]
+    #[inline(never)]
+    fn higher(&self, key: u64, off: u32) -> u32 { self.tabs[1..].iter().find_map(|(t, mask)| self.probe(*t, home(key) & mask, key, off)).expect("symbol table full") }
 }
 
 const K1: u64 = 0xa076_1d64_78bd_642f;
