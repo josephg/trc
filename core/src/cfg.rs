@@ -123,6 +123,7 @@ impl G {
                 k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),
                 k::LC if !semi && d <= 0 => return q + (t >> 6) + 1,
                 k::LP | k::LB | k::LC => q += t >> 6,
+                k::IDENT if first && default_item(self, q) => { q += 1; continue; }
                 k::KW if first => match t >> 6 {
                     s::PUB => { q += 1; if self.tok(q) & 63 == k::LP { q += (self.tok(q) >> 6) + 1; } continue; }
                     s::USE | s::STATIC | s::TYPE => semi = true,
@@ -140,4 +141,9 @@ impl G {
         while p < end && self.tok(p) == k::HASH { let (q, r) = if end == NONE { crate::collect::variant_attrs(self, p) } else { crate::collect::attrs(self, p) }; self.attributed(q, end); if r & OFF == 0 { return q; } p = skip(q); }
         p
     }
+}
+/// Is the word at `q` the `default` of `default fn`, `default type`, `default impl` ..?
+pub fn default_item(g: &G, q: u32) -> bool {
+    let (t, n) = (g.tok(q), g.tok(q + 1));
+    n & 63 == k::KW && matches!(n >> 6, s::FN | s::TYPE | s::CONST | s::UNSAFE | s::ASYNC | s::EXTERN | s::IMPL) && t & 63 == k::IDENT && g.name(t >> 6) == "default"
 }

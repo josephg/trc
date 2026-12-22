@@ -2,7 +2,7 @@
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
 - numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; open: `fma` in software, `log`, `sin`, `pow` and the like, orderings as const parameters (what the real core passes).
-- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, `try {}` -> specialization.
+- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, `try {}`, specialization (not `default impl`) -> undefined behaviour in constants (E0080).
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
 - crates: performance round -> macros 2.0, builtin macros as items, "read over" list -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.

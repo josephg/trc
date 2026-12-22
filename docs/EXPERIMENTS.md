@@ -1021,7 +1021,10 @@ is no keyword, is one more comparison there. `u.a = x` is safe and `u.a += 1` is
 putting an integer on the stack behind an `i128` that did not fit, though a register is left; rustc and we use the register, and rustc's program only happens to find the right bit there. **Derived `Copy` and `Clone`** now need fields that have them.
 
 **Variadic extern fns.** The extra arguments go with a call like type arguments, so calls of other fns look as before; how they are passed is decided with the rest of the C ABI, in `cabi.rs`. `tools/abifuzz.py`
-now also calls variadic fns with up to 14 of them: 300 programs on wasm without a difference to clang, on arm64 macOS `snprintf` in 100.
+now also calls variadic fns with up to 14 of them: 200 programs on wasm and 100 on arm64 macOS (`snprintf`) without a difference to clang.
+
+**Specialization.** Which impl specializes which is found where overlaps are looked for, and only in a crate with the feature: each impl then has the number of the nearest one above it. Selecting an impl costs the same as before
+unless two fit; an item that is missing is looked up along that chain. The parameters of the impl above that only its bounds settle (`I: Iterator<Item = &'a T>`) need the bounds on associated types looked at before the others.
 
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.

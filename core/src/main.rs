@@ -166,7 +166,7 @@ fn derives(g: &'static G) {
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
-            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, rlx: 0 });
+            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, rlx: 0, dfl: false, par: 0 });
             let n = g.names.get(TROWN | tr, head).val;
             g.timpls.at(id as usize).next = n;
             g.names.set(TROWN | tr, head, 1, id + 1);
@@ -378,7 +378,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), spec: false.into(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
     };
@@ -735,15 +735,24 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         *slot = x;
     }
     let nc = if im.neg { items.fill(0); 0 } else { t.nc };
-    if !im.neg {
+    // Of a crate with specialization `inherit` asks what is missing.
+    let spec = g.spec.load(Relaxed);
+    if !im.neg && !spec {
     for i in 0..nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
     for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
     for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
     }
+    let mut dfl = false;
+    let l0 = if im.neg { vec![] } else { g.dflts.lock().unwrap().clone() };
+    if !l0.is_empty() {
+        let marks: Vec<Def> = items.iter().map(|&x| (x != 0 && l0.contains(&match dk(x) { d::FN => g.fns[di(x)].sig, d::CONST => g.consts[di(x)].tok, _ => di(x) as u32 })) as Def).collect();
+        dfl = marks.contains(&1);
+        if dfl { items.extend(&marks); }
+    }
     // Associated types keep their token until `impl_types`.
-    for x in &mut items[(t.nf + t.nc) as usize..] { *x = 0; }
+    for x in &mut items[(t.nf + t.nc) as usize..(t.nf + t.nc + t.nt) as usize] { *x = 0; }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, rlx: fx.rlx });
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, rlx: fx.rlx, dfl, par: 0 });
 }
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has left in `next`.
 fn link_impl(g: &'static G, im: &Impl) {
@@ -911,6 +920,8 @@ fn self_by_value(g: &G) {
 /// Rejects impls of one trait that could apply to the same type.
 fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     let head = |x: &TImpl| g.head(g.trargs(x.tr, &x.args)[0]);
+    let spec = g.spec.load(Relaxed);
+    let mut specs = vec![];
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
         if a.neg {
@@ -922,12 +933,36 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             }
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
-        let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) { let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
+        let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
+            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); if x != y { specs.push(if x { (i, j) } else { (j, i) }); return; } }
+            let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
         if head(&a) == ANY { for j in 0..g.timpls.len() { let b = &g.timpls[j]; if b.tr == a.tr && j != i && (j < i || head(b) != ANY) { test(j); } } }
         else { let mut c = a.next; while c != 0 { test(c as usize - 1); c = g.timpls[c as usize - 1].next; }
             // Those for all types in this crate test this one; those of other crates do not.
             let mut c = if g.base.timpls == 0 { 0 } else { g.names.get(TROWN | a.tr, HEAD | ANY).val };
             while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; } }
+    }
+    if spec { inherit(g, &specs); }
+}
+/// Notes which impl each specializes: `l` has all pairs. Of the impls that one specializes each specializes the next, as they overlap there. Then checks what the impls of this crate lack
+/// or replace, now that it is known what they inherit.
+#[cold]
+fn inherit(g: &'static G, l: &[(usize, usize)]) {
+    let above = |c: usize| { let (mut n, mut p) = (l.iter().filter(|x| x.0 == c).count(), g.timpls[c].par); while p != 0 { n += 1; p = g.timpls[p as usize - 1].par; } n };
+    let near: Vec<_> = l.iter().map(|&(c, p)| (c, above(p), p)).collect();
+    for &(c, n, p) in &near { if near.iter().all(|x| x.0 != c || x.1 <= n) { g.timpls.at(c).par = p as u32 + 1; } }
+    for i in g.base.timpls as usize..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.neg || im.items as usize + 1 > g.iitems.len() { continue; }
+        let t = g.traits[im.tr as usize];
+        if im.tr <= CLONE && !g.by_hand(im.tr, im.args) { continue; }
+        for k in 0..t.nf + t.nc + t.nt {
+            let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
+            let (name, given) = if k < t.nf { let f = &g.fns[(t.f0 + k) as usize]; (f.name, f.body != 0) } else if k < t.nf + t.nc { let c = &g.consts[(t.c0 + k - t.nf) as usize]; (c.name, has_init(g, c.tok)) } else { let n = g.atys[(t.t0 + k - t.nf - t.nc) as usize].name; (n, n == lex::s::IMPL) };
+            // What the impl right above leaves out is final as well.
+            if g.iitems[(im.items + k) as usize] == 0 { if !given && up.1 == 0 { fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name))); } }
+            else if im.par != 0 && !g.is_default(&g.timpls[im.par as usize - 1], k) { let v = g.iitems[(im.items + k) as usize]; fail(if k < t.nf { g.fns[di(v)].sig } else if k < t.nf + t.nc { g.consts[di(v)].tok } else { im.tok }, format!("`{}` specializes an item from a parent `impl`, but that item is not marked `default`", g.name(name))); }
+        }
     }
 }
 /// Checks that types outside of bodies meet the bounds of the structs and enums they apply (if `full`), that the traits of which they name
@@ -978,6 +1013,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
             let it = t.t0 + k as u32;
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); fx.gat_impl(i as u32, &m, it); }
+            if *v == 0 { continue; } // inherited
             let t = fx.nz(*v - 1); fx.wf(t, m.tok);
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
         }
@@ -1065,6 +1101,7 @@ fn discs(g: &G, a: &Adt) {
 fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R { guard(f).unwrap_or_else(|mut e| { if e.tok == 0 { e.tok = tok; } std::panic::resume_unwind(Box::new(e)) }) }
 fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
+    if !g.spec.load(Relaxed) { if let Some(t) = g.dflts.lock().unwrap().iter().min() { fail(*t, "specialization is unstable: `default` items need `#![feature(min_specialization)]`"); } }
     let tr = g.traits.len() as u32 > NBT;
     if tr { traits(g); }
     let impls = g.impls.slice(0, g.impls.len());
@@ -1087,6 +1124,9 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         fx.param_bounds(a.gt, &mut l, true);
         if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
     }
+    // What a constant means may depend on it.
+    let spec = tr && g.spec.load(Relaxed);
+    if spec { overlaps(g, &mut fx); }
     subt("impls");
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
@@ -1104,7 +1144,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if tr { for i in g.base.timpls as usize..der0 { fx.opaque_rets(&g.timpls[i]); } }
     subt("fnsigs");
     cabi::check(g);
-    if tr { self_by_value(g); overlaps(g, &mut fx); }
+    if tr { self_by_value(g); if !spec { overlaps(g, &mut fx); } }
     subt("overlaps");
     for i in g.base.timpls as usize..der0 { fx.check_impl(i as u32, &g.timpls[i]); }
     subt("check impls");

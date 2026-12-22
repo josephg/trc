@@ -167,7 +167,7 @@ pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */
 pub struct Bound { pub tr: u32, pub args: Ty }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type (+ 1) of the trait, or 0.
 #[derive(Clone, Copy)]
-pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub rlx: u64 /* parameters with `?Sized` */ }
+pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
 pub struct TItem { pub def: Def, pub tr: u32, pub next: u32 }
@@ -260,6 +260,9 @@ pub struct G {
     pub packed: AtomicBool,
     /// Is there a union in this crate?
     pub unions: AtomicBool,
+    /// Is `specialization` or `min_specialization` on in this crate? Where its `default` items are: of fns `sig`, of consts `tok`, of types the token behind the name.
+    pub spec: AtomicBool,
+    pub dflts: Mutex<Vec<u32>>,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
@@ -848,10 +851,10 @@ impl G {
         let s = self.select(tr, args, 0);
         DEPTH.set(DEPTH.get() - 1);
         let s = s?;
-        let v = self.iitems[(self.timpls[s.im as usize - 1].items + self.iitem(mkdef(d::ATYPE, it), tr)) as usize];
+        let (v, iargs) = self.slot(&s, self.iitem(mkdef(d::ATYPE, it), tr));
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
         DEPTH.set(DEPTH.get() + 1);
-        let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
+        let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
         let l = self.tylist.slice(a as usize, n as usize);
         let r = if whole == args { self.subst(v - 1, l) } else { self.subst(v - 1, &[l, self.tuple_of(self.own_split(it, whole).1)].concat()) };
         DEPTH.set(DEPTH.get() - 1);
@@ -1109,6 +1112,35 @@ impl G {
         let s = self.sels[i as usize];
         if s.im != 0 { Some(Sel { iargs: self.known(s.iargs), ..s }) } else { None }
     }
+    /// The arguments with which impl `im` is one for `args`.
+    #[inline]
+    fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
+        let mut b = vec![NONE; im.np as usize];
+        (self.mat(im.args, args, &mut b) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
+    }
+    /// Does impl `c` specialize impl `p` (numbers + 1)?
+    #[cold]
+    pub fn descends(&self, mut c: u32, p: u32) -> bool { loop { c = self.timpls[c as usize - 1].par; if c == p || c == 0 { return c == p; } } }
+    /// The definition of item `k` of the trait that the impl selected by `s` has or inherits, 0 if none, and the arguments of the impl that it is in.
+    #[inline]
+    fn slot(&self, s: &Sel, k: u32) -> (Def, Ty) {
+        let im = &self.timpls[s.im as usize - 1];
+        let v = self.iitems[(im.items + k) as usize];
+        if v != 0 || im.par == 0 { return (v, s.iargs); }
+        self.inherited(im, s, k)
+    }
+    #[cold]
+    #[inline(never)]
+    fn inherited(&self, im: &TImpl, s: &Sel, k: u32) -> (Def, Ty) {
+        let (p, v) = self.climb(im.par, k);
+        if v == 0 { return (0, s.iargs); }
+        let b = self.fit(&self.timpls[p as usize - 1], s.args, 0).unwrap();
+        (v, self.known(self.intern_tuple(&b)))
+    }
+    /// The first impl with item `k` from impl `p` (its number + 1) upwards, and the item, or 0.
+    pub fn climb(&self, mut p: u32, k: u32) -> (u32, Def) { loop { let im = &self.timpls[p as usize - 1]; let v = self.iitems[(im.items + k) as usize]; if v != 0 || im.par == 0 { return (p, v); } p = im.par; } }
+    /// Is item `k` of an impl `default`?
+    pub fn is_default(&self, im: &TImpl, k: u32) -> bool { im.dfl && { let t = &self.traits[im.tr as usize]; self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0 } }
     #[inline(never)]
     fn find_impl(&self, tr: u32, args: Ty, depth: u32) -> Sel {
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
@@ -1118,10 +1150,10 @@ impl G {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
-                let mut b = vec![NONE; im.np as usize];
-                if self.mat(im.args, args, &mut b) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1)) {
-                    if r.im != 0 { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
-                    (r.im, r.iargs) = (c, self.intern_tuple(&b));
+                if let Some(b) = self.fit(&im, args, depth) {
+                    // Of several the one that specializes the others.
+                    if r.im != 0 && !self.descends(c, r.im) && !self.descends(r.im, c) { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
+                    if r.im == 0 || self.descends(c, r.im) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); }
                 }
                 c = im.next;
             }
@@ -1161,15 +1193,15 @@ impl G {
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
         if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
-        let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
+        let (m, iargs) = self.slot(&s, f - t.f0);
         if m == 0 {
             if own[0] == t::STR || mods(own[0]) == 0 && matches!(self.tys[own[0] as usize], Tk::Slice(_)) { fail(0, "unsupported: provided method on an unsized type"); }
             return (f, args);
         }
-        let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
+        let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
         let k = n + rest.len() as u32;
         if k == 0 { return (di(m) as u32, NONE); }
-        (di(m) as u32, if rest.is_empty() { s.iargs } else { self.intern_tuple(&Few::new(0, k, |i| if i < n { self.tylist[(a + i) as usize] } else { rest[(i - n) as usize] })) })
+        (di(m) as u32, if rest.is_empty() { iargs } else { self.intern_tuple(&Few::new(0, k, |i| if i < n { self.tylist[(a + i) as usize] } else { rest[(i - n) as usize] })) })
     }
     /// The definition, with its arguments, of const `c` applied to `args`.
     pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {
@@ -1179,8 +1211,8 @@ impl G {
         let Tk::Tuple(a, _) = self.tys[args as usize] else { unreachable!() };
         let ta = if k.np == 1 { self.tylist[a as usize] } else { args };
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
-        let m = self.iitems[(self.timpls[s.im as usize - 1].items + self.iitem(mkdef(d::CONST, c), tr)) as usize];
-        if m == 0 { (c, args) } else { (di(m) as u32, s.iargs) }
+        let (m, iargs) = self.slot(&s, self.iitem(mkdef(d::CONST, c), tr));
+        if m == 0 { (c, args) } else { (di(m) as u32, iargs) }
     }
     /// Pushes a pointer level.
     #[inline]

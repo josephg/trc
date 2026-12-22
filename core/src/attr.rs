@@ -17,6 +17,8 @@ pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
     "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_clean", "rustc_const_stable",
     "rustc_const_unstable", "rustc_deprecated_safe_2024", "rustc_diagnostic_item", "rustc_dummy", "rustc_no_mir_inline", "rustc_on_unimplemented", "rustc_promotable", "sanitize",
+    // Only for restrictions of `min_specialization` that are not checked.
+    "rustc_allow_lifetime_dependent_specialization", "rustc_specialization_trait", "rustc_unsafe_specialization_marker",
     "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "used", "windows_subsystem"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "global_allocator", "lang", "link_ordinal", "link_section",
@@ -57,7 +59,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         "feature" => {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
-            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
+            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if n == "specialization" || n == "min_specialization" { g.spec.store(true, Relaxed); } if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
         _ if IGNORED.contains(&n) => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => fail(p, format!("unsupported attribute `{n}`")),

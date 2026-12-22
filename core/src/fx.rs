@@ -855,7 +855,20 @@ impl<'g> Fx<'g> {
             Pick::Impl(i, gv) => {
                 let im = g.timpls[i as usize];
                 if !self.spec { let t = self.inst(im.args, gv); if !self.unify(t, ta) { self.unproved(tr, ta, tk); } }
-                let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
+                let k = g.iitem(mkdef(d::ATYPE, it), tr);
+                let mut v = g.iitems[(im.items + k) as usize];
+                let (mut im, mut gv) = (im, gv);
+                if im.dfl | (im.par != 0) {
+                    if v == 0 && im.par != 0 {
+                        let (p, w) = g.climb(im.par, k);
+                        (im, v, gv) = (g.timpls[p as usize - 1], w, self.ltl.len() as u32);
+                        self.ltl.resize(self.ltl.len() + im.np as usize, NONE);
+                        self.mat(im.args, ta, gv);
+                        for i in gv..gv + im.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
+                    }
+                    // Another impl may say otherwise for some of the types.
+                    if g.is_default(&im, k) { self.projd -= 1; let a = self.norm(a, false); return if a & LOCAL != 0 { None } else if self.conc(a) { g.try_proj(it, a) } else { Some(self.opaque(it, a)) }; }
+                }
                 if v == 0 { fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
                 let gw = if let Some(o) = own { self.with_own(gv, im.np, o) } else { gv };
                 let t = self.inst(v - 1, gw);
@@ -911,6 +924,31 @@ impl<'g> Fx<'g> {
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
         self.unify(s, t) && !(x..y + b.np).any(|i| self.unsized_(self.ltl[i as usize]) || self.endless(self.ltl[i as usize], 0)) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))
+    }
+    /// Is each type that impl `a` is for also one of impl `b`?
+    #[cold]
+    pub fn specializes(&mut self, a: &TImpl, b: &TImpl) -> bool {
+        self.enter_wf(a.b0, a.nb, None, a.tok);
+        self.spec = true; self.fuel = FUEL;
+        let t = self.nz(a.args);
+        self.is_for(b, t)
+    }
+    /// Is `b` an impl for `t`, without variables?
+    #[cold]
+    fn is_for(&mut self, b: &TImpl, t: Ty) -> bool {
+        let gv = self.ltl.len() as u32;
+        self.ltl.resize(self.ltl.len() + b.np as usize, NONE);
+        if self.mat(b.args, t, gv) == 0 { return false; }
+        for i in gv..gv + b.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
+        let l = self.g.bounds.slice(b.b0 as usize, b.nb as usize);
+        // Associated types first, they say what the parameters are that are only in bounds.
+        for x in l.iter().filter(|x| x.tr & BIND != 0) {
+            let y = self.inst(x.args, gv);
+            let (y, t) = self.pair(y);
+            let y = self.norm(y, false);
+            if let Some(u) = self.try_proj(x.tr & !BIND, y, self.p) { if !self.unify(u, t) { return false; } }
+        }
+        l.iter().filter(|x| x.tr & BIND == 0).all(|x| { let y = self.inst(x.args, gv); self.may(x.tr, y, 1) })
     }
     /// Requires what the definitions of the types in `t` require of their arguments.
     pub fn wf(&mut self, t: Ty, tk: u32) {
@@ -1079,7 +1117,19 @@ impl<'g> Fx<'g> {
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
                     self.spec = old;
                 }
-                if ok { if n != 0 { return Pick::Maybe; } n = 1; hit = Pick::Impl(c - 1, gv); } else { self.ltl.truncate(gv as usize); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1); }
+                if ok && n != 0 {
+                    // Of several the one that specializes the others: like rustc even if that settles a variable. With none it must be proved.
+                    let Pick::Impl(p, _) = hit else { unreachable!() };
+                    let down = g.descends(c, p + 1);
+                    if !down && !g.descends(p + 1, c) { return Pick::Maybe; }
+                    let a = self.norm(args, false);
+                    let special = if down { im } else { g.timpls[p as usize] };
+                    let old = std::mem::replace(&mut self.spec, true);
+                    let is = a & LOCAL != 0 || self.is_for(&special, a);
+                    self.spec = old;
+                    ok = down == is;
+                }
+                if ok { n = 1; hit = Pick::Impl(c - 1, gv); } else { self.ltl.truncate(gv as usize); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1); }
                 c = im.next;
             }
         }
@@ -1258,7 +1308,7 @@ impl<'g> Fx<'g> {
         if t.nb | t.nt == 0 || im.neg { return; }
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
-        for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if g.atys[t.t0 as usize + i].np == 0 { self.nz(*v - 1); } }
+        for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if *v != 0 && g.atys[t.t0 as usize + i].np == 0 { self.nz(*v - 1); } }
         for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
             let a = g.subst(b.args, g.trargs(im.tr, &im.args));
             self.prove(b.tr, a, im.tok);
