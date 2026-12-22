@@ -899,12 +899,35 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
 }
 /// `#[rustc_intrinsic] fn name(..);`: such a name means the intrinsic of core that has a body or, in core itself, the fn of that name in
 /// `crate::intrinsics_`. What then still has none can be called only where the compiler makes instructions of the call.
+/// Those of a program must be known and look like the real ones: `intrinsics.txt` has their safety and numbers of types, constants, parameters and results.
 fn intrinsics(g: &G) {
     let l = std::mem::take(&mut *g.bare.lock().unwrap());
     if l.is_empty() { return; }
-    g.owned.store(true, Relaxed);
+    let look = |x: &Func| {
+        let (mut ty, mut c, mut q) = (0, 0, x.sig);
+        if x.gt != 0 { q = g.generics(x.gt, |_, q| if g.tok(q - 1) == kw(s::CONST) { c += 1 } else { ty += 1 }).1; }
+        let end = q + (g.tok(q) >> 6);
+        let (mut n, mut i) = (0, q + 1);
+        let mut d = 0;
+        while i < end {
+            let t = g.tok(i);
+            match t & 63 { k::LP | k::LB | k::LC => i += t >> 6, k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, _ => {} }
+            i += 1;
+            if d == 0 && (g.tok(i) == k::COMMA || i == end) { n += 1; i += 1; }
+        }
+        let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2) & 63 == k::LP && g.tok(end + 2) >> 6 == 1);
+        format!("{}{ty}{c}{n}{}", if x.unsaf { 'u' } else { 's' }, r as u8)
+    };
     for f in l {
         let x = g.fns.at(f as usize);
+        if !g.in_core(x.module) {
+            g.owned.store(true, Relaxed);
+            let n = g.name(x.name);
+            let Some(l) = include_str!("intrinsics.txt").lines().find(|l| l.split(' ').any(|w| w == n)) else { fail(x.sig, format!("unrecognized intrinsic function: `{n}`")) };
+            let (a, b) = (&l[..5], look(x));
+            if a[1..3] != b[1..3] { fail(x.sig, format!("intrinsic has wrong number of generic parameters: found {} and {}, expected {} and {}", &b[1..2], &b[2..3], &a[1..2], &a[2..3])); }
+            if a != b { fail(x.sig, format!("intrinsic `{n}` has another signature in core")); }
+        }
         // Nothing for the linker.
         (x.import, x.cabi) = (attr::OWN, false);
         if x.intr == 0 { x.intr = intr::OTHER; }

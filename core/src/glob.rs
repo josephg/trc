@@ -145,6 +145,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
     pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
+    pub const PER: u8 = 250; pub const FIXED: u8 = 251; /* only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED` */
     pub const UNIT: u8 = 255; /* only in `SIZEOF`: size of an element of a slice or `str` */ }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
@@ -291,6 +292,8 @@ pub struct G {
     pub selmap: Ids,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
+    /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
+    pub wbodies: Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>,
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
@@ -721,6 +724,7 @@ impl G {
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
             Tk::Array(e, n) => if n == 0 { 0 } else { self.nd(e) },
+            Tk::Slice(e) => self.nd(e),
             Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] => 0,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].drop != 0 => 2,
             Tk::App(a, ..) if a == self.lang[La::MAYBE_UNINIT as usize] => 0,
@@ -735,6 +739,8 @@ impl G {
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         match what as u8 {
             intr::ALIGN | intr::UNIT => { let e = if mods(t) != 0 { t } else if t == t::STR { t::U8 } else if let Tk::Slice(e) = self.tys[t as usize] { e } else { t }; let y = self.layout(e); if what == intr::ALIGN as u32 { y.align as i64 } else { y.size as i64 } }
+            intr::PER => if self.no_size(t) { self.about(intr::UNIT as u32, t) } else { 0 },
+            intr::FIXED => if self.no_size(t) { 0 } else { self.layout(t).size as i64 },
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(l[0]), self.tyname(l[1]))); } 0 }
             _ => self.layout(t).size as i64,
@@ -817,6 +823,7 @@ impl G {
     pub fn drop_target(&self, t: Ty, depth: u32) -> (u32, u32) {
         let w = self.dtarget.read(t);
         if w != 0 { return ((w >> 32) as u32, w as u32 - 1); }
+        if self.no_size(t) { fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t))); }
         let (mut u, mut off) = (t, 0);
         let r = loop {
             if let Tk::Array(e, n) = self.tys[u as usize] { if n == 1 { u = e; continue; } break NONE; }
@@ -1033,7 +1040,7 @@ impl G {
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
-                if self.mat(im.args, args, &mut b) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                if self.matr(im.args, args, &mut b, im.rlx) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
                 c = im.next;
             }
             false
@@ -1078,6 +1085,7 @@ impl G {
         let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen)); if r == 0 { break; } } r };
         if mods(t) != 0 { return all(&[self.deref(t).1]); }
         match self.tys[t as usize] {
+            Tk::Prim if t == t::STR => all(&[self.intern(Tk::Slice(t::U8))]),
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
@@ -1124,7 +1132,7 @@ impl G {
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
-                if self.mat(im.args, args, &mut b) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1)) {
+                if self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1)) {
                     if r.im != 0 { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
                     (r.im, r.iargs) = (c, self.intern_tuple(&b));
                 }
@@ -1168,7 +1176,6 @@ impl G {
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
         let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
         if m == 0 {
-            if own[0] == t::STR || mods(own[0]) == 0 && matches!(self.tys[own[0] as usize], Tk::Slice(_)) { fail(0, "unsupported: provided method on an unsized type"); }
             return (f, args);
         }
         let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
@@ -1195,6 +1202,9 @@ impl G {
         if t & LOCAL != 0 { fail(0, "pointer to inferred type nested too deeply"); }
         self.intern(Tk::Ptr(t)) | m << 24
     }
+    /// Has a value of this (global) type no size of its own?
+    #[inline]
+    pub fn no_size(&self, t: Ty) -> bool { t == t::STR || mods(t) == 0 && t >= t::NPRIM && matches!(self.tys[t as usize], Tk::Slice(_)) }
     /// Types passed in no register at all (must agree with the body pass).
     pub fn is_unit(&self, t: Ty) -> bool { t <= t::NEVER }
     /// Pops the outermost pointer level: (kind, pointee).
