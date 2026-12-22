@@ -79,7 +79,7 @@ Slots of one pointer each, 4 bytes on wasm32:
 They are tried where references are coerced today, after `unify` would fail. A variable is not coerced: rustc does the same.
 
 ## Cost for code that uses none of it
-A test if a set is empty for each instance, nothing per expression. The first body is the one of today, byte for byte. I accept at most 1% in r100, r100c and k100, in PGO builds; otherwise I look for the reason first.
+A test if a set is empty for each instance, nothing per expression. The first body is the one of today, byte for byte. At most 1% in r100, r100c and k100, in PGO builds; otherwise I look for the reason first.
 
 ## Order
 Each is mergeable, with tests against rustc on all three targets.
@@ -94,5 +94,18 @@ Each is mergeable, with tests against rustc on all three targets.
 - **Open class in more places**: patterns on `&T`, and moves out of tuples. A generator like `latefuzz.py` compares sized and unsized instances of the same body.
 - **Several second bodies**: with two `?Sized` parameters of which one is sized, the same second body serves; it takes both as open.
 - **Code size** of vtables: all methods of a used vtable are compiled, called or not. As in rustc.
+
+## Also to cover
+1. **No principal trait**: `dyn Send`, `dyn Send + Sync` have a vtable of three slots. `dyn A + Send` to `dyn Send` keeps the vtable.
+2. **`dyn Fn(A) -> B`**, `dyn FnMut`, `Box<dyn FnOnce()>`: a chain of first supertraits like any other, but the impls for closures, fn items and fn pointers are built in, so their slots are made by the compiler. `dyn for<'a> Fn(&'a T)` is the same type as without lifetimes.
+3. **wasm**: slots of fns hold indices of the table. Index 0 stays unused, it means "no drop glue". `call_indirect` checks the type, so a shim goes into the slot where the signature of the instance is another one.
+4. **`Option<&dyn A>`** as layout.md says, by its table and not by code of its own.
+5. **Hidden types**: from `impl Trait` to `dyn A`, also across crates. The vtable is that of the hidden type.
+6. **The class of a slot** is that of the trait's signature, whatever bounds or late lifetimes the method of the impl has.
+7. **Recursion through second bodies** (a provided method that calls itself with `&&Self`) ends at the limit with an error, as other instances do.
+8. **Object safety** is checked where the type is written and at the coercion, as rustc does.
+
+The rule for receivers is in one function: that structs are passed by address may change when small ones travel in registers.
+The limit of 1% is for all five steps together. `latefuzz.py` is extended with each: sized and unsized instances of one body; random traits, supertraits and impls.
 
 Not in this design: `dyn*`, unsized locals other than `self`, `async` in objects, arbitrary `Receiver` types.
