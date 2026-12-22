@@ -106,6 +106,8 @@ pub struct Fx<'g> {
     tagc: (Ref, u32, Ref),
     bind_base: usize,
     negs: Vec<(Ty, u32)>,
+    lits: Vec<(Ty, u64, u32)>, // large ones whose type is not known yet
+    neg: u32, // the literal here is under a `-`
     late: Vec<(u32, u32)>, // `let x;` without a type: (var, local)
     /// Inside a closure; then variables below `vbase` belong to enclosing bodies.
     incl: bool,
@@ -196,7 +198,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], eqp: NONE, own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0, seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], eqp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0, seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -298,7 +300,7 @@ impl<'g> Fx<'g> {
         self.pn.clear(); self.chk.clear();
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         if self.dr { self.reset_drops(); }
-        self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
+        self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear();
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
@@ -1788,6 +1790,7 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 if DR { (self.d.ext, self.d.under) = (false, false); }
                 let tk = self.p;
+                self.under_minus(tk);
                 let e = self.unary::<DR>(want, ND);
                 let e = if self.sh(e.ty) == t::NEVER { self.coerce(e, want) } else { e };
                 if self.on() && !self.prim(e.ty) { return self.over_un(La::NEG, e); }
@@ -1861,6 +1864,7 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 let next = self.t();
                 let ty = self.intty(if next == k::DOT || next == kw(s::AS) { NONE } else { want });
+                if t >> 6 > 127 { self.big(ty, (t >> 6) as u64, self.p - 1); }
                 let e = E { ty, v: S(self.imm((t >> 6) as i64)) };
                 self.postfix::<DR>(e)
             }
@@ -2521,15 +2525,35 @@ impl<'g> Fx<'g> {
         E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }
     }
     fn aggdst(&mut self, ty: Ty, dst: Dst) -> (Dst, V) { if dst.p != NOREF { (dst, Done) } else { let d = self.memlocal(ty); (d, M(d.p, 0)) } }
+    /// Notes the literal after a `-` at `q - 1`: it may be one larger.
+    fn under_minus(&mut self, tk: u32) {
+        let mut q = tk;
+        while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q += 1; }
+        if matches!(self.g.tok(q) & 63, k::INT | k::INTBIG) && if q == tk { self.g.tok(q + 1) != k::DOT } else { matches!(self.g.tok(q + 1) & 63, k::RP | k::NTC) } { self.neg = q; }
+    }
+    /// A literal above 127 must fit its type.
+    #[inline(never)]
+    fn big(&mut self, ty: Ty, v: u64, tk: u32) {
+        let t = self.sh(ty);
+        if !is_int(t) { self.lits.push((ty, v, tk)); if self.neg == tk { self.lits.last_mut().unwrap().1 -= 1; } return; }
+        self.fits(t, v - (self.neg == tk && is_signed(t)) as u64, tk);
+    }
+    fn fits(&self, t: Ty, v: u64, tk: u32) {
+        let kd = self.g.layout(t).kind;
+        // The lint can be allowed; where it is so is not looked at.
+        if v > u64::MAX >> (64 - (8 << (kd & 3)) + (kd >> 2 & 1)) && self.g.syms.find("overflowing_literals").is_none() { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
+    }
     fn primary(&mut self, want: Ty, dst: Dst) -> E {
         let t = self.t();
         let tk = self.p;
         match t & 63 {
-            k::INT => { self.p += 1; E { ty: self.intty(want), v: S(self.imm((t >> 6) as i64)) } }
+            k::INT => { self.p += 1; let ty = self.intty(want); if t >> 6 > 127 { self.big(ty, (t >> 6) as u64, tk); } E { ty, v: S(self.imm((t >> 6) as i64)) } }
             k::INTBIG => {
                 self.p += 1;
                 let Some((v, suf)) = int_lit(self.g.lit(t >> 6), 0) else { fail(tk, "invalid integer literal") };
-                E { ty: if suf != 0 { suf - s::I8 + t::I8 } else { self.intty(want) }, v: S(self.imm(v as i64)) }
+                let ty = if suf != 0 { suf - s::I8 + t::I8 } else { self.intty(want) };
+                if v > 127 { self.big(ty, v, tk); }
+                E { ty, v: S(self.imm(v as i64)) }
             }
             k::CHAR => { self.p += 1; E { ty: t::CHAR, v: S(self.imm((t >> 6) as i64)) } }
             k::BYTE => { self.p += 1; E { ty: t::U8, v: S(self.imm((t >> 6) as i64)) } }
@@ -3825,6 +3849,7 @@ impl<'g> Fx<'g> {
             for &(v, _) in &self.late { if self.norm(self.vars[v as usize].ty, true) & LOCAL != 0 { fail(self.p - 1, "type annotations needed"); } }
         }
         for &(ty, tk) in &self.negs { let t = self.norm(ty, true); if !is_signed(t) && t != t::NEVER { fail(tk, format!("cannot apply unary operator `-` to type `{}`", self.g.tyname(t))); } }
+        for &(ty, v, tk) in &self.lits { let t = self.norm(ty, true); if is_int(t) { self.fits(t, v, tk); } }
         if !self.chk.is_empty() { self.check_matches(); }
         if self.dr { self.elab(); }
         if !self.later.is_empty() { self.check_later(); }

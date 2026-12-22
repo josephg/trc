@@ -536,7 +536,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
   initialisation, mutability, `unsafe`.
 - Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
+- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
