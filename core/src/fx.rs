@@ -119,6 +119,8 @@ pub struct Fx<'g> {
     pub cmode: bool,
     /// In a constant or a `const fn`.
     pub kctx: bool,
+    /// Start and end of the last path to a constant; element types that must be `Copy` unless there is at most one, once the number is known.
+    kpath: (u32, u32), reps: Vec<(u32, Ty, u32)>,
     /// Blocks in what is read may have items in them.
     pub inner: bool,
     uns: bool, // in an unsafe block or fn
@@ -241,7 +243,23 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], argof: 0, argat: 0, cargs: false, iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0, chk: vec![], eqp: NONE, uns: false, rawp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0, seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0, negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![], rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            pk: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
+            iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
+            chk: vec![], eqp: NONE, uns: false, rawp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
+            coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
+            seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false,
+            block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
+            need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
+            again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
+            nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512],
+            ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
+            negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
+            rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
+            scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![],
+            pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
+            targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
+            fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -345,7 +363,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
+        self.reps.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -1044,6 +1062,7 @@ impl<'g> Fx<'g> {
     fn drain(&mut self) {
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
+        if !self.reps.is_empty() { for (n, t, tk) in std::mem::take(&mut self.reps) { if self.ln(n) > 1 { self.oblige(COPY, t, tk); } } }
         for x in self.lt.iter_mut() { match x { Lt::IntVar => *x = Lt::Link(t::I32), Lt::FloatVar => *x = Lt::Link(t::F64), _ => {} } }
         for t in std::mem::take(&mut self.divs) { if self.is_var(t) { self.unify(t, t::NEVER); } }
         self.poll(true);
@@ -2979,6 +2998,7 @@ impl<'g> Fx<'g> {
                 E { ty, v }
             }
             d::CONST => {
+                if self.g.consts[di(vd) as usize].kind == 0 { self.kpath = (tk, self.p); }
                 self.no_targs(tk);
                 let e = self.const_ref(di(vd), own, tk);
                 self.see_ty(e.ty, tk);
@@ -3194,6 +3214,10 @@ impl<'g> Fx<'g> {
         }
         false
     }
+    /// Is the expression from `p` to `end` a constant or `const {}`, of which each use is a new value?
+    fn made_anew(&self, mut p: u32, mut end: u32) -> bool {
+        loop { let t = self.g.tok(p); match t & 63 { k::NTO => p += 1, k::LP if p + (t >> 6) + 1 == end => { p += 1; end -= 1; } _ => return self.kpath == (p, end) || t == kw(s::CONST) } }
+    }
     fn array(&mut self, want: Ty, dst: Dst) -> E { self.array_(want, dst, 0) }
     /// `free`: that many elements are not told what they will become.
     fn array_(&mut self, want: Ty, dst: Dst, free: u32) -> E {
@@ -3215,6 +3239,7 @@ impl<'g> Fx<'g> {
             let d = if n == 0 { Dst { p: ds.p, off: ds.off } } else if self.conc(ne) { Dst { p: ds.p, off: ds.off + n * self.g.layout(ne).size } } else { let q = self.addr(ds.p, ds.off); let i = self.imm(n as i64); Dst { p: self.e2(op::ELEM, ne, q, i), off: 0 } };
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
             self.d.ext = ext;
+            let e0 = self.p;
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             if code { if n == 0 { code = self.is_code(e.ty); } else { if let Some(t) = self.raised(el, e.ty) { el = t; } code = false; } }
             let e = if n == 0 && self.is_var(el) && !matches!(self.t() & 63, k::SEMI) { self.decay(e) } else { e };
@@ -3235,11 +3260,13 @@ impl<'g> Fx<'g> {
                 }
             } else { self.coerce(e, el) };
             if n == 0 && self.eat(k::SEMI) {
+                let anew = self.made_anew(e0, self.p - 1);
                 let e = self.rv(e);
                 let holes = std::mem::replace(&mut self.holes, true);
                 let cnt = self.const_usize();
                 self.holes = holes;
                 if self.p != end { self.err("expected `]`"); }
+                if !anew && cnt > 1 && self.sh(el) >= t::NPRIM { if Self::ln_open(cnt) { self.reps.push((cnt, el, e0)); } else { self.oblige(COPY, el, e0); } }
                 let val = match e.v { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v != Unit { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v, S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
                 if self.dr && cnt == 0 { self.drop_unused(E { ty: el, v: e.v }); }
@@ -4225,7 +4252,7 @@ impl<'g> Fx<'g> {
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
-        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() { self.drain(); }
+        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || !self.reps.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
