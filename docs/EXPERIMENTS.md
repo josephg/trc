@@ -320,3 +320,29 @@ at `-j 1`; -0.6%, +0.3%, +0.2%, +1.1% at `-j 8`. Against b2e0b12: **k100 +4.9%, 
 Drops against clean-up by hand: k1-s1 14.49 against 13.47 ms (+8%), k8-s1 16.26 against 15.31 (+6%) at `-j 1`, but **6.97 against 5.80 (+20%) and 7.86 against 7.00 (+12%) at
 `-j 8`**: 0.44 ms of that is lexing (1.59 against 1.15, although it is faster on one thread), the rest bodies. Not explained yet.
 r100cd takes 44.5 ms where r100 takes 31.6, for about as many lines, but it also makes 41% more code: 22.6 ns per byte of code in both.
+
+## 25. A workload with macros
+**What there is.** `minigen --profile macros` is a stress test: every module defines 17 macros or more (operands, statements, items, types, patterns, a token muncher, a list
+with callbacks, a macro that makes macros) and calls each `--uses` times. `real --macros` mixes calls and definitions into `real` at measured rates; `r100m` is made with it.
+Rates, sizes and deviations: SPEC 13.4. With `--handwritten` both print the same program with everything expanded, made by a small text expander
+in the generator (`tools/gen/src/macros/expand.rs`) that shares nothing with the compiler. The two forms have the same fns and print the same.
+
+**Checked** with rustc 1.100.1 (debug assertions and overflow checks on): it accepts both forms, both exit with 0 and print the same, and main's compiler, which has no macros, prints the
+same for the expanded form. 170 programs of profile `macros`, 150 of `real --closures --drop --macros`, 40 of `real --macros` with or without closures, seeds 1-3 at full size.
+All other profiles still give the same bytes as before: 141 combinations of profile, options and seed, and the files in `target/bench` for r30, r100, r1m, r100c, r100cd and `drop`.
+
+**What to compare.** The expanded twin bounds the cost of macros from both sides: a compiler that expands for free saves lexing and parsing the longer text. For rustc (metadata only, seconds):
+
+| | code lines | parse | expand | sum | all |
+|---|---|---|---|---|---|
+| r100m | 98,787 | 0.138 | 0.159 | 0.297 | 4.1-4.3 |
+| the same by hand | 135,154 | 0.204 | 0.060 | 0.264 | 4.1-4.4 |
+| macros k8-s1 | 20,991 | 0.023 | 0.105 | 0.128 | 1.17 |
+| the same by hand | 44,059 | 0.061 | 0.018 | 0.079 | 1.11 |
+
+"Expand" includes derives and name resolution of imports, hence the time by hand. So macros at real rates cost rustc 12% more than parsing and expanding the same code written out, 60% in the stress test.
+Main's compiler (M1, built without PGO, minimum of 30 runs, load 10, so only a first orientation) takes for the expanded forms at `-j 1` / `-j 8`: r100m 65.0 / 27.1 ms, k1 8.4-9.1 / 6.2-6.7 ms, k8 13.9-16.0 / 7.9-8.5 ms;
+for r100cd in the same series 58.5 / 24.8 ms.
+
+**A mistake on the way.** `macrostats.py` first skipped rows of rustc's table with averages above 999 (`1_204.5`), which hid exactly the largest macros: the generated program seemed to have 9% of its
+code from macros when it had nearly half. It showed because the expanded file was twice as long as the shares allowed. Check a share against the total it is part of.
