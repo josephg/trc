@@ -21,8 +21,8 @@ derust must produce programs for all of these. A program accepted for one target
 | Target | Output | Pointer width | Compiler runs there | State |
 |---|---|---|---|---|
 | `aarch64-apple-darwin` | signed Mach-O executable | 64 | yes | works |
-| `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | required, not started (the compiler itself runs there, as a cross-compiler) |
-| `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | required, not started |
+| `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | works for Mini; C ABI for aggregates and glibc version table to do (docs/design/targets.md) |
+| `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | works for Mini; prototype runtime and generator to be finished |
 
 - **One compiler binary contains all targets** and writes working programs for each of them, chosen at run time (`--target`), as Zig does.
   It needs nothing else on the host: no linker, assembler, SDK, sysroot, target libc or separately installed library per target.
