@@ -144,7 +144,8 @@ fn close(g: &G) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a) | list(s, n),
             Tk::Tuple(s, n) => list(s, n),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) => gp(e),
+            Tk::Array(e, n) => gp(e) | if n >= LEN { gp(n & !LEN) } else { 0 },
+            Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) => gp(e),
             _ => 0,
         };
         g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
@@ -156,7 +157,7 @@ fn close(g: &G) {
 fn plain(l: &mut [Tk]) {
     const { assert!(std::mem::size_of::<Tk>() == 16) };
     for t in l {
-        let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) | Tk::FnPtr(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) => 3, Tk::App(..) => 4 };
+        let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) | Tk::FnPtr(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) => 3, Tk::App(..) | Tk::Val(..) => 4 };
         unsafe { std::ptr::write_bytes((t as *mut Tk as *mut u32).add(n), 0, 4 - n); }
     }
 }
