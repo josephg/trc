@@ -115,11 +115,13 @@ impl Fx<'_> {
         let mut l = vec![];
         self.p = x.tok;
         let me = g.intern(Tk::Proj(a, args));
+        self.relaxes = false;
         if self.eat(k::COLON) { self.bound_list(me, &mut l); }
+        let rlx = self.relaxes;
         self.where_bounds(&mut w);
         if self.t() != k::SEMI { self.err("expected `;`"); }
         let x = g.atys.at(a as usize);
-        (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        (x.b0, x.nb, x.rlx) = (g.bounds.extend(&l), l.len() as u32, rlx);
         (x.w0, x.nw) = (g.bounds.extend(&w), w.len() as u32);
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type. The bounds are kept for `check_impl`.

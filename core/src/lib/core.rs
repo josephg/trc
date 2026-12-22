@@ -29,6 +29,7 @@ pub mod ops {
     #[lang = "fn_once"] pub trait FnOnce<Args> { type Output; }
     #[lang = "fn_mut"] pub trait FnMut<Args>: FnOnce<Args> {}
     #[lang = "fn"] pub trait Fn<Args>: FnMut<Args> {}
+    #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub trait Neg { type Output; fn neg(self) -> Self::Output; }
     #[lang = "not"] pub trait Not { type Output; fn not(self) -> Self::Output; }
@@ -37,10 +38,13 @@ pub mod ops {
         impl $T for &$t { type Output = $t; #[inline] fn $f(self) -> $t { $o *self } } )*)* } }
     unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
-    #[lang = "index"] pub trait Index<Idx> { type Output; fn index(&self, index: Idx) -> &Self::Output; }
+    #[lang = "index"] pub trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
     #[lang = "index_mut"] pub trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
-    #[lang = "deref"] pub trait Deref { type Target; fn deref(&self) -> &Self::Target; }
+    #[lang = "deref"] pub trait Deref { type Target: ?Sized; fn deref(&self) -> &Self::Target; }
     #[lang = "deref_mut"] pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
+    impl<T: ?Sized> Deref for &T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
+    impl<T: ?Sized> Deref for &mut T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
+    impl<T: ?Sized> DerefMut for &mut T { #[inline] fn deref_mut(&mut self) -> &mut T { *self } }
 
     #[lang = "RangeFull"] #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeFull;
     #[lang = "Range"] #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
@@ -68,6 +72,11 @@ pub mod cmp {
         #[inline] pub const fn is_lt(self) -> bool { (self as i8) < 0 } #[inline] pub const fn is_gt(self) -> bool { self as i8 > 0 }
         #[inline] pub const fn is_le(self) -> bool { self as i8 <= 0 } #[inline] pub const fn is_ge(self) -> bool { self as i8 >= 0 }
     }
+    use super::ops::FnPtr;
+    impl<F: FnPtr> PartialEq for F { #[inline] fn eq(&self, other: &F) -> bool { self.addr() == other.addr() } }
+    impl<F: FnPtr> Eq for F {}
+    impl<F: FnPtr> PartialOrd for F { #[inline] fn partial_cmp(&self, other: &F) -> Option<Ordering> { self.addr().partial_cmp(&other.addr()) } }
+    impl<F: FnPtr> Ord for F { #[inline] fn cmp(&self, other: &F) -> Ordering { self.addr().cmp(&other.addr()) } }
     #[lang = "partial_ord"] pub trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
         #[inline] fn lt(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Less) => true, _ => false } }
@@ -219,6 +228,7 @@ pub mod hash {
     macro_rules! ints { ($($t:ty, $f:ident;)*) => { $( impl Hash for $t { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.$f(*self) }
         #[inline] fn hash_slice<H: Hasher>(data: &[$t], state: &mut H) { state.write(unsafe { slice::from_raw_parts(data.as_ptr() as *const u8, mem::size_of_val(data)) }) } } )* } }
     ints! { u8, write_u8; u16, write_u16; u32, write_u32; u64, write_u64; usize, write_usize; i8, write_i8; i16, write_i16; i32, write_i32; i64, write_i64; isize, write_isize; u128, write_u128; i128, write_i128; }
+    impl<F: super::ops::FnPtr> Hash for F { fn hash<H: Hasher>(&self, state: &mut H) { state.write_usize(self.addr()) } }
     impl Hash for bool { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u8(*self as u8) } }
     impl Hash for char { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self as u32) } }
     impl Hash for str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self) } }
@@ -504,7 +514,8 @@ pub mod mem {
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
-    use super::{cmp::Ordering, intrinsics};
+    use super::{cmp::Ordering, intrinsics, ops::FnPtr};
+    #[inline] pub fn fn_addr_eq<T: FnPtr, U: FnPtr>(f: T, g: U) -> bool { f.addr() == g.addr() }
     #[inline] pub const fn null<T>() -> *const T { 0 as *const T }
     #[inline] pub const fn null_mut<T>() -> *mut T { 0 as *mut T }
     #[inline] pub const fn dangling<T>() -> *const T { super::mem::align_of::<T>() as *const T }

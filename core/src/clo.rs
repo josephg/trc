@@ -549,7 +549,7 @@ impl Fx<'_> {
         let e = f(self, &vals);
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, caps: 0, real: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null() }]);
+        let id = g.clos.extend(&[Clo { tok: tk, caps: 0, real: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         let (nodes, items, kind) = self.captures(mv, ty);
@@ -692,6 +692,8 @@ impl Fx<'_> {
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
                     if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
+                    // The second reading of the body copies such a pointer, and must capture the same.
+                    if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
@@ -795,6 +797,8 @@ impl Fx<'_> {
         self.scratch = Scratch { im, lm, nset, peek, taken, uses, of };
         b.paths = std::mem::take(&mut self.b.paths);
         self.b = b;
+        // Callers know the closure of the first reading, which sees more: there a use of what a `&mut` points to is no move of the reference.
+        if self.wide { let nth = self.pclos.len() as u32; if let Some(x) = (0..self.g.clos.len()).map(|i| &self.g.clos[i]).find(|x| x.own == self.cur && x.nth == nth) { kind = x.kind; } }
         if self.dr { self.end_env(&own, ways, clo, kind); }
         (nodes, items, kind)
     }
@@ -942,7 +946,8 @@ impl Fx<'_> {
         let g = self.g;
         let mut l = std::mem::take(&mut self.pclos);
         let known = |s: &Self, t: Ty, tk: u32| { let t = s.norm(t, true); if t & LOCAL != 0 { fail(tk, "type annotations needed"); } t };
-        for c in &l {
+        for (n, c) in l.iter().enumerate() {
+            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } else { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, n as u32); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
             let caps0 = g.tylist.extend(&caps);

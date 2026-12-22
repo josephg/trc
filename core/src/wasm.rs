@@ -204,6 +204,13 @@ impl Gen for Wasm {
         self.get(f); self.i32(z); self.op(ADD); self.op2(GSET, 0);
         self.end(n0, r0, 1 << 3, 0);
     }
+    fn same(&mut self, g: &G, t: Ty) {
+        let n0 = self.begin(); let r0 = self.relocs.len();
+        let (r, a) = (result(g, t), agg(g, t));
+        (self.nloc, self.frame, self.cold) = (1 + a as u32, 0, false);
+        if a { self.get(1); self.get(0); self.mem(true, g.pk, 0); } else { self.get(0); }
+        self.end(n0, r0, r | (1 + a as u64) << 3, 0);
+    }
     fn routine(&mut self, g: &G, n: u32) { let n0 = self.code.n as u32; let sig = append(g, n, &mut self.code, &mut self.relocs, self.depth); self.fns.push((n0, sig)); }
     fn sig_at(&self, at: u32) -> u64 { self.fns[self.fns.partition_point(|f| f.0 < at)].1 }
     fn clone_glue(&mut self, g: &G, t: Ty) {
