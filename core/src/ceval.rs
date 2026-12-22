@@ -36,17 +36,17 @@ pub fn eval(g: &G, c: usize) {
     let kd = g.layout(ty).kind;
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
-        if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, zero: 0 }); }
+        if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false }); }
     } else {
         fx.store_init(ty);
-        kc.obj = run(g, &mut fx, kc.tok);
+        kc.obj = run(g, &mut fx, kc.tok, kc.kind == 0);
     }
     kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 
 /// Interprets the body; local 0 holds the result. Returns the global object.
-fn run(g: &G, fx: &mut Fx, tk: u32) -> u32 {
+fn run(g: &G, fx: &mut Fx, tk: u32, cst: bool) -> u32 {
     let b = &fx.b;
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
@@ -114,15 +114,15 @@ fn run(g: &G, fx: &mut Fx, tk: u32) -> u32 {
         }
         pc += 1;
     }
-    publish(g, &mut mem, 0)
+    publish(g, &mut mem, 0, cst)
 }
 /// Moves an interpreter object, and everything it points to, into the global object list.
-fn publish(g: &G, mem: &mut [Mem], i: usize) -> u32 {
+fn publish(g: &G, mem: &mut [Mem], i: usize, cst: bool) -> u32 {
     if mem[i].id != 0 { return mem[i].id; }
     let rel = std::mem::take(&mut mem[i].relocs);
-    let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1) }, c.v as u32)).collect();
+    let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1, false) }, c.v as u32)).collect();
     relocs.sort_unstable();
     let bytes = std::mem::take(&mut mem[i].bytes);
-    mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), zero: 0 });
+    mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), cst });
     mem[i].id
 }

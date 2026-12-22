@@ -445,6 +445,14 @@ impl<'g> Fx<'g> {
         match self.rv(e).v { Unit | Done => {} S(r) => self.store(e.ty, d.p, d.off, r), F(a, b) => { self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + 8, b) } M(p, o) | L(p, o) => self.copy(e.ty, d.p, d.off, p, o), _ => unreachable!() }
     }
     fn memlocal(&mut self, ty: Ty) -> Dst { let l = self.newlocal(ty, MEM); Dst { p: mk(ADDR, l), off: 0 } }
+    fn temp(&mut self, e: E) -> E { let d = self.memlocal(e.ty); self.put(d, e); E { ty: e.ty, v: L(d.p, 0) } }
+    /// Every use of a `const` is a new value, though all read one object: gives places inside it their
+    /// own copy before they are changed.
+    fn own(&mut self, e: E) -> E {
+        let (L(mut p, _) | M(mut p, _)) = e.v else { return e };
+        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::ELEM | op::PADD | op::FIELD) { p = self.b.insts[ri(p)].a; }
+        if rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { self.temp(e) } else { e }
+    }
     /// Address of a place, spilling rvalues to a function-long temporary.
     fn addr_of(&mut self, e: E) -> V {
         match e.v {
@@ -578,6 +586,7 @@ impl<'g> Fx<'g> {
         if agg { if let M(p, o) = r.v { if !clean && rk(p) != ADDR { let d = self.memlocal(lty); self.copy(lty, d.p, 0, p, o); r.v = M(d.p, 0); } } }
         let t1 = self.pos();
         let pl = if clean { let _ = t0; e } else { let end = std::mem::replace(&mut self.p, p0); let e = self.binary(1, NONE, ND); self.p = end; e };
+        let pl = self.own(pl);
         self.hzv(r.v, t1);
         if t == k::EQ { self.assign(pl, r); } else {
             let cur = self.pre(pl);
@@ -913,7 +922,7 @@ impl<'g> Fx<'g> {
                             gv
                         } else { if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
                         let base = self.args.len();
-                        if mods(pt) != 0 { let v = self.addr_of(e); self.push_arg(E { ty: pt, v }); }
+                        if mods(pt) != 0 { let e = if mods(pt) == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); self.push_arg(E { ty: pt, v }); }
                         else if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.args.push((d.p, u32::MAX)); }
                         else { let e = self.rv(e); self.push_arg(e); }
                         return self.call(di(x), base, 1, ND, gv, NONE);
@@ -1156,7 +1165,12 @@ impl<'g> Fx<'g> {
                 self.tag(vd, ds);
                 E { ty, v }
             }
-            d::CONST => self.const_place(di(vd)),
+            d::CONST => {
+                let e = self.const_place(di(vd));
+                let mut q = tk - 1;
+                while self.g.tok(q) & 63 == k::LP { q -= 1; }
+                if matches!(e.v, M(..)) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
+            }
             _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))),
         }
     }
@@ -1627,7 +1641,13 @@ impl<'g> Fx<'g> {
             self.want(k::SEMI, "`;` or `}`");
             self.discard(e);
         }
-        if tail { r = self.pre(r); if let J(..) = r.v { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty)) != 0 { r = self.coerce(r, want); } } else if self.dead { r = Self::never(); }
+        if tail {
+            // The value of a block is not the place its tail names: copy unless the consumer is about to.
+            let place = matches!(r.v, L(..)) || matches!(r.v, M(p, _) if rk(p) == OBJ);
+            r = self.pre(r);
+            if place && dst.p == NOREF { if let M(..) = r.v { r = self.temp(r); r.v = self.pre(r).v; } }
+            if let J(..) = r.v { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty)) != 0 { r = self.coerce(r, want); }
+        } else if self.dead { r = Self::never(); }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.p = end + 1;
@@ -1724,7 +1744,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ patterns
     fn bindname(&mut self, name: u32, e: E, mode: u32) {
-        let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let v = self.addr_of(e); (self.g.ptr_to(self.sh(e.ty), mode), v) };
+        let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); (self.g.ptr_to(self.sh(e.ty), mode), v) };
         // A later alternative of an or-pattern re-binds the same storage.
         for i in self.bind_base..self.undo.len() { if self.undo[i].0 == name { let x = self.vars[self.scope[name as usize] as usize - 1]; self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; } }
         let pl = self.storage(ty);

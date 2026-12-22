@@ -151,7 +151,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (1, 12), (2, 13), (4, 14), (8, 15), (8, 15), (1, 8), (2, 9), (4, 10), (8, 11), (8, 11), (u32::MAX, 0)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }); }
         for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }); }
         g.modules.push(Module { parent: 0, globs: 0 });
-        g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, zero: 0 })));
+        g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false })));
         subt("-");
         let mut c = Collect { g, p: 0, m: 0 };
         while g.tok(c.p) == lex::k::HASH && g.tok(c.p + 1) == lex::k::BANG { c.attrs(); }

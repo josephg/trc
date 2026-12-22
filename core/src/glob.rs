@@ -78,7 +78,7 @@ pub struct Import { pub module: u32, pub path: Vec<(u32, u32)> /* (token payload
 pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub items: Vec<(u32, Def)> }
 
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32, pub zero: u32 }
+pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32, pub cst: bool /* value of a `const` */ }
 
 #[derive(Clone, Copy)]
 pub struct NameSlot { pub key: u64, pub ty: Def, pub val: Def, pub tvis: u32, pub vvis: u32 }
@@ -430,7 +430,7 @@ impl G {
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.tymap.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(&self.src, self.syms.names[sym as usize] as usize); self.obj(Obj { bytes: b, relocs: vec![], align: 1, zero: 0 }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(&self.src, self.syms.names[sym as usize] as usize); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false }) });
         (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
     }
 }
