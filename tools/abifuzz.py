@@ -91,12 +91,12 @@ class Gen:
         return '\n'.join(o + m) + '\n'
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=6)
+ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=4)
 ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); a = ap.parse_args()
 wasm, mac = 'wasm' in a.t, sys.platform == 'darwin'
 a.t and not wasm and ('apple' in a.t) != mac and sys.exit('cannot run programs for this target here')
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
-def sh(*c, **k): return subprocess.run(c, capture_output=True, text=True, timeout=60, **k)
+def sh(*c, **k): return subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=60, **k)
 if wasm: root = sh('rustc', '--print', 'sysroot').stdout.strip(); lld = glob.glob(root + '/lib/rustlib/*/bin/rust-lld')[0]
 def one(seed):
     g, d = Gen(seed, not wasm), f'{D}/{seed}'
