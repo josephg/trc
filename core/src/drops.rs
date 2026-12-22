@@ -216,7 +216,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn own_temp(&mut self, e: E, track: bool) -> E {
         let ext = std::mem::take(&mut self.d.extm);
-        let p = match e.v { M(p, 0) if rk(p) == ADDR && self.b.lroot.get(ri(p)).is_none_or(|q| *q == 0) => p, _ => { let d = self.memlocal(e.ty); self.put(d, e); d.p } };
+        let p = match e.v { M(p, 0) if rk(p) == ADDR && self.b.lroot.get(ri(p)).is_none_or(|q| *q == 0) => p, _ => { let d = self.memlocal(e.ty); self.put(d, e); if let M(q, 0) = e.v { if !self.cmode && rk(q) == TMP && self.b.insts[ri(q)].op == op::ACADDR { self.b.shared.push((ri(d.p) as u32, q)); } } d.p } };
         let cond = ext && self.b.labels.len() as u32 != self.d.labs;
         let path = if track || cond { self.root(p, e.ty, if cond { COND } else { 0 }) } else { NONE };
         if path != NONE { self.ev(op::INITP, path, 0); }

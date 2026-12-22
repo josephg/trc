@@ -90,7 +90,7 @@ pub fn eval(g: &G, c: usize) {
         kc.obj = run(g, &fx.b.ir(), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
         if fx.cmut { legit(g, kc.kind, ty, kc.obj, kc.tok); }
         // A number is one, no matter how it came about: constants with parameters count on it.
-        if kc.kind == 0 { (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
+        if kc.kind == 0 { kc.holds = holds(g, ty, kc.obj); (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
     }
     state(g, c).store(2, Release);
     POOL.with(|p| p.borrow_mut().push(fx));
@@ -121,9 +121,31 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
         }
         if t < t::NPRIM || ob.relocs.is_empty() { continue; }
         if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size)); } continue; }
-        let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
-        for (v, i, ft) in g.all_fields(t) { if v == NONE || tag.is_none_or(|x| g.disc(v as usize) == x) { todo.push((ft, o, off + g.field_off(t, i) as u32)); } }
+        for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at)); }
     }
+}
+/// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
+fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
+    let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
+    g.all_fields(t).into_iter().filter(|f| f.0 == NONE || tag.is_none_or(|x| g.disc(f.0 as usize) == x)).map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32)).collect()
+}
+/// What is in the value of type `ty` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
+/// also of an `Option<Cell<_>>`. rustc looks at the expressions instead and knows less, but where it differs nobody can tell.
+fn holds(g: &G, ty: Ty, o: u32) -> u8 {
+    let may = |t| g.cells(t) as u8 | (g.has_glue(t) as u8) << 1;
+    let ob = unsafe { &*g.objs[o as usize] };
+    let (mut r, mut todo) = (0, vec![(ty, 0u32)]);
+    while let Some((t, off)) = todo.pop() {
+        let m = may(t);
+        if m & !r == 0 { continue; }
+        match g.tys[t as usize] {
+            Tk::Array(el, n) => { let z = g.layout(el).size; todo.extend((0..n as u32).map(|i| (el, off + i * z))); }
+            Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => r |= m,
+            Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => { r |= 1; todo.extend(live(g, t, ob, off)); }
+            _ => { if g.adt(t).is_some_and(|a| a.drop != 0) { r |= 2; } todo.extend(live(g, t, ob, off)); }
+        }
+    }
+    r
 }
 /// The object of a static, for its address: it need not have a value yet.
 fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
@@ -315,15 +337,15 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
-    let mut r = KInst { c, args, scalar: false, val: 0, obj: 0 };
+    let mut r = KInst { c, args, scalar: false, holds: 0, val: 0, obj: 0 };
     if c >= CPAR_HI {
         let half = match g.tys[args as usize] { Tk::Val(_, lo, _) if c == CPAR_LO => lo, Tk::Val(_, _, hi) if c == CPAR_HI => hi, _ => args };
         (r.scalar, r.val) = (true, g.num(half));
         return g.kmap.get(h, eq, || g.kinsts.push(r)); }
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
-    if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
-    else if (c2, a2) != (c, args) { let x = g.kinsts[inst(g, c2, a2) as usize]; (r.scalar, r.val, r.obj) = (x.scalar, x.val, x.obj); }
+    if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj, r.holds) = (k2.scalar, k2.val, k2.obj, k2.holds); }
+    else if (c2, a2) != (c, args) { let x = g.kinsts[inst(g, c2, a2) as usize]; (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds); }
     else {
         need(g, c as usize);
         if g.consts[c as usize].state != 2 { cycle(g, c); }
@@ -332,7 +354,9 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         let l = g.tylist.slice(s as usize, n as usize);
         let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
         r.obj = run(g, &b, &[], k2.tok, true, NONE);
-        (r.scalar, r.val) = scalar(g, r.obj, g.subst(g.consts[c as usize].ty, l));
+        let ty = g.subst(g.consts[c as usize].ty, l);
+        (r.scalar, r.val) = scalar(g, r.obj, ty);
+        r.holds = holds(g, ty, r.obj);
     }
     g.kmap.get(h, eq, || g.kinsts.push(r))
 }
@@ -341,7 +365,7 @@ pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
     let k = g.consts.at(c);
     let obj = outer(g, || run(g, &b.ir(), &[], k.tok, true, NONE));
     if cmut { legit(g, 0, k.ty, obj, k.tok); }
-    (k.obj, (k.scalar, k.val)) = (obj, scalar(g, obj, k.ty));
+    (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj));
 }
 /// After constants in a body were read that nobody evaluates yet: see `outer`.
 pub fn later(g: &G) { if !g.declared.lock().unwrap().is_empty() { outer(g, || ()); } }
@@ -530,6 +554,7 @@ impl Vm<'_> {
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
                 op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0 }; }
+                op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))) },
                 op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)) },
                 op::ELEM => { let mut p = val!(i.a); let n = val!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }

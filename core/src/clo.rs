@@ -684,7 +684,7 @@ impl Fx<'_> {
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }
                 op::CAST | op::NEG | op::NOT | op::WNEG | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF => val!(ins.a),
                 op::ACAS => { val!(ins.a); for j in 0..2 { val!(b.extra[ins.b as usize + j]); } }
-                op::MUL..=op::GE | op::UMULH | op::ROR | op::ASTORE..=op::AMIN | op::CHKIDX | op::CHKLE => { val!(ins.a); val!(ins.b); }
+                op::MUL..=op::GE | op::UMULH | op::PICK | op::ROR | op::ASTORE..=op::AMIN | op::CHKIDX | op::CHKLE => { val!(ins.a); val!(ins.b); }
                 _ => {}
             }
         }

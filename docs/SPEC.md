@@ -449,7 +449,8 @@ bindings, `&p`, constants and string literals do not strip references: a string 
 A constant expression consists of: literals, other consts, unary and binary operators, casts between non-pointer types,
 `size_of`, array/tuple/struct/variant constructors, field access and indexing of constants, parentheses, and `&` of a
 constant expression. `if`, blocks, `match`, calls, and struct update are excluded.
-- A const is substituted at each use: every use is a fresh value, also behind `&` if its type has an `UnsafeCell` in it. (rustc decides by the value whether `&C` is `'static`: `&NONE` of an `Option<Cell<_>>` is not here.) A static is one object with a stable address.
+- A const is substituted at each use: every use is a fresh value, also behind `&` if there is an `UnsafeCell` or something that needs drop in it, and dropped as a whole. What counts is the value (`ceval::holds`): `&NONE` of an `Option<Cell<_>>` or `Option<Vec<_>>` is `'static`.
+  Of constants that depend on type parameters each instance decides (`op::PICK`), also of those of traits, where rustc goes by the type: it rejects programs that we accept. A static is one object with a stable address.
 - `&constexpr` within a const or static initialiser refers to anonymous read-only static data, so statics may contain
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
