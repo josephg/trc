@@ -12,6 +12,7 @@ pub static SMALL: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::
 const LARGE: usize = 3000;
 const DEEP: u32 = 12;
 static MAX: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("INLMAX").ok().and_then(|x| x.parse().ok()).unwrap_or(u32::MAX));
+static STAT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("STAT").is_ok());
 static NTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 struct L_ { ty: Ty, flags: u8 }
@@ -220,7 +221,8 @@ impl<'g> Inl<'g> {
     }
 
     // ------------------------------------------------------------ what each instruction reads
-    fn each_ref(ins: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref, bool)) {
+    #[inline(always)]
+    fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref, bool)) {
         if has_a(ins.op) && ins.a != NOREF { f(&mut ins.a, matches!(ins.op, op::LOAD | op::STORE)); }
         if (has_b(ins.op) || ins.op == op::RETG) && ins.b != NOREF { f(&mut ins.b, false); }
         match ins.op {
@@ -250,16 +252,18 @@ impl<'g> Inl<'g> {
         for (k, i) in self.ins.iter_mut().enumerate() { if i.op != MARK && !seen[k] || i.op == op::LABEL && refs[i.a as usize] == 0 { i.op = op::NOP; i.a = 0; } }
         self.uses.clear(); self.uses.resize(n, 0);
         let mut read = vec![0u32; self.locals.len()];
-        for k in 0..n { let mut i = self.ins[k]; let u = &mut self.uses; Self::each_ref(&mut i, &mut self.extra, &mut |r, _| match rk(*r) { TMP => u[ri(*r)] += 1, LOC => read[ri(*r)] += 1, _ => {} }); }
+        for k in 0..n { let mut i = self.ins[k]; let u = &mut self.uses; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| match rk(*r) { TMP => u[ri(*r)] += 1, LOC => read[ri(*r)] += 1, _ => {} }); }
+        // Again only if a local lost its last read before a `SET` further on, in a loop.
+        let mut kept = vec![false; self.locals.len()];
         loop {
             let mut any = false;
             for k in (0..n).rev() {
                 let mut i = self.ins[k];
                 if matches!(i.op, op::CHKIDX | op::CHKLE) { if let (Some(x), Some(y)) = (self.cval(i.a), self.cval(i.b)) { let ok = (x as u64) < y as u64 || i.op == op::CHKLE && x == y; self.ins[k] = Inst { op: if ok { op::NOP } else { op::TRAP }, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; } }
                 if self.uses[k] == 0 && pure_(i.op) || i.op == op::SET && read[i.a as usize] == 0 && self.locals[i.a as usize].flags & MEM == 0 {
-                    let u = &mut self.uses; Self::each_ref(&mut i, &mut self.extra, &mut |r, _| match rk(*r) { TMP => u[ri(*r)] -= 1, LOC => { read[ri(*r)] -= 1; any |= read[ri(*r)] == 0; } _ => {} });
+                    let u = &mut self.uses; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| match rk(*r) { TMP => u[ri(*r)] -= 1, LOC => { read[ri(*r)] -= 1; any |= read[ri(*r)] == 0 && kept[ri(*r)]; } _ => {} });
                     self.ins[k] = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 };
-                }
+                } else if i.op == op::SET { kept[i.a as usize] = true; }
             }
             if !any { break; }
         }
@@ -267,7 +271,7 @@ impl<'g> Inl<'g> {
         let mut to = vec![0u32; n]; let mut k = 0;
         for j in 0..n { to[j] = k; if self.ins[j].op != op::NOP || self.ins[j].a != 0 { self.ins[k as usize] = self.ins[j]; k += 1; } }
         self.ins.truncate(k as usize);
-        for j in 0..k as usize { let mut i = self.ins[j]; Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == TMP { *r = mk(TMP, to[ri(*r)]); }); self.ins[j] = i; }
+        for j in 0..k as usize { let mut i = self.ins[j]; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP { *r = mk(TMP, to[ri(*r)]); }); self.ins[j] = i; }
     }
 
     // ------------------------------------------------------------ aggregates
@@ -314,7 +318,7 @@ impl<'g> Inl<'g> {
             match i.op {
                 op::LOAD | op::STORE if rk(i.a) == ADDR => { let l = ri(i.a); if ok[l] { let s = g.layout(i.ty).size; ok[l] = add(&mut parts[l], Part { off: if i.op == op::LOAD { i.b } else { i.x as u32 }, size: s, ty: i.ty, loc: 0 }).0; } if i.op == op::STORE && rk(i.b) == ADDR { ok[ri(i.b)] = false; } }
                 op::COPY => { let e = &self.extra[i.a as usize..i.a as usize + 4]; let (d, s) = (e[0], e[2]); if d == s && rk(d) == ADDR { ok[ri(d)] = false; } copies.push((k, d, e[1], s, e[3], i.ty)); }
-                _ => Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == ADDR { ok[ri(*r)] = false; }),
+                _ => Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == ADDR { ok[ri(*r)] = false; }),
             }
         }
         loop {
@@ -339,8 +343,8 @@ impl<'g> Inl<'g> {
         let mut there = vec![false; nl];
         for (k, i) in old.iter().enumerate() {
             let mut i = *i;
-            Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == ADDR && ok[ri(*r)] && !there[ri(*r)] { there[ri(*r)] = true; for p in &parts[ri(*r)] { self.ins.push(Inst { op: MARK, uses: 0, x: 0, ty: 0, a: 3, b: p.loc }); } });
-            if i.op != op::COPY { Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == TMP { *r = map[ri(*r)]; }); }
+            Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == ADDR && ok[ri(*r)] && !there[ri(*r)] { there[ri(*r)] = true; for p in &parts[ri(*r)] { self.ins.push(Inst { op: MARK, uses: 0, x: 0, ty: 0, a: 3, b: p.loc }); } });
+            if i.op != op::COPY { Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP { *r = map[ri(*r)]; }); }
             let hit = |a: Ref, o: u32| if rk(a) == ADDR && ri(a) < nl && ok[ri(a)] { parts[ri(a)].iter().find(|p| p.off == o) } else { None };
             match i.op {
                 op::LOAD => if let Some(p) = hit(i.a, i.b) { let l = mk(LOC, p.loc); map[k] = if g.layout(p.ty).kind != g.layout(i.ty).kind { self.put(op::CAST, 0, i.ty, l, p.ty) } else { let z = mk(IMM, 0); self.put(op::OR, 0, i.ty, l, z) }; continue; }
@@ -381,7 +385,7 @@ impl<'g> Inl<'g> {
         // Not if the value may come from an earlier round of a loop in which the local is not new.
         let (mut st, mut c) = (vec![0u32], 0); let mut born = vec![NONE; nl];
         for i in &self.ins { match (i.op, i.a) { (MARK, 1) => { c += 1; st.push(c); } (MARK, 2) => { st.pop(); } (MARK, 3) => born[i.b as usize] = *st.last().unwrap(), (op::SET, l) => { let l = l as usize; if val[l] != NOREF && born[l] != NONE && born[l] != *st.last().unwrap() { val[l] = NOREF; } } _ => {} } }
-        for k in 0..self.ins.len() { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, &mut |r, _| for _ in 0..8 { if rk(*r) == LOC && val[ri(*r)] != NOREF && (rk(val[ri(*r)]) != TMP || ri(val[ri(*r)]) < k) { *r = val[ri(*r)]; } else { break; } }); self.ins[k] = i; }
+        for k in 0..self.ins.len() { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| for _ in 0..8 { if rk(*r) == LOC && val[ri(*r)] != NOREF && (rk(val[ri(*r)]) != TMP || ri(val[ri(*r)]) < k) { *r = val[ri(*r)]; } else { break; } }); self.ins[k] = i; }
         // `last`: up to where a value is read, or the end of the outermost loop that has the read but not the value.
         let n = self.ins.len();
         let mut last = vec![0u32; n];
@@ -391,7 +395,7 @@ impl<'g> Inl<'g> {
         for k in 0..n {
             let mut i = self.ins[k];
             if i.op == MARK { if i.a == 1 { open.push(end[nl_]); nl_ += 1; } else if i.a == 2 { open.pop(); } continue; }
-            Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == TMP { let d = ri(*r) as u32; let e = if open.last().is_some_and(|l: &(u32, u32)| l.0 > d) { open.iter().find(|l| l.0 > d).unwrap().1 } else { k as u32 }; let x = &mut last[d as usize]; *x = (*x).max(e); });
+            Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP { let d = ri(*r) as u32; let e = if open.last().is_some_and(|l: &(u32, u32)| l.0 > d) { open.iter().find(|l| l.0 > d).unwrap().1 } else { k as u32 }; let x = &mut last[d as usize]; *x = (*x).max(e); });
         }
         // Copies of a local that does not change while they are read.
         let mut same = vec![false; n]; let mut next = vec![u32::MAX; nl];
@@ -399,7 +403,7 @@ impl<'g> Inl<'g> {
         let mut map = vec![NOREF; n];
         for k in 0..n {
             let mut i = self.ins[k];
-            Self::each_ref(&mut i, &mut self.extra, &mut |r, _| {
+            Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| {
                 while rk(*r) == TMP && map[ri(*r)] != NOREF { *r = map[ri(*r)]; }
             });
             if i.op == op::LOAD || i.op == op::STORE || i.op == op::PADD { let o = if i.op == op::STORE { i.x as u32 } else { i.b }; let (a, o) = self.at(i.a, o); if o < 65536 { i.a = a; if i.op == op::STORE { i.x = o as u16; } else { i.b = o; } } }
@@ -410,7 +414,7 @@ impl<'g> Inl<'g> {
             self.ins[k] = i;
         }
         // What a once-set local was is read under its own name now only if it could not be replaced.
-        for k in 0..n { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, &mut |r, _| while rk(*r) == TMP && map[ri(*r)] != NOREF { *r = map[ri(*r)]; }); self.ins[k] = i; }
+        for k in 0..n { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| while rk(*r) == TMP && map[ri(*r)] != NOREF { *r = map[ri(*r)]; }); self.ins[k] = i; }
     }
     /// Copies a short block that ends in a test to where it is jumped to from, if there its outcome is known.
     fn thread(&mut self) -> bool {
@@ -427,7 +431,7 @@ impl<'g> Inl<'g> {
         // Values used outside of their block forbid copying it.
         let mut far = vec![false; n]; let mut blk = vec![0u32; n]; let mut c = 0;
         for k in 0..n { if self.ins[k].op == op::LABEL { c += 1; } blk[k] = c; }
-        for k in 0..n { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == TMP && blk[ri(*r)] != blk[k] { far[ri(*r)] = true; }); }
+        for k in 0..n { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP && blk[ri(*r)] != blk[k] { far[ri(*r)] = true; }); }
         // A block may go on after its test; what follows must not need its values either.
         let old = std::mem::take(&mut self.ins);
         let mut after: Vec<(usize, u32)> = vec![]; // new labels after the branch at a position
@@ -453,7 +457,7 @@ impl<'g> Inl<'g> {
         let mut new = vec![0u32; n]; for (p, l) in after { new[p] = l; }
         for (k, i) in out {
             let mut i = i;
-            if let Some(k) = k { Self::each_ref(&mut i, &mut self.extra, &mut |r, _| if rk(*r) == TMP { *r = map[ri(*r)]; }); map[k] = mk(TMP, self.ins.len() as u32); }
+            if let Some(k) = k { Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP { *r = map[ri(*r)]; }); map[k] = mk(TMP, self.ins.len() as u32); }
             self.ins.push(i);
             if let Some(k) = k { if new[k] != 0 { self.put(op::LABEL, 0, 0, new[k], 0); } }
         }
@@ -504,14 +508,15 @@ impl<'g> Inl<'g> {
         if !Self::fit(b) || b.ncalls == 0 { return false; }
         self.body(b, None, 0);
         if self.took == 0 { return false; }
+        let n0 = self.ins.len();
         // For finding the fn that goes wrong: only the first so many.
         if *MAX != u32::MAX && NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= *MAX { return false; }
-        self.sweep();
-        for n in 0..4 { let any = self.split(b.params); if !any && n > 0 { break; } self.values(b.params, b.sret); self.sweep(); if !any { break; } }
-        for _ in 0..6 { if !self.thread() { break; } self.jumps(); self.sweep(); self.values(b.params, b.sret); self.sweep(); }
+        self.values(b.params, b.sret); self.sweep();
+        for _ in 0..3 { if !self.split(b.params) { break; } self.values(b.params, b.sret); self.sweep(); }
+        for _ in 0..3 { if !self.thread() { break; } self.jumps(); self.sweep(); self.values(b.params, b.sret); }
         self.jumps(); self.sweep();
         self.finish(b);
-        if t0.elapsed().as_micros() > 20000 { eprintln!("SLOW {:?} from {} to {} locals {} took {}", t0.elapsed(), b.insts.len(), self.ins.len(), self.locals.len(), self.took); }
+if *STAT { eprintln!("STAT {} {} {} {} {} {}", b.insts.len(), n0, self.ins.len(), self.locals.len(), self.took, t0.elapsed().as_nanos()); }
         true
     }
 
@@ -548,7 +553,7 @@ impl<'g> Inl<'g> {
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) + 1 == k && o.insts[k - 1].uses == 0 && i.a < (HINT - HLOC) as u32 && o.insts[k - 1].x == 0 && o.insts[k - 1].op != op::RET2 { o.insts[k - 1].x = HLOC + i.a as u16; }
             if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) + 1 == k && (op::EQ..=op::GE).contains(&o.insts[k - 1].op) && o.insts[k - 1].uses == 0 { o.insts[k - 1].x = FUSED; }
             if i.op == op::CALL { let e = &self.extra[i.b as usize..]; for j in 0..(e[0] as usize).min(8) { let a = e[2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if x.uses == 0 && x.x == 0 { x.x = HARG + j as u16; } } } }
-            Self::each_ref(&mut i, &mut self.extra, &mut |r, _| match rk(*r) {
+            Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| match rk(*r) {
                 TMP => {
                     let t = ri(*r);
                     o.insts[t].uses = o.insts[t].uses.saturating_add(1);
