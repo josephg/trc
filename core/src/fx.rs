@@ -620,6 +620,10 @@ impl<'g> Fx<'g> {
         self.copy(e.ty(), x.p, 0, d.p, 0);
         E::new(e.ty(), M(x.p, 0))
     }
+    /// A pointer to the place `e`, whose address and metadata are known.
+    #[cold]
+    #[inline(never)]
+    fn pack_ref(&mut self, e: E) -> V { let t = self.sh(e.ty()); if self.open_base(t) { let t = self.ptr_to(t, REF); self.pack(E::new(t, e.v())).v() } else { e.v() } }
     /// Its two words. The second is 0 if it is thin.
     #[cold]
     #[inline(never)]
@@ -1678,9 +1682,11 @@ impl<'g> Fx<'g> {
     fn lk_any(&self, t: Ty) -> Lt { let t = self.sh(t); if mods(t) != 0 { Lt::Link(t) } else { self.lk(t) } }
     fn tn(&self, t: Ty) -> String { let n = self.norm(t, false); if n & LOCAL != 0 && n != NONE && mods(n) == 0 { match self.lt[(n & (LOCAL - 1)) as usize] { Lt::IntVar => return "{integer}".into(), Lt::FloatVar => return "{float}".into(), _ => {} } } self.g.tyname(n) }
     fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
+    #[inline(never)]
+    fn cls_ptr(&self, t: Ty) -> Cls { if self.is_open_ptr(t) { return Cls::Agg; } if t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t); } Cls::Scalar }
     fn cls(&self, t: Ty) -> Cls {
         let t = self.sh(t);
-        if mods(t) != 0 { return if self.is_fat(t) { Cls::Fat } else if self.is_open_ptr(t) { Cls::Agg } else { if self.gener && t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t); } Cls::Scalar }; }
+        if mods(t) != 0 { return if self.is_fat(t) { Cls::Fat } else if self.gener { self.cls_ptr(t) } else { Cls::Scalar }; }
         if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::IntVar | Lt::FloatVar => Cls::Scalar, Lt::Var => { if self.opent.get() == 0 { self.opent.set(self.p); } Cls::Agg } Lt::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }; }
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else if is_wide(t) { Cls::Agg } else { Cls::Scalar }; }
         match self.g.tys[t as usize] { Tk::Enum(_) if self.g.is_cenum(t) => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
@@ -1840,12 +1846,12 @@ impl<'g> Fx<'g> {
     }
     fn rv(&mut self, e: E) -> E {
         let e = self.pre(e);
-        match e.v() { J(..) => self.rare(e), F(..) if self.wide => self.rare(e), _ => e }
+        debug_assert!(!matches!(e.v(), F(..)) || !self.is_open_ptr(e.ty()));
+        match e.v() { J(..) => self.rare(e), _ => e }
     }
-    /// A value made by jumps, or a fresh pointer of open class, for `rv`.
+    /// A value made by jumps, for `rv`.
     #[inline(never)]
     fn rare(&mut self, e: E) -> E {
-        if let F(..) = e.v() { return if self.is_open_ptr(e.ty()) { self.pack(e) } else { e }; }
         if let J(c, l) = e.v() {
             if l == 0 { return E::new(e.ty(), S(c)); }
             let (t, f) = self.jl[l as usize];
@@ -1904,7 +1910,7 @@ impl<'g> Fx<'g> {
                 if x.flags & MEM == 0 { if x.flags & HELD != 0 && !self.loopstack.is_empty() { self.need_safe = true; } x.last_mod = p + 1; x.flags |= MEM | (fat as u8) * PAIR; x.end = u32::MAX; if fat { let y = &mut self.b.locals[l as usize + 1]; y.last_mod = p + 1; y.flags |= MEM; y.end = u32::MAX; } }
                 S(mk(ADDR, l))
             }
-            F(a, b) if mods(self.sh(e.ty())) == 0 => F(a, b),
+            F(a, b) if mods(self.sh(e.ty())) == 0 => if self.wide { self.pack_ref(e) } else { F(a, b) },
             Unit | Done => S(self.imm(8)),
             _ => { let d = self.memlocal(e.ty()); self.put(d, e); S(d.p) }
         }
@@ -2583,7 +2589,7 @@ impl<'g> Fx<'g> {
     /// Queues an argument passed by address, or a value of open type living at `p`.
     fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
     fn push_arg(&mut self, mut e: E) {
-        if !matches!(e.v(), S(_)) && self.is_open_ptr(e.ty()) { e = self.pack(e); if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); return self.push_mem(p, e.ty()); } }
+        if let L(p, o) | M(p, o) = e.v() { if self.is_open_ptr(e.ty()) { let p = self.addr(p, o); return self.push_mem(p, e.ty()); } }
         // Operands on a wasm stack have a type, which a constant alone does not tell.
         if self.g.pw == 4 { if let S(a) = e.v() { if matches!(rk(a), IMM | BIG) { let a = self.raw(op::CAST, 0, e.ty(), a, e.ty()); e.set_v(S(a)); } } }
         let t0 = self.pos();
