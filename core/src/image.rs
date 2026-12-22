@@ -99,7 +99,7 @@ pub fn load(g: &G, path: &str) -> std::io::Result<()> {
     map(g.toks as *mut u8, n, false)?;
     let src = g.src.as_ptr() as *mut u8;
     map(unsafe { src.add(TEXT) }, n + 1, false)?;
-    let fresh = |i: usize| -> std::io::Result<*mut u8> { let p = reserve(h.sec[i].1 as usize + ALIGN); let p = unsafe { p.add(p.align_offset(ALIGN)) }; map(p, i, false)?; Ok(p) };
+    let fresh = |i: usize| -> std::io::Result<*mut u8> { let p = reserve(h.sec[i].1 as usize + 2 * ALIGN); let p = unsafe { p.add(p.align_offset(ALIGN)) }; map(p, i, false)?; Ok(p) };
     let (keys, tab, names, types, ext) = (fresh(n + 2)?, fresh(n + 3)?, fresh(n + 4)?, fresh(n + 5)?, fresh(n + 6)?);
     unsafe {
         let nsym = h.nsym as usize;
