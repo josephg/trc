@@ -1245,7 +1245,7 @@ impl<'g> Fx<'g> {
             }
             d::CTOR | d::VARIANT => {
                 let (ty, fields, n, kind) = self.ctor(vd, own);
-                if self.g.adts[self.adt_of(ty).unwrap() as usize].np != 0 && want != NONE { let w = self.sh(want); if self.adt_of(w) == self.adt_of(ty) { self.unify(ty, w); } }
+                if self.g.adts[self.adt_of(ty).unwrap() as usize].np != 0 && want != NONE && nx != k::DOT { let w = self.sh(want); if self.adt_of(w) == self.adt_of(ty) { self.unify(ty, w); } }
                 if kind == 1 && nx == k::LP {
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let (ds, v) = self.aggdst(ty, dst);
@@ -1262,7 +1262,8 @@ impl<'g> Fx<'g> {
                 }
                 if kind != 2 { fail(tk, "constructor used without arguments"); }
                 if dk(vd) == d::VARIANT && self.is_cenum(ty) { return E { ty, v: S(self.imm(self.g.variants[di(vd)].disc)) }; }
-                let (ds, v) = self.aggdst(ty, dst);
+                // `E::A.method()`: `dst` is for the method's result.
+                let (ds, v) = self.aggdst(ty, if nx == k::DOT { ND } else { dst });
                 self.tag(vd, ds);
                 E { ty, v }
             }
