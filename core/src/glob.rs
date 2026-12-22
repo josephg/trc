@@ -21,6 +21,8 @@ pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
     pub const I8: u32 = 4; pub const I32: u32 = 6; pub const ISIZE: u32 = 8;
     pub const U8: u32 = 9; pub const USIZE: u32 = 13; pub const STR: u32 = 14; pub const NPRIM: u32 = 15;
+    /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
+    pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
     pub const PARAM0: u32 = NPRIM; pub const NPARAM: u32 = 64;
 }
@@ -85,7 +87,7 @@ pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub f
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */ }
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */ }
 pub const IMPLF: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
 pub const BIND: u32 = 1 << 30;
@@ -489,7 +491,16 @@ impl G {
     /// Where fn or closure `f` of an instance is defined.
     pub fn ftok(&self, f: u32) -> u32 { if f & CLOF != 0 { self.clos[(f & !CLOF) as usize].tok } else { self.fns[f as usize].sig } }
     pub fn tuple_of(&self, t: Ty) -> &[Ty] { let Tk::Tuple(a, n) = self.tys[t as usize] else { unreachable!() }; self.tylist.slice(a as usize, n as usize) }
-    /// How a value of concrete type `t` can be called: (kind as in `Clo`, parameters, result).
+    /// Of a fn pointer: parameters, result, and is it `extern "C"`?
+    pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, bool) { let l = self.tuple_of(l); let c = l[l.len() - 1] == t::CABI; let n = l.len() - 1 - c as usize; (&l[..n], l[n], c) }
+    /// Skips the name of an ABI, which must be C's.
+    pub fn abi(&self, p: u32) -> u32 {
+        let t = self.tok(p);
+        if t & 63 != k::STR { return p; }
+        if !matches!(&str_bytes(self.lit(t >> 6), 0)[..], b"C" | b"system" | b"C-unwind") { fail(p, "invalid or unsupported ABI"); }
+        p + 1
+    }
+    /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
         if mods(t) != 0 {
             let (k, i) = self.deref(t);
@@ -497,8 +508,8 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (r, p) = self.tuple_of(l).split_last().unwrap(); Some((3, self.intern_tuple(p), *r)) }
-            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
+            Tk::FnPtr(l) => { let (p, r, c) = self.ptr_sig(l); if c { return None; } Some((3, self.intern_tuple(p), r)) }
+            Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             _ => None,
         }
@@ -938,7 +949,7 @@ impl G {
             Tk::Struct(a) | Tk::Enum(a) => self.name(self.adts[a as usize].name).into(),
             Tk::Tuple(a, n) => format!("({})", self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
             Tk::Array(e, n) => format!("[{}; {n}]", self.tyname(e)), Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; format!("<{} as {}>::{}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
-            Tk::FnPtr(l) => { let (r, p) = self.tuple_of(l).split_last().unwrap(); format!("fn({}){}", p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if *r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(*r)) }) }
+            Tk::FnPtr(l) => { let (p, r, c) = self.ptr_sig(l); format!("{}fn({}){}", if c { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
             Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(..) => "{closure}".into(),
             Tk::App(d, a, n) => format!("{}<{}>", self.name(self.adts[d as usize].name), self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
         }

@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""hashes.py COMPILER [-j LIST] FILES.. : for each target one hash over what COMPILER makes of all FILES. The output must be the same for every -j, and
+the hash on every host. tests/run_libc and run_linux are not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
+import hashlib, os, resource, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1])) # for the children, which inherit it
+cc, *files = sys.argv[1:]; js = '1,2,5,8'
+if files and files[0] == '-j': js, files = files[1], files[2:]
+if not files: sys.exit('hashes: no files')
+T, bad, js, files = ['aarch64-apple-darwin', 'x86_64-unknown-linux-gnu', 'wasm32-wasip1', 'wasm32-unknown-unknown'], [], js.split(','), sorted(files)
+with tempfile.TemporaryDirectory() as d:
+    def one(x):
+        n, (t, f, j) = x; o = f'{d}/{n}'
+        try: r = subprocess.run([cc, '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
+        except subprocess.TimeoutExpired: r, e = None, 'hangs'
+        if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
+        h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h
+    jobs = [(t, f, j) for t in T for f in files if not ('wasm' in t and ('run_libc' in f or 'run_linux' in f)) for j in js]
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as ex: h = dict(zip(jobs, ex.map(one, enumerate(jobs))))
+for t in T:
+    fs = [f for f in files if (t, f, js[0]) in h]
+    bad += [f'{f} for {t}: depends on -j' for f in fs if len({h[t, f, j] for j in js}) != 1]
+    print('hash', t, hashlib.sha256(''.join(f'{f} {h[t, f, js[0]]}\n' for f in fs).encode()).hexdigest()[:16], 'of', len(fs), 'files, -j', ','.join(js))
+for b in bad[:8]: print('BAD', b)
+sys.exit(bool(bad))

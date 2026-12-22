@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""abifuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [-t TARGET] [--tmp DIR] [--keep]
+Random signatures with structs, arrays and many arguments, called in both directions between a program and C compiled by clang: directly, through fn
+pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. Needs clang; for wasm32-wasip1 also
+rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`."""
+import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('bool', '_Bool', 1)]
+class T: pass
+class Gen:
+    def __init__(s, seed, wide):
+        s.r, s.pw, s.structs = random.Random(seed), 8 if wide else 4, []
+        for i in range(12): s.structs.append(s.struct(i))
+        s.fns = [s.fn(i) for i in range(16)]
+    def scalar(s, small=False):
+        t = T(); t.k, (t.rs, t.c, z) = 'int', s.r.choice([x for x in INTS if not small or x[2] in (1, 2)]); t.size = t.al = z or s.pw; return t
+    def field(s, room, small):
+        x = s.r.random()
+        if x < .15 and s.structs: t = s.r.choice(s.structs); return t if t.size <= room else s.scalar(small)
+        if x < .35:
+            t = T(); t.k, t.e = 'arr', s.scalar(small); t.n = s.r.randint(1, 5); t.al = t.e.al; t.size = t.n * t.e.size; t.rs = f'[{t.e.rs}; {t.n}]'; return t
+        return s.scalar(small)
+    def struct(s, i):
+        t = T(); t.k, t.rs, t.c, t.f, want, small = 'st', f'S{i}', f'S{i}', [], s.r.choice([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 16, 17, 20, 24, 31, 32, 33, 40, 150]), s.r.random() < .4
+        at = 0
+        while at < want: f = s.field(want, small); at = (at + f.al - 1) // f.al * f.al; t.f.append((f'f{len(t.f)}', f)); at += f.size
+        t.al = max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
+    def ty(s): return s.r.choice(s.structs) if s.r.random() < .5 else s.scalar()
+    def fn(s, i):
+        f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16]))], s.ty() if s.r.random() < .85 else None
+        f.pv, f.rv = [s.val(t) for t in f.p], f.ret and s.val(f.ret); f.how = s.r.choice(['plain', 'open', 'fwd']); return f
+    def val(s, t):
+        if t.k == 'st': return [s.val(f) for _, f in t.f]
+        if t.k == 'arr': return [s.val(t.e) for _ in range(t.n)]
+        if t.rs == 'bool': return s.r.randint(0, 1)
+        n = 8 * t.size; v = s.r.choice([s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
+    def lit(s, t, v, rs):
+        if t.k == 'st': a = [s.lit(f, x, rs) for (_, f), x in zip(t.f, v)]; return f'{t.rs} {{ ' + ', '.join(f'{n}: {x}' for (n, _), x in zip(t.f, a)) + ' }' if rs else f'({t.c}){{' + ', '.join(a) + '}'
+        if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
+        if rs: return ['false', 'true'][v] if t.rs == 'bool' else f'{v}usize as *const u8' if t.rs[0] == '*' else f'{v}'
+        return f'({t.c}){v & (1 << 64) - 1:#x}ull'
+    def checks(s, t, v, at, rs):
+        if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
+        if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]
+        return [f'if {at} != {"(" + s.lit(t, v, 1) + ")" if t.rs[0] == "*" else s.lit(t, v, 1)} {{ bad(@); }}' if rs else f'if ({at} != {s.lit(t, v, 0)}) bad(@);']
+    def body(s, l, i): return ' '.join(x.replace('@', str(i)) for x in l)
+    def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
+    def c(s):
+        o = ['#include <stdint.h>\n#include <stddef.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
+        for t in s.structs: o.append('typedef struct { ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
+        for f in s.fns:
+            r, ps = f.ret.c if f.ret else 'void', ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)) or 'void'
+            ck = s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) for c in s.checks(t, v, f'a{j}', 0)], 1000 + f.i)
+            spoil = ' '.join(f'((volatile unsigned char *)&a{j})[0] ^= 0xff;' for j, t in enumerate(f.p) if t.k == 'st') # the copy is the callee's
+            o.append(f'{r} c_{f.i}({ps}) {{ {ck} {spoil} {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
+            call, a = f'{r} (*p)({ps})', ', '.join(s.lit(t, v, 0) for t, v in zip(f.p, f.pv))
+            o.append(f'void c_cb{f.i}({call}) {{ {f"{r} x = p({a});" if f.ret else f"p({a});"} {s.body(s.checks(f.ret, f.rv, "x", 0), 2000 + f.i) if f.ret else ""} }}')
+        return '\n'.join(o) + '\n'
+    def rs(s, dl):
+        o = ['#![allow(warnings)]\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
+        if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
+        for t in s.structs: o.append(f'#[repr(C)] #[derive(Clone, Copy)] struct {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
+        d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
+        def sym(n, ty): m.append(f'let {n}: {ty} = {{ let p = dlsym(h, b"{n}\\0" as *const u8); *(&p as *const *mut u8 as *const {ty}) }};')
+        if dl: m.append('let h = dlopen(b"LIB\\0" as *const u8, 2);'); sym('c_bad', 'extern "C" fn() -> i32')
+        for f in s.fns:
+            i, ret, tys = f.i, f' -> {f.ret.rs}' if f.ret else '', ', '.join(t.rs for t in f.p)
+            ps = ', '.join(f'mut a{j}: {t.rs}' for j, t in enumerate(f.p)); ty = f'extern "C" fn({tys}){ret}'
+            ck = s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) for c in s.checks(t, v, f'a{j}', 1)], 3000 + i)
+            args = ', '.join(s.lit(t, v, 1) for t, v in zip(f.p, f.pv)); names = ', '.join(f'a{j}' for j in range(len(f.p)))
+            if dl: sym(f'c_{i}', ty); sym(f'c_cb{i}', f'extern "C" fn({ty})')
+            else: d.append(f'fn c_{i}({ps.replace("mut ", "")}){ret}; fn c_cb{i}(p: {ty});')
+            # Our fn, which C calls; `open`: with a type parameter for the first argument; `fwd`: passes on to C what C gave it.
+            val = s.lit(f.ret, f.rv, 1) if f.ret else ''
+            if f.how == 'fwd' and not dl: val = f'unsafe {{ c_{i}({names}) }}'
+            g = f.how == 'open' and f.p and f.p[0].rs[0] != '*'
+            o.append(f'extern "C" fn r_{i}{"<T: Look>" if g else ""}({ps.replace("mut a0: " + f.p[0].rs, "mut a0: T", 1) if g else ps}){ret} {{ {ck if not g else s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) if j for c in s.checks(t, v, f"a{j}", 1)], 3000 + i) + " a0.look();"} {val} }}')
+            if g:
+                o.append(f'fn o_{i}<T>(f: extern "C" fn(T{"".join(", " + t.rs for t in f.p[1:])}){ret}, {ps.replace("mut a0: " + f.p[0].rs, "a0: T", 1)}){ret} {{ f({names}) }}')
+            me = f'r_{i}::<{f.p[0].rs}>' if g else f'r_{i}'
+            m.append(f'c_cb{i}({me});')
+            how = [f'c_{i}({args})', f'{me}({args})', f'{{ let p: {ty} = {me}; p({args}) }}']
+            if g: how.append(f'o_{i}({me}, {args})'); how += [f'o_{i}(c_{i}, {args})'] if dl else []
+            for k, h in enumerate(how): m.append(f'let x = {h}; ' + (s.body(s.checks(f.ret, f.rv, 'x', 1), 4000 + 100 * k + i) if f.ret else ''))
+        seen, looks = set(), []
+        for f in s.fns:
+            if f.how == 'open' and f.p and f.p[0].rs[0] != '*' and f.p[0].rs not in seen: seen.add(f.p[0].rs); looks.append(f'impl Look for {f.p[0].rs} {{ fn look(&self) {{ let x = *self; {s.body(s.checks(f.p[0], f.pv[0], "x", 1), 5000 + f.i) if sum(q.how == "open" and bool(q.p) and q.p[0].rs == f.p[0].rs for q in s.fns) == 1 else ""} }} }}')
+        o.append('trait Look { fn look(&self); }\n' + '\n'.join(looks))
+        if not dl: o.append('extern "C" { ' + '\n'.join(d) + ' }')
+        m.append('if NBAD == 0 { NBAD = c_bad(); } num(NBAD); putchar(10); } }')
+        return '\n'.join(o + m) + '\n'
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=4)
+ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); a = ap.parse_args()
+wasm, mac = 'wasm' in a.t, sys.platform == 'darwin'
+a.t and not wasm and ('apple' in a.t) != mac and sys.exit('cannot run programs for this target here')
+D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
+def sh(*c, **k): return subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=60, **k)
+if wasm: root = sh('rustc', '--print', 'sysroot').stdout.strip(); lld = glob.glob(root + '/lib/rustlib/*/bin/rust-lld')[0]
+def one(seed):
+    g, d = Gen(seed, not wasm), f'{D}/{seed}'
+    os.makedirs(d, exist_ok=True); dl = mac and not wasm
+    open(d + '/c.c', 'w').write(g.c()); open(d + '/r.rs', 'w').write(g.rs(dl).replace('LIB', d + '/c.lib'))
+    def fail(what, r): return f'seed {seed}: {what}: {(r.stderr or r.stdout)[:400]}' if r.returncode else None
+    opt = ['-O0', '-O2'][seed & 1]
+    r = sh('clang', *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC']), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))
+    if r.returncode: return fail('clang', r)
+    t = ['--target', a.t] if a.t else []
+    if a.cc.endswith('rustc'): r = sh(a.cc, '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', *t, *(['-C', 'link-arg=' + d + '/c.o'] if wasm else [] if dl else ['-C', 'link-arg=' + d + '/c.lib']), d + '/r.rs', '-o', d + '/r')
+    else: r = sh(a.cc, *t, d + '/r.rs', '-o', d + '/r')
+    if r.returncode: return fail('compile', r)
+    if wasm and not a.cc.endswith('rustc'):
+        # C's own stack and data go below the part of our stack that these programs use.
+        r = sh(lld, '-flavor', 'wasm', '--no-entry', '--import-memory', '--import-table', '--export-all', '--table-base=500', '--stack-first', '-z', 'stack-size=65536', d + '/c.o', '-o', d + '/c.wasm')
+        if r.returncode: return fail('lld', r)
+        w = re.sub(r'\(table \(;0;\) \d+ \d+', '(table (;0;) 1000 1000', sh('wasm-tools', 'print', d + '/r').stdout).replace('(export "memory"', '(export "__indirect_function_table" (table 0)) (export "memory"', 1)
+        open(d + '/r.wat', 'w').write(w); open(d + '/c.wat', 'w').write(sh('wasm-tools', 'print', d + '/c.wasm').stdout.replace('(import "env" ', '(import "main" '))
+        r = sh('wasm-merge', '-all', d + '/r.wat', 'main', d + '/c.wat', 'env', '-o', d + '/r', '--skip-export-conflicts')
+        if r.returncode: return fail('merge', r)
+    e = dict(os.environ)
+    if not mac: e['LD_PRELOAD'] = d + '/c.lib'
+    r = sh(*(['wasmtime', 'run'] if wasm else []), d + '/r', **({} if wasm else {'env': e}))
+    if r.returncode or r.stdout != '0\n': return f'seed {seed}: exit {r.returncode}, check {r.stdout.strip()} failed {r.stderr[:300]}'
+    a.keep or shutil.rmtree(d)
+with ThreadPoolExecutor(a.j) as ex: bad = [x for x in ex.map(one, range(a.s, a.s + a.n)) if x]
+for x in bad[:10]: print(x)
+print(f'{a.n - len(bad)} ok, {len(bad)} bad' + (f' (kept in {D})' if bad else ''))
+bad or a.tmp or a.keep or shutil.rmtree(D)
+sys.exit(bool(bad))

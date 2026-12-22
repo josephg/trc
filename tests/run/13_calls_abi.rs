@@ -32,7 +32,7 @@ fn nl() {
 }
 extern "C" {
     fn abs(x: i32) -> i32;
-    fn labs(x: i64) -> i64;
+    fn llabs(x: i64) -> i64;
 }
 
 #[derive(Clone, Copy)]
@@ -133,7 +133,7 @@ fn main() {
     p(pressure(1));
     unsafe {
         p(abs(-17) as i64);
-        p(labs(-1 << 40));
+        p(llabs(-1 << 40));
     }
     nl();
 }

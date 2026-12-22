@@ -2,7 +2,7 @@
 """dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
-import argparse, copy, os, random, subprocess, sys
+import argparse, copy, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -403,7 +403,12 @@ def program(seed):
         main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
     return out + 'fn main() {\n' + main + '    ch(10);\n}\n'
 
-def run(cmd, **k): return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **k)
+def run(cmd, timeout=None):
+    """Output and CPU time are limited: some programs never end."""
+    with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
+        r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout)
+        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: raise subprocess.TimeoutExpired(cmd, 20)
+        o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
     wasm and with glibc; there `stdbuf` helps."""

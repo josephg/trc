@@ -1,10 +1,34 @@
 #!/bin/bash
-# check.sh [--pgo] : build (with --pgo the profile-guided binary of tools/pgo.sh), then (in parallel) differential tests, large-output check and determinism across thread counts.
-cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust
-if [ "$1" = --pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; else
-(cd core && cargo build --release 2>&1 | grep -E '^error' -A9) && { echo BUILD FAILED; exit 1; }; fi
-( tests/quick.sh $D target/bench/k10.rs tests/run/*.rs tests/panic/*.rs tests/run_macros/*.rs tests/run_chunks/*.rs tests/run_cfg/*.rs > $T/q; grep -v '^ok' $T/q; echo "tests: $(grep -c '^ok' $T/q) ok, $(grep -cE '^(FAIL|ORACLE)' $T/q) bad" ; grep -q '^ok' $T/q && ! grep -qE '^(FAIL|ORACLE)' $T/q || touch $T/bad ) &
-( tests/quick.sh $D target/bench/k100.rs | tail -4 ) &
-( for f in k10 k100 m1 r100 r100m; do [ -s target/bench/$f.rs ] || { echo "$f: MISSING target/bench/$f.rs, see bench/inputs/README.md"; touch $T/bad; continue; }; n=$(for j in 1 1 2 3 8 8 8; do perl -e 'alarm 10; exec @ARGV' $D target/bench/$f.rs -o $T/$f -j $j || echo failed $j; shasum < $T/$f; done | sort -u | wc -l); echo "$f: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad; done ) &
-( tests/chunks.sh $D tests/*_chunks/*.rs tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs > $T/c; grep -v '^ok' $T/c; echo "cut in other places: $(grep -c '^ok' $T/c) ok"; grep -q '^ok' $T/c && ! grep -qv '^ok' $T/c || touch $T/bad ) &
-wait; [ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }
+# check.sh [--pgo] [--leaf] : builds (with --pgo the profile-guided binary of tools/pgo.sh), then: differential tests for this host's
+# target and for wasm32-wasip1, large outputs, the same output for every thread count and for every cut of the source, and one hash per target over
+# all outputs. --leaf: the same on the Linux machine at the same time, with the working tree as it is, and the hashes of both hosts must agree.
+# Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
+cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
+for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,5p "$0"; exit 2;; esac; done
+if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$(git rev-parse --abbrev-ref HEAD | tr / _)}
+  ( ssh leaf "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests leaf:src/derust/$dir/ && ssh leaf "bash -s $dir ${pgo:+--pgo}" <<'R'
+cd ~/src/derust; r=$PWD; exec 9>> target/build.lock; flock 9; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
+export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=8; taskset -c 8-15,24-31 timeout 600 tools/check.sh "$@"
+R
+  ) > $T/leaf 2>&1; echo "exit $?" >> $T/leaf & fi
+M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/null && pwd); export ORACLE=${ORACLE:-${M:-$PWD}/target/oracle}
+[ "$(uname)" = Darwin ] && host=aarch64-apple-darwin || host=x86_64-unknown-linux-gnu
+if [ $pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; else
+(cd core && cargo build --release 2>&1 | grep -E '^(error|warning: unused)' -A9) && { echo BUILD FAILED; exit 1; }; fi
+# need WHAT AT-LEAST LIST.. : is the list complete?
+need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
+all=(tests/run*/*.rs tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
+  *) wasm+=("$f");; esac; done
+here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
+big=(target/bench/{r100,r100cd,r100m,m1}.rs); cuts=(tests/*_chunks/*.rs tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
+for f in "${all[@]}" "${big[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
+need tests 185 "${here[@]}"; need wasm 182 "${wasm[@]}"; need cuts 119 "${cuts[@]}"
+# One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
+export JOBS=${JOBS:-4}; ulimit -t 20
+tests/target.sh $D $host "${here[@]}" || touch $T/bad
+tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
+python3 tools/hashes.py $D "${all[@]}" "${big[@]}" > $T/h || touch $T/bad; cat $T/h
+tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
+wait
+if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 4 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
+[ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }

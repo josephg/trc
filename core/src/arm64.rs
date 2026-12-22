@@ -97,8 +97,9 @@ impl Emit for Cg<Arm64> {
         let base = lg << 30 | 0x38000000 | opc << 22;
         if off >= 0 && off & ((1 << lg) - 1) == 0 && off >> lg < 4096 { return self.w(base | 1 << 24 | r | n << 5 | (off as u32 >> lg) << 10); }
         if (-256..256).contains(&off) { return self.w(base | r | n << 5 | (off as u32 & 511) << 12); }
-        self.addi(X8, n, off as i64);
-        self.w(base | 1 << 24 | r | X8 << 5);
+        let t = if store && r == X8 { B } else { X8 };
+        self.addi(t, n, off as i64);
+        self.w(base | 1 << 24 | r | t << 5);
     }
     fn objaddr(&mut self, r: u32, o: u32) { self.codeaddr(r, ROBJ | o); }
     fn codeaddr(&mut self, r: u32, target: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x90000000 | r); self.w(0x91000000 | r | r << 5); }
@@ -148,6 +149,9 @@ impl Emit for Cg<Arm64> {
     }
     fn glue_leave(&mut self, n: u32) { if n < 3 { self.w(0xa94153f3); self.w(0xa8c27bfd); } else { self.w(0xf94013f5); self.w(0xa94153f3); self.w(0xa8c37bfd); } }
     fn ret(&mut self) { self.w(0xd65f03c0); }
+    fn shr(&mut self, r: u32, n: u32) { self.w(0xd340fc00 | r | r << 5 | n << 16); }
+    fn join(&mut self, d: u32, s: u32, n: u32) { self.w(0xaa000000 | d | d << 5 | s << 16 | n << 10); }
+    fn small(&mut self, _: u32, _: u8) {} // whoever passes it has extended it
     fn patch(&mut self, at: usize, t: u32) {
         let d = (t as i32 - at as i32) / 4;
         let w = self.code.at(at);
@@ -296,7 +300,7 @@ impl Emit for Cg<Arm64> {
         for j in 0..n.min(8) {
             let (a, o, k) = if at == NONE { self.fl[j] } else { (b.extra[at as usize + j], 0, 0) };
             let d = j as u32;
-            if k != 0 { let (n, off) = self.base(b, a, d); self.mem(false, k, d, n, off + o); }
+            if k != 0 { let (n, off) = self.base(b, a, d); self.piece(k, d, n, off + o); }
             else if rk(a) == TMP && b.insts[ri(a)].x & CROSS == 0 && self.loc[ri(a)].k == Lk::Addr { let (n, off) = self.base(b, a, d); self.addi(d, n, off as i64); }
             else if let Some(v) = b.cval(a) { self.movi(d, v); }
             else { let r = self.reg(b, a, d); self.mov(d, r); }

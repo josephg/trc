@@ -1796,21 +1796,23 @@ impl<'g> Fx<'g> {
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        self.emit_call(target, fun.ret, base, dst, false)
+        let how = if fun.cabi { CCALL | self.c_open(&fun) as u32 } else { 0 };
+        self.emit_call(target, fun.ret, base, dst, how)
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
-    fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, any: bool) -> E {
+    /// `how`: 1 if the types have to go along, `CCALL`.
+    fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
         let c = self.cls(ret);
         let gret = c == Cls::Agg && self.is_open(ret);
-        let typed = any || gret || self.args[base..].iter().any(|a| a.1 >= ARGT && a.1 != NONE);
+        let typed = how & 1 != 0 || gret || self.args[base..].iter().any(|a| a.1 >= ARGT && a.1 != NONE);
         let (mut sret, mut res) = (NOREF, Done);
         if gret { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); self.u(sret); }
         else if c == Cls::Agg { if dst.p != NOREF { sret = self.addr(dst.p, dst.off); } else { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); } self.u(sret); }
         let x = self.b.extra.len() as u32;
         let n = self.args.len() - base;
-        self.b.extra.extend([n as u32 | if gret { GRET } else { 0 }, sret]);
+        self.b.extra.extend([n as u32 | how & CCALL | if gret { GRET } else { 0 }, sret]);
         for i in 0..n {
             let (a, t0) = self.args[base + i];
             if t0 < ARGT { self.hz(a, t0); }
@@ -1835,7 +1837,7 @@ impl<'g> Fx<'g> {
     fn clone_(&mut self, base: usize, ty: Ty, dst: Dst) -> E {
         if *self.g.hc && !self.flat(ty) {
             self.b.gcalls.push((FCLONE, self.b.gargs.len() as u32, 1)); self.b.gargs.push(ty);
-            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ty, base, dst, false);
+            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ty, base, dst, 0);
         }
         let (p, t0) = self.args[base];
         self.args.truncate(base);
@@ -3441,12 +3443,14 @@ impl<'g> Fx<'g> {
                 if self.t() == k::PATH { self.err("ambiguous associated type"); }
                 r
             }
-            k::KW if t == kw(s::FN) || t == kw(s::FOR) => {
+            k::KW if matches!(t >> 6, s::FN | s::FOR | s::UNSAFE | s::EXTERN) => {
                 self.for_lifetimes();
+                self.eat(kw(s::UNSAFE));
+                let c = self.eat(kw(s::EXTERN)); if c { self.p = self.g.abi(self.p); }
                 self.want(kw(s::FN), "`fn`");
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 let mut l = self.ty_list();
-                l.push(if self.eat(k::ARROW) { self.ty() } else { t::UNIT });
+                l.push(if self.eat(k::ARROW) { self.ty() } else { t::UNIT }); if c { l.push(t::CABI); }
                 let l = self.tuple(&l); self.mkfnptr(l)
             }
             k::IDENT | k::KW => {
@@ -3548,16 +3552,16 @@ impl<'g> Fx<'g> {
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
-        self.b.ret = fun.ret;
+        self.b.ret = fun.ret; self.b.cabi = fun.cabi;
         if self.cls(fun.ret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
-            if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
+            if fun.cabi || self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
         }
         // First give every parameter its registers, then bind patterns.
         let mut pls = std::mem::take(&mut self.pls);
         pls.clear();
         for &ty in ptys {
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if fun.cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         for i in 0..fun.nparams {

@@ -385,14 +385,14 @@ impl Emit for Cg<X64> {
             // One whose target nobody else reads; if there is none, rax makes room.
             let i = (0..q).find(|&i| (0..q).all(|j| j == i || mv[j].0 != mv[i].3)).unwrap_or_else(|| { let r = mv[0].0; self.mov(A, r); for m in &mut mv[..q] { if m.0 == r { m.0 = A; } } (0..q).find(|&i| mv[i].3 == r).unwrap() });
             let (r, o, k, d) = mv[i];
-            match k { 0 => self.mov(d, r), 0x80 => self.addi(d, r, o as i64), _ => self.mem(false, k, d, r, o) }
+            match k { 0 => self.mov(d, r), 0x80 => self.addi(d, r, o as i64), _ => self.piece(k, d, r, o) }
             q -= 1; mv[i] = mv[q];
         }
         for j in 0..n.min(6) {
             let (a, o, k) = get(self, j);
             let d = Self::arg(j);
             if moved >> j & 1 != 0 { self.done(ri(a)); }
-            else if k != 0 { let (n, off) = self.base(b, a, d); self.mem(false, k, d, n, off + o); }
+            else if k != 0 { let (n, off) = self.base(b, a, d); self.piece(k, d, n, off + o); }
             else { let (n, off) = self.base(b, a, d); self.addi(d, n, off as i64); }
         }
     }
@@ -420,6 +420,9 @@ impl Emit for Cg<X64> {
     fn glue_enter(&mut self, n: u32) { for r in &Self::KEEP[..n as usize] { self.push(*r); } if n == 2 { self.push(RAX); } }
     fn glue_leave(&mut self, n: u32) { if n == 2 { self.pop(RCX); } for r in Self::KEEP[..n as usize].iter().rev() { self.pop(*r); } }
     fn ret(&mut self) { self.e(0xc3, 1); }
+    fn shr(&mut self, r: u32, n: u32) { self.rr(W, 0xc1, 5, r); self.e(n as u64, 1); }
+    fn join(&mut self, d: u32, s: u32, n: u32) { self.rr(W, 0xc1, 4, s); self.e(n as u64, 1); self.rr(W, 0x09, s, d); }
+    fn small(&mut self, r: u32, k: u8) { if k & 3 < 2 { self.ext(r, r, k); } }
     fn fill(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let e = ins.a as usize;
