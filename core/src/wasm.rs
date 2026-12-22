@@ -4,7 +4,7 @@
 //! or in another order, moves to a wasm local. Locals are wasm locals, or are in a frame in memory if they have an address.
 //! Blocks and loops are recovered from the order of the labels, see `nest`. Everything is LEB128 of minimal size, except what
 //! only the linker knows, which has a fixed size, so that code can be made in parallel and does not depend on who makes it.
-use crate::{cabi::{classify, sig_of, By, CSig, Pass}, cg::*, glob::*, ir::*};
+use crate::{cabi::{callee, classify, sig_of, By, CSig, Pass}, cg::*, glob::*, ir::*};
 use std::sync::Mutex;
 
 /// Relocation targets beside those of `cg`: types of indirect calls, from `isigs`; `RPANIC` is one of `HELP`.
@@ -370,43 +370,50 @@ impl Wasm {
     fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
         let n = b.locals.len();
         self.leaf = b.ncalls == 0;
-        self.home.clear(); self.home.resize(n, i32::MAX);
-        let (mut mem, mut pair) = (0u32, false);
-        for i in 0..n {
-            let l = b.locals[i];
-            let unused = l.end == 0 && l.weight == 0 && !pair;
-            let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
-            if unused { continue; }
-            if l.flags & DFLAG != 0 { self.kinds[i] = 8; if g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = 0; } }
-            else if l.flags & MEM != 0 || pair {
-                let (sz, al) = (lay.size, lay.align as u32);
-                mem = (mem + al - 1) & !(al - 1);
-                self.home[i] = !(mem as i32); mem += sz;
-                pair = l.flags & PAIR != 0;
-            } else { self.home[i] = 0; }
-        }
-        for k in &mut self.kinds { if *k == 0 { *k = g.pk; } }
-        // What has no size needs an address too.
-        if mem == 0 && self.home.iter().any(|h| *h < 0) { mem = 1; }
-        self.frame = (mem + 15) & !15;
+        self.home.clear(); self.home.resize(n, 0);
+        // Parameters, whose locals may turn out to be unused or to be in memory: 1 << 30 marks those that have a place.
+        const P: i32 = 1 << 30;
         let mut s = (result(g, rt), vec![]);
         let c = b.cabi.then(|| classify(g, &b.params.iter().map(|l| res(g, b.ltres, b.locals[*l as usize].ty)).collect::<Vec<_>>(), rt));
         if let Some(By::One(k)) = c.as_ref().map(|c| c.ret.by) { s.0 = 1 + wt(k) as u64; }
         let mut np = 0;
-        let mut param = |ty: u8| { add(&mut s, np, ty); np += 1; np - 1 };
+        let mut param = |ty: u8| { add(&mut s, np, ty); np += 1; np as i32 - 1 | P };
         if let Some(c) = &c {
-            if c.ret.by == By::Ref { let i = param(I32); let l = ri(b.sret); if self.home[l] == 0 { self.home[l] = i as i32 | 1 << 30; } }
-            for (a, &l) in c.args.iter().zip(b.params) { if a.by != By::None { let i = param(match a.by { By::Val => wt(a.lay.kind), By::One(k) => wt(k), _ => I32 }); let h = &mut self.home[l as usize]; if *h == 0 { *h = i as i32 | 1 << 30; } } }
-        } else { for &p in b.params {
-            let l = (p & 0x3fff_ffff) as usize;
-            let i = param(if matches!(p >> 30, PM_REG | PM_LO) && !(p >> 30 == PM_LO && g.is_fat(res(g, b.ltres, b.locals[l].ty))) { wt(self.kinds[l]) } else { I32 });
-            if p >> 30 == PM_REG && self.home[l] == 0 { self.home[l] = i as i32 | 1 << 30; }
+            if c.ret.by == By::Ref { self.home[ri(b.sret)] = param(I32); }
+            for (a, &l) in c.args.iter().zip(b.params) { if a.by != By::None { self.home[l as usize] = param(match a.by { By::Val => wt(a.lay.kind), By::One(k) => wt(k), _ => I32 }); } }
+        } else {
+            for &p in b.params {
+                let l = (p & 0x3fff_ffff) as usize;
+                let i = param(if matches!(p >> 30, PM_REG | PM_LO) && !(p >> 30 == PM_LO && g.is_fat(res(g, b.ltres, b.locals[l].ty))) { wt(self.kinds[l]) } else { I32 });
+                if p >> 30 == PM_REG { self.home[l] = i; }
+            }
+            if agg(g, rt) { self.home[ri(b.sret)] = param(I32); }
         }
-        if agg(g, rt) { let i = param(I32); let l = ri(b.sret); if self.home[l] == 0 { self.home[l] = i as i32 | 1 << 30; } } }
         self.cpar = c;
         self.nloc = np as u32;
-        for ty in [I32, I64] { for i in 0..n { if self.home[i] == 0 && wt(self.kinds[i]) == ty { self.home[i] = self.new_local(ty) as i32 | 1 << 30; } } if ty == I32 && self.frame != 0 { self.fp = self.new_local(I32); } }
-        for h in &mut self.home { if *h >= 0 && *h != i32::MAX { *h &= !(1 << 30); } }
+        // The others: those of i32, the frame's address, those of i64.
+        let (mut mem, mut framed, mut pair, mut long, mut short) = (0u32, 0, false, 0, 0);
+        for (i, l) in b.locals.iter().enumerate() {
+            if l.end == 0 && l.weight == 0 && !pair { self.home[i] = i32::MAX; continue; }
+            let k = &mut self.kinds[i];
+            if *k == 0 { *k = g.pk; }
+            if l.flags & DFLAG != 0 { *k = 8; if !g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = i32::MAX; continue; } }
+            else if l.flags & MEM != 0 || pair {
+                let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
+                let al = lay.align as u32;
+                mem = (mem + al - 1) & !(al - 1);
+                self.home[i] = !(mem as i32); mem += lay.size; framed = 1;
+                pair = l.flags & PAIR != 0;
+                continue;
+            }
+            let h = &mut self.home[i];
+            if *h & P != 0 { *h &= !P; } else if wt(*k) == I32 { *h = (np + short) as i32; short += 1; } else { *h = P | long; long += 1; }
+        }
+        self.frame = (mem.max(framed) + 15) & !15; // what has no size needs an address too
+        if self.frame != 0 { self.fp = (np + short) as u32; short += 1; }
+        if short != 0 { self.groups.push((short as u32, I32)); }
+        if long != 0 { self.groups.push((long as u32, I64)); let d = (np + short) as i32 - P; for h in &mut self.home { if *h & P != 0 && *h > 0 && *h != i32::MAX { *h += d; } } }
+        self.nloc += short as u32 + long as u32;
         sig(s)
     }
     fn enter(&mut self, g: &G, b: &Ir) {
@@ -460,12 +467,12 @@ impl Wasm {
     /// Gets all operands on the stack in order; those that are pending there already in this order stay. Returns what must still be added to the first.
     fn take(&mut self, b: &Ir, ops: &[Opd]) -> i32 {
         let n = ops.len();
-        let j = loop {
+        let j = if self.st.is_empty() { 0 } else { loop {
             let mut j = n.min(self.st.len());
             // Only the first can wait for its offset, and the last of those on the stack gets it now.
             while j > 0 && !(0..j).all(|i| ops[i].load == 0 && ops[i].r == self.st[self.st.len() - j + i] && (i == 0 || i + 1 == j || self.tmp[ri(ops[i].r)].off + ops[i].off == 0)) { j -= 1; }
             match ops[j..].iter().filter(|o| self.pending(b, o.r)).map(|o| self.st.iter().position(|t| *t == o.r).unwrap()).min() { Some(p) => self.spill(p), None => break j }
-        };
+        } };
         let mut off = 0;
         for i in 0..j { let t = ri(ops[i].r); let o = self.tmp[t].off + ops[i].off; if i == 0 && o >= 0 { off = o; } else if i + 1 == j { self.addi(o); } else if o != 0 { fail(0, "negative offset"); } self.tmp[t].k = Tk_::Dead; self.uses[t] = 0; }
         self.st.truncate(self.st.len() - j);
@@ -698,7 +705,7 @@ impl Wasm {
     fn call(&mut self, g: &G, b: &Ir, i: usize) -> usize {
         let ins = b.insts[i];
         let x = ins.b as usize;
-        let n = (b.extra[x] & !GRET) as usize;
+        let n = (b.extra[x] & NARGS) as usize;
         let sret = b.extra[x + 1];
         let rt = res(g, b.ltres, ins.ty);
         let mut ops = std::mem::take(&mut self.ops);
@@ -714,8 +721,7 @@ impl Wasm {
             }
             let mut more = 0;
             if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
-            else if ins.a & GENF == 0 { if g.fns[ins.a as usize].cabi { self.csig = Some(sig_of(g, ins.a, &[])); } }
-            else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; if g.fns[f as usize].cabi { self.csig = Some(sig_of(g, f, if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] })); } }
+            else if b.extra[x] & CCALL != 0 { self.csig = Some(callee(g, b, ins.a)); }
             for &(r, off, load) in &self.fl { ops.push(Opd { r, ty: I32, load, more: 0, off }); }
             if more != 0 { ops[0].more = more as u8; }
         } else { for j in 0..n { ops.push(od(b.extra[x + 2 + j], I32)); } }

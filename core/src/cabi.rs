@@ -63,6 +63,13 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
 }
 /// A signature as `classify` takes it: of fn `f` with type arguments `args`.
 pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) { let f = &g.fns[f as usize]; (g.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| g.subst(*t, args)).collect(), g.subst(f.ret, args)) }
+/// The same for the fn `c` of a call in `b`.
+#[inline(never)]
+pub fn callee(g: &G, b: &Ir, c: u32) -> (Vec<Ty>, Ty) {
+    if c & GENF == 0 { return sig_of(g, c, &[]); }
+    let (f, s, n) = b.gcalls[(c & !GENF) as usize];
+    sig_of(g, f, if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] })
+}
 /// Rejects C fns with parameters that C does not have.
 pub fn check(g: &G) {
     for i in NBF as usize..g.fns.len() {

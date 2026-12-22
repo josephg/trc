@@ -277,7 +277,7 @@ impl Fx<'_> {
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty);
         self.b.gcalls.push((f, a, 1));
-        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, true);
+        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1);
         if once { self.drop_callee(ty, me); }
         r
     }
@@ -628,7 +628,7 @@ impl Fx<'_> {
                     if m.0 == 0 { continue; }
                     if ins.op == op::COPY { used!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
                 }
-                op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & !GRET) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
+                op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & NARGS) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
                 op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }

@@ -67,6 +67,8 @@ pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
+/// There too: the callee is a certain `extern "C"` fn. `NARGS`: the number itself.
+pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = CCALL - 1;
 pub const TUPLE: u32 = u32::MAX;
 /// `CALL`: the callee is generic, see `Body::gcalls`.
 pub const GENF: u32 = 1 << 29;
@@ -140,7 +142,7 @@ impl Body {
         for i in &mut self.insts {
             slot(&mut i.ty);
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { slot(&mut i.b); }
-            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
+            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & NARGS) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
         }
         slot(&mut self.ret);
         for l in &mut self.locals { slot(&mut l.ty); }
@@ -156,7 +158,7 @@ impl Body {
         for i in &mut self.insts {
             f(&mut i.ty);
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { f(&mut i.b); }
-            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
+            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & NARGS) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
         }
         f(&mut self.ret);
         for l in &mut self.locals { f(&mut l.ty); }

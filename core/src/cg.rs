@@ -537,7 +537,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
-        let mut n = (b.extra[x] & !GRET) as usize;
+        let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
         let (mut code, mut ptr, mut more, mut cres, mut c) = (NONE, (NOREF, 0), 0, None, false);
@@ -551,9 +551,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, KPTR)); self.fl.push((a, 8, KPTR)); } else { let k = g.layout(t).kind; if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
             }
             if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
-            else if ins.a & GENF == 0 { if g.fns[ins.a as usize].cabi { self.csig = Some(crate::cabi::sig_of(g, ins.a, &[])); } }
-            else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; if g.fns[f as usize].cabi { self.csig = Some(crate::cabi::sig_of(g, f, if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] })); } }
-            if let Some(s) = self.csig.take() { cres = self.c_args(g, b, &s, &mut sret); c = true; }
+            else if b.extra[x] & CCALL != 0 { self.csig = Some(crate::cabi::callee(g, b, ins.a)); }
+            if self.csig.is_some() { let s = self.csig.take().unwrap(); cres = self.c_args(g, b, &s, &mut sret); c = true; }
             n = self.fl.len();
         }
         self.place(b, if typed { NONE } else { x as u32 + 2 }, n, ptr.0, sret);
