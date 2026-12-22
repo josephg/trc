@@ -10,7 +10,7 @@ pub fn ri(r: Ref) -> usize { (r & 0x1fff_ffff) as usize }
 #[inline]
 pub fn mk(k: u32, i: u32) -> Ref { k << 29 | i }
 
-macro_rules! ops { ($($n:ident)*) => { #[allow(clippy::upper_case_acronyms, non_camel_case_types)] #[repr(u8)] enum O_ {$($n),*} pub mod op { use super::O_; $(pub const $n: u8 = O_::$n as u8;)* } } }
+macro_rules! ops { ($($n:ident)*) => { #[allow(clippy::upper_case_acronyms, non_camel_case_types)] #[repr(u8)] enum O_ {$($n),*} pub const OPS: &[&str] = &[$(stringify!($n)),*]; pub mod op { use super::O_; $(pub const $n: u8 = O_::$n as u8;)* } } }
 ops! {
   MUL DIV REM ADD SUB SHL SHR AND XOR OR // checked; token order
   WMUL WADD WSUB                         // wrapping
@@ -194,6 +194,29 @@ impl Body {
 #[inline]
 fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(bigs[ri(r)]), _ => None } }
 impl<'a> Ir<'a> {
+    /// Prints the body, for looking at what is made (env `DUMP`).
+    #[cold]
+    pub fn dump(&self, g: &crate::glob::G, name: &str) {
+        use crate::glob::{res, Tk, TYOWN};
+        let _ = (TYOWN, |t: Tk| t);
+        let r = |r: Ref| if r == NOREF { "-".to_string() } else { match rk(r) { TMP => format!("%{}", ri(r)), LOC => format!("l{}", ri(r)), IMM | BIG => format!("{}", self.cval(r).unwrap()), ADDR => format!("&l{}", ri(r)), _ => format!("obj{}", ri(r)) } };
+        let ty = |t: u32| if t == u32::MAX { "?".into() } else { let t = res(g, self.ltres, t); if t & crate::glob::LOCAL != 0 { format!("?{t:x}") } else { g.tyname(t) } };
+        let mut s = format!("fn {name} -> {} params {:?} sret {}\n", ty(self.ret), self.params, r(self.sret));
+        for (i, l) in self.locals.iter().enumerate() { s += &format!("  l{i}: {} {}..{} w{} f{}\n", ty(l.ty), l.start, l.end as i32, l.weight, l.flags); }
+        for (i, x) in self.insts.iter().enumerate() {
+            let n = OPS[x.op as usize];
+            s += &format!("  %{i} {n}.{} {}", x.uses, ty(x.ty));
+            s += &match x.op {
+                op::CALL | op::CALLG => { let e = &self.extra[x.b as usize..]; let k = (e[0] & !GRET) as usize; let f = if x.a & GENF != 0 { let c = self.gcalls[(x.a & !GENF) as usize]; format!("{}<{}>", if c.0 >> 31 != 0 { "closure".into() } else { g.name(g.fns[c.0 as usize].name).to_string() }, if c.2 == TUPLE { ty(c.1) } else { self.gargs[c.1 as usize..(c.1 + c.2) as usize].iter().map(|t| ty(*t)).collect::<Vec<_>>().join(",") }) } else { g.name(g.fns[x.a as usize].name).to_string() }; format!(" {f}({}) sret {}{}", e[2..2 + k].iter().enumerate().map(|(j, a)| if x.op == op::CALLG && e[2 + k + j] != u32::MAX { format!("{}:{}", r(*a), ty(e[2 + k + j])) } else { r(*a) }).collect::<Vec<_>>().join(", "), r(e[1]), if e[0] & GRET != 0 { " gret" } else { "" }) }
+                op::LABEL | op::JMP => format!(" L{}", x.a), op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b),
+                op::LOAD => format!(" [{} + {}]", r(x.a), x.b), op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)), op::PADD => format!(" {} + {}", r(x.a), x.b), op::FIELD => format!(" {} .{}", r(x.a), x.b), op::CAST => format!(" {} from {}", r(x.a), ty(x.b)), op::SET => format!(" l{} = {}", x.a, r(x.b)),
+                op::COPY => { let e = &self.extra[x.a as usize..]; format!(" [{} + {}] = [{} + {}]", r(e[0]), e[1], r(e[2]), e[3]) }
+                op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || x.op == op::CHKIDX || x.op == op::CHKLE => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };
+            if x.x != 0 && x.op != op::STORE { s += &format!("   x{:x}", x.x); }
+            s += "\n";
+        }
+        eprint!("{s}");
+    }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
     /// Is there anything to drop, given what its types are?

@@ -1658,7 +1658,7 @@ impl<'g> Fx<'g> {
         }
     }
     /// Does a postfix operator follow the primary at the cursor?
-    fn more(&self) -> bool { let q = if matches!(self.t() & 63, k::LP | k::LB | k::LC | k::NTO) { self.p + (self.t() >> 6) + 1 } else if self.is_blocklike(self.p) { self.stmt_end(self.p) } else { return self.reshaped(NONE); }; let u = self.g.tok(q); u == k::DOT || matches!(u & 63, k::LB | k::LP) }
+    fn more(&self) -> bool { let q = if matches!(self.t() & 63, k::LP | k::LB | k::LC | k::NTO) { self.p + (self.t() >> 6) + 1 } else if self.is_blocklike(self.p) { self.stmt_end(self.p) } else { return self.reshaped(NONE); }; let u = self.g.tok(q); u == k::DOT || u == odd::QUEST || matches!(u & 63, k::LB | k::LP) }
     /// Does what follows the primary at the cursor (`.`, `[`, `as`, or an operator that a `bool`
     /// cannot come from) change its type? Then neither the expected type nor the destination of the
     /// whole expression applies to it.
@@ -1681,7 +1681,7 @@ impl<'g> Fx<'g> {
             _ => return false,
         }
         let u = self.g.tok(q);
-        u == k::DOT || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want & LOCAL != 0 && want != NONE && self.sh(want) == t::BOOL)
+        u == k::DOT || u == odd::QUEST || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want & LOCAL != 0 && want != NONE && self.sh(want) == t::BOOL)
     }
     fn postfix<const DR: bool>(&mut self, mut e: E) -> E {
         let ext = DR && std::mem::take(&mut self.d.extm);

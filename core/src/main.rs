@@ -109,6 +109,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); }
     }
 }
+static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
 /// Compile with our core (docs/design/core.md)?
 pub static CORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Generates code for every requested instance, including those requested while doing so.
@@ -138,6 +139,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             if ins.f & CLOF == 0 && g.gbodies.raw_get(ins.f).is_null() { lazy_body(g, &mut fx, ins.f); }
                             let b = unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }.instance(g, ins.args, &mut own);
                             c.depth(ins.depth);
+                            if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
                             c.func(g, &b, false);
                         });
                         if let Err(mut e) = e { if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
@@ -315,7 +317,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
                     match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
-                let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth(0); c.func(g, &fx.b.ir(), f == *g.main) });
+                let r = guard(|| { fx.func(f as usize); fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); c.func(g, &fx.b.ir(), f == *g.main) });
                 match r { Ok((s, _)) => fnpos.set(f as usize, (i as u32, s)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1) = (c.code().n as u32, c.relocs().len() as u32);
