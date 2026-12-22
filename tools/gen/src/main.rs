@@ -5,10 +5,15 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
+       minigen --profile closures --lines N [--instances K] [--uses U] [--handwritten] [--mix] [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
-  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits
+  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures
+ closures only (--lines counts the generated modules, without drivers and helpers; --instances and --uses are about
+ the generic items, which have closures in their bodies; the hand-written form has capture structs with methods in
+ place of closures, and neither traits nor type parameters; fn pointers stay):
+  --mix          print on stderr how many closures there are, and of what kinds
  traits only (--lines counts the generated modules, without drivers, vocabulary and extras; --instances, --uses and
  --handwritten as for generics; the hand-written form has neither traits nor type parameters):
   --level         1: required, provided and static methods, supertraits, bounds, where-clauses, generic impls (default)
@@ -36,6 +41,7 @@ fn main() {
     let (mut fuzz, mut panics) = (false, false);
     let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let (mut level, mut extra_impls, mut extra_traits, mut decoys) = (None, 0, 0, false);
+    let mut mix = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
@@ -58,25 +64,30 @@ fn main() {
             "--extra-impls" => extra_impls = val().parse().unwrap_or_else(|_| die("bad --extra-impls")),
             "--extra-traits" => extra_traits = val().parse().unwrap_or_else(|_| die("bad --extra-traits")),
             "--decoys" => decoys = true,
+            "--mix" => mix = true,
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
             "--panics" => panics = true,
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures"].contains(&profile.as_str()) {
         die("unknown profile");
     }
     let generics = profile == "generics" && !fuzz;
     let traits = profile == "traits" && !fuzz;
+    let closures = profile == "closures" && !fuzz;
+    if mix && !closures {
+        die("--mix needs --profile closures");
+    }
     if !traits && (level.is_some() || extra_impls + extra_traits > 0 || decoys) {
         die("--level, --extra-impls, --extra-traits and --decoys need --profile traits");
     }
-    if traits && paren_commas {
+    if (traits || closures) && paren_commas {
         die("--paren-commas needs --profile generics");
     }
-    if !generics && !traits && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
-        die("--instances, --uses, --handwritten and --paren-commas need --profile generics or traits");
+    if !generics && !traits && !closures && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
+        die("--instances, --uses, --handwritten and --paren-commas need --profile generics, traits or closures");
     }
     let text = if fuzz {
         minigen::fuzz(seed, lines.unwrap_or(300), panics)
@@ -101,6 +112,18 @@ fn main() {
         }
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::traits::program(&minigen::traits::Cfg { seed, lines, level, instances, uses, handwritten, extra_impls, extra_traits, decoys })
+    } else if closures {
+        let instances = instances.unwrap_or(uses.unwrap_or(4).clamp(1, 4));
+        let uses = uses.unwrap_or(instances);
+        if !(1..=minigen::closures::MAX_INSTANCES).contains(&instances) || uses < instances {
+            die(&format!("--instances must be 1 to {} and at most --uses", minigen::closures::MAX_INSTANCES));
+        }
+        let lines = lines.unwrap_or_else(|| die("--lines is required"));
+        let (text, what) = minigen::closures::program(&minigen::closures::Cfg { seed, lines, instances, uses, handwritten });
+        if mix {
+            eprint!("{what}");
+        }
+        text
     } else {
         program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), profile: Box::leak(profile.into_boxed_str()) })
     };
