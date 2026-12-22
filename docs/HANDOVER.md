@@ -39,7 +39,7 @@ From 3 on, every feature is done when it works on all three targets. The share o
 `core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
-It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Design: docs/design/targets.md.
+It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Also for x86-64 FreeBSD (`x86_64-unknown-freebsd`, 12.0 or later, tested on 15.1; running the compiler there: `cargo check` passes, not tried). Design: docs/design/targets.md.
 
 Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned (EXPERIMENTS 29). M1: the same code, shared machine.
 
@@ -77,6 +77,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/realcore.py COMPILER --out NEWDIR` compiles the real core with what derust cannot read rewritten and what is in error blanked, and counts why (1 min). The list of what is missing, in order: docs/research/real-core.md.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
+- FreeBSD: `REMOTE=HOST tools/freebsd.sh COMPILER` makes the programs of the tests here and runs them on HOST by ssh (15 s); `tests/remote.sh` says how it spares that machine. `check.sh` never does this, it only compares hashes. `run_freebsd` is for this target alone, with its output in the file. `tools/fbsd.py` makes `core/src/fbsd.txt`.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
 - `difftest --fuzz N --numbers`: programs of floats, 128 bits, methods of numbers and atomics (`tools/gen/src/numbers.rs`). rustc fails on some itself (LLVM: "Unable to copy EFLAGS"): INVALID.
 - Numbers against rustc, random, all with `-n N -s SEED`: `tools/litfuzz.py` float literals, `tools/numfuzz.py` arithmetic and casts of all types (`-t TARGET`), `tools/lexfuzz.py` text for the lexer. `tools/unicode.py` makes the tables of `unicode.rs`.
@@ -138,7 +139,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Constants as generic arguments are types (`Tk::Val`), lengths of arrays numbers or types (`LEN`): never compare or compute with the `n` of `Array(e, n)` without `len_of`/`ln`/`flen`. `gt` of an item may have the bit `GC`.
 - Not implemented: `dyn`. `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
-- `T: ?Sized` works for `str` and slices (step 1 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: unsized associated types and last fields (step 2), dropping a slice in place (an error), `dyn`. Accepted wrongly: a signature with `H<T>` where `T: ?Sized` and `struct H<T>` needs a size (E0277).
+- `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: dropping a slice in place (an error), `dyn`.
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
 - An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).
 - Auto traits (`G::auto`): an impl for the type constructor decides, else what a value holds. `Send`/`Sync` messages do not say which part is at fault. Negative impls and `auto trait` need no feature gate here. A cycle through another trait is an error
@@ -156,7 +157,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Macros: names of items that a `macro` writes itself are not hygienic (two calls clash, others can see them): docs/design/macros.md. Other differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
-- `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc.
+- `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field.
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
 - `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.

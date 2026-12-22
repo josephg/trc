@@ -2,10 +2,11 @@
 # check.sh [--pgo] [--leaf] : builds (with --pgo the profile-guided binary of tools/pgo.sh), then: differential tests for this host's
 # target and for wasm32-wasip1, programs that must be rejected, the tests of tests/spec_*, large outputs, the same output for every thread count and for every cut of the source, also into files, and one hash per target over
 # all outputs. --leaf: the same on the Linux machine at the same time, with the working tree as it is, and the hashes of both hosts must agree.
+# Nothing runs for FreeBSD here, only its hashes are compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
-cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
-for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,5p "$0"; exit 2;; esac; done
-if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$(git rev-parse --abbrev-ref HEAD | tr / _)}
+unset REMOTE; cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
+for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
+if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
   ( ssh leaf "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests leaf:src/derust/$dir/ && ssh leaf "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
 cd ~/src/derust; r=$PWD; exec 9>> target/build.lock; flock 9; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
 export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=8; taskset -c 8-15,24-31 timeout 600 tools/check.sh "$@"
@@ -19,17 +20,17 @@ cp $D $T/derust && D=$T/derust # a build meanwhile does no harm
 tests/asserts.sh --build || exit 1 # before the limit on CPU time
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
-all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
+all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/run_freebsd/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
   *) wasm+=("$f");; esac; done
-here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
+here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*|*tests/run_freebsd/*) ;; *) here+=("$f");; esac; done
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_{bugs,core,privacy,lex,surface}/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
 for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need rejects 1333 "${bad[@]}"; need tests 469 "${here[@]}"; need wasm 457 "${wasm[@]}"; need cuts 519 "${cuts[@]}"
+need rejects 1333 "${bad[@]}"; need tests 470 "${here[@]}"; need wasm 458 "${wasm[@]}"; need cuts 530 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
-python3 tools/hashes.py $D "${all[@]}" "${big[@]}" > $T/h || touch $T/bad; cat $T/h
+for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
 BUILT=1 tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,closures,drop,macros,privacy,traits}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
@@ -38,12 +39,12 @@ tools/routines.sh $D --check || touch $T/bad
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,closures,drop,macros,privacy,traits}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
-for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
+for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 cat core/src/lib/{core,libm}.rs > $T/core.rs; for t in $($D --print target-list); do $D --target $t --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 tests/volatile.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 n=$( (perl -e 'alarm 10; exec @ARGV' $D target/bench/r100.rs -o $T/whole -j 1; shasum < $T/whole; for j in 1 2 8; do for k in 999999999 5000; do rm -f $T/cut; CHUNK=$k perl -e 'alarm 10; exec @ARGV' $D $T/tree/main.rs -o $T/cut -j $j; shasum < $T/cut; done; done) | sort -u | wc -l)
 echo "r100 as a tree of files: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad
 wait
-if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 7 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
+if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 9 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
 [ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }

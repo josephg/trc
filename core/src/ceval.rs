@@ -77,7 +77,7 @@ pub fn eval(g: &G, c: usize) {
     let ty = kc.ty;
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
-        if mods(ty) == 0 && (ty == t::STR || matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
+        if g.no_size(ty) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
         kc.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true });
         g.cells.lock().unwrap().push((kc.obj, c as u32));
     }
@@ -261,7 +261,10 @@ fn read_fields(g: &G, adt: u32) {
             if a.gt == 0 { fx.reset_sig(); }
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { fx.self_ty });
             let ty = fx.ty_unsized();
-            if fx.unsized_(ty) { if a.kind != 3 && fx.p + 1 >= end { fail(p, "unsupported: field of an unsized type"); } fx.no_size(ty, p); }
+            // What a struct of another type ends in is known with its fields.
+            let last = a.kind != 3 && (fx.p >= end || fx.p + 1 >= end);
+            if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (ty >= t::NPRIM && ty & LOCAL == 0, mods(ty), if mods(ty) == 0 && ty & LOCAL == 0 { g.tys[ty as usize] } else { Tk::Prim }) { if g.adts[d as usize].state == 0 && g.adts[d as usize].kind != 3 { self::fields(g, d); } }
+            if !last && fx.unsized_(ty) { fx.no_size(ty, p); }
             if ty.wrapping_sub(t::PARAM0) < t::NPARAM && (a.kind == 3 || fx.p + 1 < end) && fx.relaxed(adt, ty - t::PARAM0) && !g.asks_size(ty, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
@@ -286,9 +289,23 @@ fn read_fields(g: &G, adt: u32) {
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
+    if let (true, Some(f)) = (a.kind != 3, l.last()) { x.tail = tail(g, &a, adt, f.ty, &fx); }
     if a.kind == 3 { for v in a.variants..a.variants + a.nvariants { g.variants.at(v as usize).fields += f0; } }
     x.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// What a struct ends in whose last field has type `t`: see `Adt::tail`.
+fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
+    loop {
+        if mods(t) != 0 || t < t::STR || t & LOCAL != 0 { return t::UNIT; }
+        match g.tys[t as usize] {
+            _ if t == t::STR => return t,
+            Tk::Slice(_) => return t,
+            Tk::Param(i) => return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
+            Tk::Proj(..) => return if g.open_proj(t) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
+            _ => t = g.tail_type(t),
+        }
+    }
 }
 /// Enters the scope of a const and reads its type.
 fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {

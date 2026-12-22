@@ -37,7 +37,7 @@ impl Fx<'_> {
         };
         if fun.np < tys || fun.nparams != args { return None; }
         let ty = self.sh(self.ltl[gv as usize]);
-        if matches!(fun.intr, intr::SIZE | intr::ALIGN) && !self.g.in_core(self.module) && self.cur != u32::MAX { let i = ty.wrapping_sub(t::PARAM0); if i < 64 && self.relaxed_of(self.cur as usize) >> i & 1 != 0 && !self.g.asks_size(ty, &self.env) { self.no_size(ty, self.p - 1); } }
+        if matches!(fun.intr, intr::SIZE | intr::ALIGN) && (self.unsized_(ty) || !self.g.in_core(self.module) && self.may_open(ty) && !self.g.asks_size(ty, &self.env)) { self.no_size(ty, self.p - 1); }
         let v = match fun.intr {
             intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
             intr::DROP => {
@@ -62,11 +62,11 @@ impl Fx<'_> {
                 if a.1 >= ARGT && a.1 != NONE {
                     let F(_, m) = self.unpack(E::new(a.1 & !ARGT, L(a.0, 0))).v() else { unreachable!() };
                     if fun.intr != intr::SIZE_VAL { let v = self.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0); return Some(E::new(ret, S(v))); }
-                    let (u, x) = (self.raw(op::SIZEOF, 0, ty, intr::PER as u32, 0), self.raw(op::SIZEOF, 0, ty, intr::FIXED as u32, 0));
-                    let v = self.e2(op::WMUL, t::USIZE, m, u);
-                    let v = self.e2(op::WADD, t::USIZE, v, x);
+                    let v = self.size_with(ty, m);
                     return Some(E::new(ret, S(v)));
                 }
+                // The second reading uses the pointer: closures must capture it.
+                if self.incl && a.1 < ARGT && self.may_open(ty) { let z = self.imm(0); self.e2(op::GE, t::USIZE, a.0, z); }
                 self.hz(a.0, a.1);
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
                 let el = if mods(ty) != 0 { NONE } else { match self.lk(ty) { Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE } };
@@ -75,8 +75,7 @@ impl Fx<'_> {
                     Some((n, t1)) if what == intr::SIZE as u32 => {
                         self.hz(n, t1);
                         // Its pointer is fat, but what it is may only be known later.
-                        let u = if el != NONE { size } else { self.raw(op::SIZEOF, 0, ty, intr::UNIT as u32, 0) };
-                        self.e2(op::WMUL, t::USIZE, n, u)
+                        if el != NONE { self.e2(op::WMUL, t::USIZE, n, size) } else { self.size_with(ty, n) }
                     }
                     _ => size,
                 }
