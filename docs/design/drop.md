@@ -63,7 +63,6 @@ is *moved* again. Reading or borrowing after a move, values without drops, and m
 ## Differences to rustc
 - A const that drops something on a path it does not take, or whose dropped value no longer holds anything to drop, is accepted.
 - A drop in an array length or a discriminant is not noticed.
-- An impl of `Clone` by hand is still not supported, so a type with `Drop` can only be cloned bitwise, by `derive`.
 
 ## Cost
 Instructions at `-j 1`, PGO, M1.
