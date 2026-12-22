@@ -1,0 +1,6 @@
+extern "C" { fn putchar(c: i32) -> i32; }
+fn num(n: isize) { if n < 0 { unsafe { putchar(45); } num(-n); return; } if n > 9 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
+fn p(n: isize) { num(n); unsafe { putchar(10); } }
+struct S<T>(T); static A: S<S<isize>>=S(S(1)); const B: S<isize>=S(2); type C<T>=S<T>; type D<T: X<isize>>=S<T>; trait X<T> { const K: S<isize>=S(3); type Y; const J: S<S<isize>>=S(S(9)); } impl X<isize> for u8 { type Y=S<S<u8>>; } impl X<isize> for i8 { const K: S<isize>=S(4); type Y=u8; }
+macro_rules! m { ($n:ident : $t:ty = $e:expr) => { let $n: $t = $e; }; ($n:ident ; $t:ty) => { let $n: $t= mk(6); } } macro_rules! q { ($($t:tt)*) => { $($t)* } } fn mk<T>(x: T) -> S<T> { S(x) }
+q! { static E: S<S<isize>>=S(S(8)); } fn main() { let x: S<S<isize>>=S(S(5)); p(A.0.0 + B.0 + x.0.0); let y: C<isize>=S(1); let z: D<u8>=S(1); p(y.0 + z.0 as isize); p(<u8 as X<isize>>::K.0 * 10 + <i8 as X<isize>>::K.0); p(<i8 as X<isize>>::J.0.0); m!(a: S<isize>=S(7)); p(a.0); m!(b; S<isize>); p(b.0); q! { let c: S<S<isize>>=S(S(8)); } p(c.0.0);  let (d, e): (isize, S<isize>)=(1, S(2)); p(d + e.0 + E.0.0); let mut f: S<isize>; f=S(3); p((f.0>=3) as isize); let mut g = 64; g>>=2; p(g); let i = 5; if i>=5 && 3>i>>1 { p(1); } }

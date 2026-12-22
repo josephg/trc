@@ -548,7 +548,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
   initialisation, mutability, `unsafe`.
 - Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
+- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
@@ -579,7 +579,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 ```
 
 ### 11.2 Generics
-- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics and no defaults. Impls may
+- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics; types and traits may have defaults. Impls may
   target one instantiation (`impl Pair<u8, u8>`), and methods are selected by unification.
 - Bodies are type-checked **once**, generically: a value of parameter type `T` supports only what its bounds provide.
   Moving, taking references and `size_of::<T>()` need no bound. Operators do not work on `T`.
