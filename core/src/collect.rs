@@ -134,21 +134,25 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
     match g.tok(p) >> 6 {
-        s::REPR => *r |= attr::REPR,
-        s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { fail(p, "malformed `inline` attribute input"); },
-        s::ALLOW..=s::DOC => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::REPR => { attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
+        s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { attr::malformed(g, p, end); } else { attr::placed(g, p, end, attr::FNS); },
+        s::INLINE => attr::placed(g, p, end, attr::FNS),
+        s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
+        s::DOC => {}
+        s::COLD | s::MUST_USE if p + 1 == end => {}
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
-        s::MACRO_USE => *r |= USED,
-        s::MACRO_EXPORT => *r |= EXPORTED,
+        s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
+        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
-        s::DERIVE | s::DERIVE_CONST => for q in p + 2..end - 1 {
+        s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
+        s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); for q in p + 2..end - 1 {
             let t = g.tok(q);
             if t == k::COMMA || *r & OFF != 0 { continue; }
             let bit = if t == tok(k::IDENT, s::CLONE) { CLONE } else if t == tok(k::IDENT, s::COPY) { COPY } else { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => 8 + i as u32, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, _ => fail(q, "unsupported derive") } };
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
             *r |= 1 << bit;
-        }
+        } }
         s::CFG | s::CFG_ATTR => {
             if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
             let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
@@ -310,7 +314,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
@@ -548,7 +552,7 @@ impl<'g> Collect<'g> {
             }
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.eat(kw(s::TYPE)) {
-                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0 });
+                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
@@ -564,7 +568,7 @@ impl<'g> Collect<'g> {
         loop {
             let t = self.g.tok(q);
             if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) { return; }
-            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }); }
+            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }); }
             q += 1;
         }
     }
@@ -1198,6 +1202,8 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
 fn adopt(g: &G, i0: u32, t0: u32) {
     for i in i0..g.traits.len() as u32 {
         let t = g.traits[i as usize];
+        // Asked about like an auto trait: see `G::auto`.
+        if t.lang == La::TSIZED as u8 + 1 { g.traits.at(i as usize).auto = true; }
         let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else { continue };
         let e = g.names.get(t.module, t.name);
         if e.ty == mkdef(d::TRAIT, i) { g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to)); }

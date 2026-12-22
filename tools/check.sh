@@ -6,7 +6,7 @@
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
 unset REMOTE; cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
 for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
-if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$(git rev-parse --abbrev-ref HEAD | tr / _)}
+if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
   ( ssh leaf "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests leaf:src/derust/$dir/ && ssh leaf "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
 cd ~/src/derust; r=$PWD; exec 9>> target/build.lock; flock 9; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
 export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=8; taskset -c 8-15,24-31 timeout 600 tools/check.sh "$@"
@@ -25,7 +25,7 @@ all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/b
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*|*tests/run_freebsd/*) ;; *) here+=("$f");; esac; done
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_{bugs,core,privacy,lex,surface}/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
 for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need rejects 1290 "${bad[@]}"; need tests 460 "${here[@]}"; need wasm 448 "${wasm[@]}"; need cuts 520 "${cuts[@]}"
+need rejects 1333 "${bad[@]}"; need tests 470 "${here[@]}"; need wasm 458 "${wasm[@]}"; need cuts 530 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad

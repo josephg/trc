@@ -100,6 +100,7 @@ impl Open {
             self.found[ns] = x;
             // Not visible in more places than what it names.
             let v = if im.vis == im.module || g.is_visible(v, im.vis) { self.ok = true; im.vis } else { v };
+            if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) { g.needs(im.tok, crate::mac::FNSTATIC); }
             if ns == 0 && dk(x) == d::TRAIT { g.names.at(im.module, SCOPE | di(x) as u32).widen(g, 0, x, v); }
             if !slot { continue; }
             if !e.define(ns, x, v) {

@@ -40,6 +40,7 @@ class Gen:
         s.r = random.Random(seed); s.defs, s.named, s.anon = [], [], []; s.n = 0
         for _ in range(26): s.item()
         for _ in range(12): s.anon.append(s.ty(2))
+        s.tails = [s.tail(i) for i in range(8)]
     def ty(s, d=2):
         r, x = s.r, s.r.random()
         if d == 0 or x < .30: return r.choice(PRIM)
@@ -67,6 +68,21 @@ class Gen:
         if w == 'Cell' and not e.cp: w = 'MaybeUninit'
         get = {'Cell': lambda q: f'let q = {q}.get(); {e.h("q")}', 'UnsafeCell': lambda q: f'let q = unsafe {{ &*{q}.get() }}; {e.h("(*q)")}', 'MaybeUninit': lambda q: f'let q = unsafe {{ &*{q}.as_ptr() }}; {e.h("(*q)")}'}[w]
         return T(f'{w}<{e.rs}>', lambda r: (lambda v: v and f'{w}::<{e.rs}>::new({v})')(e.val(r)), lambda q: f'{{ {get(q)} }}', False, e.un and w != 'MaybeUninit', w == 'MaybeUninit' and e.st)
+    def tail(s, i):
+        """A struct with an unsized last field, seen as `[E]` (or `str`) through a pointer, after a struct with an array there where that can be: (definitions, statements)."""
+        r = s.r; e = r.choice(PRIM + NICHE[:3]); fs = [s.ty(1) for _ in range(r.randint(0, 5))]; n = r.randint(0, 4); rep = r.choice([''] * 6 + ['C', 'C', 'align(16)'])
+        kind = r.choice(['gen', 'gen', 'nest', 'opt', 'fix'])
+        g = '' if kind == 'fix' else '<T: ?Sized>'; last = {'gen': 'T', 'opt': 'T', 'nest': f'I{i}<T>', 'fix': r.choice(['str', f'[{e.rs}]'])}[kind]
+        d = (f'struct I{i}<T: ?Sized> {{ x: u16, y: {r.choice(PRIM).rs}, t: T }}\n' if kind == 'nest' else '') + (f'#[repr({rep})] ' if rep else '') + f'struct U{i}{g} {{ ' + ''.join(f'f{k}: {t.rs}, ' for k, t in enumerate(fs)) + f't: {last} }}\n'
+        t, u = (f'U{i}', f'U{i}') if kind == 'fix' else (f'U{i}<[{e.rs}; {n}]>', f'U{i}<[{e.rs}]>')
+        names = [f'f{k}' for k in range(len(fs))] + ['t'] + (['t.x', 't.y', 't.t'] if kind == 'nest' else [])
+        off = lambda p: ' '.join(f'out(unsafe {{ &raw const (*{p}).{k} }} as *const u8 as usize as u64 - {p} as *const u8 as usize as u64);' for k in names)
+        x = f'out({900 + i}); out(size_of::<&{u}>() as u64); out(size_of::<Option<&{u}>>() as u64); out(size_of::<Option<std::ptr::NonNull<{u}>>>() as u64); out(size_of::<*const {u}>() as u64); out(size_of::<Option<*const {u}>>() as u64);'
+        if kind == 'fix': x += f' let b = [0u128; 256]; let p = std::ptr::slice_from_raw_parts(&b as *const _ as *const u8, {n}) as *const {u}; {off("p")}'
+        else: x += f' out(size_of::<{t}>() as u64); out(size_of::<Option<{t}>>() as u64); let m = MaybeUninit::<{t}>::uninit(); let q = m.as_ptr(); {off("q")} let p: *const {u} = q; {off("p")}'
+        # The size asks for a reference, never for the values.
+        x += ' let v = unsafe { &*p }; out(std::mem::size_of_val(v) as u64); out(std::mem::align_of_val(v) as u64);'
+        return d, f'fn u{i}() {{ {x} nl(); }}', f'u{i}();'
     def tup(s, l):
         def val(r): v = [t.val(r) for t in l]; return None if None in v else '(' + ', '.join(v) + ')'
         return T('(' + ', '.join(t.rs for t in l) + ')', val, lambda q: ' '.join(t.h(f'{q}.{i}') for i, t in enumerate(l)), all(t.cp for t in l), any(t.un for t in l), all(t.st for t in l))
@@ -105,6 +121,7 @@ class Gen:
         s.named.append(t)
     def program(s, sizes):
         o, b, r = [PRE] + s.defs, [], s.r
+        for d, f, c in s.tails: o += [d, f]; b.append(c)
         l = s.named + s.anon
         for i, t in enumerate(l):
             x = f'out({i}); out(size_of::<{t.rs}>() as u64); out(align_of::<{t.rs}>() as u64); out(size_of::<Option<{t.rs}>>() as u64); out(size_of::<Option<Option<{t.rs}>>>() as u64);'

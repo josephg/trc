@@ -114,9 +114,9 @@ pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
     ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"), ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"), ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
-    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable")];
+    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`")];
 pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
-pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17;
+pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17; pub const LANGI: u32 = 1 << 18; pub const EXPRA: u32 = 1 << 19; pub const FNSTATIC: u32 = 1 << 20;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -1674,7 +1674,7 @@ pub fn macro_imports(g: &G) -> bool {
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 { continue; }
+        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 && g.names.get(CORE, MACSYM | sym).ty == 0 { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
@@ -1683,11 +1683,12 @@ pub fn macro_imports(g: &G) -> bool {
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
-            if dk(cur) == d::MOD { let x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); x } else { 0 }
+            if dk(cur) == d::MOD { let mut x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); if x == 0 && g.core.0 != 0 && di(cur) as u32 == g.core.0 { x = g.names.get(CORE, MACSYM | sym).ty; } x } else { 0 }
         };
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
-        if old == x { continue; }
+        // At the root an exported macro has its name already.
+        if old == x { if im.name == sym && im.module == *g.root && im.up != 0 { let m = g.mac_of(di(x)); if m.exported && m.at.load(Relaxed) == GLOBAL && g.own(m.open) { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); } } continue; }
         if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
         // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
         let own = if im.up != 0 || new { v } else if g.mac_of(di(x)).exported { 0 } else { *g.root };
