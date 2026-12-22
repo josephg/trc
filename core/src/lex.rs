@@ -77,8 +77,9 @@ unsafe impl Sync for Syms {}
 unsafe impl Send for Syms {}
 const LEVELS: usize = 5;
 const WIN: u64 = 16;
+/// From the top bytes of the product: a bit of it depends only on the bits of the key below it, and the end of a name is at the top of the key.
 #[inline]
-fn home(key: u64) -> u64 { key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20 }
+fn home(key: u64) -> u64 { key.wrapping_mul(0x9E37_79B9_7F4A_7C15).swap_bytes() }
 impl Syms {
     fn levels(cap: usize) -> [(*mut Slot, u64); LEVELS] {
         // One reservation: levels that are not needed cost nothing.
