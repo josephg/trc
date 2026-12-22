@@ -327,6 +327,14 @@ class Gen:
             m = s.cond(d)
             if s.dead: return [m + ';']
             a, b = s.branches([lambda: s.block('()', d - 1), lambda: s.block('()', d - 1) if s.p(.6) else '']); return [f'if {s.head(m)} {a}' + (f' else {b}' if b else '')]
+        if k < .69:
+            t = s.pick(['E', 'E', 'Opt<P>', 'Opt<D>']); l = s.places(t)
+            if l:
+                n = s.name(s.pick(l)[0]); r = f'r{s.fresh()}'; keep = s.snap()
+                h = s.pick([f'E::A({r})', f'E::B(P {{ a: {r}, .. }}, _)', f'E::B(P {{ b: {r}, .. }}, 2..=40)']) if t == 'E' else f'Opt::Some({r})'
+                b = s.block('()', 1); b2 = s.pick(['', '', ' else { say(%d); }' % s.fresh()]); dead = s.dead; s.merge([keep, None if dead else s.snap()])
+                pre = s.pick([f'if let {h} = &{n} {{ say({r}.v()); }}', f'match &{n} {{ {h} if c() => {{ look({r}); }} _ => {{}} }}'])
+                return [pre + b2 if pre[0] == 'i' else pre, f'if c() {b}']
         if k < .72:
             t = s.pick(['E', 'Opt<P>', 'Opt<D>']); e = s.expr(t, d - 1)
             if s.dead: return [e + ';']
@@ -340,7 +348,7 @@ class Gen:
                 def y2(): h.append('Opt::Some(%s)' % s.pat(t2[4:-1])); return s.block('()', d - 1)
                 a, b = s.branches([y2, lambda: s.block('()', d - 1) if s.p(.5) else ''])
                 return f'if let {h[0]} = {s.head(e2)} {a}' + (f' else {b}' if b else '')
-            a, b = s.branches([yes, no]); return [f'if let {box[0]} = {s.head(e)} {a} else {b}']
+            a, b = s.branches([yes, no if s.p(.7) else lambda: '']); return [f'if let {box[0]} = {s.head(e)} {a}' + (f' else {b}' if b else '')]
         if k < .78: return [s.match('()', d)]
         if k < .84: return [s.loop('()', d)]
         if k < .88: return [f'sink({s.expr(ty, d)});'] if s.p(.5) else [f'{s.paren(s.expr(ty, d))}.eat();']

@@ -2502,9 +2502,11 @@ impl<'g> Fx<'g> {
             if !has_else {
                 if m.any && self.sh(m.ty) != t::UNIT || !m.any && want != NONE && { let w = self.sh(want); w != t::UNIT && w & LOCAL == 0 } { self.err("`if` without `else` has type `()`"); }
                 m.any = true; m.ty = t::UNIT;
-                if self.due() > base && !self.dead { self.jmp(end); }
-                self.bind(f);
-                if self.dr { if self.b.labels[f as usize].refs == 0 && self.due() > base { self.dead = true; } self.not_variant(f); self.exit_to(base); }
+                if self.due() > base {
+                    if !self.dead { self.jmp(end); }
+                    self.bind(f);
+                    self.not_variant(f); self.exit_to(base);
+                } else { self.bind(f); }
                 break;
             }
             if !self.dead { self.jmp(end); }
