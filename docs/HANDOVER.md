@@ -39,7 +39,7 @@ Checks at the stopping point, all on the current build:
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
 - `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
   run against rustc.
-- `tools/pgo.sh` profile-guided release build (~20-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
+- `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
 - `target/bench/`: frozen inputs `k10.rs`, `k100.rs`, `m1.rs`; saved builds `d1`..`d7`; `src_before_generics/`.
@@ -49,13 +49,17 @@ Checks at the stopping point, all on the current build:
 ## Benchmarking
 **Compare PGO with PGO.** Release builds are profile-guided, so that is what speed claims and before/after comparisons use, on `leaf`,
 with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; never compare a plain build with a PGO one.
-- Compared commits must be trained on the same programs. `leaf.sh` uses the recipe of HEAD for all of them, leaves out programs that any of
-  them rejects, and prints the set. A program that crashes or hangs an old commit stops the build: pass `--skip run/16_many_symbols`.
-- Rebuilding a commit gives the same binary, but a small change to the profile alone moves results by up to 1% on k100 and m1 and 2% on
-  the generic files (EXPERIMENTS 18). Treat smaller differences between commits as nothing.
-- To train on a new feature, add a line to `programs()` or a directory to `TESTS` in `tools/pgo.sh`, for example
-  `traits --profile traits --lines 6000`. Never train on the benchmark files or their seeds (1-3).
-- `bench.lock` on leaf is shared: hold it per timing run, not for a whole batch.
+- One comparison takes about half a minute: PGO builds take 15-17 s on leaf (22-30 s on the M1), several commits at once, then the timing.
+- Compared commits must be trained on the same programs. `leaf.sh` uses the recipe of HEAD for all of them, leaves out for all what any of
+  them rejects, and prints it. A program that crashes or hangs an old commit stops the build: `--skip run/16_many_symbols` before 731674e.
+- The profile is always made afresh. An old one makes newer code look 1-1.5% slower after two commits and 3-6% after seven.
+- Rebuilding a commit gives the same binary, but other training programs move results by up to 1% on m1 and k100 and 2% on generic files
+  (EXPERIMENTS 19). Treat smaller differences between commits as nothing.
+- To train on a new feature, add a line to `programs()` or a directory to `TESTS` in `tools/pgo.sh`. Never train on the benchmark files or
+  with their seeds (1-3).
+- On leaf, builds and other heavy work go under `target/build.lock` on cores 8-15 (`taskset -c 8-15,24-31`), timings under
+  `target/bench.lock` on cores 0-7. Hold bench.lock per timing run, not for a whole batch.
+- `tools/pgo.sh --release` adds link-time optimisation and checks the outputs: use it for what is handed out.
 
 ## How the design works (details in the code comments)
 - Tokens are the AST: u32 each, open brackets hold the distance to their partner. Bodies are parsed, checked, lowered and

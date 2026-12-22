@@ -8,7 +8,7 @@ A report for an agent or compiler engineer who has no access to the source and w
 - Every figure names its machine and commit. "Plain" means an optimised build without profile guidance: `opt-level=3`, fat LTO, one codegen unit, line-table debug info. All figures are plain unless they say PGO.
 - The compiler's sources are identical from commit `d555648` to `6f9e954`, the state described here. The report calls this state **current**.
 - **[Inference]** marks a conclusion that no measurement separates from its alternatives. **[Estimate]** marks a number that was not measured.
-- `PGO-PENDING` marks a place where a profile-guided measurement is still being made. The only PGO numbers given are from one earlier experiment, labelled preliminary.
+- PGO figures and everything in section 4.12 are for commit `23a91b4`, which adds traits to the state above. Traits cost programs without traits about 1% (section 4.12).
 - Commit hashes and "experiment N" refer to the project's private repository and its experiment log. You do not need either: they only show which figures belong to the same state of the code.
 - "Token" means every token of the input. "Body token" means a token inside a function body. The two denominators differ by a third; check which one a figure uses.
 
@@ -20,7 +20,7 @@ Contents: 1 Summary. 2 Concepts. 3 Architecture. 4 Techniques. 5 What did not wo
 
 ### 1.1 What is compiled
 
-derust is a compiler written from scratch in Rust, about 5,100 lines, with no dependencies outside the standard library.
+derust is a compiler written from scratch in Rust, about 5,100 lines, with no dependencies outside the standard library. With traits it is about 6,600.
 
 - **Input:** one UTF-8 file in "Mini", a strict subset of Rust 2021. A valid Mini program is also accepted by `rustc` and behaves the same.
 - **Output:** a complete, ad-hoc signed arm64 Mach-O executable for macOS. No assembler, linker or signing tool runs. On x86-64 Linux the compiler is a cross-compiler that writes the same arm64 file, byte for byte.
@@ -30,7 +30,7 @@ derust is a compiler written from scratch in Rust, about 5,100 lines, with no de
 
 Keep this list next to any comparison with another compiler.
 
-- No traits on the main branch (section 4.12), so no trait method lookup, bounds, operator overloading, iterators or closures. No function pointers and no `Drop`.
+- Traits were added after most of these measurements (section 4.12), and no benchmark outside that section uses them. No closures, no `dyn`, no function pointers and no `Drop`.
 - No macros and no standard library. The program in the benchmark declares the two libc functions it needs.
 - No borrow checking, no exhaustiveness checking, no move checking, no lints. Names, types, arity, missing fields, casts and duplicate definitions are checked.
 - No floats and no 128-bit integers.
@@ -60,13 +60,14 @@ On one thread, m1 is 34.1 ns per token, 6.35 million lines per second, or 222 MB
 |---|---|---|---|---|---|
 | m1, ms | 259.9 | 147.1 | 89.0 | 61.6 | 53.1 |
 
-**Profile-guided builds:** `PGO-PENDING: m1 and k100, -j 1 and -j 8, both machines, current state.` Preliminary figures from experiment 16 (sources of `729d017`):
+**Profile-guided builds.** This is how a release would be built. Sources of `23a91b4`, minimum total ms; 21 runs, or 31 for `-j 8` on the Ryzen:
 
-| Preliminary | Plain | PGO | Change |
-|---|---|---|---|
-| M1 Pro, m1, `-j 1`, minimum of 11 | 283.7 ms | 252.8 ms | -11% |
-| M1 Pro, m1, `-j 8`, minimum of 11 | 73.5 ms | 69.7 ms | -5% |
-| Ryzen 9 7950X, m1, `-j 1`, whole process, medians of 9 | 272.7 ms | | -7.2% |
+| | Ryzen `-j 1` plain | PGO | Ryzen `-j 8` plain | PGO | M1 Pro `-j 1` plain | PGO | M1 Pro `-j 8` plain | PGO |
+|---|---|---|---|---|---|---|---|---|
+| k100 | 24.73 | **22.61** | 7.32 | **6.86** | 28.49 | **25.78** | 8.32 | **8.11** |
+| m1 | 252.1 | **229.5** | 62.4 | **58.9** | 282.2 | **255.3** | 85.8 | **79.6** |
+
+With PGO on one thread, the Ryzen compiles m1 at 6.85 million lines per second. The M1 Pro was shared (load 4-5), so its `-j 8` figures are only indicative.
 
 ### 1.4 Comparisons
 
@@ -816,40 +817,58 @@ This is fast because errors end the build. A compiler for interactive use needs 
 
 *Why it matters here.* There is no hot spot: after the lexer, no function takes more than about 12% of samples, and none in the body pass more than 4.3% (M1 Pro, `9679101`). About 39% of the front end's instructions are stack traffic, register moves and calls. PGO removes much of that by inlining the frequent paths.
 
-*Preliminary effect*, experiment 16, trained only on the small test programs:
+*Effect.* About 9% less time on one thread and 6% on eight, on the Ryzen (table in 1.3). For m1 there, `-j 1`, whole process in user mode, `23a91b4`:
 
-| m1, `-j 1` | Instructions | Cycles | Branch misses | L1 instruction misses |
-|---|---|---|---|---|
-| M1 Pro, body pass only | -25.6% | -16 to -17% | | |
-| Ryzen, whole process | -17.8% | -8.5% | +4.4% | +16.3% |
+| Per token | Plain | PGO | Change |
+|---|---|---|---|
+| Instructions | 341 | 279 | -18% |
+| Cycles | 179 | 164 | -8.9% |
+| Branch misses | 2.39 | 2.46 | +2.9% |
 
-`PGO-PENDING: final speed-up and recipe validation on both machines.`
+The control compiler gains about as much (928 to 851 ms), so the ratio between the two hardly changes.
 
-*Recipe* (the script is on a branch, not yet on main):
+*Recipe.* It takes about 16 s on the Ryzen and 29 s on the M1 Pro. Nearly all of that is the two compiler builds; the training takes under a second on the Ryzen.
 
-1. Build with `-Cprofile-generate`, plus LLVM options for atomic counters and without value profiles.
-2. Run it on training programs at 1, 4 and 8 threads: the test suite, plus generated programs covering normal code, huge functions, tiny functions, many types, wide matches, imports, one big module, generics with 1 and 4 instances, and fuzz programs.
+1. Build with `-Cprofile-generate`, with LLVM's atomic counters, without value profiles, link-time optimisation or debug info.
+2. Run it on 66 small programs at 1 and 4 threads: the test suite, plus 16 generated programs covering normal code, huge functions, tiny functions, many types, wide matches, imports, one big module, generics, traits and fuzz programs.
 3. Merge with an `llvm-profdata` of the same LLVM version as the compiler.
-4. Build with `-Cprofile-use`, and check that the output equals that of the instrumented build.
+4. Build with `-Cprofile-use`. Link-time optimisation gains nothing measurable here on the Ryzen; on the M1 Pro one generic file was 1.5-2.5% slower without it, which is near the noise.
+5. For a release, check that the output equals that of a plain build.
 
 *Pitfalls.*
 - **Never train on the benchmark.** Training on k100, on the tests or on a different generator's programs gave -16.3%, -16.3% and -13.5% on m1's body pass, so the gain is not fitting to one input. State the training set with every result.
 - Setting `RUSTFLAGS` replaces flags from the configuration file, including `target-cpu=native`, which silently removes the AVX-512 lexer.
+- Turn link-time optimisation and debug info off with `rustc` flags, not through Cargo's profile settings. Those are part of the symbol names, so the profile then silently matches nothing. Fail the build when LLVM reports functions without a profile.
+- Do not reuse an old profile. It made newer code look 0.8-1.5% slower after two commits to the compiler and 3-6% after seven, and saved only 5 s.
+- Other training programs shift the result by up to 0.4% on ordinary files and 1.5% on generic ones (Ryzen, 4 other seeds). Ignore smaller differences.
 - Parallel runs give slightly different counts each time, and therefore a different binary. For reproducible builds, take counts from serial runs, and use parallel runs only for functions that serial runs never enter.
 - Code grew from about 171 KB to 480 KB in the experiment.
 - PGO changes which source-level optimisations pay. Judge later changes on PGO builds.
 
-### 4.12 Traits: work in progress
+### 4.12 Traits
 
-Traits are being built on a branch. **No performance result is available.** The design:
+Added last, in `23a91b4`: trait definitions, impls and bounds with static dispatch, associated types and consts, traits with parameters, blanket impls, operators, and `Copy` and `Clone` with derive.
 
 - A trait is a generic item whose parameter 0 is `Self`. A provided method is an ordinary generic function. Nothing new is needed for checking once and instantiating many times.
 - A trait reference is `(trait, one interned type)`, so comparing or hashing it is comparing two integers.
 - Impls are indexed by `(trait, outermost type constructor of Self)`, with a separate chain for blanket impls.
-- Method lookup runs the existing path first. That result is final if it finds an inherent method whose name no trait uses. Everything else is out of line, so programs without traits should pay nothing.
+- Method lookup runs the existing path first. That result is final if it finds an inherent method whose name no trait uses. Everything else is out of line.
 - Calls to generic functions queue their bounds. Nearly all are decided at once; the others wait on one inference variable each and cost one comparison until it is known.
-- Codegen resolves a trait method to an impl per instance, through the existing cache.
-- Prerequisites added on the branch: values whose type is still unknown live in memory until a later statement fixes it; the type and instance tables have lock-free lookups.
+- Codegen resolves a trait method to an impl per instance, through a memoised selection.
+- Associated consts that depend on parameters are kept as IR and interpreted per instance.
+- Values whose type is still unknown live in memory until a later statement fixes it.
+- The type and instance tables have lock-free lookups. This alone took a generic program with 8 instances from 16.9 to 11.2 ms at `-j 8` (Ryzen, plain).
+
+*Cost for programs without traits.* Ryzen, `-j 1`, PGO, before (`b2e0b12`) and after: m1 225.3 to 227.1 ms, k100 22.16 to 22.22 ms, generic programs 1.2-1.5% faster. Differences of this size are within the noise between builds. Plain builds showed +1.0% to +1.4% on m1 and k100. 100 more impls per trait, or 100 more traits in scope, cost nothing measurable.
+
+*Cost of using traits.* The same program with traits, and expanded by hand into code without traits or generics (1.7 to 3.8 times as many lines). Ryzen, `-j 1`, PGO:
+
+| | Traits | By hand | Change |
+|---|---|---|---|
+| Basic traits, one type per generic | 14.69 ms | 11.45 ms | +28% |
+| Plus associated types, trait parameters, blanket impls | 16.33 ms | 12.97 ms | +26% |
+
+With 8 types per generic the trait form is cheaper than the expanded one: -11% and -14% (plain builds). With one type, about half the extra instructions are in instantiation and half in checking the generic form. Time grows more than instructions do; the reason is under investigation. These programs use traits far more densely than ordinary Rust.
 
 ---
 
@@ -924,7 +943,7 @@ Speed per token depends strongly on what the tokens are. m1 comes from a generat
 
 **Token mix of k100** (own count): punctuation 30%, identifiers 28%, brackets 24%, keywords 13%, numbers 4.4%, strings and characters 0.3%. 300,929 words, 8,591 distinct; the commonest 256 cover 71% of occurrences.
 
-**Known bias.** m1 has about 40% more expression nodes per code line than real Rust, too many literals and casts, and too few method calls and matches. It has no traits, generics, closures or macros. Lines per second is therefore probably somewhat pessimistic for this subset, and says little about full Rust.
+**Known bias.** m1 has about 40% more expression nodes per code line than real Rust, too many literals and casts, and too few method calls and matches. It has no traits, generics, closures or macros, so a workload with traits and generics at measured rates is being built. Lines per second is therefore probably somewhat pessimistic for this subset, and says little about full Rust.
 
 **To build an equivalent input:** draw function sizes from the table above; place 88% of functions in impls; assign each function a level from 0 to 5 and let it call only lower levels, so that the program terminates; compute types while generating; reuse names from a Zipf-distributed vocabulary with an average length of about 8 bytes; make everything reachable from `main`; add comments and blank lines. **Do not indent module contents**, or adapt the split rule in 4.2.5. The output must be accepted by `rustc`.
 
@@ -970,7 +989,7 @@ Instructions per token are the best guide, because they depend little on the mac
 | 9 | Parallel lexing, signatures, bodies | 147 / 89 / 62 ms with 2 / 4 / 8 threads | Ryzen, measured |
 | 10 | In-place linking, huge pages | m1 about -6%, to about 247 ms | Ryzen, measured |
 | 11 | Generics: shared IR, type table, arena, receiver shortcut | no change without generics; 18.2 / 35.8 ms with 1 / 8 instances | Ryzen, current |
-| 12 | PGO | `PGO-PENDING`; preliminary: 265 instructions per token on k10 against 341 | M1 Pro, experiment 16 |
+| 12 | PGO | 279 instructions and 164 cycles in user mode, against 341 and 179; 230 ms against 252 (with traits) | Ryzen, `23a91b4` |
 
 **Intermediate targets if you simplify at first [Estimate]:**
 
@@ -990,17 +1009,16 @@ Instructions per token are the best guide, because they depend little on the mac
 **Limits in the current state**
 
 - Tokens: 2^26 per bracket distance and symbol id, not checked in the serial lexer. Functions with more than 1 MB of code are rejected, as are programs with more than 120 MB of text and types over 2 GB.
-- A value whose type is unknown when its instruction is emitted is an error, because the register class must be known. `let x = s.parse(); use_u32(x)` is legal Rust and would fail. The trait branch addresses this.
+- A value whose type is unknown when its instruction is emitted is an error, because the register class must be known. `let x = s.parse(); use_u32(x)` is legal Rust and would fail. The trait version (4.12) handles this case, but still rejects a left operand whose type only a later statement settles.
 - Two inherent impls of one generic type for different arguments cannot share a method name.
 - Alternatives nested inside a pattern do not retry after a failed guard; top-level alternatives do.
 - No recovery inside a function body after an error.
 
 **Open questions**
 
-1. **How much will full Rust cost?** Traits, closures, drops, borrow checking and macros are all missing. The figures here bound the core, not a Rust compiler.
+1. **How much will full Rust cost?** Closures, drops, borrow checking and macros are all missing. The figures here bound the core, not a Rust compiler.
 2. **Can a cold build be 2x faster on one thread?** No tested idea supports it.
 3. **Branch prediction.** Branch history is the leading explanation for the gap between warm and new functions, but it has not been measured in isolation.
 4. **Serial phases.** The item walk, imports, impl headers and consts take about a quarter of the time at 8 threads (M1 Pro). Walking items per lexer chunk is untried, estimated to save 5 ms of 70 **[Estimate]**.
 5. **Duplicate instances.** Instances with equal layouts could share code if detected before codegen. Not built.
 6. **Not doing the work.** Caching machine code of unchanged functions, or skipping unused bodies of dependencies, promises more than any further tuning of a cold build **[Inference]**. Tokens already carry relative distances and no positions, which helps; symbol ids depend on lexing order, which does not.
-7. **PGO.** Final numbers are pending on both machines.
