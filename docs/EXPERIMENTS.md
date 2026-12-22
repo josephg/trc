@@ -484,3 +484,50 @@ Making the tests for `!` cheaper (a compare before the lookup) saved nothing wit
 | the same, PGO, three training seeds | +0.58, +0.50, +0.39% | +0.63, +0.97, +0.93% | +0.50, +0.41, +0.34% | +0.52, +0.48, +0.33% |
 
 With PGO the choice of training seed moves the result by 0.3%, so one build says little about a change of this size.
+
+## 28. Collecting items in parallel
+Design: [design/collect.md](design/collect.md). Before, one thread listed all items, resolved imports and read impl headers.
+
+**Where the time went**, main, PGO, `-j 8`, ms: r1m items 10, imports 8-9, impls 12-13 (with 2.7 for growing the names table), discriminants 2.6, consts 4.3-5. r100m items 2.1-2.4 against 0.75
+for r100: the difference is macros. In an experiment on r1m the walk without entering names took 8.6-9 of about 12 ms, entering its 44,522 names 0.9 (table presized; 2.5 in a table
+four times larger). So a faster or sharded names table alone would have gained little; the walk itself had to be split.
+
+**Result**, PGO, both trained on the same programs, M1, minimum / median of 40 interleaved runs, ms:
+
+| | `-j 1` before | after | `-j 2` before | after | `-j 4` before | after | `-j 8` before | after |
+|---|---|---|---|---|---|---|---|---|
+| r1m | 388.6 / 402.5 | 381.5 / 399.3 | 228.2 / 234.7 | 213.9 / 221.7 | 144.1 / 149.4 | 126.1 / 130.4 | 107.1 / 110.6 | 85.2 / 88.8 |
+| m1 | 273.5 / 283.0 | 277.6 / 284.6 | 156.3 / 163.0 | 151.0 / 158.0 | 94.9 / 96.7 | 86.9 / 88.5 | 65.4 / 67.5 | 55.9 / 57.5 |
+| r100 | 32.1 / 33.6 | 32.5 / 33.7 | 18.7 / 20.2 | 18.2 / 19.9 | 12.6 / 13.4 | 12.0 / 13.1 | 9.8 / 10.2 | 9.1 / 9.7 |
+| k100 | 25.7 / 27.1 | 25.7 / 26.8 | 14.9 / 16.3 | 14.5 / 16.2 | 9.4 / 10.1 | 9.5 / 10.0 | 6.8 / 7.0 | 6.4 / 6.6 |
+| r100m | 50.3 / 50.9 | 50.6 / 51.2 | 29.9 / 30.2 | 29.0 / 29.4 | 19.3 / 19.7 | 17.8 / 18.3 | 16.8 / 17.2 | 15.2 / 15.6 |
+| macros/k1-s1 | 6.0 / 6.5 | 6.3 / 6.7 | 4.6 / 4.9 | 4.4 / 4.9 | 3.5 / 3.8 | 3.1 / 3.6 | 3.1 / 3.5 | 2.7 / 3.2 |
+| macros/k8-s1 | 11.6 / 12.1 | 12.0 / 12.6 | 7.5 / 7.9 | 7.4 / 7.9 | 5.2 / 5.6 | 4.8 / 5.2 | 4.2 / 4.7 | 4.0 / 4.4 |
+
+On r1m at `-j 8` collecting went from 18.4 to 4.0 ms and signatures from 22.6 to 15.5, while lexing, which now has the walk in it, went from 11.9 to 13.8.
+
+Time more than the same program expanded by hand (minimum, another series of 40):
+
+| | `-j 1` before | after | `-j 8` before | after |
+|---|---|---|---|---|
+| r100m | 7% | 5% | 17% | 9% |
+| macros/k1-s1, s2, s3 | 51, 56, 53% | 54, 63, 56% | 73, 77, 81% | 50, 58, 54% |
+| macros/k8-s1, s2, s3 | 22, 24, 30% | 22, 24, 32% | 47, 49, 49% | 29, 33, 37% |
+
+Instructions at `-j 1`, PGO, minimum of 7: r100 -0.11%, r1m -1.00%, k100 +0.05%, m1 +0.04%, r100m -0.21%, but macros/k1-s1 +2.4% and k8-s1 +1.7% (one training seed; see 27 on how much that moves).
+**Slower at `-j 1`:** the programs of 23 thousand lines that consist of macros, by 0.3-0.5 ms (4-6%), in both series. Their expansions are listed and then copied, in many small lists.
+
+**Designs compared** (plain builds, minimum of 25 runs, `-j 8`): a separate parallel pass for the walk instead of one in the lexer's worker 89.8 ms on r1m against 88.7, no difference beyond noise, so *tokens that are
+still in the cache are not what makes this fast*, against what we had expected. Macros between items one after the other: r100m 17.3 ms against 16.2, k8-s1 4.9 against 4.1. A names table that grows: r1m 91.5 against 88.7.
+Size of the chunks (PGO, 20 runs, `-j 8`), 64 KB to 1 MB: r1m 85.7-87.5 ms, m1 58.3 at 64 KB and 55.5-56.3 from 128 KB on.
+
+**Tried and dropped**
+- *Names table up to 3/4 full*, to save growing it for r1m: 2.4 ms less at `-j 8`, but bodies took 27M instructions more (1.4%). At 70% a lookup passes 3.8 other entries on average, at 35% 0.7. Now at most half full.
+- *Chunks of 256 KB at `-j 1`*: 10M instructions more on m1 than 1 MB, for lists that grow and fresh pages.
+- *Full `Func` and `Konst` records in the lists of a chunk*: 5M instructions more on m1. Memory touched for the first time costs about as much as the work on it, at some 10K instructions per page.
+
+**What went wrong on the way**
+- A build hung in `Fx::probe` at `-j 8`, which looked like two threads linking one entry twice. It was not a race: that binary was the profiling experiment, which walked the items twice and entered each trait item in
+  the list of its name twice, so 78 lists of r30 were cycles; it hung the same at `-j 1`. In the real code those lists are made by one thread, from the numbers of the items. The tools now stop every run after 10 s,
+  and `race.py` counts that as wrong.
+- With chunks of a few bytes, m1 crashed: tokens of chunk `i` start `i` further on, and there was room for 1024 chunks. Real sizes stay below 512; now the number is limited.

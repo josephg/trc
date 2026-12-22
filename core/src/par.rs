@@ -59,3 +59,14 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     while job.left.load(Acquire) != 0 { park(); }
     if let Some(e) = job.panic.into_inner().unwrap().or(r.err()) { std::panic::resume_unwind(e); }
 }
+/// `f(state, i)` for all `i < n`, on several threads that each have a state; the results in order.
+pub fn map<S, R: Send>(threads: usize, n: usize, new: impl Fn(usize) -> S + Sync, f: impl Fn(&mut S, usize) -> R + Sync) -> Vec<R> {
+    if threads.min(n) <= 1 { let mut s = new(0); return (0..n).map(|i| f(&mut s, i)).collect(); }
+    struct Out<R>(*mut R);
+    unsafe impl<R: Send> Sync for Out<R> {}
+    let mut v: Vec<R> = Vec::with_capacity(n);
+    let (out, next) = (&Out(v.as_mut_ptr()), AtomicUsize::new(0));
+    par(threads.min(n), |w| { let mut s = new(w); loop { let i = next.fetch_add(1, Relaxed); if i >= n { break; } unsafe { out.0.add(i).write(f(&mut s, i)); } } });
+    unsafe { v.set_len(n); }
+    v
+}

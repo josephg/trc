@@ -225,7 +225,7 @@ The kernel adds 19 instructions and 26 cycles per token. (The table's columns om
 |---|---|---|---|
 | 87-92 | 30-32 | 196-201 | 10-11 |
 
-**Serial phases that limit scaling, M1 Pro, m1, 8 threads, handover build, approximate ms:** item walk 8, imports 4, impl headers 2.4, discriminants 2.5, consts 2.3. Together these are about 19 ms, a quarter of the time at eight threads.
+*(Before EXPERIMENTS 28.)* **Serial phases that limit scaling, M1 Pro, m1, 8 threads, handover build, approximate ms:** item walk 8, imports 4, impl headers 2.4, discriminants 2.5, consts 2.3. Together these are about 19 ms, a quarter of the time at eight threads.
 
 ### 3.4 Synchronisation points
 
@@ -450,6 +450,8 @@ Only the item walker ever meets a `GAP`, because only module bodies may span chu
 ### 4.3 Items and names
 
 #### 4.3.1 Item walk
+
+*(Since EXPERIMENTS 28 items, imports and impl headers are done in parallel: see design/collect.md. What follows describes the version before.)*
 
 One serial recursive walk over tokens outside function bodies. For each item it records indices, not types: a function stores the token index of its `(` and of its `{`, plus the token index of `<` if it is generic. Bodies, parameter lists and initialisers are skipped by bracket distance. The walk costs 12 instructions per token of the whole file (Ryzen, `8ead3a9`, "items" in 3.3).
 
@@ -1103,6 +1105,6 @@ Instructions per token are the best guide, because they depend little on the mac
 1. **How much will full Rust cost?** Traits, closures and `Drop` cost 4-5% on programs that do not use them, before the savings in section 4.15. Macros, `dyn`, the standard library and borrow checking are still missing, so the figures here bound the core, not a Rust compiler.
 2. **Can a cold build be 2x faster on one thread?** No tested idea supports it.
 3. **Branch prediction.** Branch history is the leading explanation for the gap between warm and new functions, but it has not been measured in isolation.
-4. **Serial phases.** The item walk, imports, impl headers and consts take about a quarter of the time at 8 threads (M1 Pro). Walking items per lexer chunk is untried, estimated to save 5 ms of 70 **[Estimate]**.
+4. **Serial phases.** The item walk, imports, impl headers and consts take about a quarter of the time at 8 threads (M1 Pro). Since then the first three are parallel (EXPERIMENTS 28).
 5. **Duplicate instances.** Instances with equal layouts could share code if detected before codegen. Not built.
 6. **Not doing the work.** Caching machine code of unchanged functions, or skipping unused bodies of dependencies, promises more than any further tuning of a cold build **[Inference]**. Tokens already carry relative distances and no positions, which helps; symbol ids depend on lexing order, which does not.
