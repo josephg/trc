@@ -40,8 +40,8 @@ fn stitch(toks: *mut u32, chunks: &mut [(usize, usize, usize)], res: Vec<Option<
 
 /// Generates code for every requested instance, including those requested while doing so.
 fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho::Batch>, threads: usize, errs: &Mutex<Vec<CompileError>>) {
-    let next = AtomicUsize::new(0);
-    let busy = AtomicUsize::new(0);
+    let (next, busy) = (Alone(AtomicUsize::new(0)), Alone(AtomicUsize::new(0)));
+    let (next, busy) = (&next.0, &busy.0);
     let done: Mutex<Vec<(usize, cg::Cg)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
     par(threads.min(n), |_| {
@@ -51,19 +51,24 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
             busy.fetch_add(1, SeqCst);
             let i = next.load(SeqCst);
-            if i < g.insts.len() {
-                if next.compare_exchange(i, i + 1, SeqCst, SeqCst).is_ok() {
-                    let ins = g.insts[i];
-                    let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
-                    let e = guard(|| {
-                        let Tk::Tuple(a, n) = g.tys[ins.args as usize] else { unreachable!() };
-                        let b = unsafe { &*g.gbodies.raw_get(ins.f) }.instance(g, g.tylist.slice(a as usize, n as usize), &mut own);
-                        c.depth = ins.depth;
-                        c.func(g, &b, false);
-                    });
-                    if let Err(mut e) = e { if e.tok == 0 { e.tok = g.fns[ins.f as usize].sig; } errs.lock().unwrap().push(e); }
-                    (r.end, r.r1) = (c.code.n as u32, c.relocs.len() as u32);
-                    out.set(i, r);
+            let len = g.insts.len();
+            if i < len {
+                // Several at a time while there are plenty: most instances are tiny.
+                let k = ((len - i) / (2 * n)).clamp(1, 32);
+                if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
+                    for i in i..i + k {
+                        let ins = g.insts[i];
+                        let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
+                        let e = guard(|| {
+                            let Tk::Tuple(a, n) = g.tys[ins.args as usize] else { unreachable!() };
+                            let b = unsafe { &*g.gbodies.raw_get(ins.f) }.instance(g, g.tylist.slice(a as usize, n as usize), &mut own);
+                            c.depth = ins.depth;
+                            c.func(g, &b, false);
+                        });
+                        if let Err(mut e) = e { if e.tok == 0 { e.tok = g.fns[ins.f as usize].sig; } errs.lock().unwrap().push(e); }
+                        (r.end, r.r1) = (c.code.n as u32, c.relocs.len() as u32);
+                        out.set(i, r);
+                    }
                 }
                 busy.fetch_sub(1, SeqCst);
                 continue;
@@ -215,8 +220,10 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         }
         cgs.lock().unwrap().push((w, c));
     });
+    subt("batches");
     let ibatch: VArr<macho::Batch> = VArr::new(if g.insts.len() == 0 { 1 } else { 1 << 26 });
     if errs.lock().unwrap().is_empty() && g.insts.len() != 0 { instances(g, &cgs, &ibatch, threads, &errs); }
+    subt("instances");
     let mut errs = errs.into_inner().unwrap();
     if !errs.is_empty() { errs.sort_by_key(|e| e.tok); for e in errs.iter().take(20) { report(g, e); } return 1; }
     let mut cgs = cgs.into_inner().unwrap();

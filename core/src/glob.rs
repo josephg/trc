@@ -205,8 +205,8 @@ impl std::hash::Hasher for Hh {
 
 /// Hash set of ids whose keys are stored elsewhere. Lookups take no lock: slots are published once and a table that
 /// has been outgrown stays readable, so at worst a reader misses a new entry and looks again under the lock.
-pub struct Ids { tab: AtomicPtr<AtomicU64>, n: Mutex<usize> } // word 0: mask; then hash (upper half) | id + 1
-impl Default for Ids { fn default() -> Self { Ids { tab: AtomicPtr::new(Self::table(1 << 12)), n: Mutex::new(0) } } }
+pub struct Ids { tab: AtomicPtr<AtomicU64>, n: Alone<Spin<usize>> } // word 0: mask; then hash (upper half) | id + 1
+impl Default for Ids { fn default() -> Self { Ids { tab: AtomicPtr::new(Self::table(1 << 12)), n: Default::default() } } }
 impl Ids {
     fn table(cap: usize) -> *mut AtomicU64 { let p = reserve(cap * 8 + 8) as *mut AtomicU64; unsafe { (*p).store(cap as u64 - 1, Relaxed); } p }
     #[inline]
@@ -223,7 +223,7 @@ impl Ids {
     pub fn get(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 { if let Some(i) = self.find(h, &eq) { i } else { self.add(h, eq, new) } }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
-        let mut n = self.n.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = self.n.0.lock();
         if let Some(i) = self.find(h, eq) { return i; }
         let id = new();
         let put = |t: *mut AtomicU64, e: u64| unsafe { let m = (*t).load(Relaxed) as usize; let mut i = (e >> 32) as usize; while (*t.add(1 + (i & m))).load(Relaxed) != 0 { i += 1; } (*t.add(1 + (i & m))).store(e, Release); };

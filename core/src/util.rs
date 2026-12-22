@@ -62,41 +62,62 @@ pub fn map_file(path: &str, pad: usize) -> std::io::Result<(&'static [u8], usize
 
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of
 /// published elements are free.
+/// The length sits in front of the elements: it changes while other threads read the pointers here, which must not share its cache line.
 pub struct VArr<T> {
     ptr: *mut T,
-    len: AtomicUsize,
     cap: usize,
 }
+/// Keeps a value that several threads write away from its neighbours.
+#[repr(align(128))]
+#[derive(Default)]
+pub struct Alone<T>(pub T);
+const FRONT: usize = 128;
+/// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep.
+#[derive(Default)]
+pub struct Spin<T>(AtomicUsize, UnsafeCell<T>);
+unsafe impl<T: Send> Sync for Spin<T> {}
+pub struct Held<'a, T>(&'a Spin<T>);
+impl<T> Spin<T> {
+    #[inline]
+    pub fn lock(&self) -> Held<'_, T> {
+        let mut n = 0u32;
+        while self.0.compare_exchange_weak(0, 1, Acquire, Relaxed).is_err() {
+            while self.0.load(Relaxed) != 0 { n += 1; if n % 256 == 0 { std::thread::yield_now(); } else { std::hint::spin_loop(); } }
+        }
+        Held(self)
+    }
+}
+impl<T> Drop for Held<'_, T> { #[inline] fn drop(&mut self) { self.0.0.store(0, Release); } }
+impl<T> Deref for Held<'_, T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.0.1.get() } } }
+impl<T> std::ops::DerefMut for Held<'_, T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.1.get() } } }
 unsafe impl<T> Sync for VArr<T> {}
 unsafe impl<T> Send for VArr<T> {}
 impl<T: Copy> VArr<T> {
     /// For arrays that are filled front to back and may get large.
-    pub fn large(cap: usize) -> Self { VArr { ptr: reserve_sure(cap * std::mem::size_of::<T>(), 0) as *mut T, len: AtomicUsize::new(0), cap } }
-    pub fn new(cap: usize) -> Self {
-        VArr { ptr: reserve(cap * std::mem::size_of::<T>()) as *mut T, len: AtomicUsize::new(0), cap }
-    }
+    pub fn large(cap: usize) -> Self { VArr { ptr: unsafe { reserve_sure(cap * std::mem::size_of::<T>() + FRONT, 0).add(FRONT) } as *mut T, cap } }
+    pub fn new(cap: usize) -> Self { VArr { ptr: unsafe { reserve(cap * std::mem::size_of::<T>() + FRONT).add(FRONT) } as *mut T, cap } }
     #[inline]
     pub fn len(&self) -> usize {
-        self.len.load(Acquire)
+        self.count().load(Acquire)
     }
     #[inline]
     pub fn push(&self, v: T) -> u32 {
-        let n = self.len.load(Relaxed);
+        let n = self.count().load(Relaxed);
         assert!(n < self.cap, "table full");
         unsafe { self.ptr.add(n).write(v) };
-        self.len.store(n + 1, Release);
+        self.count().store(n + 1, Release);
         n as u32
     }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
     pub fn extend(&self, v: &[T]) -> u32 {
-        let n = self.len.fetch_add(v.len(), AcqRel);
+        let n = self.count().fetch_add(v.len(), AcqRel);
         assert!(n + v.len() <= self.cap, "table full");
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
         n as u32
     }
     /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
     pub fn alloc(&self, n: usize) -> *mut T {
-        let i = self.len.fetch_add(n, AcqRel);
+        let i = self.count().fetch_add(n, AcqRel);
         assert!(i + n <= self.cap, "table full");
         unsafe { self.ptr.add(i) }
     }
@@ -117,7 +138,7 @@ impl<T: Copy> VArr<T> {
     }
     pub fn set_len(&self, n: usize) {
         assert!(n <= self.cap);
-        self.len.store(n, Release)
+        self.count().store(n, Release)
     }
     #[inline]
     pub fn raw_get(&self, i: u32) -> T {
@@ -128,11 +149,15 @@ impl<T: Copy> VArr<T> {
         self.ptr
     }
 }
+impl<T> VArr<T> {
+    #[inline]
+    fn count(&self) -> &AtomicUsize { const { assert!(std::mem::align_of::<T>() <= FRONT) }; unsafe { &*((self.ptr as *mut u8).sub(FRONT) as *const AtomicUsize) } }
+}
 impl<T> Index<usize> for VArr<T> {
     type Output = T;
     #[inline]
     fn index(&self, i: usize) -> &T {
-        debug_assert!(i < self.len.load(Relaxed));
+        debug_assert!(i < self.count().load(Relaxed));
         unsafe { &*self.ptr.add(i) }
     }
 }
