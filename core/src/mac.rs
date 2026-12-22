@@ -39,7 +39,7 @@ struct MVar { sym: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X:
 struct Rep { depth: u32, vars: Vec<u32> }
 struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError }
+pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError, CfgSelect }
 pub struct Macro {
     pub name: u32, arms: Vec<Arm>, pub native: Native,
     /// Number of expansions that the definition is in: within its fn, or else within the source.
@@ -1214,10 +1214,30 @@ impl X<'_> {
             Native::ModulePath => { none(); string(g.module_path(self.module).as_bytes()) }
             Native::Cfg => { let mut q = s; let r = g.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
             Native::CompileError => { let mut b = vec![]; let q = self.piece(s, false, &mut b); if q < e && (q + 1 != e || g.tok(q) != k::COMMA) { fail(q, "compile_error! takes 1 argument"); } fail(call, String::from_utf8_lossy(&b).into_owned()) }
+            Native::CfgSelect => return self.select(call, s, e),
             Native::No => unreachable!(),
         };
         self.begin(call, GLOBAL, &[0]);
         self.own1(t);
+        self.done(1)
+    }
+    /// `cfg_select!`: what the first branch that holds has in its braces, or its expression.
+    fn select(&mut self, call: u32, s: u32, e: u32) -> (u32, u32) {
+        let g = self.g;
+        let (mut q, mut hit) = (s, None);
+        while q < e {
+            let on = if g.tok(q) == kw(s::UNDERSCORE) { q += 1; true } else { g.cfg(&mut q) };
+            if q >= e || g.tok(q) != k::FATARROW { fail(q, "expected `=>`"); }
+            q += 1;
+            if q >= e { fail(q, "expected expression, found the end of the macro call"); }
+            let (a, b);
+            if g.tok(q) & 63 == k::LC { a = q + 1; b = q + (g.tok(q) >> 6); q = b + 1; if q < e && g.tok(q) == k::COMMA { q += 1; } }
+            else { a = q; b = Skim { g, half: false, halfo: false, eq: false, cmp: false }.frag(fr::EXPR, q); q = b; if q < e { if g.tok(q) == k::COMMA { q += 1; } else if !blocklike(g.tok(a)) { fail(q, "expected `,`"); } } }
+            if on && hit.is_none() { hit = Some((a, b)); }
+        }
+        let Some((a, b)) = hit else { fail(call, "none of the predicates in this `cfg_select` evaluated to true") };
+        self.begin(call, GLOBAL, &[0]);
+        self.flat(a, b, None);
         self.done(1)
     }
     /// The literal at `q`, or what a macro called there expands to, as text; returns the position after it. `any`: not only strings.
@@ -1421,7 +1441,7 @@ const PTEXT: [&str; 47] = ["(", "[", "{", ")", "]", "}", ",", ";", ":", "::", ".
 /// Enters the macros of `core`: `n` tokens at `p`.
 pub fn prelude(g: &G, p: u32, n: u32) {
     let add = |name: u32, m: Macro| g.names.set(CORE, MACSYM | name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m)))));
-    for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
+    for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError, Native::CfgSelect].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
     *g.mac.core.get_mut() = true;
     let mut q = p;
     while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL, 0)); q = after; }

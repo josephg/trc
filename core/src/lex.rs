@@ -40,7 +40,7 @@ syms! { NPRE:
   FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item" FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
   FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
-  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error"
+  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" STD "std" ALLOC "alloc" }
 /// Keywords that items begin with, as bits.
 pub const ITEMS: u64 = 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
@@ -335,11 +335,14 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
+    // `inner`, and how many are in it.
+    let (mut room, mut ni) = (inner.as_mut_ptr(), inner.len());
     // Loads the block at `base`; `$from` is the first position that still counts.
     macro_rules! block { ($from:expr) => {{
         let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
         let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
         b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
+        if inner.capacity() < ni + 64 { unsafe { inner.set_len(ni); } inner.reserve(ni + 256); room = inner.as_mut_ptr(); }
         if $from > base { b.start &= !0 << ($from - base); }
         if end < base + 64 { b.start &= if end > base { !(!0 << (end - base)) } else { 0 }; }
     }}; }
@@ -370,7 +373,9 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 }
                 let key = if len <= 8 { rd8(src, st) & (!0u64 >> (64 - 8 * len as u32)) } else { key_of(src, st, len) };
                 let id = syms.intern(key, st as u32);
-                if id < 64 && ITEMS >> id & 1 != 0 && !open.is_empty() { inner.push(n as u32); }
+                // Without a jump, which would be taken now and then.
+                unsafe { *room.add(ni) = n as u32; }
+                ni += ((id < 64) as u64 & ITEMS >> (id & 63)) as usize;
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
                 let mut v = 0u64;
@@ -467,7 +472,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         tail = e; seek!(e);
                         continue;
                     } }
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } unsafe { inner.set_len(ni); } bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); (room, ni) = (inner.as_mut_ptr(), inner.len()); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
@@ -480,6 +485,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             }
         }
     }
+    unsafe { inner.set_len(ni); }
     if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
     if tail > end { return Err(LexErr(end, "token straddles chunk")); }
     if let Some(l) = loose { l.open = open; } else if let Some(&o) = open.last() {

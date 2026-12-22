@@ -154,6 +154,36 @@ fn derives(g: &'static G) {
         }
     }
 }
+/// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
+fn derived_bounds(g: &'static G, from: usize) {
+    fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
+        match g.tys[(t & BASE) as usize] {
+            Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
+            Tk::Tuple(a, n) | Tk::App(_, a, n) => for e in g.tylist.slice(a as usize, n as usize) { projs(g, *e, f); },
+            _ => {}
+        }
+    }
+    for i in from..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.np == 0 { continue; }
+        let np = g.traits[im.tr as usize].np;
+        let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
+        let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
+        b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
+            projs(g, f.ty, &mut |t| { let x = Bound { tr: im.tr, args: if np == 1 { t } else { g.intern_tuple(&[t, t]) } }; if !b.iter().any(|y| (y.tr, y.args) == (x.tr, x.args)) { b.push(x); } });
+        }
+        if b.len() == im.nb as usize { continue; }
+        let nb = b.len() as u32;
+        // Those of the fn come after them.
+        let f = (g.traits[im.tr as usize].nf != 0).then(|| g.fns.at(di(g.iitems[im.items as usize]) as usize));
+        if let Some(f) = &f { b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize)); }
+        let b0 = g.bounds.extend(&b);
+        let x = g.timpls.at(i); (x.b0, x.nb) = (b0, nb);
+        if let Some(f) = f { (f.b0, f.nb) = (b0, b.len() as u16); }
+    }
+}
 /// What is derived must hold for every field.
 fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     for i in from..g.timpls.len() {
@@ -877,6 +907,8 @@ fn discs(g: &G, a: &Adt) {
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 /// `lib`: there is no `main`.
+/// `f()`; an error without a place is at `tok`.
+fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R { guard(f).unwrap_or_else(|mut e| { if e.tok == 0 { e.tok = tok; } std::panic::resume_unwind(Box::new(e)) }) }
 fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
     let tr = g.traits.len() as u32 > NBT;
@@ -903,11 +935,12 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     }
     subt("impls");
     // A constant that one of these needs may need others.
-    for i in g.base.adts as usize..g.adts.len() { ceval::fields(g, i as u32); }
+    for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
     subt("fields");
+    if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }
     subt("discs");
-    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
+    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; placed(a.tok, || if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); }); }
     subt("layouts");
     *g.ready.get_mut() = 3;
     for i in 0..g.adts.len() { if g.adts[i].repr & attr::TRANSPARENT != 0 { attr::thin(g, &g.adts[i]); } }
