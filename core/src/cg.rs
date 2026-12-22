@@ -75,18 +75,7 @@ pub struct Cg {
     fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
     icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
     pub depth: u32, // instantiation depth of the function being compiled
-    /// Code of instances, to be copied for others with types of the same shape: direct-mapped by `Own::shape`.
-    seen: Vec<Seen>,
-    sigs: Vec<u64>,
-    /// Per fn: 0 = no instance yet, `u32::MAX` = several, else the place + 1 in `firsts` of its only one, with its arguments.
-    first: Vec<u32>,
-    firsts: Vec<(Ty, Seen)>,
-    /// Where `seen` code calls generic fns: (index in `relocs`, index in `Ir::gcalls`).
-    sites: Vec<(u32, u32)>,
 }
-/// Code of an instance of fn `f - 1`: its signature, code, relocations and sites, each as start and end.
-#[derive(Clone, Copy, Default)]
-struct Seen { f: u32, g: [u32; 2], c: [u32; 2], r: [u32; 2], s: [u32; 2] }
 
 // ---- encodings
 #[inline]
@@ -113,7 +102,7 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
 
 impl Cg {
     pub fn new(cap: usize, sure: usize) -> Self {
-        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], depth: 0, seen: vec![], sigs: vec![], first: vec![], firsts: vec![], sites: vec![] }
+        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], depth: 0 }
     }
     #[inline(always)]
     fn w(&mut self, x: u32) { self.code.w(x) }
@@ -244,7 +233,7 @@ impl Cg {
     // ---- function
     pub fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         debug_assert!(b.params.iter().all(|p| *p != PARAMT));
-        let (n0, r0, s0) = (self.code.n, self.relocs.len(), self.sites.len());
+        let (n0, r0) = (self.code.n, self.relocs.len());
         assert!(n0 + b.insts.len() * 24 + 4096 < self.code.cap, "code buffer full");
         let mut cap = 0;
         loop {
@@ -253,74 +242,10 @@ impl Cg {
             self.go(g, b, is_main);
             if !self.overflow { break; }
             cap = self.nspill + 8;
-            self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0); self.sites.truncate(s0);
+            self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         self.stats.insts += b.insts.len(); self.stats.words += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
-    }
-    /// Code for an instance of kept body `k`: that of an earlier one if there is no difference, except in what is called.
-    pub fn instance(&mut self, g: &G, k: &Kept, ins: &Instance, own: &mut Own) {
-        let Some(shape) = k.shape else { own.types(g, k, ins.args); self.func(g, &k.instance(g, own), false); return };
-        if self.seen.is_empty() { self.seen.resize(1024, Seen::default()); self.first.resize(g.fns.len(), 0); }
-        // Many fns have one instance, so the signature of the first waits for the second.
-        let first = &mut self.first[ins.f as usize];
-        let old = *first;
-        if old == 0 {
-            self.firsts.push((ins.args, Seen::default()));
-            *first = self.firsts.len() as u32;
-            own.types(g, k, ins.args);
-            let x = self.fresh(g, k, ins, own);
-            self.firsts.last_mut().unwrap().1 = x;
-            return;
-        }
-        if old != u32::MAX {
-            *first = u32::MAX;
-            let (args, mut x) = self.firsts[old as usize - 1];
-            own.types(g, k, args);
-            let c = own.shape(g, ins.f, shape) as usize & 1023;
-            x.g[0] = self.sigs.len() as u32; self.sigs.extend(&own.sig); x.g[1] = self.sigs.len() as u32;
-            self.seen[c] = x;
-        }
-        own.types(g, k, ins.args);
-        let c = own.shape(g, ins.f, shape) as usize & 1023;
-        let e = self.seen[c];
-        if e.f == ins.f + 1 && self.sigs[e.g[0] as usize..e.g[1] as usize] == own.sig[..] {
-            let n = (e.c[1] - e.c[0]) as usize;
-            assert!(self.code.n + n < self.code.cap, "code buffer full");
-            let at = self.code.n as u32 - e.c[0];
-            unsafe { std::ptr::copy_nonoverlapping(self.code.p.add(e.c[0] as usize), self.code.p.add(self.code.n), n); }
-            self.code.n += n;
-            let mut s = e.s[0];
-            for i in e.r[0]..e.r[1] {
-                let mut r = self.relocs[i as usize];
-                r.at += at;
-                if s < e.s[1] && self.sites[s as usize].0 == i { let (f, t, _) = k.gcalls[self.sites[s as usize].1 as usize]; r.target = RFN | self.callee(g, f, if t & LOCAL != 0 { own.ltres()[(t & (LOCAL - 1)) as usize] } else { t }); s += 1; }
-                self.relocs.push(r);
-            }
-            self.stats.words += n;
-            #[cfg(feature = "check")]
-            self.check_copy(g, k, ins, own, n);
-            return;
-        }
-        let g0 = self.sigs.len() as u32;
-        self.sigs.extend(&own.sig);
-        self.seen[c] = Seen { g: [g0, self.sigs.len() as u32], ..self.fresh(g, k, ins, own) };
-    }
-    /// `cargo build --features check`: the last `n` words, a copy, must be what codegen makes of the instance.
-    #[cfg(feature = "check")]
-    fn check_copy(&mut self, g: &G, k: &Kept, ins: &Instance, own: &mut Own, n: usize) {
-        let (c0, r0, s0) = (self.code.n, self.relocs.len(), self.sites.len());
-        let x = self.fresh(g, k, ins, own);
-        let at = |i: usize| unsafe { *self.code.p.add(i) };
-        assert!((x.c[1] - x.c[0]) as usize == n && (0..n).all(|i| at(c0 - n + i) == at(c0 + i)), "instance of `{}`: the signature misses something", g.name(g.fns[ins.f as usize].name));
-        let m = r0 - (self.relocs.len() - r0);
-        assert!((m..r0).all(|i| self.relocs[i].target == self.relocs[i + r0 - m].target && self.relocs[i].at + n as u32 == self.relocs[i + r0 - m].at));
-        self.code.hi = self.code.hi.max(self.code.n); self.code.n = c0; self.relocs.truncate(r0); self.sites.truncate(s0);
-    }
-    fn fresh(&mut self, g: &G, k: &Kept, ins: &Instance, own: &mut Own) -> Seen {
-        let (r0, s0) = (self.relocs.len() as u32, self.sites.len() as u32);
-        let (c0, c1) = self.func(g, &k.instance(g, own), false);
-        Seen { f: ins.f + 1, g: [0; 2], c: [c0, c1], r: [r0, self.relocs.len() as u32], s: [s0, self.sites.len() as u32] }
     }
     fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         let leaf = b.ncalls == 0;
@@ -727,7 +652,7 @@ impl Cg {
             self.owner[j] = u32::MAX;
         }
         if sret != NOREF { let (n, off) = self.base(b, sret, X8); self.addi(X8, n, off as i64); }
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { self.sites.push((self.relocs.len() as u32, ins.a & !GENF)); res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         self.relocs.push(Reloc { at: self.code.n as u32, target });
         self.w(0x94000000);
         self.free |= 0xff;

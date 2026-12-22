@@ -60,8 +60,9 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                         let ins = g.insts[i];
                         let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                         let e = guard(|| {
+                            let b = unsafe { &*g.gbodies.raw_get(ins.f) }.instance(g, ins.args, &mut own);
                             c.depth = ins.depth;
-                            c.instance(g, unsafe { &*g.gbodies.raw_get(ins.f) }, &ins, &mut own);
+                            c.func(g, &b, false);
                         });
                         if let Err(mut e) = e { if e.tok == 0 { e.tok = g.fns[ins.f as usize].sig; } errs.lock().unwrap().push(e); }
                         (r.end, r.r1) = (c.code.n as u32, c.relocs.len() as u32);
