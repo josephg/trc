@@ -444,6 +444,20 @@ def examples(a, top):
             open(f, 'w').write('\n'.join([f'//@ {"check-fail" if "compile_fail" in how else "check-pass" if "no_run" in how else "run-fail" if "should_panic" in how else "run-pass"}'] + head) + '\n' + code)
     return out
 
+LOG = 'time commit commit_time branch source system suite options files tests relevant pass percent wrong_accept wrong_run wrong_crash gap weak filter'.split()
+
+def log(a, label, files, tests, count, rel, ok):
+    """Adds a line for this run to $UPSTREAM_LOG or upstream-runs.tsv in the main checkout, see tools/upstream_log.py. $UPSTREAM_COMMIT: `HASH TIME BRANCH` of
+    the compiler, if it was not made from this tree. A hash with `+`: from a tree with changes."""
+    git = lambda *c: subprocess.run(['git', '-C', ROOT, *c], capture_output=True, text=True, check=True).stdout.strip()
+    if a.mutate: return
+    sha, when, branch = (os.environ.get('UPSTREAM_COMMIT') or '').split(' ') if os.environ.get('UPSTREAM_COMMIT') else (git('rev-parse', 'HEAD')[:12] + ('+' if git('status', '--porcelain', '--untracked-files=no', 'core') else ''), git('log', '-1', '--format=%cI'), git('rev-parse', '--abbrev-ref', 'HEAD'))
+    p = os.environ.get('UPSTREAM_LOG') or os.path.join(os.path.dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir')), 'upstream-runs.tsv')
+    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, 'shim' if a.shim else '-', files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
+    new = not os.path.exists(p)
+    # One write: runs at the same time do not mix their lines.
+    with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
+
 def suite(a, s):
     places = dict(ui='tests/ui', crashes='tests/crashes', miri='src/tools/miri/tests/pass', cranelift='compiler/rustc_codegen_cranelift/example', gcc='compiler/rustc_codegen_gcc/tests/run')
     top = os.path.join(a.rust, places[s]) if s in places else os.path.abspath(s); a.kind = s if s in ('ui', 'crashes', 'miri') else 'run' if s in places else 'dg'
@@ -465,6 +479,8 @@ def suite(a, s):
     for st, n in sorted(count.items()): print(f'  {st:14} {n:6} {cols[st, "must compile"]:13} {cols[st, "must be rejected"]:17}')
     rel = [r for r in res if r[1] != 'skip']; ok = sum(r[1] in ('pass', 'shim') for r in rel)
     print(f'  relevant {len(rel)}, pass {ok} = {100 * ok / max(1, len(rel)):.1f}%')
+    try: log(a, label, len(fs), len(res), count, len(rel), ok)
+    except Exception as e: print(f'not written to the log: {e}', file=sys.stderr) # the results matter more
     norm = lambda m: re.sub(r'`[^`]*`', '`..`', m)
     if not a.show:
         for st, title in (('skip', 'not relevant'), ('gap', 'messages of missing features'), ('reject', 'rejected, reason unknown')):
