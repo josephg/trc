@@ -34,7 +34,7 @@ impl<'g> Fx<'g> {
             let id = if w == 0 { Some(sym) } else { self.hy.get(&(sym, w)).copied() };
             if let Some(id) = id { let v = match self.undo[at..].iter().find(|u| u.0 == id) { Some(u) => u.1, None => self.scope[id as usize] }; if v != 0 { return v; } }
             if w == 0 { return 0; }
-            let l = g.tok((w & !CTX) + 1) >> 6;
+            let l = self.x.def_of(w & !CTX);
             if l == GLOBAL { return 0; }
             at = at.min(self.x.locals[l as usize].undo as usize);
             w = g.sidew(w & !CTX);
@@ -52,7 +52,7 @@ impl<'g> Fx<'g> {
             let id = if w == 0 { Some(sym) } else { self.hy.get(&(sym, w)).copied() };
             if let Some(i) = id.and_then(|id| self.cx[..n].iter().rposition(|c| c.label == id)) { return Some(i); }
             if w == 0 { return None; }
-            let l = g.tok((w & !CTX) + 1) >> 6;
+            let l = self.x.def_of(w & !CTX);
             if l == GLOBAL { return None; }
             n = n.min(self.x.locals[l as usize].loops as usize);
             w = g.sidew(w & !CTX);
