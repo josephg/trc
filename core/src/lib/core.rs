@@ -217,6 +217,15 @@ pub mod intrinsics {
 }
 pub mod marker {
     pub use Copy;
+    #[lang = "send"] pub unsafe auto trait Send {}
+    impl<T: ?Sized> !Send for *const T {} impl<T: ?Sized> !Send for *mut T {}
+    unsafe impl<T: Sync + ?Sized> Send for &T {}
+    #[lang = "sync"] pub unsafe auto trait Sync {}
+    impl<T: ?Sized> !Sync for *const T {} impl<T: ?Sized> !Sync for *mut T {}
+    #[lang = "unpin"] pub auto trait Unpin {}
+    #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)] pub struct PhantomPinned;
+    impl !Unpin for PhantomPinned {}
+    impl<T: ?Sized> Unpin for &T {} impl<T: ?Sized> Unpin for &mut T {} impl<T: ?Sized> Unpin for *const T {} impl<T: ?Sized> Unpin for *mut T {}
     #[lang = "phantom_data"] pub struct PhantomData<T: ?Sized>;
     impl<T: ?Sized> Clone for PhantomData<T> { #[inline] fn clone(&self) -> Self { PhantomData } }
     impl<T: ?Sized> Copy for PhantomData<T> {}
@@ -351,6 +360,7 @@ pub mod ptr {
     )* } }
     raw! { *const T; *mut T; }
     #[repr(transparent)] pub struct NonNull<T> { pointer: *const T }
+    impl<T> !Send for NonNull<T> {} impl<T> !Sync for NonNull<T> {}
     impl<T> Copy for NonNull<T> {}
     impl<T> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
     impl<T> PartialEq for NonNull<T> { #[inline] fn eq(&self, o: &Self) -> bool { self.pointer == o.pointer } }
@@ -379,8 +389,25 @@ pub mod ptr {
     impl<T> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
     impl<T> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
+pub mod panic {
+    pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
+    pub mod unwind_safe {
+        use crate::{cell::UnsafeCell, ops::{Deref, DerefMut}, ptr::NonNull};
+        #[lang = "unwind_safe"] pub auto trait UnwindSafe {}
+        #[lang = "ref_unwind_safe"] pub auto trait RefUnwindSafe {}
+        pub struct AssertUnwindSafe<T>(pub T);
+        impl<T: ?Sized> !UnwindSafe for &mut T {}
+        impl<T: RefUnwindSafe + ?Sized> UnwindSafe for &T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *const T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *mut T {} impl<T: RefUnwindSafe> UnwindSafe for NonNull<T> {}
+        impl<T> UnwindSafe for AssertUnwindSafe<T> {}
+        impl<T> !RefUnwindSafe for UnsafeCell<T> {}
+        impl<T> RefUnwindSafe for AssertUnwindSafe<T> {}
+        impl<T> Deref for AssertUnwindSafe<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
+        impl<T> DerefMut for AssertUnwindSafe<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } }
+    }
+}
 pub mod cell {
     #[lang = "unsafe_cell"] #[repr(transparent)] pub struct UnsafeCell<T> { value: T }
+    impl<T> !Sync for UnsafeCell<T> {}
     impl<T> UnsafeCell<T> {
         #[inline] pub const fn new(value: T) -> UnsafeCell<T> { UnsafeCell { value } }
         #[inline] pub const fn into_inner(self) -> T { self.value }
@@ -606,6 +633,7 @@ pub mod prelude {
     pub use super::cmp::{Eq, Ord, PartialEq, PartialOrd};
     pub use super::convert::{AsMut, AsRef, From, Into};
     pub use super::default::Default;
+    pub use super::marker::{Send, Sync, Unpin};
     pub use super::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
     pub use super::option::Option::{self, None, Some};
     pub use super::result::Result::{self, Err, Ok};

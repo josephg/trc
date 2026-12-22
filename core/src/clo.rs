@@ -4,7 +4,7 @@
 use super::*;
 
 /// A closure of the fn being checked. Its types may still be inferred.
-pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub tok: u32, pub body: Body }
+pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real` */, pub tok: u32, pub body: Body }
 /// How a place is used, strongest last.
 const READ: u8 = 0;
 const WRITE: u8 = 1;
@@ -483,7 +483,7 @@ impl Fx<'_> {
         let e = f(self, &vals);
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, caps: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null() }]);
+        let id = g.clos.extend(&[Clo { tok: tk, caps: 0, real: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null() }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         let (nodes, items, kind) = self.captures(mv, ty);
@@ -499,16 +499,16 @@ impl Fx<'_> {
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
         let params = self.tuple(tys);
-        let mut caps = Vec::with_capacity(items.len());
+        let (mut caps, mut real) = (Vec::with_capacity(items.len()), Vec::with_capacity(items.len()));
         let mut v = Unit;
         if !items.is_empty() {
             let (ds, r) = self.aggdst(ty, dst);
             v = r;
             let s0 = self.due();
-            for (k, it) in items.iter().enumerate() { let t = self.capture(ty, ds, k as u32, it, &nodes, chains.get(k).map_or(&[], |c| c)); caps.push(t); if self.dr && it.val { let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, k as u32); self.part(t, f, 0); } }
+            for (k, it) in items.iter().enumerate() { let (t, l) = self.capture(ty, ds, k as u32, it, &nodes, chains.get(k).map_or(&[], |c| c)); caps.push(t); real.push(l); if self.dr && it.val { let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, k as u32); self.part(t, f, 0); } }
             self.land(s0);
         }
-        self.pclos.push(PClo { id, kind, params, ret, caps, tok: tk, body });
+        self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, body });
         E { ty, v }
     }
     /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not yet.
@@ -807,7 +807,7 @@ impl Fx<'_> {
         l.push(u);
     }
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
-    fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> Ty {
+    fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> (Ty, Ty) {
         let x = self.vars[it.var as usize];
         let e = if self.fast == 0 { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
         let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
@@ -837,7 +837,8 @@ impl Fx<'_> {
             self.note(r, it.at.off, it.mode, it.at.ty, r);
             let f = field(self);
             self.store(t::USIZE, f, 0, r);
-            return m << 24;
+            let t = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
+            return (m << 24, self.ptr_to(t, m));
         }
         let ty = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
@@ -847,8 +848,8 @@ impl Fx<'_> {
         }
         let f = field(self);
         self.put(Dst { p: f, off: 0 }, r);
-        if it.reborrow { let i = self.der(ty).1; return self.ptr_to(i, m); }
-        ty
+        if it.reborrow { let i = self.der(ty).1; let t = self.ptr_to(i, m); return (t, t); }
+        (ty, ty)
     }
 
     // ------------------------------------------------------------ end of the enclosing fn
@@ -876,8 +877,10 @@ impl Fx<'_> {
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
             let caps0 = g.tylist.extend(&caps);
+            let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
             let x = g.clos.at(c.id as usize);
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
+            x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
         }
         for c in &mut l {
             std::mem::swap(&mut self.b, &mut c.body);
