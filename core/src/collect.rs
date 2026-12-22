@@ -212,6 +212,9 @@ impl<'g> Collect<'g> {
     #[inline]
     fn define(&mut self, sym: u32, ty: Def, val: Def, vis: u32, tok: u32) { let m = self.m; self.o.names.push(Name { m, sym, ty, val, vis, tok }); }
     /// Skips `<...>` if present: (token of `<` or 0, number of type parameters).
+    /// Where the list of parameters here is, if there are lifetimes in it.
+    #[inline]
+    fn lt(&self) -> u32 { if self.t() == k::LT && matches!(self.g.tok(self.p + 1) & 63, k::LIFE | k::HASH) { self.p } else { 0 } }
     fn skip_generics(&mut self) -> (u32, u32) {
         if self.t() != k::LT { return (0, 0); }
         let (g, mut c) = (self.g, 0);
@@ -283,9 +286,9 @@ impl<'g> Collect<'g> {
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(0); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
-                let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
+                let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
@@ -317,7 +320,7 @@ impl<'g> Collect<'g> {
                 self.o.adts.push(a);
             }
             s::IMPL => {
-                let (gt, _) = self.skip_generics();
+                let lt = self.lt(); let (gt, _) = self.skip_generics();
                 let neg = self.t() == k::BANG && !matches!(g.tok(self.p + 1), x if x & 63 == k::LC || x == kw(s::FOR)) && self.eat(k::BANG);
                 let ty_tok = self.p;
                 let mut for_tok = 0;
@@ -328,12 +331,12 @@ impl<'g> Collect<'g> {
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id, neg, uns, inert: flags & attr::INERT != 0 });
+                self.o.impls.push(Impl { module: self.m, gt, lt, ty_tok, for_tok, items, n, id, neg, uns, inert: flags & attr::INERT != 0 });
             }
             s::TRAIT => {
-                let name = self.ident(); let (gt, n) = self.skip_generics();
+                let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();
                 let id = self.o.traits.len() as u32;
-                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false, auto, uns };
+                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false, auto, uns };
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } self.p += 1; }
@@ -345,7 +348,7 @@ impl<'g> Collect<'g> {
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } self.define(n, 0, c, vis, at); }
-            s::TYPE => { let n = self.ident(); let (gt, np) = self.skip_generics(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
+            s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
         }
         // The fns in its body come before it.
@@ -680,7 +683,7 @@ impl<'g> Collect<'g> {
                 k::LC => {
                     let end = self.p + (t >> 6); self.p += 1;
                     // `a::{}`: there must be an `a`.
-                    if self.p == end && up != 0 && self.g.tok(self.o.steps[up as usize - 1].tok) & 63 == k::IDENT { self.import(up, s::UNDERSCORE, vis, TYPE_ONLY); }
+                    if self.p == end && up != 0 && self.g.tok(self.o.steps[up as usize - 1].tok) & 63 == k::IDENT { self.import(up, s::UNDERSCORE, self.m, TYPE_ONLY); }
                     while self.p < end { self.use_tree(up, vis); if self.p < end { self.want(k::COMMA, "`,`"); } }
                     self.p = end + 1; return;
                 }

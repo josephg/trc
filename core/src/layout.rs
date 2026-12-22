@@ -171,7 +171,9 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
     // As wide as there is room in front of the fields.
     let to = if c || int != 0 || first == u8::MAX { lg } else { (first.trailing_zeros() as u8).max(lg) };
     if to > lg { for o in &mut of[at..] { if *o <= 1 << lg { *o = 1 << to; } } }
-    let (a, b) = range(ds.iter().map(|d| *d as i128 as u128 & mask(to)).collect(), to);
+    // Mostly the smallest and the largest will do.
+    let least = ds.iter().min().copied().unwrap_or(0);
+    let (a, b) = if least >= 0 && (hi - least) as u128 <= 1 << ((8u32 << to) - 1) { (least as u128, if ds.is_empty() { 0 } else { hi as u128 }) } else { range(ds.iter().map(|d| *d as i128 as u128 & mask(to)).collect(), to) };
     let niche = Niche::new(0, to, a, b);
     let enc = Enc { kind: 8 | kind & 4 | to.min(3), wide: to == 4, ..NOENC };
     (Laid { size, align, niche }, Lx { niche, un: vs.iter().all(|v| un(v)), enc })
@@ -183,6 +185,7 @@ pub fn smallest(lo: i64, hi: i64) -> u8 {
 }
 /// The largest variant keeps its place, all others go before or behind its niche, which says which one it is.
 fn around(vs: &[&[Part]], repr: u32, of: &mut Vec<u32>) -> Option<(Laid, Lx)> {
+    if vs.iter().all(|v| v.iter().all(|f| f.spare == 0)) { return None; }
     let mut l = Vec::with_capacity(vs.len());
     let mut align = 1;
     for v in vs { let o = of.len(); let r = fields(v, repr, Shape::Sized, of); align = align.max(r.align); l.push((o, r)); }

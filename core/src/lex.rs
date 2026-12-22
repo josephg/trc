@@ -80,7 +80,7 @@ pub struct Syms {
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
     room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
-    strict: bool,
+    pub strict: bool,
 }
 #[repr(C, align(16))]
 struct Slot {

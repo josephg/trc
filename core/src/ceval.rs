@@ -63,7 +63,9 @@ pub fn eval(g: &G, c: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
+        fx.lf = 0;
         kc.ty = head(g, fx, kc);
+        if fx.lf & 1 != 0 { g.note_life(3, c); }
         if kc.import != 0 { return None; }
         if kc.kind != 0 { reserve(g, c); }
         if !fx.at_eq() { fail(fx.p, "expected `=`"); }
@@ -222,6 +224,7 @@ fn read_fields(g: &G, adt: u32) {
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
     let mut l: Vec<Field> = vec![];
     if a.gt != 0 { fx.enter_adt(&a); }
+    fx.lf = 0;
     let mut list = |mut p: u32, kind: u8| -> (u32, u32) {
         let first = l.len();
         if kind == 2 { return (first as u32, 0); }
@@ -257,6 +260,7 @@ fn read_fields(g: &G, adt: u32) {
             p += 1;
         }
     }
+    if fx.lf != 0 || a.lt != 0 { g.note_life(1, adt as usize); }
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;

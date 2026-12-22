@@ -1,0 +1,378 @@
+//! Names of lifetimes, and where they may be left out. They mean nothing to the rest of the compiler, so this reads the text of each header once more.
+use crate::{glob::*, lex::{k, kw, s}};
+
+/// What a lifetime that is left out stands for: it is fine; it is, except of a path; it is an error; it counts, in a parameter; or nothing says which one, in a result.
+#[derive(Clone, Copy, PartialEq)]
+enum M { Any, Head, Bound, Count, Fail }
+const MISSING: &str = "missing lifetime specifier";
+/// Marks types in `W::names`.
+const TYPE: u32 = 1 << 31;
+struct W<'a> { g: &'a G, module: u32, me: u32 /* name of the self type */, names: Vec<u32>, cand: Vec<u32>, fresh: u32, lax: bool /* names are checked elsewhere */, long: &'a [u64] /* symbols that name something with lifetimes */ }
+
+fn closes(t: u32) -> i32 { match t & 63 { k::GT | k::GE => 1, k::SHR | k::SHREQ => 2, _ => 0 } }
+impl W<'_> {
+    fn t(&self, q: u32) -> u32 { self.g.tok(q) }
+    /// The `<` of the list that ends before `q`, or `q` if none does.
+    fn back(&self, q: u32) -> u32 {
+        if closes(self.t(q - 1)) == 0 { return q; }
+        let (mut p, mut d) = (q, 0);
+        loop { p -= 1; let t = self.t(p); d += closes(t); d -= match t & 63 { k::LT => 1, k::SHL => 2, _ => 0 }; if d <= 0 { return p; } }
+    }
+    /// The end of the type or, with `plus`, the bounds at `q`.
+    fn ext(&self, mut q: u32, b: u32, plus: bool) -> u32 {
+        let mut d = 0;
+        while q < b {
+            let t = self.t(q);
+            match t & 63 {
+                k::LT => d += 1, k::SHL => d += 2,
+                k::GT | k::SHR | k::GE | k::SHREQ => { d -= closes(t); if d < 0 { return q; } }
+                k::COMMA | k::SEMI | k::EQ | k::LC | k::RP | k::RB | k::RC | k::EOF if d == 0 => return q,
+                k::PLUS if d == 0 && !plus => return q,
+                k::KW if d == 0 && t == kw(s::WHERE) => return q,
+                k::LP | k::LB | k::LC => q += t >> 6,
+                _ => {}
+            }
+            q += 1;
+        }
+        b
+    }
+    fn declare(&mut self, sym: u32, q: u32) {
+        if sym == s::STATIC || sym == s::UNDERSCORE { fail(q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym))); }
+        if self.names.contains(&sym) { fail(q, format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym))); }
+        self.names.push(sym);
+    }
+    /// The starts of the parameters in the list at `q`, each with its end, and the end of the list.
+    fn heads(&self, q: u32, mut f: impl FnMut(u32, u32)) -> u32 {
+        let end = self.g.skip_angles(q);
+        let mut p = q + 1;
+        while p < end {
+            if self.t(p) == k::HASH { p = self.g.generic_attrs(p); continue; }
+            if closes(self.t(p)) != 0 { break; }
+            let mut e = self.ext(p, end, true);
+            if self.t(e) == k::EQ { e = self.ext(e + 1, end, true); }
+            f(p, e);
+            if self.t(e) != k::COMMA { break; }
+            p = e + 1;
+        }
+        end
+    }
+    /// Declares the lifetimes in the list at `q`. Returns its end.
+    fn list(&mut self, q: u32) -> u32 {
+        let mut l = vec![];
+        // Types may be named like others that have lifetimes.
+        let end = self.heads(q, |p, _| { let t = self.t(p); if t & 63 == k::LIFE || t & 63 == k::IDENT && self.long[(t >> 12) as usize] >> (t >> 6 & 63) & 1 != 0 { l.push(p); } });
+        for p in l { let t = self.t(p); if t & 63 == k::LIFE { self.declare(t >> 6, p); } else { self.names.push(TYPE | t >> 6); } }
+        end
+    }
+    /// How many lifetimes the type or trait has whose path ends at `q`.
+    fn lifes(&self, q: u32) -> u32 {
+        let (g, sym) = (self.g, self.t(q) >> 6);
+        if self.long[sym as usize / 64] >> (sym % 64) & 1 == 0 { return 0; }
+        let mut p = q;
+        while self.t(p - 1) == k::PATH && matches!(self.t(p - 2) & 63, k::IDENT | k::KW) { p -= 2; }
+        if self.t(p - 1) == k::PATH || p == q && self.names.contains(&(TYPE | sym)) { return 0; }
+        let mut x = match self.t(p) >> 6 {
+            s::SELFTY => return 0,
+            s::CRATE => mkdef(d::MOD, *g.root), s::SELF => mkdef(d::MOD, g.real(self.module)), s::SUPER => mkdef(d::MOD, g.real(g.modules[g.real(self.module) as usize].parent)),
+            n => match g.lexical(self.module, n, 0) { 0 => g.outside(self.module, n), x => x }
+        };
+        while p < q { if dk(x) != d::MOD { return 0; } p += 2; x = g.lookup(di(x) as u32, self.t(p) >> 6, 0); }
+        let p = match dk(x) { d::TYPE => g.adt(di(x) as u32).map_or(0, |a| a.lt), d::ALIAS => g.aliases[di(x)].lt, d::TRAIT => g.traits[di(x)].lt, _ => 0 };
+        if p == 0 { return 0; }
+        let mut n = 0;
+        self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
+        n
+    }
+    fn left(&mut self, q: u32, m: M, path: u32) {
+        match m {
+            M::Any => {}
+            M::Head => if path != 0 { fail(q, "implicit elided lifetime not allowed here"); },
+            M::Bound | M::Fail => fail(q, MISSING),
+            M::Count => for _ in 0..path.max(1) { self.fresh += 1; self.cand.push(u32::MAX - self.fresh); }
+        }
+    }
+    /// The parameters in the group at `q`: is there one lifetime that those left out in the result can stand for? `sure`: a parameter always has a pattern.
+    fn params(&mut self, q: u32, sure: bool) -> bool {
+        let (g, end) = (self.g, q + (self.t(q) >> 6));
+        // `None`: no lifetime so far; else whether there is one only.
+        let (mut r, mut own, mut p, mut first) = (None, false, q + 1, true);
+        while p < end {
+            p = g.present(p, end, |q| g.skip_field(q, end));
+            if p >= end { break; }
+            self.cand.clear();
+            if sure && first {
+                let mut i = p;
+                let by = self.t(i) == k::AND;
+                if by { i += 1; if self.t(i) & 63 == k::LIFE { i += 1; } }
+                if self.t(i) == kw(s::MUT) { i += 1; }
+                if self.t(i) == kw(s::SELF) {
+                    first = false;
+                    if by { own = true; r = Some(true); }
+                    let e = self.ext(i + 1, end, true);
+                    if self.t(i + 1) == k::COLON { r = self.of_self(i + 2, e); own = r.is_some(); }
+                    self.scan(p, e, M::Any);
+                    p = e + 1; continue;
+                }
+            }
+            first = false;
+            if sure { while self.t(p) != k::COLON { if matches!(self.t(p) & 63, k::LP | k::LB | k::LC) { p += self.t(p) >> 6; } p += 1; if p >= end { return true; } } p += 1; }
+            else if self.t(p + 1) == k::COLON { p += 2; }
+            let e = self.ext(p, end, true);
+            self.scan(p, e, M::Count);
+            if !own && !self.cand.is_empty() { r = Some(r.is_none() && self.cand.iter().all(|c| *c == self.cand[0])); }
+            p = e + 1;
+        }
+        self.cand.clear();
+        r == Some(true)
+    }
+    /// The same for the type of `self`: only references to `Self` in it count.
+    fn of_self(&mut self, a: u32, b: u32) -> Option<bool> {
+        let mut l = vec![];
+        for q in a..b {
+            if !matches!(self.t(q), k::AND | k::ANDAND) { continue; }
+            let mut i = q + 1;
+            let mut l1 = u32::MAX - q;
+            if self.t(i) & 63 == k::LIFE { if self.t(i) >> 6 != s::UNDERSCORE { l1 = self.t(i) >> 6; } i += 1; }
+            if self.t(i) == kw(s::MUT) { i += 1; }
+            while self.t(i + 1) == k::PATH { i += 2; }
+            if self.t(i) == kw(s::SELFTY) || self.t(i) & 63 == k::IDENT && self.t(i) >> 6 == self.me { l.push(l1); }
+        }
+        if l.is_empty() { None } else { Some(l.iter().all(|x| *x == l[0])) }
+    }
+    /// `(..) -> T` of a type, with the cursor at `(`. Returns its end.
+    fn nested(&mut self, q: u32, b: u32, m: M) -> u32 {
+        let c = std::mem::take(&mut self.cand);
+        let ok = self.params(q, false);
+        self.cand = c;
+        let q = q + (self.t(q) >> 6) + 1;
+        if self.t(q) != k::ARROW { return q; }
+        let e = self.ext(q + 1, b, false);
+        let n = self.cand.len();
+        self.scan(q + 1, e, if !ok { M::Fail } else if m == M::Count { m } else { M::Any });
+        // Those left out in the result are of the parameters there.
+        for i in (n..self.cand.len()).rev() { if self.cand[i] > u32::MAX / 2 { self.cand.remove(i); } }
+        e
+    }
+    /// Checks the types and bounds in `a..b`.
+    fn scan(&mut self, a: u32, b: u32, m: M) {
+        let g = self.g;
+        let mut q = a;
+        while q < b {
+            let t = self.t(q);
+            match t & 63 {
+                k::HASH => { q += 1; q += self.t(q) >> 6; }
+                k::AND | k::ANDAND => { if t == k::ANDAND { self.left(q, m, 0); } if self.t(q + 1) & 63 != k::LIFE { self.left(q, m, 0); } }
+                k::LIFE => {
+                    let n = t >> 6;
+                    if n == s::UNDERSCORE { self.left(q, m, 0); }
+                    else if self.lax || n == s::STATIC || self.names.contains(&n) { if m == M::Count { self.cand.push(n); } }
+                    else { undeclared(g, q); }
+                }
+                k::LB => {
+                    let end = q + (t >> 6);
+                    let mut i = q + 1;
+                    while i < end && self.t(i) != k::SEMI { if matches!(self.t(i) & 63, k::LP | k::LB | k::LC) { i += self.t(i) >> 6; } i += 1; }
+                    self.scan(q + 1, i, m);
+                    q = end;
+                }
+                k::LC => q += t >> 6,
+                k::MACID => { q += 1; if matches!(self.t(q + 1) & 63, k::LP | k::LB | k::LC) { q += 1 + (self.t(q + 1) >> 6); } }
+                k::KW if t == kw(s::FOR) && self.t(q + 1) == k::LT && (self.t(q + 2) & 63 == k::LIFE || self.t(q + 2) == k::GT) => {
+                    let n = self.names.len();
+                    let p = self.list(q + 1);
+                    let e = self.ext(p, b, true);
+                    // The type in a `where`, then its bounds.
+                    self.scan(p, e, m);
+                    self.names.truncate(n);
+                    q = e; continue;
+                }
+                k::KW if t == kw(s::IMPL) && m == M::Count => { let e = self.ext(q + 1, b, true); let c = std::mem::take(&mut self.cand); self.scan(q + 1, e, M::Bound); self.cand = c; q = e; continue; }
+                k::KW if t == kw(s::FN) && self.t(q + 1) & 63 == k::LP => { q = self.nested(q + 1, b, m); continue; }
+                k::KW if t == kw(s::USE) && self.t(q + 1) == k::LT => { q = g.skip_angles(q + 1); continue; }
+                k::IDENT => {
+                    let n = self.t(q + 1);
+                    if n & 63 == k::LP { q = self.nested(q + 1, b, m); continue; }
+                    if !matches!(n, k::COLON | k::PATH | k::EQ) || n == k::PATH && self.t(q + 2) == k::LT {
+                        let i = if n == k::PATH { q + 2 } else { q + 1 };
+                        if !(self.t(i) == k::LT && self.t(i + 1) & 63 == k::LIFE) { let c = self.lifes(q); if c != 0 { self.left(q, m, c); } }
+                    }
+                }
+                _ => {}
+            }
+            q += 1;
+        }
+    }
+    /// The list of parameters at `lt`, or 0.
+    fn generics(&mut self, lt: u32) { if lt != 0 { let mut l = vec![]; self.list(lt); self.heads(lt, |p, e| l.push((p, e))); for (p, e) in l { self.scan(p, e, M::Bound); } } }
+    fn func(&mut self, f: &Func) {
+        let g = self.g;
+        let a = self.back(f.sig);
+        let pe = f.sig + (self.t(f.sig) >> 6);
+        let end = if f.body != 0 { f.body } else { self.semi(pe) };
+        // Most need no more than one look.
+        let (mut q, mut some, mut life) = (a, false, false);
+        loop {
+            let t = self.t(q);
+            let out = q < f.sig || q > pe;
+            match t & 63 {
+                k::LIFE => { life = true; break; }
+                // Types with lifetimes of their own.
+                k::ARROW if !out => life = true, k::KW if !out && t == kw(s::IMPL) => life = true,
+                k::AND | k::ANDAND if out => some = true,
+                k::IDENT if out => some |= self.long[(t >> 12) as usize] >> (t >> 6 & 63) & 1 != 0,
+                _ => {}
+            }
+            q += 1;
+            if q >= end { break; }
+        }
+        if !life && !some { return; }
+        let by_ref = self.t(f.sig + 1) == k::AND && f.has_self && (self.t(f.sig + 2) == kw(s::SELF) || self.t(f.sig + 3) == kw(s::SELF));
+        if !life && by_ref && a == f.sig && g.find_where(pe) == 0 { return; }
+        let n = self.names.len();
+        if a != f.sig { self.generics(a); }
+        let ok = self.params(f.sig, f.body != 0 || f.tr != 0 || f.cabi);
+        let w = match g.find_where(pe) { 0 => end, w => w };
+        self.scan(pe + 1, w.min(end), if ok { M::Any } else { M::Fail });
+        self.scan(w + 1, end, M::Bound);
+        self.names.truncate(n);
+    }
+    /// The fields in the group at `q`.
+    fn fields(&mut self, q: u32) {
+        let (g, end) = (self.g, q + (self.t(q) >> 6));
+        let mut p = q + 1;
+        while p < end {
+            p = g.present(p, end, |q| g.skip_field(q, end));
+            let e = g.skip_field(p, end);
+            self.scan(p, e.min(end), M::Bound);
+            p = e;
+        }
+    }
+    fn adt(&mut self, a: &Adt) {
+        let g = self.g;
+        let lt = a.lt.max(a.gt & !GC);
+        self.generics(lt);
+        if lt != 0 { self.scan(g.skip_angles(lt), a.tok, M::Bound); }
+        if a.kind != 3 { if a.kind != 2 { self.fields(a.tok); let q = a.tok + (self.t(a.tok) >> 6) + 1; if self.t(q) == kw(s::WHERE) { let e = self.semi(q); self.scan(q + 1, e, M::Bound); } } return; }
+        let (mut p, end) = (a.tok + 1, a.tok + (self.t(a.tok) >> 6));
+        while p < end {
+            p = g.present(p, end, |q| g.skip_variant(q));
+            if p >= end { break; }
+            p += 1;
+            if matches!(self.t(p) & 63, k::LP | k::LC) { self.fields(p); p += (self.t(p) >> 6) + 1; }
+            if self.t(p) == k::EQ { p = g.skip_expr(p + 1); }
+            p += 1;
+        }
+    }
+    fn semi(&self, mut q: u32) -> u32 { while !matches!(self.t(q), k::SEMI | k::EOF) { if matches!(self.t(q) & 63, k::LP | k::LB | k::LC) { q += self.t(q) >> 6; } q += 1; } q }
+    fn konst(&mut self, tok: u32, m: M) { if self.t(tok) == k::COLON { let e = self.ext(tok + 1, u32::MAX, true); self.scan(tok + 1, e, m); } }
+    /// An associated type, from after its name.
+    fn assoc(&mut self, q: u32) {
+        let n = self.names.len();
+        if self.t(q) == k::LT { self.generics(q); }
+        let e = self.semi(q);
+        self.scan(if self.t(q) == k::LT { self.g.skip_angles(q) } else { q }, e, M::Bound);
+        self.names.truncate(n);
+    }
+    /// Declares what the header of `im` does.
+    fn enter(&mut self, im: &Impl) {
+        (self.module, self.me) = (im.module, 0);
+        self.names.clear();
+        self.generics(im.lt.max(im.gt & !GC));
+        let mut q = if im.for_tok != 0 { im.for_tok + 1 } else { im.ty_tok };
+        while self.t(q + 1) == k::PATH { q += 2; }
+        if self.t(q) & 63 == k::IDENT { self.me = self.t(q) >> 6; }
+    }
+    /// The header, and the associated types.
+    fn imp(&mut self, im: &Impl) {
+        let g = self.g;
+        self.enter(im);
+        let e = self.ext(im.ty_tok, u32::MAX, true);
+        self.scan(im.ty_tok, e, M::Head);
+        if self.t(e) == kw(s::WHERE) { let mut b = e + 1; while self.t(b) & 63 != k::LC { b = self.ext(b, u32::MAX, true) + 1; if self.t(b - 1) & 63 == k::LC { b -= 1; } } self.scan(e + 1, b, M::Bound); }
+        for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { self.assoc(di(*x) as u32); } }
+    }
+    fn tr(&mut self, x: &Trait) {
+        let g = self.g;
+        self.generics(x.lt.max(x.gt & !GC));
+        let mut e = x.tok;
+        while self.t(e) & 63 != k::LC { e = self.ext(e + 1, u32::MAX, true); }
+        self.scan(x.tok, e, M::Bound);
+        for f in g.fns.slice(x.f0 as usize, x.nf as usize) { self.func(f); }
+        for c in g.consts.slice(x.c0 as usize, x.nc as usize) { self.konst(c.tok, M::Head); }
+        for a in g.atys.slice(x.t0 as usize, x.nt as usize) { if a.name != s::IMPL { let q = self.back(a.tok); self.assoc(q); } }
+    }
+}
+#[cold]
+fn undeclared(g: &G, q: u32) -> ! { fail(q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q) >> 6))) }
+
+/// The names of what has lifetimes.
+fn long(g: &G) -> Vec<u64> {
+    let mut long = vec![0u64; g.syms.count() as usize / 64 + 1];
+    let mut note = |lt: u32| if lt != 0 { let n = g.tok(lt - 1) >> 6; long[n as usize / 64] |= 1 << (n % 64); };
+    for a in g.adts.slice(0, g.adts.len()) { note(a.lt); }
+    for a in g.aliases.slice(0, g.aliases.len()) { note(a.lt); }
+    for a in g.traits.slice(0, g.traits.len()) { note(a.lt); }
+    // Other names for them.
+    for i in g.imports.slice(0, g.imports.len()) { if i.name != i.sym && long[i.sym as usize / 64] >> (i.sym % 64) & 1 != 0 { long[i.name as usize / 64] |= 1 << (i.name % 64); } }
+    long
+}
+/// Checks the headers in which there is something to check, `G::lifeq`.
+pub fn check(g: &G) {
+    let mut l = std::mem::take(&mut *g.lifeq.lock().unwrap());
+    for l in &mut l { l.sort_unstable(); l.dedup(); }
+    let nt = g.base.traits.max(NBT) as usize;
+    if l.iter().all(|l| l.is_empty()) && g.traits.len() == nt && g.aliases.len() == g.base.aliases as usize { return; }
+    let long = long(g);
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: false, long: &long };
+    for x in g.traits.slice(nt, g.traits.len() - nt) { w.names.clear(); (w.me, w.module) = (0, x.module); w.tr(x); }
+    for x in g.aliases.slice(g.base.aliases as usize, g.aliases.len() - g.base.aliases as usize) { w.names.clear(); w.module = x.module; w.generics(x.lt.max(x.gt & !GC)); let e = w.semi(x.tok); w.scan(x.tok, e, M::Bound); }
+    let [im, adts, fns, consts] = &l;
+    for i in adts { let x = &g.adts[*i as usize]; w.names.clear(); w.module = x.module; w.adt(x); }
+    // Those of impls need the names there.
+    let (mut fset, mut cset) = (vec![0u64; g.fns.len() / 64 + 1], vec![0u64; g.consts.len() / 64 + 1]);
+    let mut owned = false;
+    w.names.clear();
+    for i in fns { let x = &g.fns[*i as usize]; if x.of_trait().is_some() || x.derived() { continue; } if x.self_ty != NONE { owned = true; fset[*i as usize / 64] |= 1 << (i % 64); } else { w.module = x.module; w.func(x); } }
+    for i in consts { let x = &g.consts[*i as usize]; if x.self_ty != NONE { owned = true; cset[*i as usize / 64] |= 1 << (i % 64); } else if x.tr == 0 { w.module = x.module; w.konst(x.tok, M::Any); } }
+    if !owned { for i in im { w.imp(&g.impls[*i as usize]); } return; }
+    let mut k = 0;
+    for (i, x) in g.impls.slice(0, g.impls.len()).iter().enumerate() {
+        let head = im.get(k) == Some(&(i as u32));
+        k += head as usize;
+        let of = |x: Def| { let (i, l) = (di(x), if dk(x) == d::FN { &fset } else if dk(x) == d::CONST { &cset } else { return false }); l[i / 64] >> (i % 64) & 1 != 0 };
+        if head { w.imp(x); }
+        let mut named = head;
+        for (_, y, _) in g.items(x) {
+            if !of(*y) { continue; }
+            if !named { w.enter(x); named = true; }
+            if dk(*y) == d::FN { w.func(&g.fns[di(*y)]); } else { w.konst(g.consts[di(*y)].tok, M::Head); }
+        }
+    }
+}
+/// Checks the lifetimes that the bodies name and the types of fns there, `G::lifes`.
+pub fn bodies(g: &G) {
+    let mut l = std::mem::take(&mut *g.lifes.lock().unwrap());
+    if l.is_empty() { return; }
+    l.sort_unstable(); l.dedup();
+    let mut of = std::collections::HashMap::new();
+    for im in g.impls.slice(0, g.impls.len()) { for (_, x, _) in g.items(im) { if dk(*x) == d::FN { of.insert(di(*x), im.lt); } } }
+    for (i, t) in g.traits.slice(0, g.traits.len()).iter().enumerate() { if i >= g.base.traits as usize { for f in t.f0..t.f0 + t.nf { of.insert(f as usize, t.lt); } } }
+    let long = long(g);
+    let mut w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &long };
+    let mut fns: Vec<(u32, usize)> = (g.base.fns as usize..g.fns.len()).filter(|i| g.fns[*i].body != 0 && !g.fns[*i].derived()).map(|i| (g.fns[i].body, i)).collect();
+    fns.sort_unstable();
+    for q in l {
+        // The innermost body around it.
+        let mut i = fns.partition_point(|f| f.0 < q);
+        while i > 0 && fns[i - 1].0 + (g.tok(fns[i - 1].0) >> 6) < q { i -= 1; }
+        if i == 0 { continue; }
+        let (b, f) = fns[i - 1];
+        if g.tok(q) & 63 == k::LP { w.module = g.fns[f].module; w.nested(q, u32::MAX, M::Any); continue; }
+        let n = g.tok(q);
+        // Any list of parameters since then may be of a `for` or an item there.
+        let named = |a: u32, b: u32| (a..b).any(|p| g.tok(p) == n && matches!(g.tok(p - 1), k::LT | k::COMMA));
+        let im = of.get(&f).copied().unwrap_or(0);
+        let sig = g.fns[f].sig;
+        if !(named(b, q) || named(w.back(sig), sig) || im != 0 && named(im, g.skip_angles(im))) { undeclared(g, q); }
+    }
+}

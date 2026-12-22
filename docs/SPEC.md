@@ -131,7 +131,7 @@ TypePath  = ( PathSeg | "Self" ) GenericArgs? ( "::" PathSeg GenericArgs? )*
 GenericArgs = "<" LIFETIME,* ">"                (* extended in 11.1 *)
 ```
 
-`str` is lexically an identifier. Lifetimes are parsed and discarded everywhere. They exist because rustc requires them,
+`str` is lexically an identifier. Lifetimes are parsed and discarded everywhere (after bodies and headers are read, `life.rs` checks their names). They exist because rustc requires them,
 for example on `fn pick<'a>(a: &'a T, b: &'a T) -> &'a T` and `struct P<'a> { s: &'a str }`.
 
 ### 3.3 Patterns
@@ -547,10 +547,10 @@ with status 1. Recovery and message quality are out of scope.
 ## 10. Accepted but not checked
 
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
-- Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
+- Borrow rules and what lifetimes mean (that they are declared, and there where they cannot be left out, is checked, see `life.rs`, but not in macros in place of a type), use after move, `Copy`-ness, use before
   initialisation, mutability.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
+- Literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
