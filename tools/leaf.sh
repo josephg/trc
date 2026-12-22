@@ -9,7 +9,7 @@ host=leaf; root=/home/seph/src/derust
 shas=(); for c in ${1//,/ }; do shas+=("$(git rev-parse --verify "$c^{commit}")"); done; shift
 files=(); while [ $# -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done; [ "$1" != -- ] || shift
 tool=$(git rev-parse HEAD) # bench.py comes from the current commit
-refs=(); for s in "${shas[@]}" $tool; do refs+=("$s:refs/bench/$s"); done
+refs=($(printf '%s\n' "${shas[@]}" $tool | sort -u | sed 's|.*|&:refs/bench/&|'))
 git push -q "ssh://$host$root" "${refs[@]}"
 ssh $host "bash -s -- $(printf '%q ' "$root" "$tool" "${#shas[@]}" "${shas[@]}" "${#files[@]}" "${files[@]}" "$@")" <<'R'
 set -e; cd "$1"; tool=$2; shift 2
