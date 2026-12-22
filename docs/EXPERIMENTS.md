@@ -84,3 +84,38 @@ The kernel takes 12% of cycles (21,496 page faults). L1i is 32 KB there against 
 
 **Cost of the fuzz fixes (13), now resolved:** 8ead3a9 (before) against 43b2935 (after), 25 interleaved runs: m1 261.0 -> 264.0 ms (+1.2%, medians
 +1.0%), bodies +1.7%; k100 +1.5%. Instructions +0.7%, branch misses +0.1%, L1i misses +8%: the likely cause is more code in the hot path.
+
+## 16. Can one thread be made much faster? (macro-architecture round)
+
+Sources: `docs/research/architecture.md` (prior work), `docs/research/bottlenecks.md` (attribution, design variants), `experiments/footprint`,
+`experiments/bottlenecks`. M1 body cycles unless noted.
+
+| Idea | Result | Verdict |
+|---|---|---|
+| Split front end from codegen, batches of 1-4096 | M1: no gain; Zen 4: at best -0.7%, though L1i misses fall 35% | rejected; L1i misses are cheap |
+| Lexer redesigns (three, identical tokens) | all slower | rejected |
+| Values in registers + one flat expression loop + cold paths out of line | -8% | not adopted: 1-2 points once PGO is on; code on `worktree-agent-a15b2f31062f0c217` |
+| Smaller code (opt-level s, inline limits, outlining) | -0.7% to +5% total | rejected |
+| Profile-guided build, source unchanged | -16%; total 284 -> 253 ms at `-j 1`, 73.5 -> 69.7 at `-j 8` | open: owner's decision |
+| In-place linking, huge pages (Linux) | Zen 4 m1 -6% total | adopted |
+
+About 340 instructions per token: front end 182, lexer 77, codegen 58. No hot spot. The best demonstrated speed of this design is 65 cycles per body token,
+fully warm, against ~95 in sequence. **Nothing tried supports 2x on a cold build**; this is a failure to find it, not a proof that it is impossible.
+Section 10's "left-over third" is not explained by instruction-cache misses; branch history is the leading guess, not measured.
+
+## 17. Generics, second round
+
+Generic bodies are exact copies in an arena; every parameter-dependent type sits in one table (`ltres`), so an instance substitutes the table, not the IR; a method's
+type arguments come straight from the receiver. 729d017 against d555648 on leaf, 21 runs (25 at `-j 8`), minimum total ms:
+
+| | k100 | m1 | s1-k1 generic | s1-k1 by hand | s1-k8 generic | s1-k8 by hand | k100 -j 8 | m1 -j 8 | s1-k8 generic -j 8 |
+|---|---|---|---|---|---|---|---|---|---|
+| before | 25.25 | 264.2 | 24.59 | 13.84 | 49.14 | 66.29 | 6.96 | 61.1 | 39.1 |
+| after | 24.33 | 247.3 | 18.20 | 13.60 | 35.76 | 63.43 | 7.05 | 61.7 | 17.0 |
+
+One instance per body now costs 1.34x the hand-written form (was 1.78x). `T` always in memory is what remains inherent: ~30% more machine code per instance.
+
+## Decision: the architecture traits are built on
+
+Tokens as the AST, one fused pass per body, one IR, instances by table substitution. Before traits: values whose type is still unknown when emitted, and method tables keyed
+by head type constructor. Fallback if look-ahead becomes unmanageable: a tree for the affected constructs only (architecture.md, candidate C).
