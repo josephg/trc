@@ -401,7 +401,8 @@ impl G {
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);
-        let e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
+        let mut e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
+        if l[e] > 127 { e = crate::unicode::more(l); }
         std::str::from_utf8(&l[..e]).unwrap()
     }
 

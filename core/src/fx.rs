@@ -1761,6 +1761,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn two_fields(&mut self, mut e: E, sym: u32) -> E {
         let l = self.g.tok_text(tok(k::FLOAT, sym));
+        // `e.0. 1`
+        if l.ends_with('.') { if self.t() & 63 != k::INT { self.err("expected a field after `.`"); } self.p += 1; }
+        let l = if l.ends_with('.') { l + &(self.g.tok(self.p - 1) >> 6).to_string() } else { l };
         for i in l.split('.') { let Ok(n) = i.parse() else { self.p -= 1; self.err("unexpected token after `.`") }; if i != format!("{n}") { self.p -= 1; self.err("no such field"); } e = self.field(e, n, true); }
         e
     }
@@ -2307,6 +2310,7 @@ impl<'g> Fx<'g> {
             k::CHAR => { self.p += 1; E { ty: t::CHAR, v: S(self.imm((t >> 6) as i64)) } }
             k::BYTE => { self.p += 1; E { ty: t::U8, v: S(self.imm((t >> 6) as i64)) } }
             k::STR => { self.p += 1; let (o, n) = self.g.str_obj(t >> 6); E { ty: t::STR | REF << 24, v: F(mk(OBJ, o), self.imm(n as i64)) } }
+            k::BSTR if is_cstr(self.g.lit(t >> 6)) => self.err("unsupported: C string literals"),
             k::BSTR => { self.p += 1; let (o, n) = self.g.str_obj(t >> 6); E { ty: self.intern(Tk::Array(t::U8, n)) | REF << 24, v: S(mk(OBJ, o)) } }
             k::IDENT | k::LT | k::SHL => self.path_expr(want, dst),
             k::PATH if !self.at_mac_path() => self.path_expr(want, dst),
