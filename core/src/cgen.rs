@@ -1,0 +1,155 @@
+//! Const generics: `const N: T` in parameter lists, constants as generic arguments, lengths of arrays that depend on them.
+//! A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a parameter is `Tk::Param` as others
+//! are. Only an array type looks into them: see `LEN`.
+use super::*;
+
+/// In place of the type of a const parameter: not known here.
+const ANYT: Ty = t::NEVER;
+
+impl Fx<'_> {
+    /// A length as it is now: a number if that is known.
+    #[inline]
+    pub(super) fn ln(&self, n: u32) -> u32 { if n < LEN { n } else { let t = self.sh(n & !LEN); if t & LOCAL != 0 { LEN | t } else { self.g.len_of(t) } } }
+    #[inline]
+    pub(super) fn ln_open(n: u32) -> bool { n >= LEN && n & LOCAL != 0 }
+    pub(super) fn mkarr(&mut self, e: Ty, n: u32) -> Ty {
+        let (e, n) = (self.norm(e, false), self.ln(n));
+        if e & LOCAL == 0 && !Self::ln_open(n) { self.intern(Tk::Array(e, n)) } else { self.newlt(Lt::Array(e, n)) }
+    }
+    #[inline]
+    pub(super) fn same_len(&mut self, n: u32, m: u32) -> bool { n == m || n | m >= LEN && { let (a, b) = (self.g.len_ty(n), self.g.len_ty(m)); self.unify(a, b) } }
+    /// The value of a length.
+    #[inline]
+    pub(super) fn len_val(&mut self, n: u32) -> Ref { let n = self.ln(n); if n < LEN { self.imm(n as i64) } else { self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR, n & !LEN) } }
+    /// What const parameter `sym` stands for, and its type.
+    #[inline]
+    pub(super) fn cpar(&self, sym: u32) -> Option<(Ty, Ty)> { if self.psc.is_empty() { None } else { self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 != 0).map(|x| (x.1, x.2)) } }
+    /// The same for `N`, `{ N }` or the like at `q`, and what follows it.
+    fn bare(&self, q: u32) -> Option<(Ty, Ty, u32)> {
+        if self.psc.is_empty() { return None; }
+        let t = self.g.tok(q);
+        match t & 63 {
+            k::NTO | k::LC => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
+            k::IDENT => self.cpar(t >> 6).map(|(a, b)| (a, b, q + 1)),
+            _ => None,
+        }
+    }
+    /// The type of the const parameter whose name is at `q`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn cpar_ty(&mut self, q: u32) -> Ty {
+        let p = std::mem::replace(&mut self.p, q + 1);
+        self.want(k::COLON, "`:`");
+        let at = self.p;
+        let ty = self.ty();
+        if !self.deferred && !(t::BOOL..t::STR).contains(&ty) { fail(at, format!("`{}` is forbidden as the type of a const generic parameter", self.tn(ty))); }
+        self.p = p;
+        ty
+    }
+    /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
+    fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
+        let mut l = vec![];
+        let g = self.g;
+        if gt == 0 { return l; }
+        g.generics(gt, |_, q| l.push(if g.tok(q - 1) == kw(s::CONST) { q } else { 0 }));
+        if gt & GC != 0 {
+            let save = (std::mem::replace(&mut self.module, module), std::mem::take(&mut self.psc), std::mem::replace(&mut self.self_ty, NONE));
+            for q in &mut l { if *q != 0 { *q = self.cpar_ty(*q); } }
+            (self.module, self.psc, self.self_ty) = save;
+        }
+        l
+    }
+    /// May the generic argument at the cursor be a constant, going by its first token? Names are looked up as types first.
+    #[inline]
+    pub(super) fn at_carg(&self) -> bool {
+        let t = self.t();
+        const M: u64 = 1 << k::INT | 1 << k::INTBIG | 1 << k::CHAR | 1 << k::BYTE | 1 << k::MINUS | 1 << k::LC;
+        M >> (t & 63) & 1 != 0 || t == kw(s::TRUE) || t == kw(s::FALSE)
+    }
+    /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
+    fn carg_ty(&mut self, of: Def, i: usize) -> Ty {
+        let g = self.g;
+        let (gt, m) = match dk(of) {
+            d::TYPE if di(of) >= t::NPRIM as usize => match self.adt_of(di(of) as u32) { Some(a) => { let a = &g.adts[a as usize]; (a.gt, a.module) } _ => return NONE },
+            d::TRAIT => { let x = &g.traits[di(of)]; (x.gt, x.module) }
+            d::ALIAS => { let x = &g.aliases[di(of)]; (x.gt, x.module) }
+            d::FN => { let x = &g.fns[di(of)]; (x.gt, x.module) }
+            _ => return NONE,
+        };
+        self.cpars(gt, m).get(i).copied().filter(|t| *t != 0).unwrap_or(NONE)
+    }
+    /// The constant argument at the cursor, number `i` of `of`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn carg(&mut self, of: Def, i: usize) -> Ty {
+        self.cargs = true;
+        if let Some((ty, _, end)) = self.bare(self.p) { self.p = end; return ty; }
+        if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
+        let (p, want) = (self.p, self.carg_ty(of, i));
+        let (ty, v) = self.const_num(want, true);
+        if ty == t::NEVER { return self.g.val(ty, v); }
+        if !(t::BOOL..t::STR).contains(&ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
+        self.g.val(ty, v)
+    }
+    /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.
+    pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i64) {
+        let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true));
+        // Neither parameters nor variables may be used.
+        let psc = std::mem::take(&mut self.psc);
+        let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
+        let e = if !one { self.expr(want, ND) } else { self.unary::<false>(want, ND) };
+        let e = if want != NONE { self.coerce(e, want) } else { e };
+        self.psc = psc;
+        (self.cmode, self.dr, self.holes) = old;
+        let ty = self.norm(e.ty, false);
+        let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
+        if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
+        if self.cls(ty) != Cls::Scalar { return (t::UNIT, 0); }
+        let r = self.s(e);
+        // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
+        let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
+        self.chk.truncate(checks);
+        let v = known.unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, self.self_ty, if int { t::I8 + 3 } else { ty }, one).0);
+        (if int { t::NEVER } else { ty }, v)
+    }
+    pub fn const_usize(&mut self) -> u32 {
+        let t = self.t();
+        if t & 63 == k::INT && self.peek(1) == k::RB { self.p += 1; return t >> 6; }
+        if let Some((n, ty, end)) = self.bare(self.p) {
+            if self.g.tok(end) & 63 == k::RB {
+                if ty != t::USIZE && ty != ANYT { let m = format!("mismatched types: expected `usize`, found `{}`", self.tn(ty)); self.err(m); }
+                self.p = end;
+                return self.ln(LEN | n);
+            }
+            self.err("generic parameters may not be used in const operations");
+        }
+        if t == kw(s::UNDERSCORE) && self.holes && self.inbody { self.p += 1; return LEN | self.newvar(false); }
+        if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
+        let v = self.const_num(t::USIZE, false).1;
+        if (0..LEN as i64).contains(&v) { v as u32 } else { self.err("expected constant array length") }
+    }
+    /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each where they are due.
+    #[inline]
+    pub(super) fn fit(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) { if gt & GC != 0 || self.cargs { self.fit1(gt, module, l, tk); } }
+    #[cold]
+    #[inline(never)]
+    fn fit1(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) {
+        if self.deferred { return; }
+        let due = self.cpars(gt, module);
+        for (x, due) in l.iter_mut().zip(due) {
+            let y = self.sh(*x);
+            if y & LOCAL != 0 { if due != 0 && !self.is_var(y) { fail(tk, "type provided when a constant was expected"); } continue; }
+            let is = if mods(y) != 0 { 0 } else { match self.g.tys[y as usize] { Tk::Val(ty, ..) => ty, Tk::Param(_) => self.psc.iter().find(|p| p.1 == y).map_or(0, |p| p.2), _ => 0 } };
+            if is == 0 && due != 0 { fail(tk, "type provided when a constant was expected"); }
+            if is != 0 && due == 0 { fail(tk, "constant provided when a type was expected"); }
+            if is == due || due == ANYT { continue; }
+            if let (Tk::Val(t::NEVER, lo, hi), true) = (self.g.tys[y as usize], is_int(due)) {
+                let v = lo as i64 | (hi as i64) << 32;
+                if wrap(v, self.g.layout(due).kind) != v { fail(tk, format!("literal out of range for `{}`", self.g.tyname(due))); }
+                *x = self.g.val(due, v);
+                continue;
+            }
+            fail(tk, format!("mismatched types: expected `{}`, found {}", self.g.tyname(due), if is == t::NEVER { "integer".into() } else { format!("`{}`", self.g.tyname(is)) }));
+        }
+    }
+}

@@ -71,10 +71,10 @@ pub fn declare(g: &G, c: usize) {
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
+pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
+    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); if one { fx.const_one(ty) } else { fx.const_init(ty) } });
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).unwrap_or_else(|| {
         fx.store_init(ty);
@@ -101,7 +101,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, a.ty, ty);
+        let (d, p) = anon(g, x.tok, a.module, a.ty, ty, false);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
         x.disc = d;
     }
@@ -208,6 +208,8 @@ pub fn build(g: &G, c: usize) {
 }
 
 thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
+/// In place of a const: the value of a const parameter, for which `args` stands.
+pub const CPAR: u32 = NONE;
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask; one at a time evaluates.
 pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let h = crate::util::mix((c as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
@@ -222,6 +224,7 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, val: 0, obj: 0 };
+    if c == CPAR { let Tk::Val(_, lo, hi) = g.tys[args as usize] else { fail(0, "a constant argument without a value") }; (r.scalar, r.val) = (true, lo as i64 | (hi as i64) << 32); return g.kmap.get(h, eq, || g.kinsts.push(r)); }
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
     if k2.np == 0 { eval(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
@@ -339,7 +342,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool, into: u32) -> u32 {
                 let (mut d, scalar) = (val!(x[0]), l.kind != 0);
                 d.v += x[1] as i64;
                 let src = val!(x[2]);
-                let n = if i.op == op::FILL { x[3] } else { 1 };
+                let n = if i.op == op::FILL { if x[3] < LEN { x[3] } else { g.len_of(rt(x[3] & !LEN)) } } else { 1 };
                 let so = if i.op == op::FILL { 0 } else { x[3] as usize };
                 if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
                 else {

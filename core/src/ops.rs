@@ -82,8 +82,8 @@ impl<'g> Fx<'g> {
         }
         let (a, b) = (self.sh(l.ty), self.sh(r.ty));
         if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); let (x, y) = (self.s(l), self.s(r)); return E { ty: t::BOOL, v: S(self.bin(o, self.sh(a), x, y)) }; }
-        // `[T; N]`, until there are const generics.
-        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if n == m { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let n = self.imm(n as i64); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E { ty: x, v: F(p, n) }, E { ty: y, v: F(q, n) }); } } }
+        // `[T; N]`, until core has impls for it.
+        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E { ty: x, v: F(p, n) }, E { ty: y, v: F(q, n) }); } } }
         let base = self.args.len();
         self.push_ref(l); self.push_ref(r);
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };

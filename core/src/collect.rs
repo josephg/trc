@@ -201,8 +201,9 @@ impl<'g> Collect<'g> {
     /// Skips `<...>` if present: (token of `<` or 0, number of type parameters).
     fn skip_generics(&mut self) -> (u32, u32) {
         if self.t() != k::LT { return (0, 0); }
-        let n = self.g.generics(self.p, |_| {});
-        let r = (if n.0 == 0 { 0 } else { self.p }, n.0);
+        let (g, mut c) = (self.g, 0);
+        let n = g.generics(self.p, |_, q| if g.tok(q - 1) == kw(s::CONST) { c = GC; });
+        let r = (if n.0 == 0 { 0 } else { self.p | c }, n.0);
         self.p = n.1;
         r
     }

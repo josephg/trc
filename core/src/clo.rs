@@ -630,7 +630,7 @@ impl Fx<'_> {
                 op::COPY | op::FILL => {
                     let x = [0, 1, 2, 3].map(|j| b.extra[ins.a as usize + j]);
                     let m = at!(x[0]);
-                    if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { let e = self.norm(ins.ty, true); if e & LOCAL != 0 { NONE } else { self.g.intern(Tk::Array(e, x[3])) } }, WRITE); }
+                    if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { let e = self.norm(ins.ty, true); let n = self.ln(x[3]); if e & LOCAL != 0 || Self::ln_open(n) { NONE } else { self.g.intern(Tk::Array(e, n)) } }, WRITE); }
                     let m = at!(x[2]);
                     if m.0 == 0 { continue; }
                     if ins.op == op::COPY { used!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
