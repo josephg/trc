@@ -47,6 +47,8 @@ def! { /// hello
         x, y } }
 fn args(a: u32, /* no */ b: u32) -> u32 { a + b }
 fn main() {
+    let q = 2 > 1; if !{ /// not in a macro
+        let x = q; x } { n(77); }
     n(args(/// x
         1, /// y
         2)); let a = [/// x

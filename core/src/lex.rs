@@ -294,8 +294,14 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     macro_rules! at { ($i:expr) => { unsafe { *src.get_unchecked($i) } }; }
     macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if POS { if let Some(v) = &mut pos { v.push($s as u32) } } n += 1; }}; }
     macro_rules! pop { () => {{ n -= 1; if POS { if let Some(v) = &mut pos { v.pop(); } } }}; }
+    let mut mac = (0u32, u32::MAX / 2); // the outermost `name!` that something open belongs to: how many brackets were open, and its token
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
-    macro_rules! doc { ($s:expr, $e:expr) => {{ let m = doc(src, begin, ($s, $s + 3, $e), out, n, &open, syms)?; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
+    macro_rules! doc { ($s:expr, $e:expr) => {{
+        let (l, e) = (open.len(), $e);
+        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3;
+        // Mostly: before an item, a field or a statement, and without a CR.
+        let usual = !inside && at!($s + 2) != b'!' && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0) && { let mut q = $s; loop { if cr64(src, q) { break false; } q += 64; if q >= e { break true; } } };
+        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, inside, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Loads the block at `base`; `$from` is the first position that still counts.
@@ -428,7 +434,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         tail = e; seek!(e);
                         continue;
                     } }
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms, if POS { None } else { Some((src, st)) }); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, if POS { None } else { Some((src, st)) }); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
@@ -619,18 +625,15 @@ fn raw_name(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::SELFTY | s::UNDERSCORE) { return Err(LexErr(p, "this cannot be a raw identifier")); }
     Ok((sym, e))
 }
-/// The documentation comment at `st`, whose text is `s..e`: checks that it is where one may be. Within the arguments or the rules of a macro it is
+/// The documentation comment at `st`, whose text is `s..e`: checks that it is where one may be. Within the arguments or the rules of a macro (`inside`) it is
 /// an attribute; the tokens for that (6 or 7) go to `out[n..]`. Returns how many, or `NONE` if something must follow that it is about.
+#[cold]
 #[inline(never)]
-fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u32, n: usize, open: &[u32], syms: &Syms) -> Result<usize, LexErr> {
-    // Mostly one step, so that the length of the text does not matter.
-    let (mut q, mut cr) = (s, false);
-    loop { cr |= src[q..q + 64].iter().fold(false, |a, c| a | (*c == b'\r')); q += 64; if q >= e { break; } }
-    if cr { for p in s..e { if src[p] == b'\r' && src[p + 1] != b'\n' { return Err(LexErr(p, "bare CR not allowed in doc-comment")); } } }
+fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u32, n: usize, inside: bool, open: &[u32], syms: &Syms) -> Result<usize, LexErr> {
+    for p in s..e { if src[p] == b'\r' && src[p + 1] != b'\n' { return Err(LexErr(p, "bare CR not allowed in doc-comment")); } }
     let t = |i: usize| if i < n { unsafe { *out.add(i) } } else { 0 };
     let inner = src[st + 2] == b'!';
-    // `name!(` or `macro_rules! name (`. A bracket from before `begin` never is one.
-    if open.iter().any(|o| { let o = *o as usize; o > 1 && (t(o - 1) == k::BANG && t(o - 2) & 63 == k::MACID || o > 2 && t(o - 2) == k::BANG && t(o - 3) == tok(k::MACID, s::MACRO_RULES)) }) {
+    if inside {
         if n + 8 > st - begin { return Err(LexErr(st, "unsupported: this many documentation comments without text")); }
         let mut m = n;
         let mut push = |t: u32| { unsafe { *out.add(m) = t }; m += 1; };
@@ -650,7 +653,7 @@ fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u3
         return Ok(0);
     }
     let ok = match o.map(|o| t(o)) {
-        None | Some(k::LC) => matches!(prev, k::EOF | k::LC | k::RC | k::SEMI | k::COMMA | k::RB | k::LT),
+        None | Some(k::LC) => DOC_AFTER >> prev & 1 != 0,
         // Fields of a tuple struct or variant, arguments, elements of an array or, but for the first, of a tuple.
         _ => {
             let o = o.unwrap();
@@ -662,6 +665,11 @@ fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u3
     if !ok { return Err(LexErr(st, "a documentation comment is not possible here")); }
     Ok(NONE)
 }
+/// Is there a CR in the 64 bytes from `p` on?
+#[inline(always)]
+fn cr64(src: &[u8], p: usize) -> bool { unsafe { src.get_unchecked(p..p + 64) }.iter().fold(false, |a, c| a | (*c == b'\r')) }
+/// The tokens that a documentation comment may follow within braces.
+const DOC_AFTER: u64 = 1 << k::EOF | 1 << k::LC | 1 << k::RC | 1 << k::SEMI | 1 << k::COMMA | 1 << k::RB | 1 << k::LT;
 const NONE: usize = usize::MAX; const NOTHING: &str = "found a documentation comment that doesn't document anything";
 /// The text of the string literal at the start of `t`, or of a documentation comment.
 fn lit_end(t: &[u8]) -> usize {
