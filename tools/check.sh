@@ -1,6 +1,6 @@
 #!/bin/bash
 # check.sh [--pgo] [--leaf] : builds (with --pgo the profile-guided binary of tools/pgo.sh), then: differential tests for this host's
-# target and for wasm32-wasip1, large outputs, the same output for every thread count and for every cut of the source, and one hash per target over
+# target and for wasm32-wasip1, programs that must be rejected, the tests of tests/spec_*, large outputs, the same output for every thread count and for every cut of the source, also into files, and one hash per target over
 # all outputs. --leaf: the same on the Linux machine at the same time, with the working tree as it is, and the hashes of both hosts must agree.
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
 cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
@@ -17,18 +17,23 @@ if [ $pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; els
 (cd core && cargo build --release 2>&1 | grep -E '^(error|warning: unused)' -A9) && { echo BUILD FAILED; exit 1; }; fi
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
-all=(tests/run*/*.rs tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
+all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
   *) wasm+=("$f");; esac; done
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
-big=(target/bench/{r100,r100cd,r100m,m1}.rs); cuts=(tests/*_chunks/*.rs tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
-for f in "${all[@]}" "${big[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need tests 185 "${here[@]}"; need wasm 182 "${wasm[@]}"; need cuts 119 "${cuts[@]}"
+big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_privacy/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
+for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
+need rejects 131 "${bad[@]}"; need tests 225 "${here[@]}"; need wasm 222 "${wasm[@]}"; need cuts 314 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
 python3 tools/hashes.py $D "${all[@]}" "${big[@]}" > $T/h || touch $T/bad; cat $T/h
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
+tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
+for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
+tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
+n=$( (perl -e 'alarm 10; exec @ARGV' $D target/bench/r100.rs -o $T/whole -j 1; shasum < $T/whole; for j in 1 2 8; do for k in 999999999 5000; do rm -f $T/cut; CHUNK=$k perl -e 'alarm 10; exec @ARGV' $D $T/tree/main.rs -o $T/cut -j $j; shasum < $T/cut; done; done) | sort -u | wc -l)
+echo "r100 as a tree of files: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad
 wait
 if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 4 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
 [ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }

@@ -1,4 +1,4 @@
-// The runtime of wasm programs, in the language itself: appended to the program's text (see `wasmlink`). Extern fns of the program get what is
+// The runtime of wasm programs, in the language itself: one more file of every program, in a module without a name (see `load`). Extern fns of the program get what is
 // defined here under their name, so what is not C's begins with `__`.
 // What wasm lacks:
 #[allow(dead_code)]
