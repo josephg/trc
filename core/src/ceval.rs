@@ -21,11 +21,7 @@ pub fn eval(g: &G, c: usize) {
     kc.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| Fx::new(g));
-    fx.reset();
-    (fx.p, fx.module, fx.self_ty) = (kc.tok, kc.module, kc.self_ty);
-    if g.tok(fx.p) != k::COLON { fail(fx.p, "expected `:`"); }
-    fx.p += 1;
-    let ty = fx.ty();
+    let ty = head(g, &mut fx, kc);
     kc.ty = ty;
     if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
     fx.p += 1;
@@ -39,15 +35,85 @@ pub fn eval(g: &G, c: usize) {
         if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false }); }
     } else {
         fx.store_init(ty);
-        kc.obj = run(g, &mut fx, kc.tok, kc.kind == 0);
+        kc.obj = run(g, &fx.b, kc.tok, kc.kind == 0);
     }
     kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
+/// Enters the scope of a const and reads its type.
+fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
+    fx.enter_const(kc);
+    if g.tok(fx.p) != k::COLON { fail(fx.p, "expected `:`"); }
+    fx.p += 1;
+    fx.ty()
+}
+/// Checks a const that has parameters, and keeps its IR for the instances. Serial.
+pub fn build(g: &G, c: usize) {
+    let kc = g.consts.at(c);
+    if kc.state != 0 { return; }
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| Fx::new(g));
+    kc.ty = head(g, &mut fx, kc);
+    kc.state = 2;
+    if g.tok(fx.p) == k::EQ {
+        fx.p += 1;
+        fx.cmode = true;
+        fx.const_init(kc.ty);
+        if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
+        fx.finish();
+        fx.store_init(kc.ty);
+        g.kbodies.set(c, fx.b.keep(g));
+    } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `=`"); }
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
+
+thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
+/// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask; one at a time evaluates.
+pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
+    let h = crate::util::mix((c as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+    let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
+    if let Some(i) = g.kmap.find(h, eq) { return i; }
+    let depth = ACTIVE.with(|a| a.borrow().len());
+    let _held = (depth == 0).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(i) = g.kmap.find(h, eq) { return i; }
+    if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { fail(g.consts[c as usize].tok, format!("cycle while evaluating constant `{}`", g.name(g.consts[c as usize].name))); }
+    struct Pop;
+    impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
+    ACTIVE.with(|a| a.borrow_mut().push((c, args)));
+    let _pop = Pop;
+    let mut r = KInst { c, args, scalar: false, val: 0, obj: 0 };
+    let (c2, a2) = g.resolve_const(c, args);
+    let k2 = &g.consts[c2 as usize];
+    if k2.np == 0 { eval(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
+    else if (c2, a2) != (c, args) { let x = g.kinsts[inst(g, c2, a2) as usize]; (r.scalar, r.val, r.obj) = (x.scalar, x.val, x.obj); }
+    else {
+        build(g, c as usize);
+        let Tk::Tuple(s, n) = g.tys[args as usize] else { unreachable!() };
+        let mut b = Body::default();
+        let l = g.tylist.slice(s as usize, n as usize);
+        b.instantiate(g, unsafe { &*g.kbodies.raw_get(c) }, l);
+        r.obj = run(g, &b, k2.tok, true);
+        let kd = g.layout(g.subst(g.consts[c as usize].ty, l)).kind;
+        if kd != 0 {
+            let o = unsafe { &*g.objs[r.obj as usize] };
+            if o.relocs.is_empty() { let mut x = [0u8; 8]; let n = 1 << (kd & 3); x[..n].copy_from_slice(&o.bytes[..n]); (r.scalar, r.val) = (true, wrap(i64::from_le_bytes(x), kd)); }
+        }
+    }
+    g.kmap.get(h, eq, || g.kinsts.push(r))
+}
+/// The object with the value of `kinsts[i]`.
+pub fn obj(g: &G, i: u32) -> u32 {
+    if g.kinsts[i as usize].obj == 0 {
+        let _held = ACTIVE.with(|a| a.borrow().is_empty()).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
+        let x = g.kinsts.at(i as usize);
+        // Only a scalar has none.
+        if x.obj == 0 { x.obj = g.obj(Obj { bytes: x.val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true }); }
+    }
+    g.kinsts[i as usize].obj
+}
 
 /// Interprets the body; local 0 holds the result. Returns the global object.
-fn run(g: &G, fx: &mut Fx, tk: u32, cst: bool) -> u32 {
-    let b = &fx.b;
+fn run(g: &G, b: &Body, tk: u32, cst: bool) -> u32 {
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
     let mut loc = vec![Cv::default(); b.locals.len()];
@@ -90,6 +156,8 @@ fn run(g: &G, fx: &mut Fx, tk: u32, cst: bool) -> u32 {
             op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
             op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
             op::SIZEOF => tmp[pc] = Cv { v: g.layout(ty).size as i64, obj: 0 },
+            op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0 }; }
+            op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))) },
             op::ELEM => { let mut p = val!(i.a); p.v += val!(i.b).v * g.layout(ty).size as i64; tmp[pc] = p; }
             op::COPY | op::FILL => {
                 let x = &b.extra[i.a as usize..i.a as usize + 4];
@@ -99,7 +167,7 @@ fn run(g: &G, fx: &mut Fx, tk: u32, cst: bool) -> u32 {
                 let src = val!(x[2]);
                 let n = if i.op == op::FILL { x[3] } else { 1 };
                 let so = if i.op == op::FILL { 0 } else { x[3] as usize };
-                if i.op == op::FILL && scalar { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
+                if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
                 else {
                     let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align == 8 && l.size as usize - o >= 8 { 8 } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
                     for _ in 0..n { for &(o, st, v) in &words { putv(&mut mem, d, o, st, v); } d.v += l.size as i64; }

@@ -34,6 +34,7 @@ ops! {
   RET       // a, b = values or NOREF
   RETG      // ty = generic return type, a = address of the value, b = saved sret pointer
   SIZEOF    // size of ty
+  ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   TRAP
 }
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
@@ -102,7 +103,7 @@ impl Body {
         };
         for i in &mut self.insts {
             slot(&mut i.ty);
-            if i.op == op::CAST { slot(&mut i.b); }
+            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR) { slot(&mut i.b); }
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
         }
         for l in &mut self.locals { slot(&mut l.ty); }
