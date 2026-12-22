@@ -167,7 +167,7 @@ fn run(g: &G, b: &Body, tk: u32, cst: bool) -> u32 {
                 let src = val!(x[2]);
                 let n = if i.op == op::FILL { x[3] } else { 1 };
                 let so = if i.op == op::FILL { 0 } else { x[3] as usize };
-                if i.op == op::FILL && scalar { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
+                if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
                 else {
                     let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align == 8 && l.size as usize - o >= 8 { 8 } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
                     for _ in 0..n { for &(o, st, v) in &words { putv(&mut mem, d, o, st, v); } d.v += l.size as i64; }

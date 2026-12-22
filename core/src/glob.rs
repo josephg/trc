@@ -398,7 +398,7 @@ impl G {
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
         if !self.hasv(p) { return p == t; }
         if mods(p) != 0 { if mods(t) == 0 { return false; } let ((kp, ip), (kt, it)) = (self.deref(p), self.deref(t)); return kp == kt && self.mat(ip, it, b); }
-        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t; }
+        if let Tk::Param(i) = self.tys[p as usize] { let x = &mut b[i as usize]; if *x == NONE { *x = t; } return *x == t && !(mods(t) == 0 && (t == t::STR || matches!(self.tys[t as usize], Tk::Slice(_)))); }
         if let Tk::Proj(..) = self.tys[p as usize] { return true; } // compared when all parameters are bound
         if mods(t) != 0 { return false; }
         let mut list = |a: u32, c: u32, n: u32| (0..n).all(|i| self.mat(self.tylist[(a + i) as usize], self.tylist[(c + i) as usize], b));
