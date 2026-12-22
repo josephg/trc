@@ -5,9 +5,11 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool { self.g.core.0 != 0 }
+    /// May this text call fns of traits in constants? What a library has was checked there, with its features.
+    pub(super) fn ctraits(&self) -> bool { !self.g.own(self.p) || self.g.feat(crate::mac::CONSTT) }
     /// What rustc only allows in constants with one of its features for traits, which its core uses.
     #[inline]
-    pub(super) fn gated(&self, what: &str) { if self.kctx && !self.g.in_core(self.module) && !self.g.feat(crate::mac::CONSTT) { self.err(format!("{what} is not allowed in constants and `const fn`s")); } }
+    pub(super) fn gated(&self, what: &str) { if self.kctx && !self.g.in_core(self.module) && !self.ctraits() { self.err(format!("{what} is not allowed in constants and `const fn`s")); } }
     pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]

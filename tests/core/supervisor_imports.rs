@@ -1,0 +1,4 @@
+extern "C" { fn putchar(c: i32) -> i32; } fn num(n: i64) { if n < 0 { unsafe { putchar(45); } return num(-n); } if n > 9 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } } fn o(x: f64) { num((x * 1e6).round() as i64); unsafe { putchar(32); } }
+const F: fn(f64) -> f64 = f64::sin; static T: [fn(f64) -> f64; 3] = [f64::exp, f64::tanh, |x| x.ln()]; struct S { f: fn(f64, f64) -> f64 } static ST: &S = &S { f: f64::atan2 };
+trait M { const G: fn(f64) -> f64; fn run(&self, x: f64) -> f64 { Self::G(x) } } impl M for u8 { const G: fn(f64) -> f64 = f64::cbrt; } fn ap<A: Fn(f64) -> f64>(a: A, x: f64) -> f64 { a(x) } fn gen<T: Into<f64>>(t: T) -> f64 { t.into().cosh() }
+fn main() { o(F(1.0)); for f in T { o(f(0.5)); } o((ST.f)(1.0, 2.0)); o(0u8.run(27.0)); o(ap(f64::log2, 10.0)); o(gen(1.0f32)); let v: fn(f64) -> f64 = f64::asin; o(ap(v, 0.5)); }

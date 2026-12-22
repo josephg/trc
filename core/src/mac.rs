@@ -114,9 +114,9 @@ pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
     ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"), ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"), ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
-    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("optimize_attribute", OPTIMIZE, "the `optimize` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature")];
+    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature")];
 pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
-pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const OPTIMIZE: u32 = 1 << 16; pub const SANITIZE: u32 = 1 << 17;
+pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -1542,10 +1542,12 @@ impl G {
     /// Notes that what is at `q` needs an unstable feature. Once all items are collected, it is known if the crate has that.
     #[cold]
     pub fn needs(&self, q: u32, f: u32) {
-        if self.core.1 == u32::MAX || q < if q >= X0 { self.base.xtok } else { self.base.tok } { return; }
+        if self.core.1 == u32::MAX || !self.own(q) { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
     fn has(&self, q: u32, f: u32) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 == f).unwrap().2); } }
+    /// Is token `q` of this crate, not of a library?
+    pub fn own(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// Does the crate have feature `f`?
     pub fn feat(&self, f: u32) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.

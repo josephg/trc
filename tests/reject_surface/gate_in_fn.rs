@@ -1,1 +1,1 @@
-fn main() { #[optimize(speed)] fn f() {} f() }
+fn main() { #[coverage(off)] fn f() {} f() }

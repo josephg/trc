@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """realcore.py COMPILER [RUST] [--crate core|alloc] [--out DIR] [--max N] [-v] : what stops the real library?
-Works on a copy of RUST/library (default ~/3rdparty/rust) in DIR, never on the original. First come rewrites (RULES): each takes a feature out of the text where that leaves the rest
+Works on a copy of RUST/library (default: the one of the installed rustc, component rust-src) in DIR, never on the original. First come rewrites (RULES): each takes a feature out of the text where that leaves the rest
 as it was, and is counted. Then the compiler is asked again and again; the item at the place of an error is blanked, and counted under the reason, which is the message without its names.
 If a name is missing that was blanked before, the reason is that of the first. Lines stay where they are. At the end: reasons by items and files, and what is left compiles."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
@@ -10,7 +10,7 @@ def opt(n, d=None):
     i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
 crate, out, most = opt('--crate', 'core'), opt('--out'), int(opt('--max', '20000')); limit = float(opt('--time', '1e9'))
 verbose = '-v' in a and not a.remove('-v')
-cc, rust = os.path.abspath(a[0]), os.path.expanduser((a[1:] + ['~/3rdparty/rust'])[0])
+cc, rust = os.path.abspath(a[0]), os.path.expanduser(a[1]) if a[1:] else subprocess.run(['rustc', '--print', 'sysroot'], stdout=subprocess.PIPE, text=True).stdout.strip() + '/lib/rustlib/src/rust'
 assert out and not os.path.exists(out), '--out must name a new directory'
 LEX = re.compile(r'''(?P<c>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)|(?P<s>\b(?:b|c)?r(?P<h>#*)"(?s:.*?)"(?P=h)|(?:\b[bc])?"(?:[^"\\]|\\(?s:.))*"|(?:\bb)?'(?:[^'\\\n]|\\x..|\\u\{[^}]*\}|\\.)')|(?P<b>[()\[\]{}])|'(?=[a-zA-Z_])''')
 class File:
@@ -114,7 +114,7 @@ def raw(m, f):
     x = re.match(r'(b?)r(#*)"(.*)"\2$', f.text[m.start():m.end()], re.S)
     return x and x.group(1) + '"' + x.group(3).replace('\\', '\\\\').replace('"', '\\"') + '"'
 NATIVE = 'stringify|concat|line|column|file|module_path|cfg|compile_error|cfg_select'
-SELF = r'Send|Sync|Unpin|UnsafeUnpin|Freeze|UnwindSafe|RefUnwindSafe|Pointee|PointeeSized|MetaSized|Tuple|DiscriminantKind|Destruct|FnPtr|BikeshedGuaranteedNoDrop|Unsize|UnsizedConstParamTy|ConstParamTy_'
+SELF = r'Pointee|PointeeSized|MetaSized|Tuple|DiscriminantKind|Destruct|FnPtr|BikeshedGuaranteedNoDrop|Unsize|UnsizedConstParamTy|ConstParamTy_'
 def holds(m, f):
     e = f.pair[m.end() - 1]; t = f.text[m.start():e + 1]; n = m['n']
     ty = {'Pointee': 'type Metadata = ();', 'DiscriminantKind': 'type Discriminant = isize;'}.get(n, '')
@@ -143,22 +143,19 @@ RULES = [
     ('traits that derust knows by name: paths', r'\b(?:(?:crate|core|super)::)?(?:marker|ops|clone|function)::(?=' + BUILTIN + r'\b(?!\s*;))', ''),
     ('`?Sized` for associated types', r'\btype\s+\w+(?P<x>\s*:\s*\?\s*Sized)\s*[;=]', ''),
     ('`?Sized` for associated types', r'\btype\s+\w+\s*:[^;=]*?(?P<x>\+\s*\?\s*Sized)\s*[;=]', ''),
-    ('pattern types', r'(?:\bcrate::pat::)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
+    ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
     ('ABIs of the library (rust-call, unadjusted, ..)', r'\bextern\s+(?P<s>~+)', lambda m, f: None if f.text[m.start('s'):m.end('s')] in ('"C"', '"system"') else 'extern "C"' if re.match(r'\s*\{', f.mask[m.end():]) else ''),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('trait aliases', r'\btrait\s+(\w+)(\s*<[^=;{]*>)?\s*=\s*([^;{]*);', lambda m, f: f'trait {m[1]}{m[2] or ""}: {m[3]} {{}}'),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
     ('traits that hold by themselves: impls by hand', r'\bimpl\b(?=[^{;]*?\b(?:' + SELF + r')(?:\s*<[^{;]*?>)?\s+for\b)', whole),
-    ('traits that hold by themselves (auto traits, Pointee, Tuple ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
+    ('traits that hold by themselves (Pointee, Tuple ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
     ('`clone_from` in impls of the built-in `Clone`', r'\bfn\s+clone_from\s*(?=\(&mut self)', whole),
     ('lifetimes of associated types', r"\btype\s+\w+(?P<x>\s*<\s*'[^>]*>)\s*[:=;]", ''),
     ('lifetimes of associated types', r"(?:::|<|,\s)(?:Searcher|CallRefFuture|View|ViewMut|Reified)(?P<x><'\w+>)", ''),
     ('async fns', r'\basync(?=\s+(?:unsafe\s+)?fn\b)', whole),
     ('dyn: read as a struct `DynAny`', r"\bdyn\s+(?:for\s*<[^>]*>\s*)?(?:[\w:]+(?:<(?:[^<>]|<[^<>]*>)*>)?(?:\([^()]*\)(?:\s*->\s*[&\w:]+(?:<[^<>]*>)?)?)?)(?:\s*\+\s*(?:'\w+|[\w:]+(?!\w*!)))*", 'crate::DynAny'),
     ('bounds of `Pointee::Metadata`, `Discriminant`', r'\btype\s+(?:Metadata|Discriminant)\s*(?P<x>:[^;]*);', ': Copy'),
-    ('unions, read as structs', r'\bunion(?=\s+\w+\s*[<{])', 'struct'),
-    ('auto traits', r'\bauto\s+(?=trait\b)', ''),
-    ('negative impls', r'\bimpl\b(?=[^{;]*?\s!\s*\w[^{;]*\bfor\b)', whole),
     ('specialization: `default` items', r'\bdefault\s+(?=(?:unsafe\s+|const\s+)*(?:fn|type)\b)', ''),
 ]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
