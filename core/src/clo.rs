@@ -180,7 +180,7 @@ impl Fx<'_> {
     pub(super) fn ctor_body(&mut self, x: Def, ty: Ty, ptys: &[Ty], pls: &[V]) {
         let fields = if dk(x) == d::VARIANT { self.g.variants[di(x)].fields } else { self.g.adts[di(x)].fields };
         let (ds, r) = self.aggdst(ty, self.rdst);
-        self.tag(x, ds);
+        self.tag(x, ds, ty);
         for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
         self.ret_(E::new(ty, r));
     }
@@ -275,7 +275,7 @@ impl Fx<'_> {
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
-            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E::new(ty, S(v)), to); }
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
@@ -496,7 +496,7 @@ impl Fx<'_> {
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
-        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, (NOREF, 0, NOREF));
+        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
@@ -670,6 +670,8 @@ impl Fx<'_> {
                 }
                 op::ELEM => { let m = at!(ins.a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Elem }), 0, m.2); } val!(ins.b); }
                 op::DROP => { let m = at!(ins.a); if m.0 != 0 { used!(m, ins.ty, WRITE); } }
+                op::ISVAR | op::DISC => { let m = at!(ins.a); if m.0 != 0 { used!(m, ins.ty, READ); } }
+                op::SETVAR => { let m = at!(ins.a); if m.0 != 0 { used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE); } }
                 op::STORE => { let m = at!(ins.a); if m.0 != 0 { used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE); } val!(ins.b); }
                 op::COPY | op::FILL => {
                     let x = [0, 1, 2, 3].map(|j| b.extra[ins.a as usize + j]);

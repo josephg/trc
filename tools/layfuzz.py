@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""layfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--sizes] [-t TARGET]
+Random structs, enums, tuples and arrays. A program prints size, alignment and offsets of all of them, then sends values of each through locals, statics, constants, generic fns, `==`, `clone`,
+matches by value and by `ref mut`, and prints what it finds. The output must be that of the same program built by rustc. `--sizes`: only the first part."""
+import argparse, os, random, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+PRE = '''#![allow(warnings)]
+use std::cell::{Cell, UnsafeCell}; use std::mem::{size_of, align_of, MaybeUninit};
+extern "C" { fn putchar(c: i32) -> i32; }
+fn num(n: u64) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
+fn out(n: u64) { num(n); unsafe { putchar(32); } }
+fn nl() { unsafe { putchar(10); } }
+fn mix(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9E3779B97F4A7C15) ^ h >> 29 }
+#[inline(never)] fn id<T>(t: T) -> T { t }
+#[inline(never)] fn some<T>(t: T) -> Option<T> { Some(t) }
+#[inline(never)] fn none<T>() -> Option<T> { None }
+#[inline(never)] fn is<T>(t: &Option<T>) -> bool { match t { Some(_) => true, None => false } }
+#[inline(never)] fn take<T>(t: Option<T>, d: T) -> T { match t { None => d, Some(x) => x } }
+#[inline(never)] fn ok<T, E>(t: Result<T, E>) -> Option<T> { if let Ok(x) = t { some(x) } else { None } }
+fn f0() -> u64 { 11 } fn f1() -> u64 { 22 }
+static X: [u8; 4] = [1, 2, 3, 4];
+#[derive(Clone, Copy, PartialEq)] enum Void {}
+#[derive(Clone, Copy, PartialEq)] enum C2 { A, B } #[derive(Clone, Copy, PartialEq)] enum C3 { A = -1, B = 5, C = 300 } #[derive(Clone, Copy, PartialEq)] #[repr(u8)] enum CU { A = 3, B, C }
+#[derive(Clone, Copy, PartialEq)] enum One { A }
+'''
+class T:
+    """rs: its name. val(r): an expression, or None. h(e): statements that mix the place `e` into `h`. cp: `Copy` and `PartialEq`. un: no values. st: allowed in statics"""
+    def __init__(s, rs, val, h, cp=True, un=False, st=True, sized=True): s.rs, s.val, s.h, s.cp, s.un, s.st = rs, val, h, cp, un, st
+def ints(n, b, sg): return T(n, lambda r: str(r.choice([0, 1, 2, (1 << b - sg) - 1, r.getrandbits(b - sg)])) + n, lambda e: f'h = mix(h, {e} as u64);')
+PRIM = [ints('u8', 8, 0), ints('i8', 8, 1), ints('u16', 16, 0), ints('u32', 32, 0), ints('i32', 32, 1), ints('u64', 64, 0), ints('usize', 32, 0), ints('u128', 128, 0), ints('i128', 128, 1)]
+BOOL = T('bool', lambda r: r.choice(['true', 'false']), lambda e: f'h = mix(h, {e} as u64);')
+NICHE = [BOOL, BOOL, T('char', lambda r: r.choice(["'a'", "'\\0'", "'\\u{10ffff}'", "'\\u{d7ff}'"]), lambda e: f'h = mix(h, {e} as u64);'),
+    T("&'static u8", lambda r: f'&{r.randint(0, 255)}', lambda e: f'h = mix(h, *{e} as u64);'), T("&'static [u8]", lambda r: r.choice(['(&[] as &[u8])', '(&[1u8, 2] as &[u8])', '(&[7u8] as &[u8])']), lambda e: f'h = mix(h, {e}.len() as u64); for x in {e}.iter() {{ h = mix(h, *x as u64); }}'),
+    T("&'static str", lambda r: r.choice(['""', '"ab"']), lambda e: f'h = mix(h, {e}.len() as u64);'), T('fn() -> u64', lambda r: r.choice(['f0 as fn() -> u64', 'f1 as fn() -> u64']), lambda e: f'h = mix(h, ({e})());', cp=False),
+    T('C2', lambda r: r.choice(['C2::A', 'C2::B']), lambda e: f'h = mix(h, {e} as u64);'), T('C3', lambda r: r.choice(['C3::A', 'C3::B', 'C3::C']), lambda e: f'h = mix(h, {e} as i64 as u64);'), T('CU', lambda r: r.choice(['CU::A', 'CU::B', 'CU::C']), lambda e: f'h = mix(h, {e} as u64);')]
+ODD = [T('()', lambda r: '()', lambda e: ''), T('One', lambda r: 'One::A', lambda e: f'h = mix(h, {e} as u64);'), T('Void', lambda r: None, lambda e: '', un=True), T('f64', lambda r: r.choice(['0.0', '1.5', '-2.0']), lambda e: f'h = mix(h, ({e} * 4.0) as i64 as u64);'), T('f32', lambda r: '0.25', lambda e: f'h = mix(h, ({e} * 4.0) as u64);')]
+class Gen:
+    def __init__(s, seed):
+        s.r = random.Random(seed); s.defs, s.named, s.anon = [], [], []; s.n = 0
+        for _ in range(26): s.item()
+        for _ in range(12): s.anon.append(s.ty(2))
+    def ty(s, d=2):
+        r, x = s.r, s.r.random()
+        if d == 0 or x < .30: return r.choice(PRIM)
+        if x < .55: return r.choice(NICHE)
+        if x < .60: return r.choice(ODD)
+        if x < .72 and s.named: return r.choice(s.named)
+        if x < .78:
+            e, n = s.ty(d - 1), r.choice([0, 1, 2, 3])
+            def val(r, e=e, n=n): l = [e.val(r) for _ in range(n)]; return None if None in l else '[' + ', '.join(l) + ']'
+            return T(f'[{e.rs}; {n}]', val, lambda q, e=e, n=n: ' '.join(e.h(f'{q}[{i}]') for i in range(n)), e.cp, e.un and n > 0, e.st)
+        if x < .86: return s.tup([s.ty(d - 1) for _ in range(r.randint(2, 4))])
+        if x < .95: return s.opt(s.ty(d - 1))
+        if x < .97:
+            a, b = s.ty(d - 1), s.ty(d - 1)
+            def val(r, a=a, b=b):
+                l = [x for x in [('Ok', a.val(r)), ('Err', b.val(r))] if x[1]]
+                if not l: return None
+                n, v = r.choice(l); return f'Ok::<{a.rs}, {b.rs}>({v})' if n == 'Ok' else f'Err::<{a.rs}, {b.rs}>({v})'
+            return T(f'Result<{a.rs}, {b.rs}>', val, lambda q, a=a, b=b: f'match &{q} {{ Ok(a) => {{ h = mix(h, 5); {a.h("(*a)")} }} Err(b) => {{ h = mix(h, 6); {b.h("(*b)")} }} }}', a.cp and b.cp, a.un and b.un, a.st and b.st)
+        e = s.ty(d - 1); w = r.choice(['Cell', 'UnsafeCell', 'MaybeUninit'])
+        if w == 'Cell' and not e.cp: w = 'MaybeUninit'
+        get = {'Cell': lambda q: f'let q = {q}.get(); {e.h("q")}', 'UnsafeCell': lambda q: f'let q = unsafe {{ &*{q}.get() }}; {e.h("(*q)")}', 'MaybeUninit': lambda q: f'let q = unsafe {{ &*{q}.as_ptr() }}; {e.h("(*q)")}'}[w]
+        return T(f'{w}<{e.rs}>', lambda r: (lambda v: v and f'{w}::<{e.rs}>::new({v})')(e.val(r)), lambda q: f'{{ {get(q)} }}', False, e.un and w != 'MaybeUninit', w == 'MaybeUninit' and e.st)
+    def tup(s, l):
+        def val(r): v = [t.val(r) for t in l]; return None if None in v else '(' + ', '.join(v) + ')'
+        return T('(' + ', '.join(t.rs for t in l) + ')', val, lambda q: ' '.join(t.h(f'{q}.{i}') for i, t in enumerate(l)), all(t.cp for t in l), any(t.un for t in l), all(t.st for t in l))
+    def opt(s, e):
+        def val(r): v = e.val(r); return f'Some::<{e.rs}>({v})' if v and r.random() < .7 else f'None::<{e.rs}>'
+        return T(f'Option<{e.rs}>', val, lambda q: f'match &{q} {{ None => {{ h = mix(h, 3); }} Some(a) => {{ h = mix(h, 4); {e.h("(*a)")} }} }}', e.cp, False, e.st)
+    def item(s):
+        r = s.r; n = f'T{s.n}'; s.n += 1
+        if r.random() < .45:
+            fs = [s.ty() for _ in range(r.choice([0, 1, 1, 2, 3, 3, 4, 5, 6]))]; cp = all(t.cp for t in fs)
+            rep = r.choice([''] * 8 + ['C', 'C', 'align(4)', 'align(16)'])
+            if len(fs) == 1 and r.random() < .3: rep = 'transparent'
+            g = ''; tys = [t.rs for t in fs]
+            if fs and rep in ('', 'C') and r.random() < .3: g = '<T>'; k = r.randrange(len(fs)); targ = fs[k].rs; tys[k] = 'T'
+            s.defs.append((f'#[repr({rep})] ' if rep else '') + ('#[derive(Clone, Copy, PartialEq)] ' if cp else '') + f'struct {n}{g} {{ ' + ', '.join(f'f{i}: {t}' for i, t in enumerate(tys)) + ' }')
+            def val(r): v = [t.val(r) for t in fs]; return None if None in v else f'{n} {{ ' + ', '.join(f'f{i}: {x}' for i, x in enumerate(v)) + ' }'
+            t = T(n + (f'<{targ}>' if g else ''), val, lambda q: ' '.join(t.h(f'{q}.f{i}') for i, t in enumerate(fs)), cp, any(t.un for t in fs), all(t.st for t in fs)); t.off = len(fs)
+        else:
+            vs = [[s.ty() for _ in range(r.choice([0, 0, 1, 1, 1, 2, 3]))] for _ in range(r.choice([1, 2, 2, 3, 3, 4, 5, 9]))]; cp = all(t.cp for v in vs for t in v)
+            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)'])
+            unit = not any(vs)
+            if unit and rep == 'C, u8': rep = 'u8'
+            ds = [None] * len(vs)
+            if rep not in ('', 'align(8)') and unit or unit and r.random() < .5: ds = [r.choice([None, 5 * i + 1]) for i in range(len(vs))]
+            if any(d is not None for d in ds): ds = [5 * i + 1 for i in range(len(vs))]
+            s.defs.append((f'#[repr({rep})] ' if rep else '') + ('#[derive(Clone, Copy, PartialEq)] ' if cp else '') + f'enum {n} {{ ' + ', '.join(f'V{i}' + ('(' + ', '.join(t.rs for t in v) + ')' if v else '') + (f' = {ds[i]}' if ds[i] is not None else '') for i, v in enumerate(vs)) + ' }')
+            def val(r):
+                l = []
+                for i, v in enumerate(vs):
+                    x = [t.val(r) for t in v]
+                    if None not in x: l.append(f'{n}::V{i}' + ('(' + ', '.join(x) + ')' if x else ''))
+                return r.choice(l) if l else None
+            def h(q): return f'match &{q} {{ ' + ' '.join(f'{n}::V{i}' + ('(' + ', '.join(f'a{j}' for j in range(len(v))) + ')' if v else '') + f' => {{ h = mix(h, {i + 10}); ' + ' '.join(t.h(f'(*a{j})') for j, t in enumerate(v)) + ' }' for i, v in enumerate(vs)) + ' }'
+            t = T(n, val, h, cp, all(any(t.un for t in v) for v in vs), all(t.st for v in vs for t in v)); t.off = 0; t.vs = vs
+            if unit: t.h0 = t.h; t.h = lambda q: t.h0(q) + f' h = mix(h, unsafe {{ std::mem::transmute_copy::<{n}, [u8; size_of::<{n}>()]>(&{q}) }}.len() as u64);' 
+        s.named.append(t)
+    def program(s, sizes):
+        o, b, r = [PRE] + s.defs, [], s.r
+        l = s.named + s.anon
+        for i, t in enumerate(l):
+            x = f'out({i}); out(size_of::<{t.rs}>() as u64); out(align_of::<{t.rs}>() as u64); out(size_of::<Option<{t.rs}>>() as u64); out(size_of::<Option<Option<{t.rs}>>>() as u64);'
+            if getattr(t, 'off', 0): x += f' {{ let m = MaybeUninit::<{t.rs}>::uninit(); let p = m.as_ptr(); ' + ' '.join(f'out(unsafe {{ &raw const (*p).f{k} }} as *const u8 as usize as u64 - p as usize as u64);' for k in range(t.off)) + ' }'
+            o.append(f'fn s{i}() {{ {x} nl(); }}'); b.append(f's{i}();')
+            if sizes or t.un: continue
+            v, w = t.val(r), t.val(r)
+            if v is None or w is None: continue
+            o.append(f'fn h{i}(x: &{t.rs}) -> u64 {{ let mut h = 1; {t.h("(*x)")} h }}')
+            y = [f'let mut x: {t.rs} = {v}; out(h{i}(&x));', f'out(h{i}(&id({w})));', f'const K: {t.rs} = {v}; out(h{i}(&K));',
+                f'let o = some::<{t.rs}>({w}); out(is(&o) as u64); if let Some(y) = &o {{ out(h{i}(y)); }} let p = none::<{t.rs}>(); out(is(&p) as u64); out(h{i}(&take(o, {v}))); out(h{i}(&take(p, {v})));',
+                f'let l = [Some::<{t.rs}>({v}), None, Some({w})]; for e in l.iter() {{ match e {{ Some(y) => out(h{i}(y)), None => out(0) }} }}',
+                f'let mut oo = Some(Some::<{t.rs}>({v})); match &oo {{ None => out(0), Some(None) => out(1), Some(Some(y)) => out(h{i}(y)) }} oo = Some(None); match &oo {{ None => out(0), Some(None) => out(1), Some(Some(y)) => out(2) }} oo = None; match &oo {{ None => out(0), Some(None) => out(1), Some(Some(y)) => out(2) }}',
+                f'let mut q = Some::<{t.rs}>({v}); match q {{ Some(ref mut y) => *y = {w}, None => out(9) }} match &q {{ Some(y) => out(h{i}(y)), None => out(0) }} let z = q.take(); out(is(&q) as u64); out(is(&z) as u64);',
+                f'let e: Result<{t.rs}, u16> = Err(7); out(is(&ok(e)) as u64); let e: Result<{t.rs}, u16> = Ok({w}); if let Some(y) = ok(e) {{ out(h{i}(&y)); }}', f'x = {w}; out(h{i}(&x));']
+            if t.st: y.append(f'static S: {t.rs} = {w}; out(h{i}(&S)); static SO: [Option<{t.rs}>; 2] = [Some({v}), None]; for e in SO.iter() {{ match e {{ Some(y) => out(h{i}(y)), None => out(0) }} }}')
+            if t.cp: y.append(f'let c = Clone::clone(&x); out((c == x) as u64); let d: {t.rs} = {v}; out((d == x) as u64); out((Some(c) == Some(d)) as u64); out((Some(c) == None) as u64); let c = Clone::clone(&Some(d)); out(is(&c) as u64);')
+            if getattr(t, 'vs', None):
+                for k, vv in enumerate(t.vs):
+                    for j, f in enumerate(vv):
+                        nv = f.val(r)
+                        if nv: y.append(f'match x {{ {t.rs}::V{k}(' + '_, ' * j + 'ref mut a' + ', ..' * (j + 1 < len(vv)) + f') => *a = {nv}, _ => out(8) }} out(h{i}(&x));')
+            o.append(f'fn v{i}() {{ {" ".join(y)} nl(); }}'); b.append(f'v{i}();')
+        return '\n'.join(o) + '\nfn main() { ' + ' '.join(b) + ' }\n'
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true'); a.add_argument('-t')
+    a = a.parse_args(); tmp = a.tmp or tempfile.mkdtemp(); os.makedirs(tmp, exist_ok=True)
+    tg, wt = ['--target', a.t] if a.t else [], ['wasmtime', 'run'] if a.t and 'wasm' in a.t else []
+    def run(cmd): p = subprocess.run(['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace'); return p.returncode, p.stdout, p.stderr
+    def one(seed):
+        f = f'{tmp}/l{seed}'; g = Gen(seed); src = g.program(a.sizes); open(f + '.rs', 'w').write(src)
+        c, _, e = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-C', 'debuginfo=0'] + tg + [f + '.rs', '-o', f + '.r'])
+        if c: return seed, 'rustc: ' + next((l for l in e.splitlines() if l.startswith('error')), '?')
+        c, _, e = run([a.cc] + tg + [f + '.rs', '-o', f + '.d'])
+        if c: return seed, 'does not compile: ' + ' '.join(e.split('\n')[:2])[:300]
+        x, y = run(wt + [f + '.r']), run(wt + [f + '.d'])
+        if x[:2] == y[:2]:
+            if not a.keep: [os.remove(f + z) for z in ('.rs', '.r', '.d')]
+            return seed, None
+        for p, q in zip(x[1].splitlines(), y[1].splitlines()):
+            if p != q: i = int(p.split()[0]) if p.split() and p.split()[0].isdigit() else -1; return seed, f'differs: rustc {p} | {q}'
+        return seed, f'differs: exit {x[0]} | {y[0]}, {len(x[1])} | {len(y[1])} bytes'
+    bad = 0
+    with ThreadPoolExecutor(a.j) as ex:
+        for seed, e in ex.map(one, range(a.s, a.s + a.n)):
+            if e: bad += 1; print(f'{seed}: {e}', flush=True)
+    print(f'{a.n - bad} of {a.n} programs agree; {tmp}'); sys.exit(bad != 0)
+main()

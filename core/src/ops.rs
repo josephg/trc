@@ -258,8 +258,6 @@ impl<'g> Fx<'g> {
     }
 
     // ------------------------------------------------------------ `for`, `?`
-    /// Is the value at a place this variant? Returns the bool.
-    fn has_tag(&mut self, a: &Adt, i: u32, p: Ref, o: u32) -> Ref { let ai = self.g.variants[a.variants as usize].adt; let tt = self.tagty(ai); let x = self.load(tt, p, o); let c = self.imm(self.g.variants[(a.variants + i) as usize].disc); self.bin(op::EQ, tt, x, c) }
     /// `for` over what is not a range of integers: `a` is evaluated, the body follows.
     #[cold]
     #[inline(never)]
@@ -292,7 +290,7 @@ impl<'g> Fx<'g> {
         let o = o.typed(self.norm(o.ty(), false));
         let (p, off) = self.place(o);
         let brk = self.cx.last().unwrap().brk;
-        let c = self.has_tag(&opt, 1, p, off);
+        let c = self.has(o.ty(), p, off, opt.variants + 1);
         self.br(false, c, brk);
         if self.dr { self.is_variant(p, off, o.ty(), opt.variants + 1, 0); }
         let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants as usize + 1].fields);
@@ -332,7 +330,7 @@ impl<'g> Fx<'g> {
         let a = self.g.adts[ai.unwrap() as usize];
         let (p, o) = self.place(e);
         let good = opt as u32;
-        let c = self.has_tag(&a, good, p, o);
+        let c = self.has(ty, p, o, a.variants + good);
         let ok = self.label();
         self.br(true, c, ok);
         let div = self.div;
@@ -357,7 +355,7 @@ impl<'g> Fx<'g> {
         }
         if let Some(e) = pay { let (_, dp, doff) = self.fplace(rt, d.p, d.off, bad.fields); self.put(Dst { p: dp, off: doff }, e); }
         let vi = a.variants + 1 - good;
-        self.tag(mkdef(d::VARIANT, vi), d);
+        self.tag(mkdef(d::VARIANT, vi), d, rt);
         self.ret_(E::new(rt, v));
         self.div = div;
         self.dead = true;
@@ -402,7 +400,7 @@ impl<'g> Fx<'g> {
             let h = g.deref(ptys[1]).1;
             let hash = |s: &mut Self, t: Ty, r: Ref| { let base = s.args.len(); s.push_arg(E::new(s.ptr_to(t, REF), S(r))); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, a, &mut |s, fi| {
-                if fi == NONE { let tt = s.tagty(ai); let x = s.load(tt, a.0, a.1); let dt = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, dt, x, tt); let e = s.temp(E::new(dt, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, dt, p); return; }
+                if fi == NONE { let (x, tt) = s.disc_at(ty, a.0, a.1); let to = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, to, x, tt); let e = s.temp(E::new(to, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, to, p); return; }
                 let (ft, p, o) = s.part_at(ty, a.0, a.1, fi);
                 match s.addr_of(E::new(ft, L(p, o))) { S(p) => hash(s, s.sh(ft), p), _ => {} }
             });
@@ -412,7 +410,7 @@ impl<'g> Fx<'g> {
         if is(La::EQ) {
             let no = self.label();
             self.variants(&ad, ty, a, b, &mut |s, fi| {
-                if fi == NONE { let tt = s.tagty(ai); let (x, y) = (s.load(tt, a.0, a.1), s.load(tt, b.0, b.1)); let c = s.bin(op::EQ, tt, x, y); s.br(false, c, no); return; }
+                if fi == NONE { let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1)); let c = s.bin(op::EQ, tt, x, y); s.br(false, c, no); return; }
                 let (ft, p, o) = s.part_at(ty, a.0, a.1, fi);
                 let (_, q, r) = s.part_at(ty, b.0, b.1, fi);
                 let c = s.cmp_places(op::EQ, E::new(ft, L(p, o)), E::new(ft, L(q, r)));
@@ -428,16 +426,16 @@ impl<'g> Fx<'g> {
         let give = |s: &mut Self, v: Ref| if part {
             let (d, rt) = (s.rdst, s.ret);
             let vi = s.g.adts[s.lang(La::OPTION) as usize].variants + 1;
-            s.tag(mkdef(d::VARIANT, vi), d);
+            s.tag(mkdef(d::VARIANT, vi), d, rt);
             let (_, p, o) = s.fplace(rt, d.p, d.off, sm); s.put(Dst { p, off: o }, E::new(ot, S(v)));
             s.ret_(E::new(rt, Done));
         } else { s.ret_(E::new(ot, S(v))) };
         self.variants(&ad, ty, a, b, &mut |s, fi| {
             if fi == NONE {
-                let tt = s.tagty(ai); let (x, y) = (s.load(tt, a.0, a.1), s.load(tt, b.0, b.1));
+                let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
                 let same = s.label(); let more = s.label();
                 let c = s.bin(op::EQ, tt, x, y); s.br(true, c, same);
-                let (x, y) = (s.load(tt, a.0, a.1), s.load(tt, b.0, b.1));
+                let ((x, _), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
                 let c = s.bin(op::GT, tt, x, y); s.br(true, c, more);
                 let v = s.imm(-1); give(s, v);
                 s.bind(more); let v = s.imm(1); give(s, v);
@@ -454,7 +452,7 @@ impl<'g> Fx<'g> {
                 let (d, rt) = (s.rdst, s.ret);
                 let other = s.label();
                 let opt = s.g.adts[s.lang(La::OPTION) as usize];
-                let c = s.has_tag(&opt, 1, d.p, d.off); s.br(false, c, other);
+                let c = s.has(rt, d.p, d.off, opt.variants + 1); s.br(false, c, other);
                 let (_, p, o) = s.fplace(rt, d.p, d.off, sm);
                 let x = s.load(ot, p, o); let z = s.imm(0); let c = s.bin(op::EQ, ot, x, z); s.br(true, c, next);
                 s.bind(other); s.ret_(E::new(rt, Done));
@@ -478,7 +476,7 @@ impl<'g> Fx<'g> {
         (ft, d.p, d.off)
     }
     /// Calls `each` for the fields of a struct; for an enum first for its tag (`NONE`), then for the fields of the variant it is.
-    fn variants(&mut self, ad: &Adt, _ty: Ty, a: (Ref, u32), _b: (Ref, u32), each: &mut dyn FnMut(&mut Self, u32)) {
+    fn variants(&mut self, ad: &Adt, ty: Ty, a: (Ref, u32), _b: (Ref, u32), each: &mut dyn FnMut(&mut Self, u32)) {
         if ad.kind != 3 { for i in ad.fields..ad.fields + ad.nfields { each(self, i); } return; }
         if ad.nvariants > 1 { each(self, NONE); }
         let out = self.label();
@@ -486,7 +484,7 @@ impl<'g> Fx<'g> {
             let x = self.g.variants[(ad.variants + v) as usize];
             if x.nfields == 0 { continue; }
             let next = self.label();
-            if ad.nvariants > 1 { let c = self.has_tag(ad, v, a.0, a.1); self.br(false, c, next); }
+            if ad.nvariants > 1 { let c = self.has(ty, a.0, a.1, ad.variants + v); self.br(false, c, next); }
             for i in x.fields..x.fields + x.nfields { each(self, i); }
             if !self.dead { self.jmp(out); }
             self.bind(next);

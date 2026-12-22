@@ -41,7 +41,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     match n {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
-        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
+        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
