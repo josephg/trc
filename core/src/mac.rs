@@ -43,6 +43,8 @@ struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps
 pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError }
 pub struct Macro {
     pub name: u32, arms: Vec<Arm>, pub native: Native,
+    /// Number of expansions that the definition is in: within its fn, or else within the source.
+    depth: u32,
     /// If defined in a fn: index in `X::locals`, else `GLOBAL`.
     pub at: u32,
     /// The different `side` words of the tokens of the body, 0 for all from the source.
@@ -52,6 +54,8 @@ unsafe impl Sync for Macs {}
 /// How `Out::Var` puts its fragment: within the arguments of another macro (then it stays recognisable), no brackets needed,
 /// where a statement may start, always in brackets.
 const INARG: u32 = 1; const SAFE: u32 = 2; const STMT: u32 = 4; const WRAP: u32 = 8;
+/// Before a comparison; after `unsafe`.
+const CMP: u32 = 16; const UNSAFE: u32 = 32;
 
 /// All macros outside of fns.
 #[derive(Default)]
@@ -69,7 +73,7 @@ pub const MACSYM: u32 = 1 << 27;
 const CORE: u32 = (1 << 28) - 1;
 
 /// The macros of `core` that need no more than others. `~` is `odd::TRAP`. Only scalars can be compared, so `assert_eq` and the like
-/// can take their operands by value.
+/// can take their operands by value. Temporaries in these end with the call.
 pub const PRELUDE: &str = r#"
 macro_rules! panic { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~($($t)*) } }
@@ -77,10 +81,10 @@ macro_rules! todo { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unimplemented { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
 macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { match $l { l => match $r { r => if l == r {} else { ~() } } } }; ($l:expr, $r:expr, $($t:tt)+) => { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } } } }
-macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { match $l { l => match $r { r => if l == r { ~() } } } }; ($l:expr, $r:expr, $($t:tt)+) => { match $l { l => match $r { r => if l == r { ~($($t)+) } } } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { match $l { l => match $r { r => if l == r {} else { ~() } } } }; ($l:expr, $r:expr, $($t:tt)+) => { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { match $l { l => match $r { r => if l == r { ~() } } } }; ($l:expr, $r:expr, $($t:tt)+) => { match $l { l => match $r { r => if l == r { ~($($t)+) } } } } }
+macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r {} else { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } }; } } }
+macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r { ~($($t)+) } } }; } } }
+macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r {} else { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } }; } } }
+macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r { ~($($t)+) } } }; } } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 "#;
 
@@ -126,7 +130,7 @@ fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k:
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
-struct Skim<'g> { g: &'g G, half: bool /* the first `>` of the `>>` at the cursor is used up */, halfo: bool /* same for `<<` */ }
+struct Skim<'g> { g: &'g G, half: bool /* the first `>` of the `>>` at the cursor is used up */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */ }
 impl Skim<'_> {
     #[inline]
     fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else { t } }
@@ -160,7 +164,7 @@ impl Skim<'_> {
                     if (k::EQEQ..=k::GE).contains(&t) { if cmp { fail(q, "comparison operators cannot be chained"); } cmp = true; } else if t < k::STAR || t >= k::ANDAND { cmp = false; }
                     q += 1;
                 }
-                _ => return q,
+                _ => { self.cmp = cmp; return q; }
             }
         }
     }
@@ -621,15 +625,17 @@ impl Def_<'_> {
             let mut m2 = mode;
             if a & !BEFORE == 0 && b & !BEHIND == 0 { m2 |= SAFE; }
             if a & START != 0 { m2 |= STMT; }
-            if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && b & m(&[k::LT, k::SHL, k::PATH]) != 0, fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
+            if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && b & m(&[k::LT, k::SHL, k::PATH]) != 0, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
+            if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if self.g.tok(s + n - 1) == kw(s::UNSAFE)) { m2 |= UNSAFE; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
 }
 /// Reads the rules between `q`, their opening bracket, and its partner.
-pub fn define(g: &G, name: u32, q: u32, at: u32) -> Macro {
+pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let end = q + (g.tok(q) >> 6);
-    let mut m = Macro { name, arms: vec![], native: Native::No, at, ctxs: vec![] };
+    let mut m = Macro { name, arms: vec![], native: Native::No, depth, at, ctxs: vec![] };
     let mut p = q + 1;
     if p == end { fail(q, "macros must contain at least one rule"); }
     while p < end {
@@ -735,9 +741,16 @@ impl<'g> X<'g> {
         if !matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) { fail(q + 2, "expected one of `(`, `[`, or `{`"); }
         let m = if q == p {
             let mut l = self.live;
-            while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { return (&*x.m, q, q + 2); } l = x.prev; }
-            let mut h = match self.scope { Some(h) => h, None => { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); if i == 0 { 0 } else { macs.log[i - 1].1 } } };
-            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { return (&*macs.list[x.1 as usize], q, q + 2); } h = x.2; }
+            // What another macro made must not hide anything from code outside of it.
+            let twice = |m: *const Macro| { if !m.is_null() { fail(q, format!("`{}` is ambiguous", g.name(sym))); } };
+            let mut found: *const Macro = std::ptr::null();
+            while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
+            let (mut h, depth) = match self.scope {
+                Some(h) => (h, self.depth),
+                None => { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); (if i == 0 { 0 } else { macs.log[i - 1].1 }, if r < g.x0 { self.depth } else { NONE }) }
+            };
+            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = &*macs.list[x.1 as usize]; found = m; if m.depth <= depth { break; } } h = x.2; }
+            if !found.is_null() { return (found, q, q + 2); }
             let m = global(g.lookup(self.module, MACSYM | sym, 0));
             if m.is_null() { core() } else { m }
         } else {
@@ -767,7 +780,7 @@ impl<'g> X<'g> {
     /// Defines the `macro_rules!` at `p` in a fn; returns what `live` becomes, and the position after it.
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
         let (name, open, after) = rules(self.g, p);
-        let m = define(self.g, name, open, self.locals.len() as u32);
+        let m = define(self.g, name, open, self.locals.len() as u32, self.depth);
         self.locals.push(LocalMac { m: Box::new(m), prev: self.live, undo, loops });
         (self.locals.len() as u32, after)
     }
@@ -790,7 +803,7 @@ impl<'g> X<'g> {
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
     fn run(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
         let g = self.g;
-        let mut sk = Skim { g, half: false, halfo: false };
+        let mut sk = Skim { g, half: false, halfo: false, cmp: false };
         let mut q = s;
         self.ev.clear(); self.cur.clear();
         self.cur.push(Th { ip: 0, ev: NONE });
@@ -885,6 +898,8 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.g.tok(self.start), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
+                    if mode & UNSAFE != 0 && mode & INARG == 0 { fail(a, "cannot use a `block` macro fragment here"); }
+                    if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                 }
                 Out::Rep { end, sep, vars } => {
@@ -959,13 +974,15 @@ impl<'g> X<'g> {
         let t = g.tok(s);
         match kind {
             fr::EXPR | fr::EXPR21 | fr::LITERAL => {
+                if t & 63 == k::LC && mode & (WRAP | STMT) == WRAP | STMT { return true; }
                 if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
                 if mode & (SAFE | STMT) == SAFE { return false; }
-                if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, halfo: false }.block_like(s) != e; }
+                if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
             }
             fr::TY | fr::PATH => mode & WRAP != 0,
+            fr::BLOCK => mode & (WRAP | STMT) == WRAP | STMT,
             fr::PAT | fr::PATP => mode & WRAP != 0 && { let mut q = s; loop { if q >= e { break false; } let t = g.tok(q); if t == k::OR { break true; } q += if opens(t) { t >> 6 } else { 0 } + 1; } },
             _ => false,
         }
@@ -1222,9 +1239,9 @@ impl Collect<'_> {
     pub fn prelude(&mut self, p: u32, n: u32) {
         let g = self.g;
         let add = |name: u32, m: Macro| { let l = &mut g.mac.macs.get_mut().list; l.push(Box::new(m)); g.names.get_mut().slot(CORE, MACSYM | name).ty = 0; g.names.get_mut().slot(CORE, name).ty = mkdef(d::MACRO, l.len() as u32 - 1); };
-        for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { name, arms: vec![], native, at: GLOBAL, ctxs: vec![0] }); }
+        for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { name, arms: vec![], native, depth: 0, at: GLOBAL, ctxs: vec![0] }); }
         let mut q = p;
-        while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL)); q = after; }
+        while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL, 0)); q = after; }
     }
     fn mx(&mut self) -> &mut X<'static> { let g: &'static G = unsafe { &*(self.g as *const G) }; self.x.get_or_insert_with(|| Box::new(X { scope: Some(0), ..X::new(g) })) }
     fn log(&mut self, p: u32) { let h = self.mx().scope.unwrap(); self.g.mac.macs.get_mut().log.push((p, h)); }
@@ -1251,7 +1268,8 @@ impl Collect<'_> {
         let p = self.p;
         if g.tok(p) == tok(k::MACID, s::MACRO_RULES) && g.tok(p + 2) & 63 == k::IDENT {
             let (name, open, after) = rules(g, p);
-            let m = define(g, name, open, GLOBAL);
+            let depth = self.mx().depth;
+            let m = define(g, name, open, GLOBAL, depth);
             let macs = g.mac.macs.get_mut();
             macs.list.push(Box::new(m));
             let id = macs.list.len() as u32 - 1;

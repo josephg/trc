@@ -1636,6 +1636,8 @@ impl<'g> Fx<'g> {
         self.d.extm = false;
         let parts = |s: &mut Self, v: V| match (v, len) { (L(p, o), Some(n)) => { let l = s.imm(n as i64); (p, o, l) } (F(p, l), _) => (p, 0, l), _ => { let z = s.imm(0); (z, 0, z) } };
         // Range index?
+        let from = if self.macs { self.range_in() } else { vec![] };
+        let (end0, end) = (end, from.last().map_or(end, |x| x.1));
         let mut lo = None;
         if !matches!(self.t(), k::DOT2 | k::DOT2EQ) { let i = self.expr(t::USIZE, ND); let i = self.coerce(i, t::USIZE); lo = Some(self.s(i)); }
         let r = if self.t() == k::DOT2 || self.t() == k::DOT2EQ {
@@ -1665,7 +1667,8 @@ impl<'g> Fx<'g> {
             }
         };
         self.nostruct = ns;
-        if self.p != end { self.err("expected `]`"); }
+        self.range_out(from);
+        if self.p != end0 { self.err("expected `]`"); }
         self.p += 1;
         r
     }
@@ -2713,6 +2716,7 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let mut close = 0;
         while self.t() & 63 == k::LP && { let q = self.p + (self.t() >> 6) + 1; self.g.tok(q) & 63 == k::LC || close > 0 && self.g.tok(q) == k::RP } { self.p += 1; close += 1; }
+        let from = if self.macs { self.range_in() } else { vec![] };
         let a = self.binary(1, NONE, ND);
         let a = self.rv(a);
         let i = self.newlocal(a.ty, 0);
@@ -2725,6 +2729,7 @@ impl<'g> Fx<'g> {
         self.need_int_or_char(a.ty);
         let mut bv = self.s(b);
         if self.b.cval(bv).is_none() { let l = self.newlocal(a.ty, 0); self.set(l, bv); bv = mk(LOC, l); }
+        self.range_out(from);
         for _ in 0..close { self.want(k::RP, "`)`"); }
         self.nostruct = ns;
         let iv = mk(LOC, i);

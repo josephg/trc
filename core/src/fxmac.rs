@@ -176,6 +176,38 @@ impl<'g> Fx<'g> {
         true
     }
 
+    /// A range is no value here but part of a `for` or an index. If a macro or a fragment at the cursor stands for one, goes to where it is
+    /// written; returns the way back for `range_out`: (position after, end, is it an expansion).
+    #[inline(never)]
+    pub(super) fn range_in(&mut self) -> Vec<(u32, u32, bool)> {
+        let g = self.g;
+        let (p, mut l) = (self.p, vec![]);
+        loop {
+            let t = self.t();
+            let q = self.p + (t >> 6) + 1;
+            let end = l.last().map_or(0, |x: &(u32, u32, bool)| x.1);
+            let whole = |q: u32| if end != 0 { q == end } else { matches!(g.tok(q) & 63, k::LC | k::RP | k::RB) };
+            if t & 63 == k::NTO && whole(q) || t & 63 == k::LP && end != 0 && whole(q) { l.push((q, q - 1, false)); self.p += 1; continue; }
+            let mut q = self.p;
+            while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH { q += 2; }
+            if g.tok(q) & 63 == k::MACID && matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) && whole(q + (g.tok(q + 2) >> 6) + 3) {
+                let (a, b, after) = self.expand();
+                self.x.depth += 1;
+                self.p = a; l.push((after, b, true)); continue;
+            }
+            let mut q = self.p;
+            while q < end { let t = g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::DOT2 | k::DOT2EQ => return l, _ => {} } q += 1; }
+            break;
+        }
+        self.x.depth -= l.iter().filter(|x| x.2).count() as u32;
+        self.p = p;
+        vec![]
+    }
+    #[inline]
+    pub(super) fn range_out(&mut self, l: Vec<(u32, u32, bool)>) {
+        for (after, end, mac) in l.into_iter().rev() { if self.p != end { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
+    }
+
     // ------------------------------------------------------------ panics
     /// `TRAP (message, arguments)`: evaluates the arguments and stops. Nothing is printed.
     fn trap(&mut self) -> E {
