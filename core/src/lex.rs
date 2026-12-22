@@ -64,6 +64,8 @@ pub struct Syms {
     tabs: [(*mut Slot, u64); LEVELS],
     /// Every new name writes this, every name read needs the fields around it.
     next: Alone<AtomicU32>,
+    /// Keys by id, and (upper half of the hash, id + 1) by hash, of the symbols of an image. Asked only about names that are new here.
+    old: Option<(&'static [u64], &'static [u64])>,
     pub names: VArr<u32>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
@@ -87,13 +89,26 @@ impl Syms {
         // One reservation: levels that are not needed cost nothing.
         let at = |i: usize| cap * ((1 << (2 * i)) - 1) / 3 + i * WIN as usize;
         let p = reserve(at(LEVELS) * 16) as *mut Slot;
-        let t = Syms { tabs: std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1)), next: Alone(AtomicU32::new(0)), names: VArr::new(src_len + PRE.len() + 2 + FRESH), macs: false.into() };
+        let t = Syms { tabs: std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1)), next: Alone(AtomicU32::new(0)), old: None, names: VArr::new(src_len + PRE.len() + 2 + FRESH), macs: false.into() };
+        t
+    }
+    /// The names that the compiler knows, with their fixed numbers.
+    pub fn known(&self) {
         for (i, n) in PRE.iter().enumerate() {
             let mut b = [0u8; 40];
             b[..n.len()].copy_from_slice(n.as_bytes());
-            assert_eq!(t.intern(key_of(&b, 0, n.len()), 0), i as u32);
+            assert_eq!(self.intern(key_of(&b, 0, n.len()), 0), i as u32);
         }
-        t
+    }
+    /// All symbols of an image keep their numbers; new ones go behind.
+    pub fn stand_on(&mut self, keys: &'static [u64], tab: &'static [u64]) { self.next.0.store(keys.len() as u32, Relaxed); self.old = Some((keys, tab)); }
+    /// All names with their keys.
+    pub fn each(&self, mut f: impl FnMut(u64, u32)) { for (t, mask) in self.tabs { for i in 0..mask + 1 + WIN { let s = unsafe { &*t.add(i as usize) }; let key = s.key.load(Relaxed); if key != 0 { f(key, s.id.load(Relaxed) - 1); } } } }
+    #[cold]
+    fn older(&self, keys: &[u64], tab: &[u64], key: u64) -> Option<u32> {
+        let h = crate::image::hash(key);
+        let mut i = h as usize;
+        loop { let e = tab[i & (tab.len() - 1)]; if e == 0 { return None; } let id = e as u32 - 1; if e >> 32 == h >> 32 && keys[id as usize] == key { return Some(id); } i += 1; }
     }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
@@ -126,6 +141,7 @@ impl Syms {
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
+                if let Some((keys, tab)) = self.old { if let Some(id) = self.older(keys, tab, key) { s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);
@@ -412,7 +428,7 @@ fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {
     // Neither a number nor the name of a lifetime.
     (src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
 }
-fn skip_str(src: &[u8], open: usize) -> Result<usize, LexErr> {
+pub fn skip_str(src: &[u8], open: usize) -> Result<usize, LexErr> {
     let mut p = open + 1;
     loop {
         match src[p] {

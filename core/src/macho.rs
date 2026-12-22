@@ -32,7 +32,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     // Imports and stubs, in declaration order.
     let mut imps: Vec<u32> = vec![];
     let mut imp_names = vec![];
-    for i in 0..g.fns.len() {
+    for i in g.externs.iter().map(|f| *f as usize).chain(g.base.fns as usize..g.fns.len()) {
         let f = &g.fns[i];
         if f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = imp_names.iter().position(|x| *x == n).unwrap_or_else(|| { imp_names.push(n); imp_names.len() - 1 }); g.fns.at(i).import = j as u32; }
         let _ = &mut imps;

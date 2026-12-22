@@ -9,8 +9,8 @@ use crate::{glob::*, imports, lex::*, mac::*, par};
 use std::sync::atomic::Ordering::*;
 
 /// A module as the walk of a chunk knows it: a number that counts from the start of the chunk, or, by the top two bits:
-/// `UP | n`, `n` levels out from where the chunk starts; the root; and for visibilities, the path at a token.
-const UP: u32 = 1 << 30; const ROOT: u32 = 2 << 30; const IN: u32 = 3 << 30;
+/// `UP | n`, `n` levels out from where the chunk starts; the root; and for visibilities, everywhere, and the path at a token.
+const UP: u32 = 1 << 30; const ROOT: u32 = 2 << 30; const PUB: u32 = ROOT | 1; const IN: u32 = 3 << 30;
 
 /// A name that an item defines in module `m`. `tok`: where it is written.
 #[derive(Clone, Copy)]
@@ -108,10 +108,10 @@ impl<'g> Collect<'g> {
     /// Returns the module within which the item is visible.
     fn vis(&mut self) -> u32 {
         if !self.eat(kw(s::PUB)) { return self.m; }
-        if self.t() & 63 != k::LP { return ROOT; }
+        if self.t() & 63 != k::LP { return PUB; }
         // `pub (T)` in tuple structs is not a restriction.
         let a = self.g.tok(self.p + 1);
-        let r = if a == kw(s::CRATE) { ROOT } else if a == kw(s::SELF) { self.m } else if a == kw(s::SUPER) { outer(self.g, &self.mods, self.m) } else if a == kw(s::IN) { IN | self.p + 2 } else { return ROOT };
+        let r = if a == kw(s::CRATE) { ROOT } else if a == kw(s::SELF) { self.m } else if a == kw(s::SUPER) { outer(self.g, &self.mods, self.m) } else if a == kw(s::IN) { IN | self.p + 2 } else { return PUB };
         self.skip_group();
         r
     }
@@ -400,13 +400,13 @@ struct Mods { base: u32, up: Vec<u32> }
 impl Mods {
     /// The number of module or visibility `m`, for an item in module `of`.
     #[inline]
-    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => self.up.get((m & !IN) as usize).copied().unwrap_or(0), ROOT => 0, _ => within(g, of, m & !IN) } }
+    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => self.up.get((m & !IN) as usize).copied().unwrap_or(0), ROOT => if m == PUB { 0 } else { *g.root }, _ => within(g, of, m & !IN) } }
 }
 /// The module that the path of a `pub(in ..)` at `q` in module `m` names: one of those around it.
 #[cold]
 fn within(g: &G, m: u32, mut q: u32) -> u32 {
     let mut up = vec![m];
-    while *up.last().unwrap() != 0 { up.push(g.modules[*up.last().unwrap() as usize].parent); }
+    while *up.last().unwrap() != *g.root { up.push(g.modules[*up.last().unwrap() as usize].parent); }
     let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ => fail(q, "relative paths are not supported in visibilities") };
     while g.tok(q + 1) == k::PATH {
         q += 2;
@@ -419,11 +419,11 @@ fn within(g: &G, m: u32, mut q: u32) -> u32 {
 /// Enters all items of the crate, given what the walks of its chunks have found.
 pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
     // Modules, in the order of the source.
-    let mut cur = 0;
+    let mut cur = *g.root;
     let mut mods = vec![];
     for c in &chunks {
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
-        while cur != 0 { cur = g.modules[cur as usize].parent; m.up.push(cur); }
+        while cur != *g.root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
         for x in &c.mods { g.modules.push(Module { parent: m.get(g, x.parent, 0), ..*x }); }
         cur = m.get(g, c.end, 0);
         mods.push(m);
@@ -455,12 +455,12 @@ pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
     }
     if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; while g.tok(q) & 63 != k::MACID { q += 1; } x.missing(q); }
     im.check(g);
-    let f = g.names.get(0, s::MAIN).val;
-    if dk(f) == d::FN && g.fns[di(f)].module == 0 && g.fns[di(f)].body != 0 { *g.main.get_mut() = di(f) as u32; }
+    let f = g.names.get(*g.root, s::MAIN).val;
+    if dk(f) == d::FN && g.fns[di(f)].module == *g.root && g.fns[di(f)].body != 0 { *g.main.get_mut() = di(f) as u32; }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
-fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(0, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
+fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
 
 /// Goes through definitions and calls of macros in the order of the source, which gives the textual scope of each call, and fills the holes: those
 /// that may define macros at once, the others in parallel afterwards. That is a guess. If one of the others does define a macro, all are done one after the other.
@@ -506,7 +506,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
         }
         let rest = expand(g, &holes, threads);
         if !serial && rest.iter().find_map(|r| match r { Err(_) => Some(false), Ok(r) if r.leaks => Some(true), _ => None }) == Some(true) {
-            for n in exports { g.names.set(0, MACSYM | n, 0, 0); }
+            for n in exports { g.names.set(*g.root, MACSYM | n, 0, 0); }
             continue;
         }
         let mut rest = rest.into_iter();

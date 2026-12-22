@@ -200,7 +200,7 @@ impl<'g> Fx<'g> {
     fn both(&self, x: Def, sym: u32) -> P { let v = self.member(x, sym, 1); P::Def(if v == 0 || self.t() & 63 == k::LC { self.member(x, sym, 0) } else { 0 }, v) }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]
-    fn first(&self, m: u32, sym: u32, ns: usize) -> Def { if sym < s::NPRE { self.cached(m, sym | 1 << 30, ns, || self.g.first(m, sym, ns)) } else { self.lookup(m, sym, ns) } }
+    fn first(&self, m: u32, sym: u32, ns: usize) -> Def { if sym < s::NPRE { self.cached(m, sym | 1 << 30, ns, || self.g.first(m, sym, ns)) } else { let r = self.lookup(m, sym, ns); if r == 0 && ns == 0 { self.g.names.get(0, sym).ty } else { r } } }
     fn intern(&self, k: Tk) -> Ty {
         let (a, b) = match k { Tk::Array(e, n) => (e, n), Tk::Slice(e) => (e, 1 << 31), _ => return self.g.intern(k) };
         let c = &self.tycache[(crate::util::mix(a as u64 | (b as u64) << 32, 0x9E37_79B9_7F4A_7C15) >> 7 & 255) as usize];
@@ -2138,7 +2138,7 @@ impl<'g> Fx<'g> {
     fn const_gen(&mut self, c: usize, own: Ty, tk: u32) -> E {
         let g = self.g;
         if *g.ready == 0 { fail(tk, "unsupported: associated const in the header of an impl"); }
-        crate::ceval::build(g, c);
+        crate::ceval::need(g, c);
         let k = g.consts[c];
         let gv = self.fresh(k.np);
         if k.tr != 0 && k.tr & IMPLF == 0 {
@@ -2163,7 +2163,7 @@ impl<'g> Fx<'g> {
         self.pre(E { ty, v: L(r, 0) })
     }
     fn const_place(&mut self, c: usize) -> E {
-        if self.g.consts[c].state != 2 { crate::ceval::eval(self.g, c); }
+        crate::ceval::need(self.g, c);
         let c = &self.g.consts[c];
         if self.cmode && c.kind != 0 { self.err("constants cannot refer to statics"); }
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
