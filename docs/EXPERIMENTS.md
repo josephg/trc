@@ -531,3 +531,7 @@ Size of the chunks (PGO, 20 runs, `-j 8`), 64 KB to 1 MB: r1m 85.7-87.5 ms, m1 5
   the list of its name twice, so 78 lists of r30 were cycles; it hung the same at `-j 1`. In the real code those lists are made by one thread, from the numbers of the items. The tools now stop every run after 10 s,
   and `race.py` counts that as wrong.
 - With chunks of a few bytes, m1 crashed: tokens of chunk `i` start `i` further on, and there was room for 1024 chunks. Real sizes stay below 512; now the number is limited.
+
+**Checked at the merge** (M1, PGO as shipped, load 6-8, minimum of 10-30 runs, ms, before -> after). `-j 8`: r1m 100.4 -> 81.8, m1 60.9 -> 53.7, r100 9.67 -> 9.09, k100 6.85 -> 6.39,
+r100m 16.8 -> 15.2 (by hand 13.9: +9%). `-j 1`: r1m 346 -> 342, m1 251.8 -> 252.8, r100 30.5 -> 30.6, k100 24.6 -> 24.6, macros/k1-s1 5.79 -> 6.03 (+4%). b2e0b12, same runs: k100 24.5 and 7.98, m1 250.3 and 66.4.
+Peak memory on r1m 143 -> 153 MB. 445 programs give the same bytes as before at `-j` 1, 3 and 8, whole and cut into chunks of 40, 777 and 5000 bytes.

@@ -92,6 +92,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
+- `pub use` of something that is only `pub(crate)` is accepted (rustc: E0364, E0365).
 - Diagnostics are minimal and there is no borrow checking.
 - 8-thread timing after generics is unresolved (97 vs 88 ms, noisy machine).
 
