@@ -79,6 +79,8 @@ pub struct Fx<'g> {
     lt: Lts,
     /// Local types that are `Lt::Ptr`.
     ltps: std::cell::RefCell<Vec<Ty>>,
+    /// Locals that hold where the text or slice that is matched is, and what computed that, for `own`.
+    kept: Vec<(u32, Ref)>,
     ltl: Vec<Ty>,
     vars: Vec<Var_>,
     scope: Vec<u32>,       // symbol -> var index + 1
@@ -200,7 +202,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
@@ -303,7 +305,7 @@ impl<'g> Fx<'g> {
         self.pn.clear(); self.chk.clear();
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         if self.dr { self.reset_drops(); }
-        self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
+        self.b.clear(); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
@@ -1127,7 +1129,7 @@ impl<'g> Fx<'g> {
     }
     /// Could two impl headers, each over its own parameters, be the same type?
     pub fn overlap(&mut self, a: Ty, b: Ty) -> bool {
-        self.lt.clear(); self.ltl.clear();
+        self.lt.clear(); self.kept.clear(); self.ltl.clear();
         let (x, y) = (self.fresh(t::NPARAM), self.fresh(t::NPARAM));
         let (a, b) = (self.inst(a, x), self.inst(b, y));
         self.unify(a, b)
@@ -1462,7 +1464,7 @@ impl<'g> Fx<'g> {
         let (L(mut p, _) | M(mut p, _) | F(mut p, _)) = e.v else { return e };
         let fat = matches!(e.v, F(..));
         if fat && mods(self.sh(e.ty)) != 0 { return e; }
-        while rk(p) == TMP { let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR if !fat => return self.temp(e), op::CALL | op::CALLG if self.on() => { p = self.mutably(ri(p)); if p == NOREF { return e; } } _ => return e } }
+        loop { if rk(p) == LOC { let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else { break }; p = x.1; continue; } if rk(p) != TMP { break; } let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR if !fat => return self.temp(e), op::CALL | op::CALLG if self.on() => { p = self.mutably(ri(p)); if p == NOREF { return e; } } _ => return e } }
         if !fat && rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { self.temp(e) } else { e }
     }
     /// Address of a place, spilling rvalues to a function-long temporary.
@@ -2805,7 +2807,9 @@ impl<'g> Fx<'g> {
         }
         false
     }
-    fn array(&mut self, want: Ty, dst: Dst) -> E {
+    fn array(&mut self, want: Ty, dst: Dst) -> E { self.array_(want, dst, 0) }
+    /// `free`: that many elements are not told what they will become.
+    fn array_(&mut self, want: Ty, dst: Dst, free: u32) -> E {
         let end = self.p + (self.t() >> 6);
         if self.g.tok(end + 1) == k::EQ { return self.destructure(self.p, end + 1); }
         let mark = self.mark();
@@ -2824,7 +2828,7 @@ impl<'g> Fx<'g> {
             let d = if n == 0 { Dst { p: ds.p, off: ds.off } } else if self.conc(ne) { Dst { p: ds.p, off: ds.off + n * self.g.layout(ne).size } } else { let q = self.addr(ds.p, ds.off); let i = self.imm(n as i64); Dst { p: self.e2(op::ELEM, ne, q, i), off: 0 } };
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
             self.d.ext = ext;
-            let e = self.expr(el, if fwd { d } else { ND });
+            let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             let e = if n == 0 && self.is_var(el) && !matches!(self.t() & 63, k::SEMI) { self.decay(e) } else { e };
             let (w, f) = (self.sh(el), self.sh(e.ty));
             let e = if n != 0 && open && w != f && mods(w) != 0 && mods(f) != 0 {
@@ -2838,7 +2842,7 @@ impl<'g> Fx<'g> {
                         self.rewind(&mark);
                         self.d.ext = ext; self.nostruct = ns;
                         self.lt.push(Lt::Array(f, 0));
-                        return self.array(LOCAL | (self.lt.len() as u32 - 1), dst);
+                        return self.array_(LOCAL | (self.lt.len() as u32 - 1), dst, n);
                     }
                 }
             } else { self.coerce(e, el) };
@@ -3010,7 +3014,7 @@ impl<'g> Fx<'g> {
         let e = match e.v { J(..) => self.rv(e), M(..) if self.dr && self.nd(e.ty) => self.own_temp(e, true), _ => e };
         let v = match e.v {
             S(r) if rk(r) == TMP => { let l = self.newlocal(e.ty, 0); self.set(l, r); S(mk(LOC, l)) }
-            F(a, b) if rk(a) == TMP || rk(b) == TMP => { let l = self.newlocal(t::USIZE, 0); let l2 = self.newlocal(t::USIZE, 0); self.set(l, a); self.set(l2, b); F(mk(LOC, l), mk(LOC, l2)) }
+            F(a, b) if rk(a) == TMP || rk(b) == TMP => { let l = self.newlocal(t::USIZE, 0); let l2 = self.newlocal(t::USIZE, 0); if self.on() && rk(a) == TMP { self.kept.push((l, a)); } self.set(l, a); self.set(l2, b); F(mk(LOC, l), mk(LOC, l2)) }
             v => v,
         };
         // Load the tag of a payload enum once.

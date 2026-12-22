@@ -56,7 +56,7 @@ impl<'g> Fx<'g> {
         let t0 = self.pos();
         let r = self.expr(NONE, ND);
         self.hzv(v, t0);
-        if let S(p) = v {
+        if let (S(p), 0) = (v, mods(self.sh(pl.ty))) {
             let at = E { ty: pl.ty, v: L(p, 0) };
             let tb = tk - k::MULEQ + k::STAR;
             if self.sh(r.ty) & LOCAL != 0 || mods(self.sh(r.ty)) != 0 && self.sh(self.der(self.sh(r.ty)).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
@@ -132,9 +132,11 @@ impl<'g> Fx<'g> {
     pub(super) fn coerce_ref(&mut self, e: E, w: Ty) -> Option<E> {
         let (kd, to) = self.deref_ty(w);
         let (n, x) = (self.pos(), self.b.extra.len());
-        let mut e = self.deref(e);
+        let (mut e, mut steps) = (self.deref(e), 0);
         loop {
             let t = self.sh(e.ty);
+            steps += 1;
+            if steps > self.g.mac.limit.load(std::sync::atomic::Ordering::Relaxed) { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.
             let Some(y) = next else { self.b.insts.truncate(n as usize); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
