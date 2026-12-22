@@ -134,7 +134,7 @@ fn close(g: &G) {
     let b = &*g.base;
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() { let c = g.clos.at(i); if !c.kept.is_null() { c.kept = std::ptr::null(); } }
-    for i in b.atys as usize..g.atys.len() { g.atys.at(i).hid = 0; }
+    for i in b.atys as usize..g.atys.len() { if g.opaque(i as u32) { g.atys.at(i).hid = 0; } }
     // Also those of other crates, which this one may have asked for.
     for i in 0..g.consts.len() { let c = g.consts.at(i); if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
