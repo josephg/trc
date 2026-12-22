@@ -18,6 +18,8 @@ pub enum A {
     New,
     /// An integer literal.
     Lit,
+    /// One of the words that choose the arm.
+    Key,
 }
 pub struct Def {
     pub name: S,
@@ -25,6 +27,7 @@ pub struct Def {
     /// Arguments that must be there; the last one may be repeated up to `more` times.
     pub args: Vec<A>,
     pub more: usize,
+    pub keys: Vec<S>,
     /// Statements only: may leave the fn, whose result is `u64`.
     pub leaves: bool,
 }
@@ -33,9 +36,9 @@ pub struct ItemDef {
     pub name: S,
     pub text: String,
     pub style: usize,
-    ty: S,
     tr: S,
-    methods: Vec<S>,
+    /// The fn that calls all the methods.
+    all: S,
 }
 #[derive(Default)]
 pub struct Pool {
@@ -89,9 +92,9 @@ impl Names<'_> {
     }
 }
 /// Also names of macros and fns that programs use otherwise.
-const KEYWORDS: [&str; 24] = [
+const KEYWORDS: [&str; 27] = [
     "move", "match", "loop", "type", "macro", "assert", "panic", "matches", "vec", "hide", "mix", "stop", "is", "to", "list", "text", "trace", "warn", "try", "union", "final",
-    "add", "size", "slice",
+    "add", "size", "slice", "digest", "largest", "seed",
 ];
 
 fn k(r: &mut Rng) -> String {
@@ -115,7 +118,30 @@ fn step(r: &mut Rng, a: &str, b: &str) -> String {
     }
 }
 
+/// An operand macro with many arms, chosen by a word in front, as tables of instructions or errors have them.
+fn keyed(g: &mut Names) -> Def {
+    let name = g.mac();
+    let n = 6 + g.rng.zipf(24);
+    let mut w = g.words(n + 3);
+    let keys = w.split_off(3);
+    let (a, b, x) = (w[0], w[1], w[2]);
+    let r = &mut *g.rng;
+    let (pa, pb) = (format!("(${a} as u64)"), format!("(${b} as u64)"));
+    let arms: String = keys.iter().map(|key| match r.below(3) {
+        0 => format!("    ({key}, ${a}:expr, ${b}:expr) => {{{{\n        let {x} = {};\n        {}\n    }}}};\n", step(r, &pa, &pb), step(r, x, &pb)),
+        1 => format!("    ({key}, ${a}:expr, ${b}:expr) => {{\n        {name}!({}, ${b}, ${a})\n    }};\n", keys[0]).replace(&format!("{name}!({key},"), &format!("{name}!(@{key},")),
+        _ => format!("    ({key}, ${a}:expr, ${b}:expr) => {{\n        {}\n    }};\n", step(r, &pa, &pb)),
+    }).collect();
+    // The first arm is the one the others may use, so it uses none itself.
+    let arms = arms.replacen(&format!("{name}!(@{}, ${b}, ${a})", keys[0]), &step(r, &pa, &pb), 1);
+    Def { name, text: format!("macro_rules! {name} {{\n{arms}}}\n"), args: vec![A::Key, A::Num, A::Num], more: 0, keys, leaves: false }
+}
+
 pub fn op(g: &mut Names, inner: Option<&Def>) -> Def {
+    if g.rng.pct(12) {
+        return keyed(g);
+    }
+    let inner = inner.filter(|d| d.keys.is_empty());
     let name = g.mac();
     let w = g.words(6);
     let (a, b, c, x, y, z) = (w[0], w[1], w[2], w[3], w[4], w[5]);
@@ -173,7 +199,7 @@ pub fn op(g: &mut Names, inner: Option<&Def>) -> Def {
             vec![A::Num; 3], 0,
         ),
     };
-    Def { name, text: format!("macro_rules! {name} {{\n{body}}}\n"), args, more, leaves: false }
+    Def { name, text: format!("macro_rules! {name} {{\n{body}}}\n"), args, more, keys: vec![], leaves: false }
 }
 
 pub fn stmt(g: &mut Names) -> Def {
@@ -209,7 +235,7 @@ pub fn stmt(g: &mut Names) -> Def {
         ),
         _ => (format!("    (${a}:ident if ${c}:expr, ${b}:expr) => {{\n        if ${c} {{\n            ${a} = {};\n        }}\n    }};\n    (${a}:ident, ${b}:expr) => {{\n        {name}!(${a} if ${b} as u64 > 3, ${b});\n    }};\n", step(r, &format!("${a}"), &ub)), vec![A::Acc, A::Num], 0),
     };
-    Def { name, text: format!("macro_rules! {name} {{\n{body}}}\n"), args, more, leaves }
+    Def { name, text: format!("macro_rules! {name} {{\n{body}}}\n"), args, more, keys: vec![], leaves }
 }
 
 pub fn ty(g: &mut Names) -> Def {
@@ -220,12 +246,51 @@ pub fn ty(g: &mut Names) -> Def {
         1 => format!("(u64, [${a}; {}])", g.rng.range(2, 4)),
         _ => format!("(u64, (${a}, u8), bool)"),
     };
-    Def { name, text: format!("macro_rules! {name} {{\n    (${a}:ty) => {{\n        {b}\n    }};\n}}\n"), args: vec![], more: 0, leaves: false }
+    Def { name, text: format!("macro_rules! {name} {{\n    (${a}:ty) => {{\n        {b}\n    }};\n}}\n"), args: vec![], more: 0, keys: vec![], leaves: false }
 }
 pub fn pat(g: &mut Names) -> Def {
     let name = g.mac();
     let (a, b, c) = (g.rng.range(0, 9), g.rng.range(10, 20), g.rng.range(21, 90));
-    Def { name, text: format!("macro_rules! {name} {{\n    () => {{\n        {a} | {b}..={c}\n    }};\n}}\n"), args: vec![], more: 0, leaves: false }
+    Def { name, text: format!("macro_rules! {name} {{\n    () => {{\n        {a} | {b}..={c}\n    }};\n}}\n"), args: vec![], more: 0, keys: vec![], leaves: false }
+}
+
+/// A macro that makes getters: called with names of fields.
+pub fn getter(g: &mut Names) -> Def {
+    let name = g.mac();
+    let a = g.words(1)[0];
+    let text = format!("macro_rules! {name} {{\n    ($(${a}:ident),* $(,)?) => {{\n        $(\n            pub fn ${a}(&self) -> u64 {{\n                self.${a}.0\n            }}\n        )*\n    }};\n}}\n");
+    Def { name, text, args: vec![], more: 0, keys: vec![], leaves: false }
+}
+/// A struct with `n` fields whose types come from the macro `ty`, `per` getters from each call of `getter`, and the fn that
+/// makes one and adds it up.
+pub fn record(g: &mut Names, ty: &Def, getter: S, n: usize, per: usize) -> (String, S) {
+    let (strukt, make) = (g.ty(), g.f());
+    let fields = g.words(n);
+    let mut s = format!("pub struct {strukt} {{\n");
+    let mut init = String::new();
+    for x in &fields {
+        let t = g.rng.pick(&["u8", "u16", "u32", "u64", "usize"]);
+        s += &format!("    pub {x}: {}!({t}),\n", ty.name);
+        let c = ty.text.as_str();
+        let k = g.rng.range(1, 99);
+        let rest = if c.contains("(u64, [") {
+            let n: String = c.split("; ").nth(1).unwrap().chars().take_while(|c| c.is_ascii_digit()).collect();
+            format!("[seed as {t}; {n}]")
+        } else if c.contains("bool") {
+            format!("(seed as {t}, 1), true")
+        } else {
+            format!("seed as {t}")
+        };
+        init += &format!("        {x}: (seed ^ {k}, {rest}),\n");
+    }
+    s += &format!("}}\n\nimpl {strukt} {{\n");
+    for c in fields.chunks(per) {
+        s += &format!("    {getter}!({});\n", c.join(", "));
+    }
+    s += &format!("}}\n\npub fn {make}(seed: u64) -> u64 {{\n    let made = {strukt} {{\n{init}    }};\n    let mut sum = seed;\n");
+    s += &uses(&fields.iter().map(|f| format!("made.{f}()")).collect::<Vec<_>>());
+    s += "    sum\n}\n\n";
+    (s, make)
 }
 
 pub fn literal(r: &mut Rng) -> String {
@@ -239,13 +304,14 @@ fn sentence(r: &mut Rng, ind: &str) -> String {
 }
 
 /// The styles: 0 newtypes for numbers, 1 a trait for many types, 2 enums with tables, 3 constants, 4 records, 5 fns.
-pub fn item(g: &mut Names) -> ItemDef {
-    let style = [0, 1, 2, 3, 4, 5][g.rng.weighted(&[3.0, 3.0, 2.0, 2.0, 2.0, 1.0])];
+/// One in `many` percent makes many methods.
+pub fn item(g: &mut Names, many: usize) -> ItemDef {
+    let style = g.rng.weighted(&[3.0, 3.0, 2.0, 2.0, 2.0, 1.0]);
     let name = g.mac();
     let tr = g.ty();
-    let ty = g.ty();
-    let n = 2 + g.rng.below(4);
+    let n = 2 + if g.rng.pct(many) { 6 + g.rng.below(24) } else { g.rng.below(4) };
     let methods: Vec<S> = (0..n).map(|_| g.f()).collect();
+    let all = g.f();
     let w = g.words(5);
     let (x, y, z, u, v) = (w[0], w[1], w[2], w[3], w[4]);
     let r = &mut *g.rng;
@@ -255,6 +321,11 @@ pub fn item(g: &mut Names) -> ItemDef {
         0 => {
             text += &head;
             text += &format!("    ($($(#[${x}:meta])* ${y}:vis struct ${z}:ident(${u}:ident);)*) => {{\n        $(\n            $(#[${x}])*\n            #[derive(Clone, Copy)]\n            ${y} struct ${z}(${u});\n\n            impl ${z} {{\n                pub const MAX: ${z} = ${z}(${u}::MAX);\n\n                #[inline]\n                pub fn new({v}: u64) -> ${z} {{\n                    ${z}({v} as ${u})\n                }}\n\n                pub fn index(self) -> usize {{\n                    self.0 as usize\n                }}\n\n                pub fn raw(self) -> u64 {{\n                    self.0 as u64\n                }}\n\n                pub fn next(self) -> ${z} {{\n                    ${z}(self.0.wrapping_add(1))\n                }}\n");
+            text += &format!("\n                pub fn {all}(seed: u64) -> u64 {{\n                    let mut {v} = seed;\n");
+            for m in &methods[1..] {
+                text += &format!("                    {v} = $crate::mix({v}, ${z}::new({v}).{m}(${z}::MAX));\n");
+            }
+            text += &format!("                    {v}\n                }}\n");
             for m in &methods[1..] {
                 text += &format!("\n                pub fn {m}(&self, other: ${z}) -> u64 {{\n                    let {v} = self.raw();\n                    {}\n                }}\n", step(r, v, "other.raw()"));
             }
@@ -265,7 +336,11 @@ pub fn item(g: &mut Names) -> ItemDef {
             for m in &methods {
                 text += &format!("\n    fn {m}(&self, {v}: u64) -> u64;\n");
             }
-            text += "}\n\n";
+            text += &format!("\n    fn {all}(&self, {v}: u64) -> u64 {{\n        let mut {u} = {v};\n");
+            for m in &methods {
+                text += &format!("        {u} = crate::mix({u}, self.{m}({u}));\n");
+            }
+            text += &format!("        {u}\n    }}\n}}\n\n");
             text += &head;
             text += &format!("    ($(${x}:ident: ${y}:literal),* $(,)?) => {{\n        $(\n            impl $crate::{tr} for ${x} {{\n                const BITS: u32 = ${y};\n");
             for m in &methods {
@@ -295,7 +370,7 @@ pub fn item(g: &mut Names) -> ItemDef {
             text += &format!("    ($(${y}:vis fn ${z}:ident(${u}:ident, ${v}:ident) = ${x}:expr;)*) => {{\n        $(\n            #[inline]\n            ${y} fn ${z}(${u}: u64, ${v}: u64) -> u64 {{\n                debug_assert!(${u} <= u64::MAX);\n                ${x}\n            }}\n        )*\n    }};\n}}\n");
         }
     }
-    ItemDef { name, text, style, ty, tr, methods }
+    ItemDef { name, text, style, tr, all }
 }
 
 impl ItemDef {
@@ -307,40 +382,37 @@ impl ItemDef {
         self.style == 1
     }
     /// A call, and `u64` operands that use what it makes, with `seed` in scope.
-    pub fn call(&self, g: &mut Names) -> (String, Vec<String>) {
+    /// `long` percent of the calls have more entries than one would write by hand elsewhere.
+    pub fn call(&self, g: &mut Names, long: usize) -> (String, Vec<String>) {
+        let more = if g.rng.pct(long) { 3 + g.rng.below(12) } else { 0 };
         let name = self.name;
-        let _ = self.ty;
         let mut u = vec![];
         let mut s = format!("{name}! {{\n");
         match self.style {
             0 => {
-                for _ in 0..1 + g.rng.below(3) {
+                for _ in 0..1 + more / 4 + g.rng.below(3) {
                     let t = g.ty();
                     let p = g.rng.pick(&TYPES);
                     s += &sentence(g.rng, "    ");
                     s += &format!("    pub struct {t}({p});\n");
                     u.push(format!("{t}::new(seed).next().raw()"));
-                    for m in &self.methods[1..] {
-                        u.push(format!("{t}::new(seed).{m}({t}::MAX)"));
-                    }
+                    u.push(format!("{t}::{}(seed)", self.all));
                 }
             }
             1 => {
                 let from = g.rng.below(4);
-                let to = (from + 3 + g.rng.below(4)).min(TYPES.len());
+                let to = (from + 3 + more + g.rng.below(4)).min(TYPES.len());
                 for t in &TYPES[from..to] {
                     let bits = t[1..].parse().unwrap_or(64);
                     s += &format!("    {t}: {bits},\n");
-                    for m in &self.methods {
-                        u.push(format!("crate::{}::{m}(&(seed as {t}), {})", self.tr, k(g.rng)));
-                    }
+                    u.push(format!("crate::{}::{}(&(seed as {t}), {})", self.tr, self.all, k(g.rng)));
                 }
             }
             2 => {
                 let t = g.ty();
                 s += &sentence(g.rng, "    ");
                 s += &format!("    pub enum {t} {{\n");
-                let n = 3 + g.rng.below(9);
+                let n = 3 + 3 * more + g.rng.below(9);
                 let mut code = 0;
                 for w in g.words(n) {
                     s += &format!("        {} = {code},\n", names::camel(w));
@@ -351,7 +423,7 @@ impl ItemDef {
                 u.push(format!("{t}::ALL[(seed & 1) as usize].name().len() as u64"));
             }
             3 => {
-                for _ in 0..2 + g.rng.below(8) {
+                for _ in 0..2 + 3 * more + g.rng.below(8) {
                     let n = g.fresh(names::const_name);
                     if g.rng.pct(30) {
                         s += &sentence(g.rng, "    ");
@@ -365,7 +437,7 @@ impl ItemDef {
                 let t = g.ty();
                 s += &sentence(g.rng, "    ");
                 s += &format!("    pub struct {t} {{\n");
-                let n = 2 + g.rng.below(5);
+                let n = 2 + more + g.rng.below(5);
                 let w = g.words(n + 1);
                 let f: Vec<S> = w.into_iter().filter(|w| *w != "total").take(n).collect();
                 let mut set = String::new();
@@ -377,7 +449,7 @@ impl ItemDef {
                 u.push(format!("{t}::new(){set}.total()"));
             }
             _ => {
-                for _ in 0..2 + g.rng.below(4) {
+                for _ in 0..2 + 2 * more + g.rng.below(4) {
                     let f = g.f();
                     let w = g.words(2);
                     let e = step(g.rng, w[0], w[1]).replace("$crate", "crate");

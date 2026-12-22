@@ -3,6 +3,7 @@
 
 use crate::ast::*;
 use crate::kinds::*;
+use crate::macros::defs::{self, Def, ItemDef, Names, Pool, A};
 use crate::names;
 use crate::real::Kind;
 use crate::rng::Rng;
@@ -1743,3 +1744,4 @@ impl<'w> Gen<'w> {
 
 include!("stmts.rs");
 include!("extras.rs");
+include!("extras_macros.rs");

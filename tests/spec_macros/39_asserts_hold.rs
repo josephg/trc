@@ -1,5 +1,5 @@
-// Assertions that hold: evaluated once, in order; messages are not evaluated; as expressions of type `()`, in fns, closures,
-// macros and arms.
+// Assertions that hold: evaluated once, in order; messages are not evaluated; as expressions of type `()`, in fns,
+// closures, macros and arms.
 extern "C" {
     fn putchar(c: i32) -> i32;
 }

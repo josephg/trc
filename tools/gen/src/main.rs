@@ -2,7 +2,7 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
-       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--seed S] [-o FILE]
+       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--macros [--handwritten]] [--seed S] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
@@ -58,7 +58,7 @@ fn main() {
     let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let (mut level, mut extra_impls, mut extra_traits, mut decoys) = (None, 0, 0, false);
     let mut mix = false;
-    let (mut with_closures, mut with_drop) = (false, false);
+    let (mut with_closures, mut with_drop, mut with_macros) = (false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
@@ -82,6 +82,7 @@ fn main() {
             "--extra-traits" => extra_traits = val().parse().unwrap_or_else(|_| die("bad --extra-traits")),
             "--decoys" => decoys = true,
             "--closures" => with_closures = true,
+            "--macros" => with_macros = true,
             "--drop" => with_drop = true,
             "--mix" => mix = true,
             "--handwritten" => handwritten = true,
@@ -96,14 +97,14 @@ fn main() {
     let generics = profile == "generics" && !fuzz;
     let traits = profile == "traits" && !fuzz;
     let real = profile == "real" && !fuzz;
-    if real && (uses.is_some() || handwritten || paren_commas) {
-        die("of the options for generics, profile real has only --instances");
+    if real && (uses.is_some() || handwritten && !with_macros || paren_commas) {
+        die("of the options for generics, profile real has only --instances, and --handwritten with --macros");
     }
     let closures = profile == "closures" && !fuzz;
     let drops = profile == "drop" && !fuzz;
     let macros = profile == "macros" && !fuzz;
-    if (with_closures || with_drop) && !real {
-        die("--closures and --drop need --profile real");
+    if (with_closures || with_drop || with_macros) && !real {
+        die("--closures, --drop and --macros need --profile real");
     }
     if mix && !closures {
         die("--mix needs --profile closures");
@@ -171,7 +172,8 @@ fn main() {
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::macros::program(&minigen::macros::Cfg { seed, lines, uses, handwritten })
     } else {
-        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, profile: Box::leak(profile.into_boxed_str()) })
+        let text = program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, macros: with_macros, profile: Box::leak(profile.into_boxed_str()) });
+        if with_macros && handwritten { minigen::macros::expand::expand(&text) } else { text }
     };
     match out {
         Some(f) => std::fs::write(&f, text).unwrap_or_else(|e| die(&format!("{f}: {e}"))),

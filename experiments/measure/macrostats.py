@@ -19,7 +19,7 @@ for d in sys.argv[1:]:
         # A long name has a line of its own.
         text = re.sub(r'(macro-stats [^\s=-]\S{24,}) *\nmacro-stats ', r'\1 ', open(f, errors='replace').read())
         for l in text.split('\n'):
-            m = re.match(r'macro-stats (\S+)\s+([\d_]+)\s+([\d_]+)\s+[\d.]+\s+([\d_]+)', l)
+            m = re.match(r'macro-stats (\S+)\s+([\d_]+)\s+([\d_]+)\s+[\d_.]+\s+([\d_]+)', l)
             if not m or m[1] == '...': continue
             uses, lines, by = (int(x.replace('_', '')) for x in m.group(2, 3, 4)); name = m[1]
             if name.startswith('#[derive'): k = 'derive'

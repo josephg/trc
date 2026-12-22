@@ -102,7 +102,8 @@ fn main() {
     p(id_of(&d));
     p(total(&d, &Duo(1u8, 2u8)));
     nl();
-    show!(tag::<u8>(), tag::<wrap!(i64)>(), tag::<Duo<Wrap<u8>, Wrap<Wrap<i64>>>>(), id_of(&5u8), total::<u8, i64>(&1, &2));
+    show!(tag::<u8>(), tag::<wrap!(i64)>(), tag::<Duo<Wrap<u8>, Wrap<Wrap<i64>>>>(), id_of(&5u8));
+    show!(total::<u8, i64>(&1, &2));
     nl();
     p(size!(Wrap<Wrap<u16>>));
     p(size!([Duo<u8, Wrap<u8>>; 3]));

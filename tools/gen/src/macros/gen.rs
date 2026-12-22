@@ -120,7 +120,7 @@ impl Gen {
             _ => format!("({a}) % 1000 > {}", self.rng.range(0, 999)),
         }
     }
-    fn arguments(&mut self, args: &[A], more: usize) -> (Vec<String>, Option<String>) {
+    fn arguments(&mut self, args: &[A], more: usize, keys: &[S]) -> (Vec<String>, Option<String>) {
         self.nest += 1;
         let mut new = None;
         let mut v = vec![];
@@ -135,6 +135,7 @@ impl Gen {
                     new = Some(n.clone());
                     n
                 }
+                A::Key => self.rng.pick(keys).to_string(),
                 A::Lit => defs::literal(&mut self.rng),
             };
             v.push(s);
@@ -145,7 +146,8 @@ impl Gen {
     fn op(&mut self, i: usize) -> String {
         self.cost += 20 * self.mult;
         let (args, more, name) = (self.pool.ops[i].args.clone(), self.pool.ops[i].more, self.pool.ops[i].name);
-        let (a, _) = self.arguments(&args, more);
+        let keys = self.pool.ops[i].keys.clone();
+        let (a, _) = self.arguments(&args, more, &keys);
         format!("{name}!({})", a.join(", "))
     }
     fn line(&mut self, ind: usize, s: &str) {
@@ -257,7 +259,7 @@ impl Gen {
                 Some(Todo::Stmt(i)) => {
                     let (args, more, name) = (self.pool.stmts[i].args.clone(), self.pool.stmts[i].more, self.pool.stmts[i].name);
                     self.cost += 60 * self.mult;
-                    let (a, new) = self.arguments(&args, more);
+                    let (a, new) = self.arguments(&args, more, &[]);
                     self.line(ind, &format!("{name}!({});", a.join(", ")));
                     self.vars.extend(new.map(|name| Var { name, ty: T64, acc: true }));
                 }
@@ -326,7 +328,7 @@ impl Gen {
         let d = defs::pat(&mut self.names());
         self.pool.pats.push(d);
         let ty = defs::ty(&mut self.names());
-        let items = vec![defs::item(&mut self.names()), defs::item(&mut self.names())];
+        let items = vec![defs::item(&mut self.names(), 10), defs::item(&mut self.names(), 10)];
         let mut texts: Vec<String> = self.pool.ops.iter().chain(&self.pool.stmts).chain(&self.pool.pats).chain([&ty]).map(|d| d.text.clone()).collect();
         for d in &items {
             texts.push(d.text.clone());
@@ -387,43 +389,22 @@ impl Gen {
         let (items, ty) = self.macros(uses, &mut todo);
         let mut runs = vec![];
         // Types from the type macro, in a struct whose accessors come from another.
-        let (getter, strukt, make) = { let mut g = self.names(); (g.mac(), g.ty(), g.f()) };
-        let f = self.names().words(uses.min(12) + 3);
-        let (fields, w) = f.split_at(uses.min(12));
-        self.out += &format!("macro_rules! {getter} {{\n    ($(${0}:ident),* $(,)?) => {{\n        $(\n            pub fn ${0}(&self) -> u64 {{\n                self.${0}.0\n            }}\n        )*\n    }};\n}}\n\npub struct {strukt} {{\n", w[0]);
-        let mut init = String::new();
-        for x in fields {
-            let t = self.rng.pick(&["u8", "u16", "u32", "u64", "usize"]);
-            self.out += &format!("    pub {x}: {}!({t}),\n", ty.name);
-            let c = ty.text.as_str();
-            let v = if c.contains("(u64, [") {
-                let n: String = c.split("; ").nth(1).unwrap().chars().take_while(|c| c.is_ascii_digit()).collect();
-                format!("(seed ^ {}, [seed as {t}; {n}])", self.rng.range(1, 99))
-            } else if c.contains("bool") {
-                format!("(seed ^ {}, (seed as {t}, 1), true)", self.rng.range(1, 99))
-            } else {
-                format!("(seed ^ {}, seed as {t})", self.rng.range(1, 99))
-            };
-            init += &format!("        {x}: {v},\n");
-        }
-        self.out += &format!("}}\n\nimpl {strukt} {{\n");
-        for c in fields.chunks(3) {
-            self.out += &format!("    {getter}!({});\n", c.join(", "));
-        }
-        self.out += &format!("}}\n\npub fn {make}(seed: u64) -> u64 {{\n    let made = {strukt} {{\n{init}    }};\n    let mut sum = seed;\n");
-        self.out += &defs::uses(&fields.iter().map(|f| format!("made.{f}()")).collect::<Vec<_>>());
-        self.out += "    sum\n}\n\n";
+        let getter = defs::getter(&mut self.names());
+        self.out += &getter.text;
+        self.out.push('\n');
+        let (s, make) = defs::record(&mut self.names(), &ty, getter.name, uses.min(12), 3);
+        self.out += &s;
         runs.push(make);
         for d in &items {
             let mut u = vec![];
             for _ in 0..if d.once() { 1 } else { uses } {
-                let (s, x) = d.call(&mut Names { rng: &mut self.rng, used: &mut self.used });
+                let (s, x) = d.call(&mut Names { rng: &mut self.rng, used: &mut self.used }, 0);
                 self.out += &s;
                 self.out.push('\n');
                 u.extend(x);
             }
             let f = self.names().f();
-            self.out += &format!("pub fn {f}(seed: u64) -> u64 {{\n    let mut sum = seed;\n{}    sum\n}}\n\n", defs::uses(&u).replace("crate::mix", "crate::mix"));
+            self.out += &format!("pub fn {f}(seed: u64) -> u64 {{\n    let mut sum = seed;\n{}    sum\n}}\n\n", defs::uses(&u));
             runs.push(f);
         }
         let from = self.funcs.len();

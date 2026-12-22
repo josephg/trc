@@ -225,6 +225,22 @@ fn arms(v: &[Tok]) -> Vec<Arm> {
     r
 }
 
+/// The index after the token, group or list of type arguments at `i` of an expression.
+fn skip(v: &[Tok], i: usize) -> usize {
+    if open(&v[i]) {
+        return partner(v, i) + 1;
+    }
+    let operand = i == 0 || matches!(v[i - 1].s(), "::" | "," | "(" | "=" | "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "&&" | "||" | "!");
+    let (mut j, mut d) = (i, 0);
+    while operand && v[i].is("<") && j < v.len() {
+        d += v[j].is("<") as i32 - v[j].is(">") as i32 - 2 * v[j].is(">>") as i32;
+        j = if open(&v[j]) { partner(v, j) + 1 } else { j + 1 };
+        if d <= 0 {
+            return j;
+        }
+    }
+    i + 1
+}
 /// End of a fragment that starts at `i`.
 fn fragment(v: &[Tok], i: usize, kind: &str) -> Option<usize> {
     let t = v.get(i)?;
@@ -234,7 +250,7 @@ fn fragment(v: &[Tok], i: usize, kind: &str) -> Option<usize> {
             if angles {
                 d += v[j].is("<") as i32 - v[j].is(">") as i32 - 2 * v[j].is(">>") as i32;
             }
-            j = if open(&v[j]) { partner(v, j) + 1 } else { j + 1 };
+            j = if angles && !open(&v[j]) { j + 1 } else { skip(v, j) };
         }
         (j > i).then_some(j)
     };
@@ -475,7 +491,7 @@ impl Ex {
                     v.push(a[from..i].to_vec());
                     from = i + 1;
                 }
-                i = if open(&a[i]) { partner(a, i) + 1 } else { i + 1 };
+                i = skip(a, i);
             }
             if from < a.len() { v.push(a[from..].to_vec()) }
             v
@@ -545,7 +561,7 @@ impl Ex {
             self.count += 1;
             let k = self.count;
             let all = statement && arm.leaks;
-            let rename = |x: &str| (arm.locals.contains(x) && (all || s.contains(x))).then(|| format!("{x}_{k}"));
+            let rename = |x: &str| (arm.locals.contains(x) && (all || s.contains(x))).then(|| format!("{x}_m{k}"));
             let mut out = vec![];
             let by = ind as isize - arm.indent as isize;
             Tr { rename: &rename }.body(&arm.body, &b, by, &mut out);
@@ -584,7 +600,7 @@ impl Ex {
                 i += 1;
                 continue;
             }
-            let call = name(&v[i]) && v.get(i + 1).is_some_and(|t| t.is("!"));
+            let call = name(&v[i]) && v.get(i + 1).is_some_and(|t| t.is("!") && t.ws().is_empty());
             if call && v[i].is("macro_rules") {
                 let j = partner(&v, i + 3);
                 self.defs.insert(v[i + 2].s().into(), Rc::new(arms(&v[i + 4..j])));

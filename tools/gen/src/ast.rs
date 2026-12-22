@@ -63,6 +63,14 @@ pub enum St {
     Blank,
 }
 
+/// The brackets of a call: `name![` calls a macro with square ones.
+fn brackets(f: S) -> (S, char, char) {
+    match f.strip_suffix('[') {
+        Some(f) => (f, '[', ']'),
+        None => (f, '(', ')'),
+    }
+}
+
 impl E {
     pub fn bx(self) -> Box<E> {
         Box::new(self)
@@ -185,11 +193,12 @@ impl Printer<'_> {
                 true
             }
             E::Call(f, a) => {
+                let (f, open, close) = brackets(f);
                 self.out.push_str(f);
-                self.out.push('(');
+                self.out.push(open);
                 let from = self.out.len();
                 let r = self.list(a, lim) && self.out.len() - from <= 60;
-                self.out.push(')');
+                self.out.push(close);
                 r
             }
             E::M(r, m, a) => {
@@ -398,6 +407,20 @@ impl Printer<'_> {
             self.expr(e, ind, room);
         }
     }
+    /// Arguments of a macro, one per line and without a last comma.
+    fn mac(&mut self, f: S, v: &[E], ind: usize) {
+        let (_, open, close) = brackets(f);
+        self.out.push(open);
+        for (i, a) in v.iter().enumerate() {
+            self.nl(ind + 4);
+            self.expr(a, ind + 4, 1);
+            if i + 1 < v.len() {
+                self.out.push(',');
+            }
+        }
+        self.nl(ind);
+        self.out.push(close);
+    }
     fn args(&mut self, v: &[E], ind: usize) {
         if v.is_empty() {
             self.out.push_str("()");
@@ -428,8 +451,12 @@ impl Printer<'_> {
                 self.expr(x, ind, room);
             }
             E::Call(f, a) => {
-                self.out.push_str(f);
-                self.args(a, ind);
+                self.out.push_str(brackets(f).0);
+                if f.contains('!') {
+                    self.mac(f, a, ind);
+                } else {
+                    self.args(a, ind);
+                }
             }
             E::M(r, m, a) => {
                 if matches!(**r, E::M(..)) {

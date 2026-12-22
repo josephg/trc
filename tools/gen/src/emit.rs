@@ -272,6 +272,10 @@ fn assemble(s: &mut Slot, w: &World, budget: u64) {
     out.push_str(&g.x.text);
     out.push_str(&g.drivers(budget));
     if w.real() {
+        let macros = g.macro_text();
+        if !macros.is_empty() {
+            out.insert_str(uses, &format!("\n{macros}"));
+        }
         out.insert_str(uses, &g.trait_uses());
     }
     s.text = out;
@@ -383,6 +387,13 @@ pub fn program(cfg: Cfg) -> String {
     }
     if w.cfg.drops {
         out.push_str(crate::body::DROP_PRELUDE);
+    }
+    if w.cfg.macros {
+        out.push_str(crate::body::MACRO_PRELUDE);
+        if w.cfg.drops {
+            out.push_str(crate::body::MACRO_DROP_PRELUDE);
+        }
+        out.push_str(&crate::body::macro_root(&w));
     }
     let mut rng = crate::rng::Rng::stream(seed, 7);
     for (name, ty, max) in [("BYTES", "u8", 255), ("HALVES", "u16", 65535), ("WORDS", "u32", 65535), ("LONGS", "u64", 1 << 40), ("SIZES", "usize", 4095)] {
