@@ -495,7 +495,7 @@ Each worker has 512 direct-mapped entries in front of it: 256 for arrays and sli
 
 #### 4.4.3 Layout
 
-Fields are laid out in declaration order with C alignment. An enum is a tag of 1, 2, 4 or 8 bytes, the smallest that holds all discriminants, followed by the union of payloads. An enum without payloads is a scalar. A marker in the layout entry detects recursive types. Layouts of applied generic types are computed on demand by any worker; racing workers write equal values, and a depth limit of 200 replaces the marker.
+Fields are laid out in declaration order with C alignment. An enum is a tag of 1, 2, 4 or 8 bytes, the smallest that holds all discriminants, followed by the union of payloads. An enum without payloads is a scalar. A marker in the layout entry detects recursive types. Layouts of applied generic types are computed on demand by any worker, without a lock. Racing workers write equal values, but that is not enough: **pack size, alignment and kind into one 64-bit word, store it with release and load it with acquire ordering**. An earlier version stored the fields separately, so another worker could see the new size with the old alignment. That gave a wrong executable in about 1 of 1000 runs of one generic program with two threads. Also, and a depth limit of 200 replaces the marker.
 
 #### 4.4.4 Values of parameter type
 
@@ -965,7 +965,7 @@ Speed per token depends strongly on what the tokens are. m1 comes from a generat
 
 - **Differential testing.** Mini is a subset of Rust, so `rustc` is the oracle. Compile with `-C opt-level=0 -C debug-assertions=on -C overflow-checks=on -C panic=abort`, run both programs, and compare standard output and exit status. A Rust abort with "panicked at" corresponds to exit status 101.
 - **Fuzzing.** A generator writes well-typed programs whose `main` prints checksums, with an option for programs that panic. Mix lengths: several bugs appeared only in programs of 600 lines or more. Fuzzing found seven root causes; three were silent miscompilation or a hang. Most came from look-ahead over tokens and from pushing expected types too far (4.5.3). The fixes cost 1.2% on m1 (Ryzen, 261.0 to 264.0 ms, `8ead3a9` to `43b2935`).
-- **Determinism.** Compile k10, k100 and m1 several times with 1, 2, 3 and 8 threads and require one distinct hash per input. This also finds data races.
+- **Determinism.** Compile k10, k100 and m1 several times with 1, 2, 3 and 8 threads and require one distinct hash per input. This also finds frequent data races. A rare one needs a stress run: the same input thousands of times at 2, 3 and 8 threads, compared with the output at one thread.
 - m1's output has been checked for determinism, but not run against `rustc`.
 
 ---
