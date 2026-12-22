@@ -588,7 +588,7 @@ impl Wasm {
     fn fill(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let e = ins.a as usize;
-        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], b.extra[e + 3]);
+        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3]));
         let l = g.layout(res(g, b.ltres, ins.ty));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
         let scalar = l.kind != 0 && ins.x == 0;

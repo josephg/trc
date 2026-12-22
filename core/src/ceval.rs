@@ -147,18 +147,20 @@ pub fn declare(g: &G, c: usize) {
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
+pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
+pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); fx.const_init(ty) });
+    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); if one { fx.const_one(ty) } else { fx.const_init(ty) } });
     fx.finish();
-    let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).unwrap_or_else(|| {
+    let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
         let o = unsafe { &*g.objs[outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE)) as usize] };
+        if wide::is_wide(ty) { return i128::from_le_bytes(o.bytes[..16].try_into().unwrap()); }
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
         let n = 1 << (kd & 3);
         x[..n].copy_from_slice(&o.bytes[..n]);
-        wrap(i64::from_le_bytes(x), kd)
+        wrap(i64::from_le_bytes(x), kd) as i128
     });
     let p = fx.p;
     POOL.with(|p| p.borrow_mut().push(fx));
@@ -177,7 +179,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, a.ty, ty);
+        let (d, p) = anon(g, x.tok, a.module, a.ty, ty, false);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
         x.disc = d;
     }
@@ -293,6 +295,10 @@ pub fn build(g: &G, c: usize) {
 
 fn cycle(g: &G, c: u32) -> ! { let k = &g.consts[c as usize]; fail(k.tok, format!("cycle while evaluating constant `{}`", g.name(k.name))) }
 thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
+/// In place of a const: the value of a const parameter, for which `args` stands.
+pub const CPAR: u32 = NONE;
+/// The same for the halves of an `i128` or `u128`.
+pub const CPAR_LO: u32 = NONE - 1; pub const CPAR_HI: u32 = NONE - 2;
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask; one at a time evaluates.
 pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let h = crate::util::mix((c as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
@@ -310,6 +316,10 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, val: 0, obj: 0 };
+    if c >= CPAR_HI {
+        let half = match g.tys[args as usize] { Tk::Val(_, lo, _) if c == CPAR_LO => lo, Tk::Val(_, _, hi) if c == CPAR_HI => hi, _ => args };
+        (r.scalar, r.val) = (true, g.num(half));
+        return g.kmap.get(h, eq, || g.kinsts.push(r)); }
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
     if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
@@ -532,8 +542,8 @@ impl Vm<'_> {
                     d.v += x[1] as i64;
                     let mut src = val!(x[2]);
                     if i.op == op::COPY { src.v += x[3] as i64; self.copy(d, src, ty, 1); }
-                    else if l.kind != 0 && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..x[3] { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } }
-                    else { self.copy(d, src, ty, x[3]); }
+                    else if l.kind != 0 && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..g.flen(b.ltres, x[3]) { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } }
+                    else { self.copy(d, src, ty, g.flen(b.ltres, x[3])); }
                 }
                 op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { self.bad("slice out of bounds, or overflow, in constant"); },

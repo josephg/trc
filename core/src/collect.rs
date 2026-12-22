@@ -210,12 +210,15 @@ impl<'g> Collect<'g> {
     /// Skips `<...>` if present: (token of `<` or 0, number of type parameters).
     fn skip_generics(&mut self) -> (u32, u32) {
         if self.t() != k::LT { return (0, 0); }
-        let n = self.g.generics(self.p, |_| {});
-        let r = (if n.0 == 0 { 0 } else { self.p }, n.0);
+        let (g, mut c) = (self.g, 0);
+        let n = g.generics(self.p, |_, q| if g.tok(q - 1) == kw(s::CONST) { c = GC; });
+        let r = (if n.0 == 0 { 0 } else { self.p | c }, n.0);
         self.p = n.1;
         r
     }
-    fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !matches!(self.t() & 63, k::LC | k::SEMI) { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
+    /// At the `{` of a body, not of a generic argument?
+    fn at_body(&self) -> bool { self.t() & 63 == k::LC && !matches!(self.g.tok(self.p + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR) }
+    fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !self.at_body() && self.t() & 63 != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
     fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
     /// Reads items up to `end`. A module is an item that starts at its `{` and one that ends at its `}`: chunks may begin and end within.
     fn items(&mut self, end: u32) { while self.p < end { if self.t() == k::RC { self.leave(); } else { self.item(); } } }
@@ -314,14 +317,14 @@ impl<'g> Collect<'g> {
                 let neg = self.t() == k::BANG && !matches!(g.tok(self.p + 1), x if x & 63 == k::LC || x == kw(s::FOR)) && self.eat(k::BANG);
                 let ty_tok = self.p;
                 let mut for_tok = 0;
-                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
+                while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
                 if for_tok == 0 && (neg || uns) { fail(ty_tok, if neg { "inherent impls cannot be negative" } else { "inherent impls cannot be unsafe" }); }
                 let items = self.o.assoc.len() as u32;
                 if !self.block(first, |c, e| c.impl_items(e, for_tok != 0)) { return; }
                 let n = self.o.assoc.len() as u32 - items;
                 let id = self.o.ntimpls;
                 if for_tok != 0 { self.o.ntimpls += 1; } else { self.o.inh += n; }
-                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id, neg, uns });
+                self.o.impls.push(Impl { module: self.m, gt, ty_tok, for_tok, items, n, id, neg, uns, inert: flags & attr::INERT != 0 });
             }
             s::TRAIT => {
                 let name = self.ident(); let (gt, n) = self.skip_generics();
@@ -329,7 +332,7 @@ impl<'g> Collect<'g> {
                 let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false, auto, uns };
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
-                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
+                while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } self.p += 1; }
                 if !self.block(first, |c, e| c.trait_items(e, id)) { return; }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
                 if auto && a.nf + a.nc + a.nt != 0 { fail(at, "auto traits cannot have associated items"); }
@@ -651,7 +654,7 @@ impl<'g> Collect<'g> {
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
-            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
+            loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: 0 });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))

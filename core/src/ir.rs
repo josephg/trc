@@ -132,7 +132,7 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{mods, res, Ty, BASE, LOCAL, NONE};
+        use crate::glob::{mods, res, Ty, BASE, LEN, LOCAL, NONE};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();
@@ -151,6 +151,7 @@ impl Body {
             slot(&mut i.ty);
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { slot(&mut i.b); }
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & NARGS) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
+            if i.op == op::FILL { let n = &mut self.extra[i.a as usize + 3]; if *n >= LEN { *n &= !LEN; slot(n); *n |= LEN; } }
         }
         slot(&mut self.ret);
         for l in &mut self.locals { slot(&mut l.ty); }
@@ -160,13 +161,14 @@ impl Body {
     }
     /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
     pub fn settle(&mut self, g: &crate::glob::G) {
-        use crate::glob::{res, LOCAL, NONE};
+        use crate::glob::{res, LEN, LOCAL, NONE};
         let lt = std::mem::take(&mut self.ltres);
         let f = |t: &mut u32| if *t & LOCAL != 0 && *t != NONE { *t = res(g, &lt, *t); };
         for i in &mut self.insts {
             f(&mut i.ty);
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) { f(&mut i.b); }
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & NARGS) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
+            if i.op == op::FILL { let n = &mut self.extra[i.a as usize + 3]; if *n >= LEN { *n &= !LEN; f(n); *n |= LEN; } }
         }
         f(&mut self.ret);
         for l in &mut self.locals { f(&mut l.ty); }

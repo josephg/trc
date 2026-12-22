@@ -943,6 +943,7 @@ Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_
 | patterns, exhaustiveness | +0.1% | +0.1% | +0.3% | +0.3% | 5,152 |
 | statics, `const { }`, promotion (medians in time, -j 1) | +0.6% | 0.0% | +0.9% | | 5,799 |
 | the same with main 31470d8 | +0.2% | -0.1% | -0.3% | -0.1% | 6,363 of 18,682 |
+| const generics (medians in time, -j 1) | +0.6% | +0.9% | +0.7% | +1.0% | 7,292 of 18,683 |
 
 **Attributes.** Those that occur in most files are found by symbol number, all others by text in a cold fn, so the table of predefined symbols does not grow. Positions in bodies cost one compare per element of a list. `feature` accepts nearly every name: a list of what is known would be 600 names of the
 compiler and as many of the library, and what a feature allows is an error of its own where it is used. The exceptions are those that change meaning silently (`never_type_fallback`, `no_core`, two of the patterns of 2024).
@@ -959,5 +960,12 @@ Text is compared in words of 8, 4, 2 and 1 bytes with immediates after its lengt
 **Statics and constants.** Evaluation is on demand, from any thread, under one lock. An object of a static exists before its value, so that statics can point to each other in circles; one of which only the address was needed gets its value when the outermost
 evaluation ends. The value is published by a new pointer in the table, never by changing the object: other threads may be reading it. Promotion looks at the tokens of an operand of `&` before compiling it (is this constant, by rustc's rules?), and only operands of `&` pay.
 A `const { }` or promoted value in a generic fn becomes a constant with the parameters of the fn. Constants in branches that are not taken must have a value too: a mark in the IR says where such a branch begins, and only bodies that have one are read again.
+An error is reported at the statement that ran: `Fx::marks` has where each begins, which only constants fill in.
+Imports are only what code refers to that `main` gets to (`link::live`), as after a linker's garbage collection. The search cost 5% of the time of m1, so it is left out if all names are in every libc.
 Statics of `extern` blocks are reached through the slots that calls to imported fns use anyway; in data the loader puts the address itself.
 
+**Const generics.** A constant argument is a type: `Tk::Val(type, value)`, interned like any other, so instances, unification, selection, coherence and images need no code of their own. The length of an array is either a number or, with bit 31, such a type (a parameter, a variable, a value),
+so programs without const generics see a compare per array type. Lists with constants are marked by a bit in the position of the list (`GC`): only these are looked at when arguments are checked. `N` in a body is `op::ACONST` with the parameter, as an associated constant is.
+Arrays in core (`core::array`) are generic over the length since then: `==`, order, `Hash`, `Debug`, `for` by value, `map`, `from_fn`. `Default` stays a macro for 0 to 32, as in Rust.
+The first version cost 5-8% (r100: 279.4 to 300.3 M instructions), and not because of constants: `array::IntoIter` was the first type of core with a `Drop`, and one such type turns on the tracking of moves for all bodies. That `Drop` only drops what
+the iterator holds, which does nothing as long as no type outside core has one. So a `Drop` marked `#[rustc_drops_only_contents]`, which only core may write, does not set `G::dr`; only `needs_drop` asks the types themselves then (`has_glue`). Without the mark, as for a guard of `RefCell`, it is set.

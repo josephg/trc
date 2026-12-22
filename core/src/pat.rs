@@ -152,6 +152,7 @@ impl Fx<'_> {
         if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) {
             let q = self.p;
             match self.path() {
+                P::Par(..) => fail(q, "const parameters cannot be referenced in patterns"),
                 P::Def(_, v) if dk(v) == d::CONST => {
                     let own = self.pty;
                     if self.g.consts[di(v)].kind != 0 { fail(q, "statics cannot be referenced in patterns"); }
@@ -206,7 +207,7 @@ impl Fx<'_> {
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
                 let q = self.p; let n = self.ident(); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
                 self.p += 1; self.eat(kw(s::MUT));
                 let q = self.p;
@@ -246,7 +247,7 @@ impl Fx<'_> {
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
-                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), _ => { fail(start, "expected pattern") } };
+                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => { fail(start, "expected pattern") } };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
@@ -415,6 +416,7 @@ impl Fx<'_> {
         let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ => { let m = format!("expected an array or slice, found `{}`", self.tn(ty)); fail(open, m) } };
         let nd = self.pnote(pn::SEQ, ty, rest.map_or(k, |r| r as u32) as i128, rest.map_or(0, |r| k - r as u32) as i128);
         self.pn[nd].x = rest.is_some() as u8;
+        let len = len.map(|n| self.known_len(n, k, rest.is_none(), open));
         // Start, offset, and for a slice its length.
         let (p, o, n) = if let Some(n) = len {
             if rest.is_none() && k != n || k > n { fail(open, format!("pattern requires {}{k} element{} but array has {n}", if rest.is_some() { "at least " } else { "" }, if k == 1 { "" } else { "s" })); }

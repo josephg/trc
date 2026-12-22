@@ -88,7 +88,7 @@ impl Fx<'_> {
                 if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty, t); }
                 self.learn(e.ty);
                 let e = E { ty: self.sh(e.ty), v: e.v };
-                let (n, known) = match self.lk_any(e.ty) { Lt::Tuple(_, n) if t & 63 == k::LP => (n, true), Lt::Array(_, n) if t & 63 == k::LB => (n, true), _ if t & 63 == k::LP && l.is_empty() => { self.must(e.ty, t::UNIT); (0, true) } _ => (0, false) };
+                let (n, known) = match self.lk_any(e.ty) { Lt::Tuple(_, n) if t & 63 == k::LP => (n, true), Lt::Array(_, n) if t & 63 == k::LB => (self.known_len(n, l.len() as u32, rest.is_none(), self.p), true), _ if t & 63 == k::LP && l.is_empty() => { self.must(e.ty, t::UNIT); (0, true) } _ => (0, false) };
                 if !known { if self.is_var(e.ty) { self.err("type annotations needed"); } let m = format!("mismatched types: `{}` cannot be taken apart like this", self.tn(e.ty)); self.err(m); }
                 let given = l.len() as u32 - rest.is_some() as u32;
                 if given > n || given != n && rest.is_none() { let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty)); self.err(m); }
