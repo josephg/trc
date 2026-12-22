@@ -94,7 +94,7 @@ const GAPS: usize = 1024;
 /// Where to cut the source: after a `}` in column 0. Pieces that fit in the cache together with their tokens are walked while they are there.
 fn chunks(src: &[u8], len: usize, threads: usize) -> Vec<(usize, usize, usize)> {
     // `CHUNK` is for tests: chunks of a few bytes. There is room for `GAPS` of them.
-    let want = std::env::var("CHUNK").ok().and_then(|x| x.parse().ok()).unwrap_or(if threads > 1 { (len / (threads * 4)).clamp(64 << 10, 256 << 10) } else { 256 << 10 }).max(len / (GAPS - 2));
+    let want = std::env::var("CHUNK").ok().and_then(|x| x.parse().ok()).unwrap_or(if threads > 1 { (len / (threads * 4)).clamp(64 << 10, 256 << 10) } else { 1 << 20 }).max(len / (GAPS - 2));
     let (mut v, mut s) = (vec![], 0);
     while s < len || v.is_empty() {
         let mut e = (s + want).min(len);
