@@ -113,12 +113,12 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
     let nt = g.tys.len();
     vec![t(&g.modules, g.modules.len()), t(&g.globs, g.globs.len()), t(&g.adts, g.adts.len()), t(&g.variants, g.variants.len()), t(&g.fields, g.fields.len()), t(&g.fns, g.fns.len()), t(&g.consts, g.consts.len()),
         t(&g.aliases, g.aliases.len()), t(&g.traits, g.traits.len()), t(&g.atys, g.atys.len()), t(&g.titems, g.titems.len()), t(&g.timpls, g.timpls.len()), t(&g.iitems, g.iitems.len()), t(&g.bounds, g.bounds.len()), t(&g.cands, g.cands.len()),
-        t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
+        t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.shapes, g.shapes.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
         t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym)]
 }
-const NAMES: [&str; 31] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side"];
+const NAMES: [&str; 32] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side"];
 /// Behind the tables: text, tokens, their side words.
-const TEXT: usize = 28;
+const TEXT: usize = 29;
 /// The parts of a region that are used, in whole pages.
 fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
     let mut l: Vec<(usize, usize)> = l.filter(|x| x.0 < x.1).map(|(s, e)| (s & !(ALIGN - 1), e.next_multiple_of(ALIGN))).collect();
@@ -146,7 +146,7 @@ fn close(g: &G) {
             Tk::App(a, s, n) => adt(a) | list(s, n),
             Tk::Tuple(s, n) => list(s, n),
             Tk::Array(e, n) => gp(e) | if n >= LEN { gp(n & !LEN) } else { 0 },
-            Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) => gp(e),
+            Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Dyn(_, e) => gp(e),
             _ => 0,
         };
         g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
@@ -158,7 +158,7 @@ fn close(g: &G) {
 fn plain(l: &mut [Tk]) {
     const { assert!(std::mem::size_of::<Tk>() == 16) };
     for t in l {
-        let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) | Tk::FnPtr(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) => 3, Tk::App(..) | Tk::Val(..) => 4 };
+        let n = match t { Tk::Prim => 1, Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) | Tk::FnPtr(_) => 2, Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::Dyn(..) => 3, Tk::App(..) | Tk::Val(..) => 4 };
         unsafe { std::ptr::write_bytes((t as *mut Tk as *mut u32).add(n), 0, 4 - n); }
     }
 }

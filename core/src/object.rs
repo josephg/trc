@@ -1,0 +1,434 @@
+//! `dyn A + Send`: the type, what is known of it, and vtables. See docs/design/dyn.md.
+//! The type is `Tk::Dyn(shape, types)`. The shape says which trait, which of its associated types are given and which auto traits are there; `types` is a
+//! tuple of the trait's arguments behind `Self` and then the associated types.
+use super::*;
+
+/// What a slot of a vtable behind the first three holds.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Slot { /** A fn of the trait, for these arguments of it. */ Fn(u32, Ty), /** The vtable of a supertrait. */ Up(Bound) }
+
+impl G {
+    /// Does the program have such types?
+    #[inline]
+    pub fn has_dyn(&self) -> bool { self.shapes.len() != 0 }
+    #[inline]
+    pub fn is_dyn(&self, t: Ty) -> bool { mods(t) == 0 && t & LOCAL == 0 && matches!(self.tys[t as usize], Tk::Dyn(..)) }
+    /// The trait or `NONE`, the associated types given, the auto traits; these two in the order of their numbers.
+    pub fn shape(&self, d: u32) -> (u32, &[u32], &[u32]) {
+        let d = d as usize;
+        let n = self.shapes[d + 1] as usize;
+        (self.shapes[d], self.shapes.slice(d + 2, n), self.shapes.slice(d + 3 + n, self.shapes[d + 2 + n] as usize))
+    }
+    pub fn mkshape(&self, tr: u32, items: &[u32], autos: &[u32]) -> u32 {
+        let mut l = vec![tr, items.len() as u32];
+        l.extend(items); l.push(autos.len() as u32); l.extend(autos);
+        let mut m = self.shapemap.lock().unwrap();
+        // Those from an image are not in the map yet.
+        if m.is_empty() { let mut d = 0; while d < self.shapes.len() { let (_, i, a) = self.shape(d as u32); let n = 3 + i.len() + a.len(); m.insert(self.shapes.slice(d, n).to_vec(), d as u32); d += n; } }
+        if let Some(d) = m.get(&l) { return *d; }
+        let d = self.shapes.extend(&l);
+        m.insert(l, d);
+        d
+    }
+    /// The arguments of a trait if `me` is its `Self` and `l` are the others.
+    fn on_self(&self, me: Ty, l: &[Ty]) -> Ty { if l.is_empty() { me } else { self.intern_tuple(&[&[me], l].concat()) } }
+    /// The trait of `dyn` type `t`, about `me`.
+    pub fn dyn_ref(&self, t: Ty, me: Ty) -> Option<Bound> {
+        let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
+        let (tr, items, _) = self.shape(d);
+        if tr == NONE { return None; }
+        let l = self.tuple_of(l);
+        Some(Bound { tr, args: self.on_self(me, &l[..l.len() - items.len()]) })
+    }
+    /// All that holds for `dyn` type `t` because it is one: its trait with the supertraits, what its associated types are, its auto traits.
+    pub fn dyn_bounds(&self, t: Ty) -> &'static [Bound] {
+        thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        if let Some(l) = self.dynb.lock().unwrap().get(&t) { return l; }
+        if DEPTH.get() > 16 { DEPTH.set(0); fail(0, "unsupported: a supertrait whose arguments depend on an associated type of the object"); }
+        DEPTH.set(DEPTH.get() + 1);
+        let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
+        let (_, items, autos) = self.shape(d);
+        let mut out: Vec<Bound> = self.dyn_ref(t, t).into_iter().collect();
+        self.supers(&mut out);
+        let l = self.tuple_of(l);
+        for (i, v) in items.iter().zip(&l[l.len() - items.len()..]) {
+            let tr = self.atys[*i as usize].tr;
+            let l: Vec<Bound> = out.iter().filter(|b| b.tr == tr).map(|b| Bound { tr: BIND | i, args: self.intern_tuple(&[b.args, *v]) }).collect();
+            out.extend(l);
+        }
+        out.extend(autos.iter().map(|a| Bound { tr: *a, args: t }));
+        DEPTH.set(DEPTH.get() - 1);
+        self.dynb.lock().unwrap().entry(t).or_insert(Box::leak(out.into_boxed_slice()))
+    }
+    /// Adds the supertraits of all in `out`, and what they say of associated types.
+    pub fn supers(&self, out: &mut Vec<Bound>) {
+        let mut i = 0;
+        while i < out.len() {
+            let b = out[i];
+            i += 1;
+            if b.tr & BIND != 0 { continue; }
+            if self.traits[b.tr as usize].state == 0 { crate::trait_bounds(self, b.tr as usize); }
+            let x = self.traits[b.tr as usize];
+            for s in self.bounds.slice(x.b0 as usize, x.ns as usize) { let b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !out.contains(&b) { out.push(b); } }
+        }
+    }
+    /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
+    #[inline]
+    pub fn virt(&self, tr: u32, args: Ty) -> bool { self.has_dyn() && self.is_dyn(self.trargs(tr, &args)[0]) && self.dyn_bounds(self.trargs(tr, &args)[0]).contains(&Bound { tr, args }) }
+    /// Is fn `f` of a trait, with these arguments of the fn, one of an object?
+    #[inline]
+    pub fn fn_virt(&self, f: u32, args: Ty) -> bool { self.has_dyn() && self.through(f, args) }
+    #[cold]
+    fn through(&self, f: u32, args: Ty) -> bool {
+        let l = self.tuple_of(args);
+        if !self.is_dyn(l[0]) { return false; }
+        let tr = self.fns[f as usize].tr - 1;
+        self.virt(tr, self.on_self(l[0], &l[1..self.traits[tr as usize].np as usize]))
+    }
+    /// Has fn `f` of a trait a slot?
+    pub fn has_slot(&self, f: u32) -> bool { let x = &self.fns[f as usize]; x.has_self && !x.sized && x.np == x.nig }
+    /// What the vtable of trait `b` holds behind the first three words. That of the first supertrait is the beginning.
+    pub fn slots(&self, b: Bound) -> Vec<Slot> {
+        fn go(g: &G, b: Bound, on: &mut Vec<Bound>, out: &mut Vec<Slot>) {
+            if on.contains(&b) { return; }
+            on.push(b);
+            let x = g.traits[b.tr as usize];
+            let mut first = true;
+            for s in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+                if s.tr & BIND != 0 || g.is_auto(s.tr) { continue; }
+                let s = Bound { tr: s.tr, args: g.subst(s.args, g.trargs(b.tr, &b.args)) };
+                go(g, s, on, out);
+                if !std::mem::take(&mut first) && !out.contains(&Slot::Up(s)) { out.push(Slot::Up(s)); }
+            }
+            for f in x.f0..x.f0 + x.nf { if g.has_slot(f) { out.push(Slot::Fn(f, b.args)); } }
+        }
+        let mut out = vec![];
+        go(self, b, &mut vec![], &mut out);
+        out
+    }
+    /// The slot of fn `f` in the vtable of the object that is `Self` in `args`, those of the trait of `f`.
+    pub fn slot_of(&self, f: u32, args: Ty) -> u32 {
+        let me = self.tuple_of(args)[0];
+        let b = self.dyn_ref(me, me).unwrap();
+        let tr = self.fns[f as usize].tr - 1;
+        let args = self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]);
+        match self.slots(b).iter().position(|s| *s == Slot::Fn(f, args)) { Some(i) => i as u32 + 3, None => fail(self.fns[f as usize].sig, format!("the method `{}` cannot be invoked on a trait object", self.name(self.fns[f as usize].name))) }
+    }
+    /// The object with the vtable of `t` for the `dyn` type `o`.
+    pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
+        let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
+        self.vtable_for(t, Some(b), depth)
+    }
+    /// `b` has the `dyn` type as `Self`, so that all types with the same slots share them.
+    fn vtable_for(&self, t: Ty, b: Option<Bound>, depth: u32) -> u32 {
+        let own = |b: &Bound| { let l = self.trargs(b.tr, &b.args); self.on_self(t, &l[1..]) };
+        let key = (t, b.map_or(NONE, |b| b.tr), b.map_or(NONE, |b| own(&b)));
+        if let Some(o) = self.vtabs.lock().unwrap().get(&key) { return *o; }
+        let y = self.layout(t);
+        let pw = self.pw as usize;
+        let l = b.map_or(vec![], |b| self.slots(b));
+        let mut bytes = vec![0; (3 + l.len()) * pw];
+        bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
+        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
+        let mut relocs = vec![];
+        if self.needs_drop(t) { relocs.push((0, self.fn_obj(RINST | self.instance(FDROP, t, depth + 1)), 0)); }
+        for (i, s) in l.iter().enumerate() {
+            let o = match *s {
+                Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }
+                Slot::Up(b) => self.vtable_for(t, Some(b), depth + 1),
+            };
+            relocs.push((((3 + i) * pw) as u32, o, 0));
+        }
+        let o = self.obj(Obj { bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
+        *self.vtabs.lock().unwrap().entry(key).or_insert(o)
+    }
+    /// The name of `dyn` type `t`.
+    pub fn dyn_name(&self, t: Ty) -> String {
+        let Tk::Dyn(d, l) = self.tys[t as usize] else { unreachable!() };
+        let (tr, items, autos) = self.shape(d);
+        let l = self.tuple_of(l);
+        let mut p = vec![];
+        if tr != NONE {
+            let (a, v) = l.split_at(l.len() - items.len());
+            let mut x: Vec<String> = a.iter().map(|t| self.tyname(*t)).collect();
+            x.extend(items.iter().zip(v).map(|(i, t)| format!("{} = {}", self.name(self.atys[*i as usize].name), self.tyname(*t))));
+            let n = self.name(self.traits[tr as usize].name);
+            p.push(if x.is_empty() { n.into() } else { format!("{n}<{}>", x.join(", ")) });
+        }
+        p.extend(autos.iter().map(|a| self.name(self.traits[*a as usize].name).to_string()));
+        format!("dyn {}", p.join(" + "))
+    }
+}
+
+impl Fx<'_> {
+    /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
+        let g = self.g;
+        let start = self.p;
+        self.p += 1;
+        let (binds, sized, relaxes) = (std::mem::take(&mut self.binds), self.sized, std::mem::take(&mut self.relaxes));
+        let mut l = vec![];
+        // `!` stands for `Self`, which has no name here.
+        self.bound_list(t::NEVER, &mut l);
+        if std::mem::replace(&mut self.relaxes, relaxes) { fail(start, "`?Trait` is not permitted in trait object types"); }
+        (self.binds, self.sized) = (binds, sized);
+        if near { let mut q = start; while q < self.p { match g.tok(q) & 63 { k::LP | k::LB => q += g.tok(q) >> 6, k::LT | k::SHL => { q = g.skip_angles(q); continue; } _ => if g.tok(q) == k::PLUS { fail(start, "ambiguous `+` in a type"); } } q += 1; } }
+        let mut autos: Vec<u32> = l.iter().filter(|b| g.is_auto(b.tr)).map(|b| b.tr).collect();
+        autos.sort_unstable(); autos.dedup();
+        let mut own = l.iter().filter(|b| b.tr & BIND == 0 && !g.is_auto(b.tr));
+        let me = own.next().copied();
+        if own.next().is_some() { fail(start, "only auto traits can be used as additional traits in a trait object"); }
+        if me.is_none() && autos.is_empty() { fail(start, "at least one trait is required for an object type"); }
+        let mut items: Vec<(u32, Ty)> = l.iter().filter(|b| b.tr & BIND != 0).map(|b| (b.tr & !BIND, self.pair(b.args).1)).collect();
+        items.sort_unstable_by_key(|x| x.0);
+        if let Some(w) = items.windows(2).find(|w| w[0].0 == w[1].0) { fail(start, format!("the value of the associated type `{}` is already specified", g.name(g.atys[w[0].0 as usize].name))); }
+        let mut l = if let Some(b) = me.filter(|b| g.traits[b.tr as usize].np != 1) { self.elems(b.args).split_off(1) } else { vec![] };
+        if l.contains(&t::NEVER) { fail(start, "a type parameter whose default is `Self` must be given in a trait object"); }
+        l.extend(items.iter().map(|x| x.1));
+        let d = g.mkshape(me.map_or(NONE, |b| b.tr), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
+        let l = self.tuple(&l);
+        self.mkdyn(d, l)
+    }
+    pub(super) fn mkdyn(&mut self, d: u32, l: Ty) -> Ty { let l = self.norm(l, false); if l & LOCAL == 0 { self.intern(Tk::Dyn(d, l)) } else { self.newlt(Lt::Dyn(d, l)) } }
+    /// The trait of `dyn` type `t`, about `me`, and behind it what is asked of its associated types and its auto traits.
+    fn dyn_parts(&mut self, t: Ty, me: Ty) -> Vec<Bound> {
+        let g = self.g;
+        let Lt::Dyn(d, l) = self.lk(t) else { unreachable!() };
+        let (tr, items, autos) = g.shape(d);
+        let l = self.elems(l);
+        let mut out = vec![];
+        if tr != NONE {
+            let n = l.len() - items.len();
+            let b = Bound { tr, args: if n == 0 { me } else { self.tuple(&[&[me], &l[..n]].concat()) } };
+            out.push(b);
+            for (i, v) in items.iter().zip(&l[n..]) { let a = self.sup_args(b, g.atys[*i as usize].tr).unwrap(); let args = self.tuple(&[a, *v]); out.push(Bound { tr: BIND | i, args }); }
+        }
+        out.extend(autos.iter().map(|a| Bound { tr: *a, args: me }));
+        out
+    }
+    /// The arguments of `tr`, which is the trait of `b` or a supertrait of it.
+    fn sup_args(&mut self, b: Bound, tr: u32) -> Option<Ty> {
+        if b.tr == tr { return Some(b.args); }
+        let g = self.g;
+        if b.tr & BIND != 0 { return None; }
+        if g.traits[b.tr as usize].state == 0 { crate::trait_bounds(g, b.tr as usize); }
+        let x = g.traits[b.tr as usize];
+        let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        g.bounds.slice(x.b0 as usize, x.ns as usize).iter().find_map(|s| if s.tr & BIND != 0 { None } else { let args = self.inst(s.args, gv); self.sup_args(Bound { tr: s.tr, args }, tr) })
+    }
+    /// From here on it is known what holds for `dyn` type `t`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn know_dyn(&mut self, t: Ty) {
+        let t = self.sh(t);
+        if self.seenp.contains(&t) { return; }
+        self.used = true;
+        self.seenp.push(t);
+        for b in self.dyn_parts(t, t) { self.assume(b); }
+    }
+    /// Is it `dyn` something?
+    #[inline]
+    pub(super) fn dynamic(&self, t: Ty) -> bool { self.g.has_dyn() && { let t = self.sh(t); mods(t) == 0 && matches!(self.lk(t), Lt::Dyn(..)) } }
+    /// The pointer `e` to `f` as one of type `w`, to `dyn` type `o`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn to_dyn(&mut self, e: E, w: Ty, o: Ty, f: Ty) -> Option<E> {
+        let g = self.g;
+        let tk = self.p.saturating_sub(1);
+        if let Lt::Dyn(d2, l2) = if mods(f) == 0 { self.lk(f) } else { Lt::Var } {
+            let Lt::Dyn(d1, l1) = self.lk(o) else { unreachable!() };
+            if d1 == d2 { return self.unify(l1, l2).then(|| e.typed(w)); }
+            let ((t1, i1, a1), (t2, i2, a2)) = (g.shape(d1), g.shape(d2));
+            if t1 != NONE && t1 != t2 { self.err("unsupported: a trait object as one of a supertrait"); }
+            self.know_dyn(f);
+            for a in a1 { if !a2.contains(a) { self.oblige(*a, f, tk); } }
+            if t1 == NONE { return Some(e.typed(w)); }
+            return (i1 == i2 && self.unify(l1, l2)).then(|| e.typed(w));
+        }
+        if self.unsized_(f) { return None; }
+        if self.may_open(f) && !g.asks_size(f, &self.env) { self.no_size(f, tk); }
+        for b in self.dyn_parts(o, f) { self.oblige(b.tr, b.args, tk); }
+        let p = self.s(e);
+        let l = self.tuple(&[f, o]);
+        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
+        Some(E::new(w, F(p, v)))
+    }
+    /// The body of fn `f` of a trait with `Self` as an object, for those who need its address: calls the fn through the vtable.
+    #[cold]
+    pub(super) fn pass_on(&mut self, f: usize, ptys: &[Ty], pls: Vec<V>) {
+        self.uns = true;
+        let base = self.args.len();
+        for (t, v) in ptys.iter().zip(&pls) { if self.cls(*t) == Cls::Agg { let L(p, _) = *v else { unreachable!() }; self.push_mem(p, *t); } else { let e = self.rv(E::new(*t, *v)); self.push_arg(e); } }
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend((0..self.g.fns[f].np as u32).map(|i| t::PARAM0 + i));
+        let d = self.rdst;
+        let e = self.call_end(f, base, d, gv, NONE);
+        if !self.dead { self.ret_(e); }
+        self.pls = pls;
+        self.finish()
+    }
+
+    // ---- values with metadata
+    /// Calls `FSIZE`, `FALIGN` or `FDROPM` for type `ty`.
+    fn meta_call(&mut self, f: u32, ty: Ty, args: &[Ref], ret: Ty) -> E {
+        let base = self.args.len();
+        for a in args { self.push_arg(E::new(t::USIZE, S(*a))); }
+        self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(ty);
+        self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 0)
+    }
+    /// `v`, up to a multiple of `al`.
+    fn round(&mut self, v: Ref, al: Ref) -> Ref {
+        let one = self.imm(1);
+        let r = self.e2(op::WSUB, t::USIZE, al, one);
+        let v = self.e2(op::WADD, t::USIZE, v, r);
+        let r = self.e1(op::NOT, t::USIZE, r, 0);
+        self.e2(op::AND, t::USIZE, v, r)
+    }
+    /// Does type `ty` end in an object? `None`: that depends on the instance.
+    fn ends_dyn(&mut self, ty: Ty) -> Option<bool> {
+        let t = self.sh(ty);
+        if self.dynamic(t) { return Some(true); }
+        let e = if t & LOCAL != 0 { let e = self.end_var(t); if e == t::UNIT && self.unsized_(t) { return Some(false); } e } else { t };
+        if mods(e) != 0 || e & LOCAL != 0 || self.g.tail(e) == OPEN_TAIL || self.is_param(e) || self.g.open_proj(e) { None } else { Some(self.g.tail(e) == DYN_TAIL) }
+    }
+    /// `one` if `ty` ends in an object, or `other`, whichever the instance says.
+    fn by_kind(&mut self, ty: Ty, one: impl FnOnce(&mut Self) -> Ref, other: impl FnOnce(&mut Self) -> Ref) -> Ref {
+        match self.ends_dyn(ty) {
+            Some(true) => one(self), Some(false) => other(self),
+            None => {
+                let c = self.raw(op::SIZEOF, 0, ty, intr::ISDYN as u32, 0);
+                let (r, no, end) = (self.newlocal(t::USIZE, 0), self.label(), self.label());
+                self.br(false, c, no);
+                let v = one(self); self.set(r, v); self.jmp(end);
+                self.bind(no);
+                let v = other(self); self.set(r, v);
+                self.bind(end);
+                mk(LOC, r)
+            }
+        }
+    }
+    /// The size of a value of type `ty`, whatever that is, with metadata `m`.
+    #[cold]
+    pub(super) fn size_with(&mut self, ty: Ty, m: Ref) -> Ref {
+        let pw = self.g.pw;
+        self.by_kind(ty, |s| if s.dynamic(ty) { s.load(t::USIZE, m, pw) } else { let e = s.meta_call(FSIZE, ty, &[m], t::USIZE); s.s(e) }, |s| {
+            let [u, x, al] = [intr::PER, intr::FIXED, intr::ALIGN].map(|w| s.raw(op::SIZEOF, 0, ty, w as u32, 0));
+            let v = s.e2(op::WMUL, t::USIZE, m, u);
+            let v = s.e2(op::WADD, t::USIZE, v, x);
+            s.round(v, al)
+        })
+    }
+    /// The same for the alignment.
+    #[cold]
+    pub(super) fn align_with(&mut self, ty: Ty, m: Ref) -> Ref {
+        let pw = self.g.pw;
+        self.by_kind(ty, |s| if s.dynamic(ty) { s.load(t::USIZE, m, 2 * pw) } else { let e = s.meta_call(FALIGN, ty, &[m], t::USIZE); s.s(e) }, |s| s.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0))
+    }
+    /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is known of it.
+    pub(super) fn end_at(&mut self, ty: Ty, p: Ref, m: Ref) -> Ref { if self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); self.round(p, al) }
+    /// Drops the value of type `ty` at `p` with metadata `m`.
+    #[cold]
+    pub(super) fn drop_with(&mut self, ty: Ty, p: Ref, m: Ref) { if self.nd(ty) { self.meta_call(FDROPM, ty, &[p, m], t::UNIT); } }
+    /// The body of `f`, one of these three, for the type `t`.
+    #[cold]
+    pub fn with_meta(&mut self, f: u32, t: Ty) { self.retry(|s| s.meta_body(f, t)) }
+    fn meta_body(&mut self, f: u32, t: Ty) {
+        let g = self.g;
+        self.reset();
+        self.late.clear(); self.fast = crate::load::X0;
+        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
+        self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };
+        self.b.ret = self.ret; self.b.cabi = false;
+        let mut param = || { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); mk(LOC, l) };
+        let p = if f == FDROPM { param() } else { NOREF };
+        let m = param();
+        let v = match f { FDROPM => { self.drop_body(t, p, m); Unit } _ if g.tail(t) != DYN_TAIL => S(if f == FSIZE { self.size_with(t, m) } else { self.align_with(t, m) }), _ => S(self.dyn_size(f, t, m)) };
+        if !self.dead { let r = self.ret; self.ret_(E::new(r, v)); }
+        self.finish();
+    }
+    /// The last field of the struct `t` and its type.
+    fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.g.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
+    fn dyn_size(&mut self, f: u32, t: Ty, m: Ref) -> Ref {
+        let g = self.g;
+        let va = self.load(t::USIZE, m, 2 * g.pw);
+        let al = self.imm(g.layout(t).align as i64);
+        if f == FALIGN {
+            // The greater of the two.
+            let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
+            self.set(r, va);
+            let c = self.bin(op::GE, t::USIZE, va, al);
+            self.br(true, c, end);
+            self.set(r, al);
+            self.bind(end);
+            return mk(LOC, r);
+        }
+        // Each struct that is the last field of another is aligned to at least what the object is.
+        let (mut x, mut u) = (self.imm(0), t);
+        while !g.is_dyn(u) { let (i, n) = self.last_field(u); let o = self.imm(g.field_off(u, i) as i64); x = self.e2(op::WADD, t::USIZE, x, o); x = self.round(x, va); u = n; }
+        let n = self.load(t::USIZE, m, g.pw);
+        let x = self.e2(op::WADD, t::USIZE, x, n);
+        let x = self.round(x, al);
+        self.round(x, va)
+    }
+    fn drop_body(&mut self, t: Ty, p: Ref, m: Ref) {
+        let g = self.g;
+        let whole = |s: &mut Self, t: Ty, p: Ref| if s.nd(t) { s.b.ncalls += 1; s.b.ndrops += 1; s.u(p); let r = s.raw(op::DROP, 0, t, p, NONE); s.last_call = r; s.last_side = s.pos(); };
+        if !g.no_size(t) { return whole(self, t, p); }
+        if g.is_dyn(t) {
+            let (f, end) = (self.load(t::USIZE, m, 0), self.label());
+            let z = self.imm(0);
+            let c = self.bin(op::NE, t::USIZE, f, z);
+            self.br(false, c, end);
+            let l = self.tuple(&[t::USIZE, t::UNIT]);
+            let ty = self.mkfnptr(l);
+            let base = self.args.len();
+            self.push_arg(E::new(ty, S(f))); self.push_arg(E::new(t::USIZE, S(p)));
+            self.b.gcalls.push((FPTR, self.b.gargs.len() as u32, 1)); self.b.gargs.push(ty);
+            self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), t::UNIT, base, ND, 1);
+            return self.bind(end);
+        }
+        if let Tk::Slice(e) = g.tys[t as usize] {
+            let (i, end) = (self.newlocal(t::USIZE, 0), self.label());
+            let z = self.imm(0);
+            self.set(i, z);
+            let c = self.bin(op::NE, t::USIZE, m, z);
+            self.br(false, c, end);
+            let top = self.enter_loop(NONE, t::UNIT, ND, true);
+            self.u(p); self.u(mk(LOC, i));
+            let q = self.raw(op::ELEM, 0, e, p, mk(LOC, i));
+            whole(self, e, q);
+            let one = self.imm(1);
+            let v = self.e2(op::WADD, t::USIZE, mk(LOC, i), one);
+            self.set(i, v);
+            let c = self.bin(op::LT, t::USIZE, mk(LOC, i), m);
+            self.br(true, c, top);
+            self.exit_loop();
+            return self.bind(end);
+        }
+        if !g.needs_drop(t) { return; }
+        if let Some(a) = g.adt(t).filter(|a| a.drop != 0) {
+            let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize]) as u32;
+            let base = self.args.len();
+            let s = self.ptr_to(t, MUTREF);
+            self.push_arg(E::new(s, F(p, m)));
+            let to = if g.fns[f as usize].np == 0 { f } else {
+                let Some(s) = g.select(DROP, t, 0) else { fail(a.tok, "`Drop` is not implemented for all types of this kind") };
+                let l = g.tuple_of(s.iargs);
+                self.b.gcalls.push((f, self.b.gargs.len() as u32, l.len() as u32)); self.b.gargs.extend_from_slice(l);
+                GENF | (self.b.gcalls.len() as u32 - 1)
+            };
+            self.emit_call(to, t::UNIT, base, ND, 0);
+        }
+        if g.adt(t).is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize])) { return; }
+        let last = self.last_field(t);
+        for (_, i, ty) in g.drop_fields(t) {
+            let o = self.imm(g.field_off(t, i) as i64);
+            let q = self.e2(op::WADD, t::USIZE, p, o);
+            if i == last.0 { let q = self.end_at(ty, q, m); self.drop_with(ty, q, m); } else { whole(self, ty, q); }
+        }
+    }
+}

@@ -465,9 +465,10 @@ pub mod mem {
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
-    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T> { value: T }
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T: ?Sized> { value: T }
     impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value } }
-    impl<T> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
+    impl<T: ?Sized> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
+    impl<T: ?Sized> super::ops::DerefMut for ManuallyDrop<T> { #[inline] fn deref_mut(&mut self) -> &mut T { &mut self.value } }
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
     #[inline] pub fn drop<T>(_x: T) {}
     #[inline] pub const fn forget<T>(t: T) { let _x = MaybeUninit::new(t); }

@@ -576,6 +576,7 @@ impl Vm<'_> {
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))) },
+                op::FNADDR if i.a != 0 => { let (t, o) = g.pair(rt(i.b)); tmp[pc] = Cv { v: 0, obj: GLOB + g.vtable(t, o, 0) } }
                 op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)) },
                 op::ELEM => { let mut p = val!(i.a); let n = val!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
                 op::COPY | op::FILL => {
@@ -641,7 +642,7 @@ impl Vm<'_> {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
-                    let (f, targs) = if f < g.fns.len() as u32 && g.fns[f as usize].of_trait().is_some() { g.resolved(f, targs) } else { (f, targs) };
+                    let (f, targs) = if f < g.fns.len() as u32 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, targs) { self.bad("methods of trait objects cannot be called in constants"); } g.resolved(f, targs) } else { (f, targs) };
                     if f < NBF || f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
