@@ -1,0 +1,1 @@
+fn main() { let _ = c"a\x00b"; }

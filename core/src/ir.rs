@@ -1,5 +1,6 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
+use crate::glob::{FL, KF32};
 pub type Ref = u32;
 pub const NOREF: Ref = u32::MAX;
 pub const TMP: u32 = 0; pub const LOC: u32 = 1; pub const IMM: u32 = 2; pub const BIG: u32 = 3; pub const ADDR: u32 = 4; pub const OBJ: u32 = 5;
@@ -38,6 +39,8 @@ ops! {
   FNADDR    // address of the code of b, a fn item or closure type
   TRAP
   NOP
+  FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
+  UMULH     // the high half of the product of two u64
   // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
   // variant b, or not if b has the top bit
   INITP MOVEP VARP
@@ -266,8 +269,31 @@ impl<'a> Ir<'a> {
 /// Truncates `v` to scalar kind `k` and re-extends: the canonical constant form.
 #[inline]
 pub fn wrap(v: i64, k: u8) -> i64 { let sh = 64 - (8 << (k & 3)); if k & 4 != 0 { v << sh >> sh } else { ((v as u64) << sh >> sh) as i64 } }
-/// Folds a checked integer operation; None if it would panic.
+/// The bits of a float. Arithmetic makes one NaN only: which one is up to the machine, and the output must not depend on the host.
+pub fn bits(v: f64, k: u8) -> i64 { (if k == KF32 { (if v.is_nan() { f32::NAN } else { v as f32 }).to_bits() as u64 } else { if v.is_nan() { f64::NAN } else { v }.to_bits() }) as i64 }
+fn value(v: i64, k: u8) -> f64 { if k == KF32 { f32::from_bits(v as u32) as f64 } else { f64::from_bits(v as u64) } }
+/// Folds an operation on floats. That of `f32` may be done in `f64` and rounded once more: for these five that is exact.
+#[cold]
+fn ffold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
+    let (x, y) = (value(a, k), value(b, k));
+    let r = match o {
+        op::MUL => x * y, op::ADD => x + y, op::SUB => x - y, op::DIV => x / y, op::REM => x % y,
+        op::EQ => return Some((x == y) as i64), op::NE => return Some((x != y) as i64), op::LT => return Some((x < y) as i64), op::GT => return Some((x > y) as i64), op::LE => return Some((x <= y) as i64), op::GE => return Some((x >= y) as i64),
+        _ => return None,
+    };
+    Some(bits(r, k))
+}
+/// `v`, of kind `from`, as kind `to`.
+pub fn fcast(v: i64, from: u8, to: u8) -> i64 {
+    if (from | to) & FL == 0 { return wrap(v, to); }
+    if from & FL == 0 { return if to == KF32 { (if from & 4 != 0 { v as f32 } else { v as u64 as f32 }).to_bits() as i64 } else { bits(if from & 4 != 0 { v as f64 } else { v as u64 as f64 }, to) }; }
+    let x = value(v, from);
+    if to & FL != 0 { return bits(x, to); }
+    match to & 7 { 0 => x as u8 as i64, 1 => x as u16 as i64, 2 => x as u32 as i64, 3 => x as u64 as i64, 4 => x as i8 as i64, 5 => x as i16 as i64, 6 => x as i32 as i64, _ => x as i64 }
+}
+/// Folds a checked integer operation, or one on floats; None if it would panic.
 pub fn fold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
+    if k & FL != 0 { return ffold(o, a, b, k); }
     let ext = |v: i64| if k & 4 != 0 { v as i128 } else { v as u64 as i128 };
     let (x, y) = (ext(a), ext(b));
     let bits = 8i64 << (k & 3);

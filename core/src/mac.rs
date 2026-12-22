@@ -207,7 +207,7 @@ impl Skim<'_> {
             q = self.operand(q, ns);
             loop {
                 match self.t(q) & 63 {
-                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG) && !self.is(q, s::AWAIT) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
+                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
                     k::LP | k::LB => q = self.group(q),
                     k::ODD if self.t(q) == odd::QUEST => q += 1,
                     k::KW if self.is(q, s::AS) => q = self.ty(q + 1, false),
@@ -551,6 +551,11 @@ impl Def_<'_> {
         let g = self.g;
         while q < end {
             let t = g.tok(q);
+            // Documentation comments match nothing.
+            if t == k::HASH { let b = q + 1 + (g.tok(q + 1) == k::BANG) as u32; if b + 3 < end && g.tok(b) & 63 == k::LB && g.tok(b + 3) & 63 == k::STR && g.lit(g.tok(b + 3) >> 6)[0] == b'/' {
+                if let Some(Op::Frag(fr::EXPR | fr::EXPR21 | fr::STMT | fr::PAT | fr::PATP | fr::PATH | fr::TY | fr::VIS, _)) = self.arm.ops.last() { fail(q, "a fragment is followed by a documentation comment, which is not allowed"); }
+                q = b + 5; continue;
+            } }
             if t == odd::DOLLAR && g.tok(q + 1) & 63 == k::LP {
                 let (after, sep, op) = self.rep(q);
                 let id = self.arm.reps.len() as u32;
@@ -1256,6 +1261,7 @@ impl X<'_> {
         match t & 63 {
             k::INT => out.extend((t >> 6).to_string().as_bytes()),
             k::INTBIG => { let Some((v, _)) = int_lit(g.lit(t >> 6), 0) else { fail(q, "invalid integer literal") }; out.extend(v.to_string().as_bytes()); }
+            k::FLOAT => { let Some((v, _)) = float_lit(g.lit(t >> 6), 0) else { fail(q, "invalid suffix for float literal") }; out.extend(v.as_bytes()); }
             k::CHAR if !neg => out.extend(char::from_u32(t >> 6).unwrap_or('?').to_string().as_bytes()),
             k::KW if !neg && (t == kw(s::TRUE) || t == kw(s::FALSE)) => out.extend(g.name(t >> 6).as_bytes()),
             _ => fail(q, "expected a literal"),
@@ -1354,7 +1360,7 @@ impl G {
     /// The same for a string with this value.
     fn new_str(&self, b: &[u8]) -> u32 {
         let mut v = vec![b'"'];
-        for c in b { if matches!(c, b'"' | b'\\') { v.push(b'\\'); } v.push(*c); }
+        for c in b { if *c == b'\r' { v.extend(b"\\r"); continue; } if matches!(c, b'"' | b'\\') { v.push(b'\\'); } v.push(*c); }
         v.push(b'"');
         self.new_text(&v)
     }
@@ -1365,12 +1371,13 @@ impl G {
     }
     pub fn tok_text(&self, t: u32) -> String {
         match t & 63 {
+            k::IDENT | k::MACID if t >> 6 < NKW => format!("r#{}", self.name(t >> 6)),
             k::KW if t >> 6 >= s::NPRE => "$crate".into(),
             k::IDENT | k::MACID | k::KW => self.name(t >> 6).into(),
             k::LIFE => format!("'{}", self.name(t >> 6)),
             k::INT => (t >> 6).to_string(),
-            k::INTBIG => { let l = self.lit(t >> 6); let n = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap(); String::from_utf8_lossy(&l[..n]).into() }
-            k::STR | k::BSTR => { let l = self.lit(t >> 6); let mut e = 1 + (l[0] == b'b') as usize; while l[e] != b'"' { e += 1 + (l[e] == b'\\') as usize; } String::from_utf8_lossy(&l[..=e]).into() }
+            k::INTBIG | k::FLOAT => { let l = self.lit(t >> 6); String::from_utf8_lossy(&l[..num_end(l)]).into() }
+            k::STR | k::BSTR => lit_text(self.lit(t >> 6)),
             k::CHAR => format!("{:?}", char::from_u32(t >> 6).unwrap_or('?')),
             k::BYTE => format!("b'{}'", std::ascii::escape_default((t >> 6) as u8)),
             k::ODD => match t { odd::DOLLAR => "$", odd::QUEST => "?", _ => "~" }.into(),
@@ -1383,14 +1390,17 @@ impl G {
     fn spaced(&self, q: u32) -> bool {
         let r = if q < X0 { q } else { self.sidew(q) };
         if r & CTX != 0 { return true; }
-        self.src[self.offset(r) + self.raw_len(r)].is_ascii_whitespace()
+        let at = self.offset(r);
+        // The tokens of a documentation comment are all where that is.
+        if self.src[at] == b'/' && !matches!(self.tok(r), k::SLASH | k::DIVEQ) { return true; }
+        self.src[at + self.raw_len(r)].is_ascii_whitespace()
     }
     /// Length of a token in the source.
     fn raw_len(&self, q: u32) -> usize {
         let t = self.tok(q);
         let l = &self.src[self.offset(q)..];
         let quoted = |c: u8, mut e: usize| { while l[e] != c { e += 1 + (l[e] == b'\\') as usize; } e + 1 };
-        match t & 63 { k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
+        match t & 63 { k::IDENT if l.starts_with(b"r#") => 2 + self.name(t >> 6).len(), k::INT => l.iter().position(|c| !c.is_ascii_digit()).unwrap(), k::ODD if t == odd::SUFFIX => crate::unicode::more(l), k::CHAR => quoted(b'\'', 1), k::BYTE => quoted(b'\'', 2), _ => self.tok_text(t).len() }
     }
     fn write_text(&self, s: u32, e: u32, o: &mut String) {
         let mut q = s;
@@ -1409,7 +1419,7 @@ impl G {
                 joint = !self.spaced(last);
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
-                if r & CTX == 0 && matches!(t & 63, k::INT | k::CHAR | k::BYTE) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
+                if r & CTX == 0 && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
                 joint = !self.spaced(q);
             }
             q = last + 1;

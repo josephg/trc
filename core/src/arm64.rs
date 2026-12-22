@@ -13,6 +13,9 @@ const B: u32 = 17;
 fn rrr(op: u32, d: u32, n: u32, m: u32) -> u32 { op | d | n << 5 | m << 16 }
 #[inline]
 fn sf(k: u8) -> u32 { if k & 3 == 3 { 1 << 31 } else { 0 } }
+/// The type field of an instruction for floats.
+#[inline]
+fn fty(k: u8) -> u32 { ((k & 1) as u32) << 22 }
 const EQ: u32 = 0; const NE: u32 = 1; const HS: u32 = 2; const LO: u32 = 3; const VS: u32 = 6; const HI: u32 = 8; const LS: u32 = 9; const GE: u32 = 10; const LT: u32 = 11; const GT: u32 = 12; const LE: u32 = 13;
 /// N:immr:imms for a logical immediate, if encodable.
 fn logimm(v: u64, is64: bool) -> Option<u32> {
@@ -46,26 +49,72 @@ impl Cg<Arm64> {
     fn ext(&mut self, d: u32, n: u32, k: u8) { let bits = (8 << (k & 3)) - 1; self.w(if k & 4 != 0 { 0x13000000 } else { 0x53000000 } | d | n << 5 | bits << 10); }
     fn sp(&mut self, op: u32) { if self.frame < 4096 { self.w(op | SP | SP << 5 | self.frame << 10); } else { let f = (self.frame + 4095) >> 12; if f >= 4096 { fail(0, "stack frame too large"); } self.w(op | 1 << 22 | SP | SP << 5 | f << 10); } }
     /// Bytes for the saved registers.
-    fn save(&self) -> u32 { let ns = self.saved.count_ones(); if self.leaf && ns == 0 { 0 } else { 16 + ((ns + 1) & !1) * 8 } }
+    fn save(&self) -> u32 { let (ns, nf) = ((self.saved as u32).count_ones(), (self.saved >> 32).count_ones()); if self.leaf && ns + nf == 0 { 0 } else { 16 + (((ns + 1) & !1) + ((nf + 1) & !1)) * 8 } }
+    /// Between or into vector registers.
+    #[cold]
+    fn vmov(&mut self, d: u32, s: u32) { self.w(match (d > 31, s > 31) { (true, true) => 0x1e604000, (true, _) => 0x9e670000, _ => 0x9e660000 } | d & 31 | (s & 31) << 5); }
+    #[cold]
+    fn vmovi(&mut self, r: u32, v: i64) {
+        // The constants that `fmov` has: 1 sign, 3 exponent and 4 fraction bits.
+        let f = |v: u64, e: u32, m: u32| { let x = v >> (m - 4) & 0xff; let top = v >> (m + 2) & ((1 << (e - 2)) - 1); (v & ((1 << (m - 4)) - 1) == 0 && (top == 1 << (e - 3) || top == (1 << (e - 3)) - 1)).then_some((x & 0x7f | (v >> (e + m) & 1) << 7) as u32) };
+        if v != 0 && v >> 32 == 0 { if let Some(i) = f(v as u64, 8, 23) { return self.w(0x1e201000 | i << 13 | r & 31); } } else if v != 0 { if let Some(i) = f(v as u64, 11, 52) { return self.w(0x1e601000 | i << 13 | r & 31); } }
+        let s = if v == 0 { ZR } else { self.movi(A, v); A }; self.vmov(r, s);
+    }
+    fn fcmp(&mut self, b: &Ir, k: u8, x: Ref, y: Ref) { let n = self.freg(b, x, Self::FA) & 31; if b.cval(y) == Some(0) { return self.w(0x1e202008 | fty(k) | n << 5); } let m = self.freg(b, y, Self::FB) & 31; self.w(rrr(0x1e202000 | fty(k), 0, n, m)); }
+    /// Steps whose operands or result are floats of kind `k`.
+    #[inline(never)]
+    fn fvalue(&mut self, b: &Ir, i: usize, k: u8) {
+        let ins = b.insts[i];
+        if ins.op == op::FCONST { let v = b.cval(if k == KF32 { ins.b } else { ins.a }).unwrap(); let d = self.fdst(b, i); self.movi(d, v); return self.ffin(b, i, d); }
+        if (op::EQ..=op::GE).contains(&ins.op) { self.fcmp(b, k, ins.a, ins.b); let d = self.dst(b, i); self.w(0x1a9f07e0 | d | (Self::fcc(ins.op) ^ 1) << 12); return self.fin(b, i, d); }
+        let n = self.freg(b, ins.a, Self::FA) & 31;
+        let w = match ins.op { op::NEG => 0x1e214000 | n << 5, o => { let m = self.freg(b, ins.b, Self::FB) & 31; rrr(match o { op::ADD => 0x1e202800, op::SUB => 0x1e203800, op::MUL => 0x1e200800, op::DIV => 0x1e201800, _ => unreachable!("op {o} of floats") }, 0, n, m) } };
+        let d = self.fdst(b, i); self.w(w | fty(k) | d & 31); self.ffin(b, i, d);
+    }
+    #[inline(never)]
+    fn fcast(&mut self, b: &Ir, i: usize, from: u8, to: u8) {
+        let x = b.insts[i].a;
+        if from & FL == 0 {
+            let n = self.ireg(b, x, A); let d = self.fdst(b, i);
+            self.w(if from & 4 != 0 { 0x1e220000 } else { 0x1e230000 } | sf(from) | fty(to) | n << 5 | d & 31);
+            return self.ffin(b, i, d);
+        }
+        let n = self.freg(b, x, Self::FA);
+        if to & FL != 0 { let d = self.fdst(b, i); if from == to { self.mov(d, n); } else { self.w(if to == KF32 { 0x1e624000 } else { 0x1e22c000 } | (n & 31) << 5 | d & 31); } return self.ffin(b, i, d); }
+        let (d, sg) = (self.dst(b, i), to & 4 != 0);
+        self.w(if sg { 0x1e380000 } else { 0x1e390000 } | sf(to) | fty(from) | (n & 31) << 5 | d); // fcvtzs, fcvtzu: these saturate, and give 0 for NaN
+        if to & 3 < 2 {
+            let bits = 8 << (to & 3);
+            if sg { self.movi(X8, (1 << (bits - 1)) - 1); self.w(rrr(0x6b00001f, 0, d, X8)); self.w(rrr(0x1a800000 | GT << 12, d, X8, d)); self.w(0x2a2003e0 | X8 | X8 << 16); self.w(rrr(0x6b00001f, 0, d, X8)); self.w(rrr(0x1a800000 | LT << 12, d, X8, d)); }
+            else { self.movi(X8, (1 << bits) - 1); self.w(rrr(0x6b00001f, 0, d, X8)); self.w(rrr(0x1a800000 | HI << 12, d, X8, d)); }
+        }
+        self.fin(b, i, d);
+    }
+    /// The condition after `fcmp`; its opposite holds for NaN where it does not.
+    fn fcc(o: u8) -> u32 { match o { op::EQ => EQ, op::NE => NE, op::LT => 4, op::GT => GT, op::LE => LS, _ => GE } }
     fn to_label(&mut self, b: &Ir, l: u32, word: u32) { let l = Self::label(b, l); self.fix.push((self.code.n as u32, l)); self.w(word); }
     fn saves(&mut self, op: u32) {
-        let mut m = self.saved; let mut off = 2;
+        let mut m = self.saved as u32; let mut off = 2;
         while m != 0 { let a = m.trailing_zeros(); m &= m - 1; if m == 0 { self.w(if op == 0x29000000 { 0xf9000000 } else { 0xf9400000 } | a | FP << 5 | off << 10); } else { let c = m.trailing_zeros(); m &= m - 1; self.w(op | 1 << 31 | a | c << 10 | FP << 5 | off << 15); } off += 2; }
+        let mut m = (self.saved >> 32) as u32;
+        while m != 0 { let a = m.trailing_zeros(); m &= m - 1; let c = if m != 0 { m.trailing_zeros() } else { a ^ 1 }; m &= !(1 << c); self.w(op | 0x44000000 | a | c << 10 | FP << 5 | off << 15); off += 2; } // stp d, d
     }
 }
 impl Emit for Cg<Arm64> {
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, insts, threads) }
-    const TEMPS: u32 = 0b1111 << 9; // x9-x12
-    const ARGS: u32 = 0xff; const NARG: usize = 8; const LEAF: u32 = 0xff;
-    const LOCALS: u32 = 0b111 << 13; // x13-x15
-    const CALLEE: u32 = 0x3ff << 19; // x19-x28
+    const TEMPS: u64 = 0b1111 << 9; // x9-x12
+    const ARGS: u64 = 0xff; const NARG: usize = 8; const LEAF: u64 = 0xff;
+    const LOCALS: u64 = 0b111 << 13; // x13-x15
+    const CALLEE: u64 = 0x3ff << 19; // x19-x28
+    const FA: u32 = 34; const FB: u32 = 35; const FTEMPS: u64 = 0xf << 36; const FLOCALS: u64 = 0xffff << 48; const FCALLEE: u64 = 0xff << 40; // v0 and v1 are for `copy` and `fill`
     const HAS_ZR: bool = true; const ZR: u32 = ZR; const SP: u32 = SP;
     const A: u32 = A; const B: u32 = B; const SRET: u32 = X8; const R0: u32 = 0; const R1: u32 = 1; const KEEP: [u32; 3] = [19, 20, 21];
     #[inline(always)]
     fn arg(i: usize) -> u32 { i as u32 }
     #[inline(always)]
-    fn temps(&self) -> u32 { Self::TEMPS }
+    fn temps(&self) -> u64 { Self::TEMPS }
     fn movi(&mut self, r: u32, v: i64) {
+        if r > 31 { return self.vmovi(r, v); }
         let u = v as u64;
         if u < 0x10000 { return self.w(0xd2800000 | r | (u as u32) << 5); }
         if !u < 0x10000 { return self.w(0x92800000 | r | (!u as u32) << 5); }
@@ -78,7 +127,7 @@ impl Emit for Cg<Arm64> {
             if first { first = false; if neg { self.w(0x92800000 | r | (h ^ 0xffff) << 5 | i << 21); } else { self.w(0xd2800000 | r | h << 5 | i << 21); } } else { self.w(0xf2800000 | r | h << 5 | i << 21); } }
     }
     #[inline]
-    fn mov(&mut self, d: u32, s: u32) { if d != s { self.w(0xaa0003e0 | d | s << 16); } }
+    fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.w(0xaa0003e0 | d | s << 16); } }
     /// d = n + imm (n may be SP).
     fn addi(&mut self, d: u32, n: u32, v: i64) {
         let (op, a) = if v < 0 { (0xd1000000, v.unsigned_abs()) } else { (0x91000000u32, v as u64) };
@@ -94,7 +143,8 @@ impl Emit for Cg<Arm64> {
         let lg = (k & 3) as u32;
         // opc: store 00, load 01, sign-extending load to w 11 (8/16 bit)
         let opc = if store { 0 } else if k & 4 != 0 && lg < 2 { 3 } else { 1 };
-        let base = lg << 30 | 0x38000000 | opc << 22;
+        let base = lg << 30 | 0x38000000 | opc << 22 | (r & 32) << 21; // of a vector register s or d
+        let r = r & 31;
         if off >= 0 && off & ((1 << lg) - 1) == 0 && off >> lg < 4096 { return self.w(base | 1 << 24 | r | n << 5 | (off as u32 >> lg) << 10); }
         if (-256..256).contains(&off) { return self.w(base | r | n << 5 | (off as u32 & 511) << 12); }
         let t = if store && r == X8 { B } else { X8 };
@@ -109,6 +159,7 @@ impl Emit for Cg<Arm64> {
         if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
             let c = b.insts[ri(ins.a)];
             let k = self.k(g, b, c.ty);
+            if k & FL != 0 { self.fcmp(b, k, c.a, c.b); return self.to_label(b, ins.b, 0x54000000 | Self::fcc(c.op) ^ !t as u32); }
             // Zero tests need no flags.
             if b.cval(c.b) == Some(0) && c.op <= op::NE { let r = self.reg(b, c.a, A); self.to_label(b, ins.b, 0x34000000 | sf(k) | (((c.op == op::NE) == t) as u32) << 24 | r); }
             else { self.cmp(b, k, c.a, c.b); let cc = Self::cc(c.op, k) ^ !t as u32; self.to_label(b, ins.b, 0x54000000 | cc); }
@@ -161,7 +212,7 @@ impl Emit for Cg<Arm64> {
         let ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         match ins.op {
-            op::LOAD => { let k = self.k(g, b, ins.ty); let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); return; }
+            op::LOAD => { let k = self.k(g, b, ins.ty); let (n, off) = self.base(b, x, A); if k & FL != 0 { let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); } let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); return; }
             op::PADD | op::FIELD => {
                 let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, b.ltres, ins.ty), y) as i32 };
                 return self.address(b, i, x, off);
@@ -184,6 +235,7 @@ impl Emit for Cg<Arm64> {
             }
             op::CAST => {
                 let (from, to) = (self.k(g, b, y), self.k(g, b, ins.ty));
+                if (from | to) & FL != 0 { return self.fcast(b, i, from, to); }
                 let n = self.reg(b, x, A);
                 let d = self.dst(b, i);
                 let (sf_, st) = (from & 3, to & 3);
@@ -198,6 +250,7 @@ impl Emit for Cg<Arm64> {
             _ => {}
         }
         let k = self.k(g, b, ins.ty);
+        if k & FL != 0 { return self.fvalue(b, i, k); }
         let s = sf(k);
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
@@ -228,6 +281,7 @@ impl Emit for Cg<Arm64> {
                 } else { self.w(word | d | s | fl); if chk { self.trap_if(if sg { VS } else if isub { LO } else { HS }); } }
                 self.fin(b, i, d);
             }
+            op::UMULH => { let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i); self.w(rrr(0x9bc07c00, d, n, m)); self.fin(b, i, d); }
             op::MUL | op::WMUL => {
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B); let d = self.dst(b, i);
                 if ins.op == op::WMUL { self.w(rrr(0x1b007c00 | s, d, n, m)); if small { self.ext(d, d, k); } }
@@ -352,7 +406,7 @@ impl Emit for Cg<Arm64> {
             let lg = (l.kind & 3) as u32;
             let bytes = cnt as u64 * l.size as u64;
             // Splat into q0, then store in the widest units; the tail uses a single overlapping store.
-            if b.cval(val) == Some(0) { self.w(0x6f00e400); } else { let v = self.reg(b, val, A); self.w(0x4e000c00 | v << 5 | 1 << (16 + lg)); }
+            if b.cval(val) == Some(0) { self.w(0x6f00e400); } else { let v = self.ireg(b, val, A); self.w(0x4e000c00 | v << 5 | 1 << (16 + lg)); }
             let (n, off) = self.base(b, dp, B);
             if bytes < 16 { let mut o = 0; let mut left = bytes as u32; while left > 0 { let g = (31 - left.leading_zeros()).min(3); self.addi(X8, n, (off + doff as i32) as i64 + o); self.w(g << 30 | 0x3d000000 | X8 << 5); left -= 1 << g; o += 1 << g; } return; }
             self.addi(X8, n, (off + doff as i32) as i64);

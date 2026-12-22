@@ -145,15 +145,20 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
 fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
     if room.te - room.t < file.e - p + 2 { room.toks(g, (file.e - p + 2).max(PIECE)); }
     let base = room.t;
-    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None, &mut room.inner).and_then(|n| utf8(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
+    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None, &mut room.inner).and_then(|n| text(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
     room.t += n + 1;
     room.inner.iter_mut().for_each(|q| *q += base as u32);
     Ok(Box::leak(Box::new(Cut { s: p, e: file.e, base: base as u32, n: n as u32, file, offs: OnceLock::new() })))
 }
-/// Text must be UTF-8. The lexer sees that only outside of comments and literals.
-fn utf8(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
+/// Text must be UTF-8, and a CR must be before a LF. The lexer sees that only outside of comments and literals, the CR also not in documentation.
+fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
     let t = &g.src[s..e];
-    if t.is_ascii() { return Ok(()); }
+    let (or, cr) = t.iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
+    if cr != 0 && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
+        let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
+        if let Err(x) = lex::lex(&g.src[..e + PAD], s, e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), Some(&mut Default::default()), &mut vec![]) { if x.1.starts_with("bare CR") { return Err(x); } }
+    }
+    if or < 128 { return Ok(()); }
     std::str::from_utf8(t).map(|_| ()).map_err(|x| LexErr(s + x.valid_up_to(), "the file is not valid UTF-8"))
 }
 /// The error with its place, which for some takes another go.
@@ -250,7 +255,7 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
             if !one { soon_used(out as *mut u8, (e - s) / 2); }
             let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) }, &mut inner)?;
             inner.iter_mut().for_each(|q| *q += base as u32);
-            utf8(g, s, e)?;
+            text(g, s, e)?;
             if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
             Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }, inner))))
         });

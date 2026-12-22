@@ -308,9 +308,9 @@ impl<'g> Fx<'g> {
             if kind == Some('p') { return; }
             t = i;
         }
-        if t == t::NEVER || t & LOCAL != 0 && matches!(self.lk(t), Lt::IntVar | Lt::Var) { return; }
-        let int = is_int(t);
-        let ok = match kind { Some('x' | 'X' | 'o' | 'b' | 'e' | 'E') if !debug => int, Some('p') => false, _ => int || t == t::BOOL || t == t::CHAR || t == t::STR || debug && t == t::UNIT };
+        if t == t::NEVER || t & LOCAL != 0 && matches!(self.lk(t), Lt::IntVar | Lt::FloatVar | Lt::Var) { return; }
+        let (int, fl) = (is_int(t), is_float(t));
+        let ok = match kind { Some('x' | 'X' | 'o' | 'b' | 'e' | 'E') if !debug => int || fl && matches!(kind, Some('e' | 'E')), Some('p') => false, _ => int || fl || t == t::BOOL || t == t::CHAR || t == t::STR || debug && t == t::UNIT };
         if ok { return; }
         if debug {
             match self.lk(t) {

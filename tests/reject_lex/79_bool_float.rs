@@ -1,0 +1,1 @@
+fn main() { let _ = true as f64; }

@@ -12,6 +12,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         let e = if matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
+        if self.wide(e.ty) && matches!(e.v, M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: false, own: NONE, var: false }); return E { ty: e.ty, v: L(mk(OBJ, o), 0) }; } }
         // Eight bytes do for any size it may turn out to have.
         if let S(r) = e.v { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E { ty: e.ty, v: L(mk(OBJ, o), 0) }; } }
         e
@@ -127,6 +128,7 @@ impl Fx<'_> {
         let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.unal.len());
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx)) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, (NOREF, 0, NOREF), false, 0, *g.dr);
+        self.whalf.0 = NOREF;
         if self.dr { self.reset_drops(); }
         // Variables are not to be seen in here, macros are.
         let mac = *g.nsym;
@@ -139,6 +141,7 @@ impl Fx<'_> {
         let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op == op::NOP));
         if plain.is_none() { self.store_init(ty); if self.dr { self.elab(); } }
         let body = replace(&mut self.b, outer);
+        self.whalf.0 = NOREF;
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, self.tagc, self.bind_base) = saved;
         let cmut = self.cmut;
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;

@@ -1,10 +1,10 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
-use crate::util::*;
+use crate::{glob::fail, unicode, util::*};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 macro_rules! kinds { ($($n:ident)*) => { #[allow(non_camel_case_types, clippy::upper_case_acronyms)] #[repr(u32)] enum K_ {$($n),*} pub mod k { use super::K_; $(pub const $n: u32 = K_::$n as u32;)* } } }
-kinds! { EOF IDENT KW INT INTBIG CHAR BYTE STR BSTR LIFE
+kinds! { EOF IDENT KW INT INTBIG FLOAT CHAR BYTE STR BSTR LIFE
   LP LB LC RP RB RC
   COMMA SEMI COLON PATH DOT DOT2 DOT2EQ ARROW FATARROW HASH AT
   EQ // compound assignments: same order as the binary operators below
@@ -15,7 +15,8 @@ kinds! { EOF IDENT KW INT INTBIG CHAR BYTE STR BSTR LIFE
   MACID /* identifier directly before a `!`: only macros have that */ ODD /* see `odd` */
   NTO NTC /* invisible brackets around a macro fragment; `NTO` like the others, payload of `NTC`: its kind, see `mac::fr` */ }
 /// `ODD` tokens: legal only within macros. `TRAP` starts what `panic!` stands for: TRAP `(` message and arguments `)`.
-pub mod odd { use super::{k, tok}; pub const DOLLAR: u32 = tok(k::ODD, 0); pub const QUEST: u32 = tok(k::ODD, 1); pub const TILDE: u32 = tok(k::ODD, 2); pub const TRAP: u32 = tok(k::ODD, 3); }
+pub mod odd { use super::{k, tok}; pub const DOLLAR: u32 = tok(k::ODD, 0); pub const QUEST: u32 = tok(k::ODD, 1); pub const TILDE: u32 = tok(k::ODD, 2); pub const TRAP: u32 = tok(k::ODD, 3); /// What stands directly behind a string, byte or char literal: only macros and attributes may have that.
+    pub const SUFFIX: u32 = tok(k::ODD, 4); }
 
 macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types, clippy::upper_case_acronyms)] #[repr(u32)] enum S_ {$($n),*, N_}
   pub mod s { use super::S_; $(pub const $n: u32 = S_::$n as u32;)* pub const $cnt: u32 = S_::N_ as u32; }
@@ -28,11 +29,11 @@ syms! { NPRE:
   WHERE "where" WHILE "while" ABSTRACT "abstract" BECOME "become" BOX "box" DO "do" FINAL "final" MACRO "macro"
   OVERRIDE "override" PRIV "priv" TRY "try" TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_"
-  BOOL "bool" TCHAR "char" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" TSTR "str"
+  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
-  READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
+  READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" UNION "union"
   FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
   MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
   // Kinds of macro fragments, in the order of `mac::fr`
@@ -71,6 +72,10 @@ pub struct Syms {
     old: Vec<crate::image::OldSyms>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
+    /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
+    room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
+    /// Edition 2021 or later: names directly before a literal or `#` are reserved.
+    strict: bool,
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -116,9 +121,10 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true };
         t
     }
+    pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
     /// The names that the compiler knows, with their fixed numbers.
     pub fn known(&self) {
         for (i, n) in PRE.iter().enumerate() {
@@ -292,10 +298,10 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
 #[rustfmt::skip]
-static PUNCT: [[u8; 4]; 128] = { // without `!`: [single, with '=', doubled, special handling]
+static PUNCT: [[u8; 4]; 128] = { // without `!` and `#`: [single, with '=', doubled, special handling]
     let mut t = [[0u8; 4]; 128];
     macro_rules! p { ($c:literal, $a:ident) => { t[$c as usize] = [k::$a as u8, 0, 0, 0] }; ($c:literal, $a:ident, $e:ident) => { t[$c as usize] = [k::$a as u8, k::$e as u8, 0, 0] }; ($c:literal, $a:ident, $e:ident, $d:ident) => { t[$c as usize] = [k::$a as u8, k::$e as u8, k::$d as u8, 0] }; }
-    p!(b',', COMMA); p!(b';', SEMI); p!(b'#', HASH); p!(b'@', AT);
+    p!(b',', COMMA); p!(b';', SEMI); p!(b'@', AT);
     p!(b'=', EQ, EQEQ); p!(b'+', PLUS, ADDEQ); p!(b'*', STAR, MULEQ); p!(b'%', PCT, REMEQ); p!(b'^', XOR, XOREQ);
     p!(b'&', AND, ANDEQ, ANDAND); p!(b'|', OR, OREQ, OROR); p!(b'-', MINUS, SUBEQ); p!(b'<', LT, LE, SHL); p!(b'>', GT, GE, SHR);
     p!(b':', COLON); t[b':' as usize][2] = k::PATH as u8; p!(b'.', DOT); t[b'.' as usize][2] = k::DOT2 as u8;
@@ -316,13 +322,27 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     let mut open: Vec<u32> = Vec::with_capacity(64);
     macro_rules! at { ($i:expr) => { unsafe { *src.get_unchecked($i) } }; }
     macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if POS { if let Some(v) = &mut pos { v.push($s as u32) } } n += 1; }}; }
+    macro_rules! pop { () => {{ n -= 1; if POS { if let Some(v) = &mut pos { v.pop(); } } }}; }
+    // Behind a literal that ended at `$e`: a suffix?
+    macro_rules! suffix { ($e:expr) => {{ let p = $e; if CLASS[at!(p) as usize] & 2 != 0 || at!(p) > 127 { let e = suffix(src, p)?; if e > p { push!(odd::SUFFIX, p); } e } else { p } }}; }
+    let mut mac = (0u32, u32::MAX / 2); // the outermost `name!` that something open belongs to: how many brackets were open, and its token
+    let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
+    macro_rules! doc { ($s:expr, $e:expr) => {{
+        let (l, e) = (open.len(), $e);
+        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
+        // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
+        let usual = at!($s + 2) != b'!' && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0)) && !(POS && src[$s..e].contains(&b'\r'));
+        let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
+    // `inner`, and how many are in it.
+    let (mut room, mut ni) = (inner.as_mut_ptr(), inner.len());
     // Loads the block at `base`; `$from` is the first position that still counts.
     macro_rules! block { ($from:expr) => {{
         let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
         let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
         b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
+        if inner.capacity() < ni + 64 { unsafe { inner.set_len(ni); } inner.reserve(ni + 256); room = inner.as_mut_ptr(); }
         if $from > base { b.start &= !0 << ($from - base); }
         if end < base + 64 { b.start &= if end > base { !(!0 << (end - base)) } else { 0 }; }
     }}; }
@@ -345,21 +365,26 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             tail = e;
             if c > b'9' {
                 if c == b'b' && len == 1 && (at!(e) == b'"' || at!(e) == b'\'') {
-                    let f = if at!(e) == b'"' { let f = skip_str(src, e)?; push!(tok(k::BSTR, syms.intern(key_of(src, st, f - st) | 1 << 63, st as u32)), st); f }
-                        else { let (v, f) = char_lit(src, e + 1)?; if at!(f) != b'\'' { return Err(LexErr(st, "bad byte literal")); } push!(tok(k::BYTE, v), st); f + 1 };
+                    let f = if at!(e) == b'"' { let f = skip_str(src, st, e, end)?; push!(tok(k::BSTR, syms.intern(key_of(src, st, f - st) | 1 << 63, st as u32)), st); suffix!(f) }
+                        else { let (v, f) = quoted(src, st, e)?; push!(tok(k::BYTE, v), st); suffix!(f) };
                     tail = f;
                     seek!(f);
                     continue;
                 }
                 let key = if len <= 8 { rd8(src, st) & (!0u64 >> (64 - 8 * len as u32)) } else { key_of(src, st, len) };
                 let id = syms.intern(key, st as u32);
-                if id < 64 && ITEMS >> id & 1 != 0 && !open.is_empty() { inner.push(n as u32); }
+                // Without a jump, which would be taken now and then.
+                unsafe { *room.add(ni) = n as u32; }
+                ni += ((id < 64) as u64 & ITEMS >> (id & 63)) as usize;
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                push!(if p == e && len < 8 { tok(k::INT, v as u32) } else { tok(k::INTBIG, syms.intern(key_of(src, st, len), st as u32)) }, st);
+                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
+                let (f, kind) = number(src, st)?;
+                push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
+                if f != e { tail = f; seek!(f); }
             }
             continue;
         }
@@ -371,20 +396,24 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             let Some(o) = open.pop() else { return Err(LexErr(st, UNMATCHED)) };
             let ot = unsafe { &mut *out.add(o as usize) };
             if *ot != k::$o { return Err(LexErr(st, "mismatched closing bracket")); }
+            if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
             *ot = tok(k::$o, n as u32 - o); push!(tok(k::$k, 0), st); }}; }
         match c {
             b'(' => { open.push(n as u32); push!(k::LP, st) }
             b')' => close!(RP, LP),
             b'{' => { open.push(n as u32); push!(k::LC, st) }
-            b'}' if open.is_empty() && loose.is_some() => { if let Some(l) = &mut loose { l.close.push(n as u32); } push!(k::RC, st) }
+            b'}' if open.is_empty() && loose.is_some() => { if about.0 == n { return Err(LexErr(about.1, NOTHING)); } if let Some(l) = &mut loose { l.close.push(n as u32); } push!(k::RC, st) }
             b'}' => close!(RC, LC),
             b'[' => { open.push(n as u32); push!(k::LB, st) }
             b']' => close!(RB, LB),
             b'/' if d == b'/' => {
+                let what = at!(st + 2);
+                let is_doc = what == b'/' && at!(st + 3) != b'/' || what == b'!';
                 // Line comment: jump to the next newline bit.
                 let m = b.nl & !0 << off;
                 if m != 0 { let q = m.trailing_zeros(); tail = base + q as usize; b.start &= !0 << q; }
                 else { loop { base += 64; if base >= end { tail = end; b.start = 0; break; } let (_, _, nl) = classify(unsafe { src.as_ptr().add(base) }); if nl != 0 { tail = base + nl.trailing_zeros() as usize; block!(tail); break; } } }
+                if is_doc { doc!(st, tail - (at!(tail) == b'\n' && at!(tail - 1) == b'\r') as usize); }
             }
             b'/' if d == b'*' => {
                 let (mut depth, mut p) = (1, st + 2);
@@ -392,30 +421,58 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                     if p >= end { return Err(LexErr(st, "unterminated block comment")); }
                     if at!(p) == b'*' && at!(p + 1) == b'/' { depth -= 1; p += 2; } else if at!(p) == b'/' && at!(p + 1) == b'*' { depth += 1; p += 2; } else { p += 1; }
                 }
+                if at!(st + 2) == b'!' || at!(st + 2) == b'*' && !matches!(at!(st + 3), b'*' | b'/') { doc!(st, p - 2); }
                 tail = p; seek!(p);
             }
             b'/' => if d == b'=' { two!(k::DIVEQ) } else { push!(k::SLASH, st) },
             b'"' => {
-                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st) { return Err(LexErr(q, "unknown literal prefix")); } }
-                let p = skip_str(src, st)?; push!(tok(k::STR, syms.intern(key_of(src, st, p - st) | 1 << 63, st as u32)), st); tail = p; seek!(p);
+                let (mut s, mut p) = (st, 0);
+                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st) {
+                    let lit = match &src[q..st] { b"c" => syms.strict, w @ (b"r" | b"br" | b"cr") if w[0] != b'c' || syms.strict => { p = skip_raw(src, q, st, end)?; true } _ => false };
+                    if lit { pop!(); s = q; } else if syms.strict { return Err(LexErr(q, PREFIX)); }
+                } }
+                if p == 0 { p = skip_str(src, s, st, end)?; }
+                push!(tok(if s == st || at!(s) == b'r' { k::STR } else { k::BSTR }, syms.intern(key_of(src, s, p - s) | 1 << 63, s as u32)), s); p = suffix!(p); tail = p; seek!(p);
             }
             b'\'' => {
                 let mut p = st + 1;
+                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st).filter(|_| syms.strict) { return Err(LexErr(q, PREFIX)); } }
                 if CLASS[d as usize] & 2 != 0 && at!(st + 2) != b'\'' {
                     while CLASS[at!(p) as usize] & 1 != 0 { p += 1; }
-                    push!(tok(k::LIFE, syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1)), st);
-                } else {
-                    let (v, e) = char_lit(src, p)?;
-                    if at!(e) != b'\'' { return Err(LexErr(st, "bad char literal")); }
-                    p = e + 1; push!(tok(k::CHAR, v), st);
-                }
+                    let mut sym = 0;
+                    if matches!(at!(p), b'\'' | b'#' | 128..) && !(at!(p) == b'#' && !syms.strict) {
+                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; }
+                        else if at!(p) == b'#' { return Err(LexErr(st, PREFIX)); }
+                        else if at!(p) == b'\'' { return Err(LexErr(st, ONE)); }
+                        // Else the name goes on, see `wide`.
+                    } else { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); }
+                    push!(tok(k::LIFE, sym), st);
+                } else if d > 127 && named(src, p) && at!(p + unicode::first(&src[p..]).map_or(0, |c| c.1)) != b'\'' {
+                    let (sym, e) = wide_name(src, p, syms);
+                    if at!(e) == b'\'' || at!(e) == b'#' && syms.strict { return Err(LexErr(st, if at!(e) == b'#' { PREFIX } else { ONE })); }
+                    p = e; push!(tok(k::LIFE, sym), st);
+                } else { let (v, e) = quoted(src, st, st)?; push!(tok(k::CHAR, v), st); p = suffix!(e); }
                 tail = p; seek!(p);
             }
             _ => {
-                if c >= 128 { return Err(LexErr(st, "unexpected character")); }
+                if c >= 128 {
+                    let (kind, sym, s, e) = wide(src, begin, st, syms)?;
+                    if kind != k::EOF { if s < st { pop!(); } push!(tok(kind, sym), if kind == k::LIFE { s - 1 } else { s }); }
+                    tail = e; seek!(e);
+                    continue;
+                }
                 let t = PUNCT[c as usize];
                 if t[0] == 0 {
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'#' && st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st) {
+                        let w = &src[q..st];
+                        let e = if w == b"r" && named(src, st + 1) { let (sym, e) = raw_name(src, st + 1, syms)?; pop!(); push!(tok(k::IDENT, sym), q); e }
+                            else if matches!(w, b"r" | b"br") || w == b"cr" && syms.strict { let e = skip_raw(src, q, st, end)?; pop!(); push!(tok(if w == b"r" { k::STR } else { k::BSTR }, syms.intern(key_of(src, q, e - q) | 1 << 63, q as u32)), q); suffix!(e) }
+                            else if syms.strict { return Err(LexErr(q, PREFIX)) }
+                            else { push!(k::HASH, st); st + 1 };
+                        tail = e; seek!(e);
+                        continue;
+                    } }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
@@ -428,6 +485,8 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             }
         }
     }
+    unsafe { inner.set_len(ni); }
+    if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
     if tail > end { return Err(LexErr(end, "token straddles chunk")); }
     if let Some(l) = loose { l.open = open; } else if let Some(&o) = open.last() {
         let at = pos.map_or(end, |v| v[o as usize] as usize);
@@ -458,83 +517,298 @@ fn bang(out: *mut u32, n: usize, syms: &Syms, at: Option<(&[u8], usize)>, inner:
 #[cold]
 #[inline(never)]
 fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }) }
-/// The start of the identifier right before the `"` at `q`, which makes the literal an unknown kind.
+/// The start of the identifier right before the character at `q`, unless it is a raw one, a number or the name of a lifetime.
 #[cold]
 fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {
     let n = src[begin..q].iter().rev().take_while(|c| CLASS[**c as usize] & 1 != 0).count();
-    // Neither a number nor the name of a lifetime.
-    (src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
+    let raw = q - n > begin + 1 && src[q - n - 2..].starts_with(b"r#") && (q - n < begin + 3 || CLASS[src[q - n - 3] as usize] & 1 == 0);
+    (n != 0 && !raw && src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
 }
-fn skip_str(src: &[u8], open: usize) -> Result<usize, LexErr> {
-    let mut p = open + 1;
+const PREFIX: &str = "unknown literal prefix"; pub const SUFFIX: &str = "suffixes on string, byte and char literals are invalid"; const NOEND: &str = "unterminated string"; const CR: &str = "bare CR not allowed in this literal"; const NONASCII: &str = "non-ASCII character in byte literal";
+const ONE: &str = "character literal may only contain one codepoint";
+/// Can a name start here?
+fn named(src: &[u8], p: usize) -> bool { let c = src[p]; if c < 128 { CLASS[c as usize] & 2 != 0 } else { unicode::first(&src[p..]).is_some_and(|c| unicode::starts(c.0)) } }
+/// The end of the suffix at `p` of a literal, if there is one.
+#[cold]
+fn suffix(src: &[u8], p: usize) -> Result<usize, LexErr> {
+    let e = if named(src, p) { p + unicode::more(&src[p..]) } else { p };
+    if e > p && matches!(src[e], b'"' | b'\'' | b'#') { Err(LexErr(p, SUFFIX)) } else { Ok(e) }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Lit { Str, Byte, C }
+/// Kind and the place of the first `#` or `"` of the string literal at `st`, and if it is raw.
+fn lit_kind(t: &[u8], mut p: usize) -> (Lit, usize, bool) { let k = match t[p] { b'b' => Lit::Byte, b'c' => Lit::C, _ => Lit::Str }; p += (k != Lit::Str) as usize; let raw = t[p] == b'r'; (k, p + raw as usize, raw) }
+/// End of the string literal at `st` whose quote is at `open`; everything in it is valid.
+#[inline]
+fn skip_str(src: &[u8], st: usize, open: usize, end: usize) -> Result<usize, LexErr> {
+    let (mut p, mut odd) = (open + 1, st != open);
     loop {
         match src[p] {
-            b'"' => return Ok(p + 1),
-            b'\\' => p += 2,
-            0 if p + 128 >= src.len() => return Err(LexErr(open, "unterminated string")),
+            b'"' => break,
+            b'\\' => { odd = true; p += 2 }
+            b'\r' => { odd = true; p += 1 }
+            0 if p >= end => return Err(LexErr(st, NOEND)),
             _ => p += 1,
         }
     }
+    if odd { unescape(src, open + 1, p, lit_kind(src, st).0, &mut |_, _| ())?; }
+    Ok(p + 1)
 }
-/// Decodes one (possibly escaped) character at `p`; returns the value and the following offset.
-pub fn char_lit(src: &[u8], p: usize) -> Result<(u32, usize), LexErr> {
-    let c = src[p];
-    if c != b'\\' {
-        if c < 0x80 { return Ok((c as u32, p + 1)); }
-        let n = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else { 2 };
-        return match std::str::from_utf8(&src[p..p + n]) { Ok(s) => Ok((s.chars().next().unwrap() as u32, p + n)), _ => Err(LexErr(p, "invalid UTF-8")) };
+/// End of the raw string literal at `st`, whose first `#` or `"` is at `p`.
+#[cold]
+fn skip_raw(src: &[u8], st: usize, mut p: usize, end: usize) -> Result<usize, LexErr> {
+    let h = src[p..].iter().take_while(|c| **c == b'#').count();
+    p += h;
+    if src[p] != b'"' { return Err(LexErr(p, "found invalid character; only `#` is allowed in raw string delimitation")); }
+    if h > 255 { return Err(LexErr(st, "too many `#` symbols: raw strings may be delimited by up to 255 `#` symbols")); }
+    let s = p + 1;
+    loop {
+        p += 1;
+        if p >= end { return Err(LexErr(st, "unterminated raw string")); }
+        if src[p] == b'"' && src[p + 1..].iter().take(h).take_while(|c| **c == b'#').count() == h { break; }
     }
-    let hex = |c: u8| (c as char).to_digit(16).ok_or(LexErr(p, "bad escape"));
+    plain(src, s, p, lit_kind(src, st).0)?;
+    Ok(p + 1 + h)
+}
+/// Checks what stands for itself in a literal.
+fn plain(src: &[u8], s: usize, e: usize, kind: Lit) -> Result<(), LexErr> {
+    for p in s..e { match src[p] { b'\r' if src[p + 1] != b'\n' => return Err(LexErr(p, CR)), 0 if kind == Lit::C => return Err(LexErr(p, "null characters in C string literals are not supported")), 128.. if kind == Lit::Byte => return Err(LexErr(p, NONASCII)), _ => {} } }
+    Ok(())
+}
+/// The escape at `p`: its value, if that is a byte and not a character, and what follows it.
+fn escape(src: &[u8], p: usize, kind: Lit) -> Result<(u32, bool, usize), LexErr> {
+    let hex = |q: usize, m| (src[q] as char).to_digit(16).ok_or(LexErr(q, m));
     Ok(match src[p + 1] {
-        b'n' => (10, p + 2), b'r' => (13, p + 2), b't' => (9, p + 2), b'0' => (0, p + 2),
-        b'\\' => (92, p + 2), b'\'' => (39, p + 2), b'"' => (34, p + 2),
-        b'x' => (hex(src[p + 2])? * 16 + hex(src[p + 3])?, p + 4),
-        b'u' if src[p + 2] == b'{' => {
-            let (mut v, mut q) = (0, p + 3);
-            while src[q] != b'}' { if src[q] != b'_' { v = v << 4 | hex(src[q])?; } q += 1; if q > p + 12 { return Err(LexErr(p, "bad escape")); } }
-            (v, q + 1)
+        b'n' => (10, false, p + 2), b'r' => (13, false, p + 2), b't' => (9, false, p + 2), b'\\' => (92, false, p + 2), b'\'' => (39, false, p + 2), b'"' => (34, false, p + 2),
+        b'0' if kind != Lit::C => (0, false, p + 2),
+        b'x' => {
+            const M: &str = "invalid character in numeric character escape, or it is too short";
+            let v = hex(p + 2, M)? * 16 + hex(p + 3, M)?;
+            if kind == Lit::Str && v > 127 { return Err(LexErr(p, "out of range hex escape")); }
+            if kind == Lit::C && v == 0 { return Err(LexErr(p, "null characters in C string literals are not supported")); }
+            (v, kind != Lit::Str, p + 4)
         }
-        _ => return Err(LexErr(p, "unknown escape")),
+        b'0' => return Err(LexErr(p, "null characters in C string literals are not supported")),
+        b'u' if kind == Lit::Byte => return Err(LexErr(p, "unicode escape in byte string")),
+        b'u' => {
+            const M: &str = "incorrect unicode escape sequence";
+            if src[p + 2] != b'{' || src[p + 3] == b'_' { return Err(LexErr(p, M)); }
+            let (mut v, mut q, mut n) = (0, p + 3, 0);
+            while src[q] != b'}' { if src[q] != b'_' { let d = hex(q, M)?; n += 1; if n > 6 { return Err(LexErr(p, "overlong unicode escape")); } v = v << 4 | d; } q += 1; }
+            if n == 0 { return Err(LexErr(p, "empty unicode escape")); }
+            if char::from_u32(v).is_none() { return Err(LexErr(p, "invalid unicode character escape")); }
+            if v == 0 && kind == Lit::C { return Err(LexErr(p, "null characters in C string literals are not supported")); }
+            (v, false, q + 1)
+        }
+        _ => return Err(LexErr(p, "unknown character escape")),
     })
 }
-/// Bytes of a string literal starting at `off` (`"..."` or `b"..."`).
-pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
-    let byte = src[off] == b'b';
-    let mut p = off + 1 + byte as usize;
-    let mut v = vec![];
-    while src[p] != b'"' {
+/// Gives `f` what is between the quotes of a string literal piece by piece: a character, or a byte.
+fn unescape(src: &[u8], mut p: usize, e: usize, kind: Lit, f: &mut dyn FnMut(u32, bool)) -> Result<(), LexErr> {
+    while p < e {
+        let c = src[p];
+        if c != b'\\' {
+            if c == b'\r' && src[p + 1] == b'\n' { p += 1; continue; }
+            if matches!(c, b'\r' | 0 | 128..) { plain(src, p, p + 1, kind)?; }
+            f(c as u32, true); p += 1;
+            continue;
+        }
         // A `\` at the end of a line: the string goes on at the next character that is not white space.
-        if src[p] == b'\\' && matches!(src[p + 1], b'\n' | b'\r') { p += 1; while matches!(src[p], b' ' | b'\n' | b'\t' | b'\r') { p += 1; } }
-        else if src[p] == b'\\' {
-            let x = src[p + 1] == b'x';
-            let Ok((c, e)) = char_lit(src, p) else { break };
-            if byte || x { v.push(c as u8) } else { v.extend(char::from_u32(c).unwrap_or('?').encode_utf8(&mut [0; 4]).as_bytes()) }
-            p = e;
-        } else { p += (src[p] == b'\r' && src[p + 1] == b'\n') as usize; v.push(src[p]); p += 1; }
+        if src[p + 1] == b'\n' || src[p + 1] == b'\r' && src[p + 2] == b'\n' { p += 1; while matches!(src[p], b' ' | b'\n' | b'\t' | b'\r') { p += 1; } continue; }
+        let (v, byte, q) = escape(src, p, kind)?;
+        f(v, byte); p = q;
     }
+    Ok(())
+}
+/// Value and end of the char or byte literal at `st` whose quote is at `q`.
+fn quoted(src: &[u8], st: usize, q: usize) -> Result<(u32, usize), LexErr> {
+    let (byte, p) = (q != st, q + 1);
+    let (v, e) = match src[p] {
+        b'\'' => return Err(LexErr(st, "empty character literal")),
+        b'\n' | b'\r' | b'\t' => return Err(LexErr(p, "character constant must be escaped")),
+        b'\\' => { let (v, _, e) = escape(src, p, if byte { Lit::Byte } else { Lit::Str })?; (v, e) }
+        c if c < 128 => (c as u32, p + 1),
+        _ => { let Some((c, n)) = unicode::first(&src[p..]) else { return Err(LexErr(p, "invalid UTF-8")) }; if byte { return Err(LexErr(p, NONASCII)); } (c as u32, p + n) }
+    };
+    if src[e] != b'\'' { return Err(LexErr(st, if src[e..].iter().take_while(|c| **c != b'\n' && **c != 0).any(|c| *c == b'\'') { ONE } else { "unterminated character literal" })); }
+    Ok((v, e + 1))
+}
+/// The symbol and the end of the name at `p`, which has characters that are not ASCII (or none, then it is that of a raw identifier).
+#[cold]
+fn wide_name(src: &[u8], p: usize, syms: &Syms) -> (u32, usize) {
+    let e = p + unicode::more(&src[p..]);
+    if !src[p..e].is_ascii() { if let Some(n) = unicode::nfc(std::str::from_utf8(&src[p..e]).unwrap()) {
+        // Names are where the source is, but this one is not in there.
+        let at = unsafe { &*syms.room }.fetch_add(n.len() + 16, Relaxed);
+        if at + n.len() + 128 > syms.end { fail(0, "too many names that are not in NFC"); }
+        unsafe { std::ptr::copy_nonoverlapping(n.as_ptr(), (syms.text as *mut u8).add(at), n.len()); }
+        return (syms.intern(key_of(format!("{n}\0\0\0\0\0\0\0\0").as_bytes(), 0, n.len()), at as u32), e);
+    } }
+    (syms.intern(key_of(src, p, e - p), p as u32), e)
+}
+/// What a character that is not ASCII can be: white space, or part of a name (of a lifetime, if there is an `'`). The kind of the token (`EOF`: none), its
+/// symbol, start and end.
+#[cold]
+fn wide(src: &[u8], begin: usize, st: usize, syms: &Syms) -> Result<(u32, u32, usize, usize), LexErr> {
+    let Some((c, n)) = unicode::first(&src[st..]) else { return Err(LexErr(st, "the file is not valid UTF-8")) };
+    if matches!(c, '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}') { return Ok((k::EOF, 0, st, st + n)); }
+    let mut s = st;
+    while s > begin && CLASS[src[s - 1] as usize] & 1 != 0 { s -= 1; }
+    if s == st && !unicode::starts(c) || !unicode::continues(c) { return Err(LexErr(st, "unknown start of token")); }
+    if s < st && src[s] <= b'9' { return Err(LexErr(st, "invalid suffix for number literal")); }
+    let (sym, e) = wide_name(src, s, syms);
+    let life = s < st && s > begin && src[s - 1] == b'\'';
+    if syms.strict && (src[e] == b'#' || !life && matches!(src[e], b'"' | b'\'')) { return Err(LexErr(s, PREFIX)); }
+    if life && src[e] == b'\'' { return Err(LexErr(s, ONE)); }
+    Ok((if life { k::LIFE } else { k::IDENT }, sym, s, e))
+}
+/// The raw identifier whose name is at `p`.
+#[cold]
+fn raw_name(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
+    let (sym, e) = wide_name(src, p, syms);
+    if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::SELFTY | s::UNDERSCORE) { return Err(LexErr(p, "this cannot be a raw identifier")); }
+    Ok((sym, e))
+}
+/// The documentation comment at `st`, whose text is `s..e`: checks that it is where one may be. Within the arguments or the rules of a macro (`inside`) it is
+/// an attribute; the tokens for that (6 or 7) go to `out[n..]`. Returns how many, or `NONE` if something must follow that it is about.
+#[cold]
+#[inline(never)]
+fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u32, n: usize, inside: Option<usize>, open: &[u32], syms: &Syms) -> Result<usize, LexErr> {
+    for p in s..e { if src[p] == b'\r' && src[p + 1] != b'\n' { return Err(LexErr(p, "bare CR not allowed in doc-comment")); } }
+    let t = |i: usize| if i < n { unsafe { *out.add(i) } } else { 0 };
+    let inner = src[st + 2] == b'!';
+    if let Some(room) = inside {
+        // There is room for a token per byte, and `room` more.
+        if n + 8 > st - begin + room { return Err(LexErr(st, "unsupported: this many documentation comments without text")); }
+        let mut m = n;
+        let mut push = |t: u32| { unsafe { *out.add(m) = t }; m += 1; };
+        push(k::HASH); if inner { push(k::BANG); }
+        push(tok(k::LB, 4)); push(tok(k::IDENT, s::DOC)); push(k::EQ); push(tok(k::STR, syms.intern(key_of(src, st, e - st) | 1 << 63, st as u32))); push(k::RB);
+        return Ok(m - n);
+    }
+    let prev = if n > 0 { t(n - 1) & 63 } else { k::EOF };
+    // Is the `{` at `o` that of a type with fields or variants?
+    let adt = |o: usize| { let mut q = o; while q > 0 && !matches!(t(q - 1) & 63, k::SEMI | k::LC | k::RC) { q -= 1; let x = t(q); if x == kw(s::STRUCT) || x == kw(s::ENUM) || x == tok(k::IDENT, s::UNION) && t(q + 1) & 63 == k::IDENT { return true; } } false };
+    let o = open.last().map(|o| *o as usize);
+    if inner {
+        // At the start, also after other inner attributes.
+        let fresh = begin < 2 || src[begin - 1] != b'\n' || src[begin - 2] != b'}';
+        let attr = prev == k::RB && { let mut q = n - 1; while q > 0 && !(t(q) & 63 == k::LB && q + (t(q) >> 6) as usize == n - 1) { q -= 1; } q > 1 && t(q - 1) == k::BANG && t(q - 2) == k::HASH };
+        if !(prev == k::EOF && fresh || attr || prev == k::LC && !adt(n - 1)) { return Err(LexErr(st, "expected outer doc comment")); }
+        return Ok(0);
+    }
+    let ok = match o.map(|o| t(o)) {
+        None | Some(k::LC) => DOC_AFTER >> prev & 1 != 0,
+        // Fields of a tuple struct or variant, arguments, elements of an array or, but for the first, of a tuple.
+        _ => {
+            let o = o.unwrap();
+            let (after, list) = (o > 0 && matches!(t(o - 1) & 63, k::IDENT | k::RP | k::RB | k::GT), t(o) & 63 == k::LP);
+            let param = { let mut q = o; loop { if q == 0 || matches!(t(q - 1) & 63, k::SEMI | k::LC | k::RC) { break false; } q -= 1; if t(q) == kw(s::FN) { break true; } } };
+            !param && (matches!(prev, k::COMMA | k::RB) || n - 1 == o && after == list)
+        }
+    };
+    if !ok { return Err(LexErr(st, "a documentation comment is not possible here")); }
+    Ok(NONE)
+}
+/// The tokens that a documentation comment may follow within braces.
+const DOC_AFTER: u64 = 1 << k::EOF | 1 << k::LC | 1 << k::RC | 1 << k::SEMI | 1 << k::COMMA | 1 << k::RB | 1 << k::LT;
+const NONE: usize = usize::MAX; const NOTHING: &str = "found a documentation comment that doesn't document anything";
+/// The text of the string literal at the start of `t`, or of a documentation comment.
+fn lit_end(t: &[u8]) -> usize {
+    if t[0] == b'/' {
+        if t[1] == b'/' { let e = t.iter().position(|c| matches!(c, b'\n' | 0)).unwrap(); return e - (t[e - 1] == b'\r') as usize; }
+        let (mut d, mut p) = (0, 0);
+        loop { if t[p..].starts_with(b"/*") { d += 1; p += 2; } else if t[p..].starts_with(b"*/") { d -= 1; p += 2; if d == 0 { return p; } } else { p += 1; } }
+    }
+    let (_, q, raw) = lit_kind(t, 0);
+    if raw { return skip_raw(t, 0, q, t.len()).unwrap_or(q); }
+    let mut e = q + 1; while t[e] != b'"' { e += 1 + (t[e] == b'\\') as usize; }
+    e + 1
+}
+/// How the string literal at the start of `t` is written; the text of a documentation comment as a raw one.
+pub fn lit_text(t: &[u8]) -> String { if t[0] == b'/' {
+    let s = String::from_utf8_lossy(&str_bytes(t, 0)).into_owned();
+    let (mut n, mut most) = (0, 0);
+    for c in s.bytes() { n = if c == b'"' { 1 } else if c == b'#' && n > 0 { n + 1 } else { 0 }; most = most.max(n); }
+    let h = "#".repeat(most);
+    format!("r{h}\"{s}\"{h}")
+} else { String::from_utf8_lossy(&t[..lit_end(t)]).into() } }
+/// Is it a C string?
+pub fn is_cstr(t: &[u8]) -> bool { t[0] == b'c' }
+/// The value of the string literal at `off`; the lexer has checked it.
+pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
+    let t = &src[off..];
+    let e = lit_end(t);
+    let (kind, q, raw) = lit_kind(t, 0);
+    let mut v = vec![];
+    if t[0] == b'/' || raw {
+        let (s, e) = if raw { let h = t[q..].iter().take_while(|c| **c == b'#').count(); (q + h + 1, e - h - 1) } else if t[1] == b'/' { (3, e) } else { (3, e - 2) };
+        for p in s..e { if !(t[p] == b'\r' && t[p + 1] == b'\n') { v.push(t[p]); } }
+        return v;
+    }
+    let r = unescape(t, q + 1, e - 1, kind, &mut |c, byte| if byte { v.push(c as u8) } else { v.extend(char::from_u32(c).unwrap().encode_utf8(&mut [0; 4]).as_bytes()) });
+    if let Err(e) = r { fail(0, e.1); }
     v
 }
+/// Does a `.` between a number and `c` belong to the number? Not in `1..2` and `1.max(2)`.
+#[inline]
+fn fraction(c: u8) -> bool { c != b'.' && CLASS[c as usize] & 2 == 0 }
+/// End and kind of the number at `st`.
+#[inline(never)]
+fn number(src: &[u8], st: usize) -> Result<(usize, u32), LexErr> {
+    let run = |mut p: usize, m: u8| { while CLASS[src[p] as usize] & m != 0 || src[p] == b'_' { p += 1; } p };
+    let dot = |p: usize| src[p] == b'.' && fraction(src[p + 1]);
+    if src[st] == b'0' && matches!(src[st + 1], b'x' | b'o' | b'b') { let e = run(st, 1); digits(src, st, e)?; return if dot(e) { Err(LexErr(st, "only decimal float literals are supported")) } else { Ok((e, k::INTBIG)) }; }
+    let mut p = run(st, 4);
+    let mut kind = k::INTBIG;
+    if dot(p) { kind = k::FLOAT; p += 1; if CLASS[src[p] as usize] & 4 == 0 { return Ok((p, kind)); } p = run(p, 4); }
+    if src[p] | 32 == b'e' {
+        kind = k::FLOAT;
+        let q = p + 1 + matches!(src[p + 1], b'+' | b'-') as usize;
+        p = run(q, 4);
+        if !src[q..p].iter().any(|c| *c != b'_') { return Err(LexErr(st, "expected at least one digit in exponent")); }
+    }
+    let e = run(p, 1);
+    Ok((e, if e == p + 3 && matches!(&src[p..e], b"f32" | b"f64" | b"f16") || &src[p..e] == b"f128" { k::FLOAT } else { kind }))
+}
+/// Checks the digits of the number with a radix at `st`.
+fn digits(src: &[u8], st: usize, e: usize) -> Result<(), LexErr> {
+    let radix = match src[st + 1] { b'x' => 16, b'o' => 8, _ => 2 };
+    let mut any = false;
+    for p in st + 2..e { let c = src[p] as char; if c == '_' { continue; } if c.to_digit(radix).is_some() { any = true; } else if c.is_ascii_digit() { return Err(LexErr(p, "invalid digit for this base")); } else if radix < 16 && c.eq_ignore_ascii_case(&'e') { return Err(LexErr(st, "only decimal float literals are supported")); } else { break; } }
+    if any { Ok(()) } else { Err(LexErr(st, "no valid digits found for number")) }
+}
+/// Length of the number that `l` begins with.
+pub fn num_end(l: &[u8]) -> usize { number(l, 0).map_or(1, |x| x.0) }
+/// The digits of the FLOAT literal at `off` as `f64::from_str` takes them, and its suffix symbol.
+pub fn float_lit(src: &[u8], off: usize) -> Option<(String, u32)> {
+    let e = number(src, off).ok()?.0;
+    let t: String = src[off..e].iter().filter(|c| **c != b'_').map(|c| *c as char).collect();
+    let n = t.bytes().position(|c| !(c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'))).unwrap_or(t.len());
+    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, _ => return None };
+    Some((t[..n].into(), suf))
+}
 /// Value and suffix symbol of an INTBIG literal at `off`.
-pub fn int_lit(src: &[u8], off: usize) -> Option<(u64, u32)> {
+pub fn int_lit(src: &[u8], off: usize) -> Option<(u128, u32)> {
     let mut e = off;
     while CLASS[src[e] as usize] & 1 != 0 { e += 1; }
     let t = &src[off..e];
     let (radix, body) = match t { [b'0', b'x', r @ ..] => (16, r), [b'0', b'o', r @ ..] => (8, r), [b'0', b'b', r @ ..] => (2, r), _ => (10, t) };
     let cut = body.iter().position(|&c| c != b'_' && (c as char).to_digit(radix).is_none()).unwrap_or(body.len());
-    let mut v = 0u64;
+    let mut v = 0u128;
     let mut any = false;
-    for &c in &body[..cut] { if c != b'_' { any = true; v = v.checked_mul(radix as u64)?.checked_add((c as char).to_digit(radix)? as u64)?; } }
+    for &c in &body[..cut] { if c != b'_' { any = true; v = v.checked_mul(radix as u128)?.checked_add((c as char).to_digit(radix)? as u128)?; } }
     if !any { return None; }
     let suf = &body[cut..];
     if suf.is_empty() { return Some((v, 0)); }
-    (s::I8..=s::USIZE).find(|&i| PRE[i as usize].as_bytes() == suf).map(|i| (v, i))
+    (s::I128..=s::U128).find(|&i| PRE[i as usize].as_bytes() == suf).map(|i| (v, i))
 }
 
 #[test]
 fn classify_matches_the_class_table() {
     for c in 0..=255u8 { for at in 0..64 { for fill in [b' ', b'a', 0, 255] {
         let mut b = [fill; 64]; b[at] = c;
-        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
+        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u128) << i);
         assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')), "byte {c} at {at}");
     } } }
 }

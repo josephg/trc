@@ -56,21 +56,22 @@ and constants of §6.6, and the path `core::mem::size_of`.
 
 ## 2. Lexical grammar
 
-- **Whitespace**: space, `\t`, `\r`, `\n`. **Comments**: `//` to end of line; `/* */`, nesting. Doc comments (`///`,
-  `//!`, `/** */`, `/*! */`) are ordinary comments.
-- **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, except `_` alone. ASCII only. No raw identifiers.
+- **Whitespace**: as rustc: space, `\t`, `\r`, `\n`, and the Unicode characters of `Pattern_White_Space`. **Comments**: `//` to end of line; `/* */`, nesting. Doc comments
+  (`///`, `//!`, `/** */`, `/*! */`) must be where an attribute may be and be followed by what they are about; in the arguments and rules of macros they are `#[doc = ".."]`.
+- **Identifiers**: XID, compared in NFC; `r#name` for any but `crate self super Self _`. Names directly before `"`, `'` or `#` are reserved prefixes, but for those of literals.
 - **Keywords** (never identifiers): `as async await break const continue crate dyn else enum extern false fn for if impl
   in let loop match mod move mut pub ref return Self self static struct super trait true type unsafe use where while`,
   and reserved: `abstract become box do final macro override priv try typeof unsized virtual yield`.
 - **Lifetimes / labels**: `'` identifier, not followed by `'`. `'a'` is a char literal; `'a` is a lifetime.
-- **Integer literals**: decimal, `0x`, `0o`, `0b`; `_` allowed between digits; optional suffix `i8 i16 i32 i64 isize u8
-  u16 u32 u64 usize`. The value must fit in 64 unsigned bits. There are no floats, so `1..2` is `1` `..` `2` and `t.1.0`
-  is `t` `.` `1` `.` `0`.
+- **Integer literals**: decimal, `0x`, `0o`, `0b`; `_` allowed between digits; optional suffix `i8 .. i128 isize u8 .. u128 usize`,
+  and `f32 f64` for decimal ones. The value must fit in 128 unsigned bits.
+- **Float literals**: `1.`, `1.5`, `1e9`, `1_0.5E-3_f32`; rounded to the nearest value, ties to even. `1..2`, `1.foo()` and `t.1.0` are read as rustc does.
 - **Char** `'x'`: one Unicode scalar. **Byte** `b'x'`: ASCII, type `u8`.
 - **String** `"…"`: type `&'static str`, UTF-8, may contain newlines. **Byte string** `b"…"`: ASCII source characters,
   type `&'static [u8; N]`.
 - **Escapes**: `\n \r \t \\ \0 \' \"`; `\xHH` (≤ `7F` in char and string; any in byte forms); `\u{H…}` with 1–6 hex
-  digits (char and string only). A `\` at the end of a line in a string skips all white space that follows. CR LF in a string is one LF. No raw strings.
+  digits (char and string only). A `\` at the end of a line in a string skips all white space that follows. CR LF in a string is one LF; a bare CR is an error.
+- **Raw strings** `r".."`, `r#".."#`, `br".."`. **C strings** `c".."`, `cr".."` are read, but have no type yet: they can only be given to macros.
 - **Punctuation**, longest match first: `<<= >>= ..= && || == != <= >= += -= *= /= %= ^= &= |= << >> -> => :: .. + - * /
   % ^ & | ! = < > @ . , ; : # ( ) [ ] { }`. The parser splits `&&` where it expects `&`, and `>>`, `>=`, `>>=` where it
   expects a closing `>`.
@@ -303,7 +304,7 @@ name may occur once in a pattern, and once in a parameter list.
 
 ## 5. Types and layout
 
-- `i8 i16 i32 i64 isize u8 u16 u32 u64 usize` (`isize`/`usize` are 64-bit but distinct types), `bool` (1 byte), `char`
+- `i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize` (`isize`/`usize` are as wide as pointers but distinct types; `i128` and `u128` are aligned to 16 on all targets), `f32`, `f64`, `bool` (1 byte), `char`
   (4 bytes).
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
@@ -370,11 +371,11 @@ Operands are never references (rustc accepts `&i32 + i32`; Mini does not).
 
 | Operator | Operand types | Result |
 |---|---|---|
-| `+ - * / %` | same integer type | that type |
+| `+ - * / %` | same integer or float type | that type |
 | `& \| ^` | same integer type, or `bool` | that type |
 | `<< >>` | any two integer types, independent | left type |
-| `-` / `!` | signed integer / integer or `bool` | same |
-| `== != < <= > >=` | same integer type, `bool`, `char`, same raw pointer type | `bool` |
+| `-` / `!` | signed integer or float / integer or `bool` | same |
+| `== != < <= > >=` | same integer or float type, `bool`, `char`, same raw pointer type | `bool` |
 | `&& \|\|` | `bool` | `bool` |
 | `op=` | place on the left; as `op` | `()` |
 
@@ -385,6 +386,9 @@ Casts `e as T`:
 | integer | integer | truncate, or extend by the *source's* signedness |
 | `bool`, `char`, all-unit enum | integer | 0/1, code point, discriminant; then as integer |
 | `u8` | `char` | |
+| integer | float | nearest, ties to even; too large for `f32` is infinite |
+| float | integer | towards zero; the nearest value the type has; 0 for NaN |
+| float | float | nearest |
 | integer ↔ thin raw pointer | | address |
 | raw pointer | raw pointer | address unchanged, any pointee |
 | `&T` / `&mut T` | `*const T` / `*mut T` (or `*const T`) | same `T` |
@@ -508,8 +512,8 @@ be merged.
 
 ### 8.4 Foreign functions
 C ABI, not variadic. Rustc handles variadics, but arm64 macOS passes variadic arguments on the stack, so `printf`
-declared non-variadic prints garbage; Mini excludes them. Parameter and return types are integers, `bool`, thin raw
-pointers, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
+declared non-variadic prints garbage; Mini excludes them. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
+pointers, structs, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
 arguments are packed at natural alignment. The internal calling convention between Mini fns is free.
 
 ## 9. Conformance and differential testing
@@ -546,7 +550,6 @@ with status 1. Recovery and message quality are out of scope.
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
   initialisation, mutability, `unsafe`.
-- Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
 - Reachability of patterns.
 - `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
@@ -669,16 +672,15 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - `$p { .. }` in an expression with a `path` fragment `$p` that came through `tt` fragments, or with a `ty` fragment; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
 - an import of a macro that clashes with an exported macro of the root (E0255), a name that is both in textual scope and in a module (E0659), `#[macro_use(name)]`.
 
-Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines. Doc comments are not `#[doc]` attributes.
+Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines.
 
-Rejected, though rustc accepts it: what Mini lacks anyway (floats, labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
+Rejected, though rustc accepts it: what Mini lacks anyway (labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ## 12. Left out, and why
 
 | Omitted | Why it is safe to omit, or what it costs |
 |---|---|
-| Floats, `i128`/`u128` | Floats add a second register class and more encodings, but no new phase. The register allocator should take the class as a parameter from the start. |
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |

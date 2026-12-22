@@ -1,6 +1,6 @@
 //! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
 //! fold on the way is run by this small IR interpreter.
-use crate::{fx::*, glob::*, ir::*, lex::*};
+use crate::{fx::wide::{native, shape}, routines::UMULH, fx::*, glob::*, ir::*, lex::*};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 // Boxed: they are large, and move for each constant.
@@ -46,10 +46,12 @@ pub fn all(g: &G) {
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
-    let r = f(fx);
-    if !fx.need_safe { return r; }
-    fx.safe = true; let r = f(fx); fx.safe = false;
-    r
+    fx.retry(|fx| {
+        let r = f(fx);
+        if !fx.need_safe { return r; }
+        fx.safe = true; let r = f(fx); fx.safe = false;
+        r
+    })
 }
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
@@ -501,10 +503,13 @@ impl Vm<'_> {
                         };
                         if let Some(v) = r { tmp[pc] = Cv { v, obj: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
                     tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0 } }
+                op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: val!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0 },
+                op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
+                op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[val!(i.a).v as u64 as u128, val!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0 },
                 op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0 },
                 op::WNEG => tmp[pc] = Cv { v: wrap(val!(i.a).v.wrapping_neg(), kd(ty)), obj: 0 },
                 op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
-                op::CAST => tmp[pc] = if val!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 } },
+                op::CAST => tmp[pc] = if val!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: fcast(val!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0 } },
                 op::SET => { let v = val!(i.b); set!(i.a, v); }
                 op::LOAD => { let k = kd(ty); let p = val!(i.a); tmp[pc] = self.get(p, i.b as usize, 1 << (k & 3), k & 4 != 0); }
                 op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); self.put(p, i.x as usize, 1 << (kd(ty) & 3), v); }
@@ -526,7 +531,7 @@ impl Vm<'_> {
                     else { self.copy(d, src, ty, x[3]); }
                 }
                 op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
-                op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { self.bad("slice out of bounds in constant"); },
+                op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { self.bad("slice out of bounds, or overflow, in constant"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {
@@ -565,6 +570,14 @@ impl Vm<'_> {
                     if y.kind != 0 { break [self.get(p, 0, 1 << (y.kind & 3), y.kind & 4 != 0), Cv::default()]; }
                     if y.size != 0 { let d = val!(i.b); self.copy(d, p, ty, 1); }
                     break [Cv::default(); 2];
+                }
+                op::CALL | op::CALLG if i.a & GENF != 0 && b.gcalls[(i.a & !GENF) as usize].0.wrapping_sub(FRT) < crate::routines::N => {
+                    // A routine of the runtime.
+                    let r = b.gcalls[(i.a & !GENF) as usize].0 - FRT;
+                    let (x, (wide, big)) = (i.b as usize, shape(r));
+                    let l: Vec<u128> = (0..(b.extra[x] & NARGS) as usize).map(|j| { let v = val!(b.extra[x + 2 + j]); if wide >> j & 1 != 0 { let word = |o| self.get(v, o, 8, false).v as u64 as u128; word(0) | word(8) << 64 } else { v.v as u64 as u128 } }).collect();
+                    let Some(v) = native(r, &l) else { self.bad("constant evaluation overflows or panics") };
+                    if big { let p = val!(b.extra[x + 1]); for (o, v) in [(0, v), (8, v >> 64)] { self.put(p, o, 8, Cv { v: v as i64, obj: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0 }; }
                 }
                 op::CALL | op::CALLG => {
                     let x = i.b as usize;

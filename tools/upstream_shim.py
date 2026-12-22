@@ -29,6 +29,9 @@ def apply(src):
             edits.append((s, end(i), 'crate::std'))
         elif w[i] == 'extern' and nx == 'crate' and w[i + 2] in ('std', 'core', 'alloc') and w[i + 3] == ';': edits.append((toks[i][2], end(i + 3), None))
         elif w[i] == 'mod' and w[i + 2:i + 3] == ['{']: edits.append((end(i + 2), end(i + 2), 'use crate::std::prelude::*; '))
+    # Inner documentation must stay in front.
+    while m := re.match(r'(?:\s|//(?![/!]).*|/\*(?![*!])[\s\S]*?\*/)*(?://!.*|/\*![\s\S]*?\*/)', src[inner:]): inner += m.end()
+    if inner and src[inner:inner + 1] == '\n': inner += 1 # not into a comment
     if not bare: edits.append((inner, inner, ' ' + TEXT + ' use std::prelude::*; '))
     out, at = [], 0
     for s, e, t in sorted(edits, key=lambda x: (x[0], x[1])):
