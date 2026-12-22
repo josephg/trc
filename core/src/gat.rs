@@ -78,6 +78,16 @@ impl Fx<'_> {
             if d <= 0 { return (d == 0 && matches!(self.g.tok(q), k::EQ | k::COLON)).then_some(q); }
         }
     }
+    /// `const` or `[const]` before a trait. That a bound without it is not enough in a constant shows only when that is evaluated.
+    #[inline]
+    pub(super) fn const_mark(&mut self) -> bool { (self.t() & 63 == k::LB || self.t() == kw(s::CONST)) && self.const_mark1() }
+    #[cold]
+    fn const_mark1(&mut self) -> bool {
+        self.g.needs(self.p, crate::mac::CONSTT);
+        if self.eat(kw(s::CONST)) { return true; }
+        self.p += 1; self.want(kw(s::CONST), "`const`"); self.want(k::RB, "`]`");
+        true
+    }
     /// Has `trait_ref` read `Item = Type` or `Item: Bounds`?
     #[inline]
     pub fn constrained(&self) -> bool { !self.binds.is_empty() }

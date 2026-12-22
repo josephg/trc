@@ -645,6 +645,7 @@ impl<'g> Fx<'g> {
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             self.for_lifetimes();
+            let cst = self.const_mark();
             match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::LP => {
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
@@ -658,6 +659,7 @@ impl<'g> Fx<'g> {
                 let part = self.t() & 63 == k::NTO;
                 if part { self.p += 1; }
                 let b = self.trait_ref(me);
+                if cst && !self.g.traits[b.tr as usize].konst { fail(tk, format!("`const` can only be applied to `const` traits, which `{}` is not", self.g.name(self.g.traits[b.tr as usize].name))); }
                 let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
                 if sized { self.sized |= me == t::PARAM0; } else { out.push(b); }
@@ -783,7 +785,7 @@ impl<'g> Fx<'g> {
     fn scan_bounds(&mut self, q: u32, me: Ty, sym: u32, l: &mut Vec<(u32, Ty)>) {
         (self.p, self.half, self.halfo) = (q, false, false);
         loop {
-            self.for_lifetimes();
+            self.for_lifetimes(); self.const_mark();
             let (t, start) = (self.t(), self.p);
             match t & 63 {
                 k::LIFE => self.p += 1,
@@ -2445,7 +2447,7 @@ impl<'g> Fx<'g> {
     fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let g = self.g; let fun = &g.fns[f]; let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret }; self.call_fin(f, fun, ret, false, base, dst, gv, want) }
     #[inline(always)]
     fn call_fin(&mut self, f: usize, fun: &Func, mut ret: Ty, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
-        if self.kctx && !fun.konst && !self.g.in_core(self.module) { self.non_const(fun); }
+        if self.kctx && (!fun.konst || fun.tr != 0) && !self.g.in_core(self.module) { self.const_call(fun, gv); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } } ret = self.sh(ret); }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
@@ -2502,6 +2504,22 @@ impl<'g> Fx<'g> {
         if let M(..) = e.v() { let d = self.memlocal(ty); self.put(d, e); if self.incl { self.peek_at(None); } return E::new(ty, M(d.p, 0)); }
         if self.incl { self.peek_at(None); }
         e
+    }
+    /// May a constant call `fun`? One of a trait if the impl is `const`, which may show only when it runs.
+    #[cold]
+    fn const_call(&mut self, fun: &Func, gv: u32) {
+        let g = self.g;
+        if !fun.konst { if fun.tr & IMPLF != 0 && fun.tr != 0 && g.in_core(fun.module) && g.feat(crate::mac::CONSTT) { return; } self.non_const(fun); }
+        let Some(tr) = fun.of_trait() else { return };
+        if !g.feat(crate::mac::CONSTT) && g.in_core(fun.module) { self.non_const(fun); }
+        let np = g.traits[tr as usize].np;
+        let l = self.ltl[gv as usize..(gv + np) as usize].to_vec();
+        let args = if np == 1 { l[0] } else { self.tuple(&l) };
+        let (old, n) = (std::mem::replace(&mut self.spec, true), (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len()));
+        self.fuel = FUEL;
+        let p = self.select(tr, args, 0);
+        self.spec = old; self.ltl.truncate(n.0); self.lt.truncate(n.1); self.env.truncate(n.2); self.seenp.truncate(n.3);
+        if let Pick::Impl(i, _) = p { if !g.timpls[i as usize].konst { self.non_const(fun); } }
     }
     #[cold]
     fn non_const(&self, f: &Func) -> ! { fail(self.p - 1, format!("cannot call non-const {} `{}` in constants and `const fn`s", if f.tr != 0 { "method" } else { "function" }, self.g.name(f.name))) }

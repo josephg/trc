@@ -110,8 +110,9 @@ macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p
 /// Features for which it is checked that the crate has them, and the error.
 pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"), ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
     ("decl_macro", DECL, "`macro` is experimental"), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
-    ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"), ("impl_restriction", IMPLR, "`impl` restrictions are experimental"), ("final_associated_functions", FINALF, "`final` on trait functions is experimental")];
-pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64;
+    ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"), ("impl_restriction", IMPLR, "`impl` restrictions are experimental"), ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
+    ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`")];
+pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -1541,6 +1542,8 @@ impl G {
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
     fn has(&self, q: u32, f: u32) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 == f).unwrap().2); } }
+    /// Does the crate have feature `f`?
+    pub fn feat(&self, f: u32) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.
     pub fn check_features(&self) {
         let mut l = std::mem::take(&mut *self.mac.needs.lock().unwrap());

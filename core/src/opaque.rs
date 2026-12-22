@@ -39,7 +39,7 @@ impl Fx<'_> {
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
         self.p = start + 1;
-        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
+        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
         let binds = std::mem::take(&mut self.binds);
         self.impls = at | NEST;
         let mut l = vec![];

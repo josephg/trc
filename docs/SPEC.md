@@ -619,6 +619,9 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Required and provided methods, static methods, associated types, associated consts, supertraits, type parameters on
   traits (`Conv<T>`). Impls for any type, including primitives, references, tuples and blanket `impl<T: A> B for T`.
   `Self`, `Self::Item`, `T::Item` and `<T as Tr>::Item` denote what they do in Rust.
+- Bounds on associated types where a trait is named: `Iterator<Item: Copy + Into<u64>>`, in all places of bounds. In a supertrait they hold for all that has the trait.
+- `const trait`, `const impl`, `T: [const] A`, `T: const A`, `derive_const` (unstable; `const_trait_impl`, `derive_const`): their fns run in constants, and so do operators,
+  `==` and `*` of types with `const impl`s. Not checked: that a bound in a `const fn` is `[const]`. Not supported: closures in constants.
 - **`impl Trait`.** As the type of a parameter of a fn, also within it (`&[impl A]`): a type parameter without a name. Such a fn takes explicit arguments
   for its named parameters only. In the result of a free fn or an inherent method, also within it (`Option<impl A>`): an opaque type, one for each fn, place and
   list of the fn's generic arguments. Users of the fn see its bounds and nothing else, but for auto traits: it has those of the type behind it, also if

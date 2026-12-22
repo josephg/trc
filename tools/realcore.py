@@ -135,12 +135,9 @@ RULES = [
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Default|Hash|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator").get(m[1], m[1])}"] ' + m[0]),
     ('prelude_import', attr('prelude_import'), ''),
     ('lang items that derust does not know', attr('lang'), lang),
-    ('derive_const', r'(?P<x>\bderive_const)\b', 'derive'),
     ('macros that are built in, by path', r'\b(?:crate|core)::(?=(?:' + NATIVE + r')!)', ''),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
     ('intrinsics', attr('rustc_intrinsic'), intrinsic),
-    ('const traits: `const trait`, `impl const`, `const impl`', r'\bconst(?=\s+(?:unsafe\s+)?(?:auto\s+)?(?:trait|impl)\b)|(?<=\bimpl)\s+const\b|(?<=>)\s*const(?=\s+[\w:!&(\[*]+[^;{}=()]*\bfor\b)', ' '),
-    ('const traits: `[const] Trait`', r'\[const\]', ''),
     ('traits that derust knows by name: definition', r'\btrait\s+(?=' + BUILTIN + r'\b)', whole),
     ('traits that derust knows by name: `use`', r'(?:\bpub(?:\([^)]*\))?\s+)?\buse\s[^;]*\b' + BUILTIN + r'\b[^;]*;', use),
     ('traits that derust knows by name: paths', r'\b(?:(?:crate|core|super)::)?(?:marker|ops|clone|function)::(?=' + BUILTIN + r'\b(?!\s*;))', ''),
@@ -181,7 +178,7 @@ for d, _, l in os.walk(f'{src}/{crate}/src'):
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--no-core'] if crate == 'core' else ['--image', f'{out}/libcore']
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--image', f'{out}/libcore']
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []
