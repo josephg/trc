@@ -41,13 +41,15 @@ fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     // Variants are as visible as their enum.
     match g.member(x, sym, ns, from) { r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt as usize].vis), r => (r, 0) }
 }
+/// The module from which the name at `q` in module `m` is seen.
+fn from(g: &G, q: u32, m: u32) -> u32 { if q < crate::load::X0 || !*g.mac.decls { m } else { g.site(q, m) } }
 /// What the path in module `m` that ends with step `i` (+ 1) names: 0 if nothing.
 pub fn path(g: &G, m: u32, i: u32, strict: bool) -> Def {
     let st = g.steps[i as usize - 1];
-    let r = if st.up == 0 { first(g, m, st.sym, 0, strict).0 } else {
+    let r = if st.up == 0 { first(g, g.near(st.tok, m, st.sym), st.sym, 0, strict).0 } else {
         let x = path(g, m, st.up, strict);
         if x == 0 || x == WAIT { return x; }
-        if st.sym == s::SUPER { if !matches!(g.steps[st.up as usize - 1].sym, s::SUPER | s::SELF) { return 0; } g.up(x) } else { member(g, x, st.sym, 0, strict, m).0 }
+        if st.sym == s::SUPER { if !matches!(g.steps[st.up as usize - 1].sym, s::SUPER | s::SELF) { return 0; } g.up(x) } else { member(g, x, st.sym, 0, strict, from(g, st.tok, m)).0 }
     };
     if dk(r) != d::ALIAS { return r; }
     match alias_target(g, r) { 0 if strict => WAIT, r => r }
@@ -68,18 +70,20 @@ fn alias_target(g: &G, a: Def) -> Def {
 /// What import `im` finds in both namespaces. `last`: the path before the last name, which imports of one `use` share, and what it is.
 fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let whole = im.flags & GLOB != 0 || matches!(im.sym, s::CRATE | s::SELF | s::SUPER);
+    let m = im.module;
     if im.up == 0 {
-        if !whole { return [first(g, im.module, im.sym, 0, strict), first(g, im.module, im.sym, 1, strict)]; }
-        let r = first(g, im.module, im.sym, 0, strict).0;
+        let m = g.near(im.tok, m, im.sym);
+        if !whole { return [first(g, m, im.sym, 0, strict), first(g, m, im.sym, 1, strict)]; }
+        let r = first(g, m, im.sym, 0, strict).0;
         return [(if dk(r) == d::ALIAS { alias_target(g, r) } else { r }, 0), (0, 0)];
     }
     if last.0 != (im.module, im.up) { *last = ((im.module, im.up), path(g, im.module, im.up, strict)); }
     let x = last.1;
     if x == 0 || x == WAIT { return [(x, 0); 2]; }
     if im.sym == s::SUPER { return [(if matches!(g.steps[im.up as usize - 1].sym, s::SUPER | s::SELF) { g.up(x) } else { 0 }, 0), (0, 0)]; }
-    let a = if dk(x) == d::TYPE { (0, 0) } else { member(g, x, im.sym, 0, strict, im.module) };
+    let a = if dk(x) == d::TYPE { (0, 0) } else { member(g, x, im.sym, 0, strict, from(g, im.tok, m)) };
     if whole { return [(if dk(a.0) == d::ALIAS { alias_target(g, a.0) } else { a.0 }, a.1), (0, 0)]; }
-    [a, member(g, x, im.sym, 1, strict, im.module)]
+    [a, member(g, x, im.sym, 1, strict, from(g, im.tok, m))]
 }
 impl Open {
     /// Enters what was found just now. `fin`: nothing else will ever be defined. Returns false if the name is taken.

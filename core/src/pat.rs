@@ -125,10 +125,10 @@ impl Fx<'_> {
                 k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
                 k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) => {
                     let p = std::mem::replace(&mut self.p, q);
-                    let v = self.scope[(t >> 6) as usize];
-                    self.scope[(t >> 6) as usize] = 0;
+                    let i = Some((t >> 6) as usize).filter(|i| i < &*self.g.nsym);
+                    let v = i.map_or(0, |i| std::mem::replace(&mut self.scope[i], 0));
                     let r = self.path();
-                    self.scope[(t >> 6) as usize] = v;
+                    if let Some(i) = i { self.scope[i] = v; }
                     self.p = p;
                     match r { P::Def(_, x) if dk(x) == d::VARIANT => (3, x), _ => return false }
                 }
@@ -292,7 +292,7 @@ impl Fx<'_> {
                     if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
-                        self.see_field(&self.g.fields[(fields + cnt) as usize], self.p);
+                        self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
                         if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); self.pattern(E::new(fty, L(p, o)), mode, fl); }
                     } else {
                         let short = self.peek(1) != k::COLON;

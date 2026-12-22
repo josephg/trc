@@ -39,7 +39,7 @@ impl Fx<'_> {
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
         self.p = start + 1;
-        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
+        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
         let binds = std::mem::take(&mut self.binds);
         self.impls = at | NEST;
         let mut l = vec![];
@@ -195,7 +195,7 @@ impl Fx<'_> {
         let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
+        for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
     }
     /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their bounds.
     #[cold]
