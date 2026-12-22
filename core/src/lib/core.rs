@@ -3,8 +3,8 @@
 pub mod ops {
     pub use crate::range_::*;
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
-        #[lang = $l] pub trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
-        #[lang = $L] pub trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
+        #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
+        #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
         $(
             impl $T for $t { type Output = $t; #[inline] fn $f(self, rhs: $t) -> $t { self $o rhs } }
             impl $T<&$t> for $t { type Output = $t; #[inline] fn $f(self, rhs: &$t) -> $t { self $o *rhs } }
@@ -26,22 +26,22 @@ pub mod ops {
         "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
     // Their methods are not there yet: calls are made by the compiler.
-    #[lang = "fn_once"] pub trait FnOnce<Args> { type Output; }
-    #[lang = "fn_mut"] pub trait FnMut<Args>: FnOnce<Args> {}
-    #[lang = "fn"] pub trait Fn<Args>: FnMut<Args> {}
+    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
+    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
+    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
-    #[lang = "drop"] pub trait Drop { fn drop(&mut self); }
-    #[lang = "neg"] pub trait Neg { type Output; fn neg(self) -> Self::Output; }
-    #[lang = "not"] pub trait Not { type Output; fn not(self) -> Self::Output; }
+    #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
+    #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
+    #[lang = "not"] pub const trait Not { type Output; fn not(self) -> Self::Output; }
     macro_rules! unary { ($($T:ident $f:ident $o:tt [$($t:ty)*])*) => { $($(
         impl $T for $t { type Output = $t; #[inline] fn $f(self) -> $t { $o self } }
         impl $T for &$t { type Output = $t; #[inline] fn $f(self) -> $t { $o *self } } )*)* } }
     unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
-    #[lang = "index"] pub trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
-    #[lang = "index_mut"] pub trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
-    #[lang = "deref"] pub trait Deref { type Target: ?Sized; fn deref(&self) -> &Self::Target; }
-    #[lang = "deref_mut"] pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
+    #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
+    #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
+    #[lang = "deref"] pub const trait Deref { type Target: ?Sized; fn deref(&self) -> &Self::Target; }
+    #[lang = "deref_mut"] pub const trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
     impl<T: ?Sized> Deref for &T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> Deref for &mut T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> DerefMut for &mut T { #[inline] fn deref_mut(&mut self) -> &mut T { *self } }
@@ -61,8 +61,8 @@ pub mod ops {
 }
 pub mod cmp {
     use self::Ordering::*;
-    #[lang = "partial_eq"] pub trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
-    #[lang = "eq"] pub trait Eq: PartialEq {}
+    #[lang = "partial_eq"] pub const trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
+    #[lang = "eq"] pub const trait Eq: PartialEq {}
     #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
         #[inline] pub const fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
@@ -77,14 +77,14 @@ pub mod cmp {
     impl<F: FnPtr> Eq for F {}
     impl<F: FnPtr> PartialOrd for F { #[inline] fn partial_cmp(&self, other: &F) -> Option<Ordering> { self.addr().partial_cmp(&other.addr()) } }
     impl<F: FnPtr> Ord for F { #[inline] fn cmp(&self, other: &F) -> Ordering { self.addr().cmp(&other.addr()) } }
-    #[lang = "partial_ord"] pub trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
+    #[lang = "partial_ord"] pub const trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
         #[inline] fn lt(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Less) => true, _ => false } }
         #[inline] fn le(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Less | Equal) => true, _ => false } }
         #[inline] fn gt(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Greater) => true, _ => false } }
         #[inline] fn ge(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Greater | Equal) => true, _ => false } }
     }
-    #[lang = "Ord"] pub trait Ord: Eq + PartialOrd {
+    #[lang = "Ord"] pub const trait Ord: Eq + PartialOrd {
         fn cmp(&self, other: &Self) -> Ordering;
         #[inline] fn max(self, other: Self) -> Self where Self: Sized { if other < self { self } else { other } }
         #[inline] fn min(self, other: Self) -> Self where Self: Sized { if other < self { other } else { self } }
@@ -146,10 +146,10 @@ pub mod cmp {
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
 }
 pub mod convert {
-    #[lang = "From"] pub trait From<T> { fn from(value: T) -> Self; }
-    pub trait Into<T> { fn into(self) -> T; }
-    pub trait AsRef<T: ?Sized> { fn as_ref(&self) -> &T; }
-    pub trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
+    #[lang = "From"] pub const trait From<T> { fn from(value: T) -> Self; }
+    pub const trait Into<T> { fn into(self) -> T; }
+    pub const trait AsRef<T: ?Sized> { fn as_ref(&self) -> &T; }
+    pub const trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
     impl<T: ?Sized + AsRef<U>, U: ?Sized> AsRef<U> for &T { #[inline] fn as_ref(&self) -> &U { <T as AsRef<U>>::as_ref(*self) } }
     impl<T: ?Sized + AsRef<U>, U: ?Sized> AsRef<U> for &mut T { #[inline] fn as_ref(&self) -> &U { <T as AsRef<U>>::as_ref(*self) } }
     impl<T: ?Sized + AsMut<U>, U: ?Sized> AsMut<U> for &mut T { #[inline] fn as_mut(&mut self) -> &mut U { (*self).as_mut() } }
@@ -161,8 +161,8 @@ pub mod convert {
     impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
     impl<T, U: From<T>> Into<U> for T { #[inline] fn into(self) -> U { U::from(self) } }
-    pub trait TryFrom<T>: Sized { type Error; fn try_from(value: T) -> Result<Self, Self::Error>; }
-    pub trait TryInto<T>: Sized { type Error; fn try_into(self) -> Result<T, Self::Error>; }
+    pub const trait TryFrom<T>: Sized { type Error; fn try_from(value: T) -> Result<Self, Self::Error>; }
+    pub const trait TryInto<T>: Sized { type Error; fn try_into(self) -> Result<T, Self::Error>; }
     impl<T, U: TryFrom<T>> TryInto<U> for T { type Error = U::Error; #[inline] fn try_into(self) -> Result<U, U::Error> { U::try_from(self) } }
     impl<T, U: Into<T>> TryFrom<U> for T { type Error = Infallible; #[inline] fn try_from(value: U) -> Result<T, Infallible> { Ok(U::into(value)) } }
     #[derive(Copy, Debug)] pub enum Infallible {}
@@ -185,7 +185,7 @@ pub mod fmt {
     impl<T: ?Sized + Debug> Debug for &T {} impl<T: ?Sized + Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: ?Sized> Debug for *const T {} impl<T: ?Sized> Debug for *mut T {}
 }
 pub mod default {
-    #[lang = "Default"] pub trait Default: Sized { fn default() -> Self; }
+    #[lang = "Default"] pub const trait Default: Sized { fn default() -> Self; }
     macro_rules! zero { ($($t:ty)*) => { $( impl Default for $t { #[inline] fn default() -> $t { 0 } } )* } }
     impl Default for f32 { #[inline] fn default() -> f32 { 0.0 } } impl Default for f64 { #[inline] fn default() -> f64 { 0.0 } }
     zero! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
@@ -464,7 +464,7 @@ pub mod marker {
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
     impl<T: ?Sized> super::fmt::Debug for PhantomData<T> {}
 }
-pub mod clone { #[lang = "clone"] pub trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
+pub mod clone { #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
 pub mod hint {
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
@@ -813,7 +813,7 @@ mod slice_ {
 pub mod iter {
     /// Those that go on giving `None`.
     pub trait FusedIterator: Iterator {}
-    #[lang = "iterator"] pub trait Iterator {
+    #[lang = "iterator"] pub const trait Iterator {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
@@ -849,10 +849,10 @@ pub mod iter {
         #[inline] fn sum<S: Sum<Self::Item>>(self) -> S where Self: Sized { S::sum(self) }
         #[inline] fn collect<B: FromIterator<Self::Item>>(self) -> B where Self: Sized { B::from_iter(self) }
     }
-    #[lang = "into_iterator"] pub trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
+    #[lang = "into_iterator"] pub const trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
     impl<I: Iterator> IntoIterator for I { type Item = I::Item; type IntoIter = I; #[inline] fn into_iter(self) -> I { self } }
     impl<I: Iterator> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } }
-    pub trait DoubleEndedIterator: Iterator {
+    pub const trait DoubleEndedIterator: Iterator {
         fn next_back(&mut self) -> Option<Self::Item>;
         fn nth_back(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next_back().is_none() { return None; } i += 1; } self.next_back() }
         #[inline] fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B where Self: Sized { let mut f = f; let mut it = self; let mut acc = init; while let Some(x) = it.next_back() { acc = f(acc, x); } acc }

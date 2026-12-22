@@ -132,10 +132,13 @@ fn lang_items(g: &G) {
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
 }
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
+/// Those of a crate that uses `derive_const` count as `const`, also where it says `derive`.
 fn derives(g: &'static G) {
     let n: u32 = (g.base.adts as usize..g.adts.len()).map(|i| (g.adts[i].der & 127).count_ones()).sum();
     g.names.get_mut().reserve(n as usize);
     let hasher = g.syms.find("Hasher").map_or(0, |s| { let h = g.syms.find("hash").unwrap(); di(g.lookup(di(g.lookup(g.core.0, h, 0)) as u32, s, 0)) }) as u32;
+    // In core most are `derive_const`; programs without the feature are kept from them in `const_call`.
+    let dconst = g.feat(mac::DERIVEC) || g.core.1 == u32::MAX;
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
         if a.der & 127 == 0 { continue; }
@@ -163,11 +166,11 @@ fn derives(g: &'static G) {
             if x.nf != 0 {
                 let r = ty | REF << 24;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
-                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 };
+                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, intr: 0, vis: 0 };
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
-            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum() });
+            g.timpls.push(TImpl { tr, args, np: a.np, b0, nb: nb as u32, items: g.iitems.extend(&items), next: 0, tok: a.tok, neg: false, konst: dconst, rlx: (0..a.np.min(64)).filter(|j| fx::relaxed(g, i as u32, *j)).map(|j| 1 << j).sum() });
             let n = g.names.get(TROWN | tr, head).val;
             g.timpls.at(id as usize).next = n;
             g.names.set(TROWN | tr, head, 1, id + 1);
@@ -354,7 +357,7 @@ fn builtin(g: &G) {
     for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
-    let own = Trait { lang: 0, name: lex::s::COPY, module: 0, gt: 0, lt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, nb: 1, state: 2, sized: true, auto: false, uns: false };
+    let own = Trait { lang: 0, name: lex::s::COPY, module: 0, gt: 0, lt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, na: 1, nb: 1, state: 2, sized: true, auto: false, uns: false, konst: true };
     g.traits.push(own); g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
     // `trait FnOnce<A> { type Output; } trait FnMut<A>: FnOnce<A> {} trait Fn<A>: FnMut<A> {}`
     let fa = g.intern_tuple(&[t::PARAM0, t::PARAM0 + 1]);
@@ -675,15 +678,18 @@ pub fn trait_bounds(g: &G, i: usize) {
     // Those on `Self` in a `where` are supertraits too.
     let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
     let ns = sup.len() as u32;
+    let (imp, rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| fx.implied.contains(b));
+    if imp.iter().any(|b| b.tr == i as u32) { fail(t.tok, format!("cycle in the supertraits of `{}`: what is said of an associated type names the trait itself", g.name(t.name))); }
+    sup.extend(imp); let na = sup.len() as u32;
     // And those on the associated types are as good as written there.
     let own = |b: &Bound| { let t = g.bself(b); if mods(t) != 0 || t & LOCAL != 0 { return None; } match g.tys[t as usize] { Tk::Proj(a, x) if (t0.t0..t0.t0 + t0.nt).contains(&a) && x == me => Some(a), _ => None } };
     let (its, rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| own(b).is_some());
     let own: Vec<(u32, Bound)> = its.into_iter().map(|b| (own(&b).unwrap(), b)).collect();
     sup.extend(rest); fx.param_bounds(t.gt, &mut sup, true);
     let x = g.traits.at(i);
-    (x.b0, x.ns, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, sup.len() as u32, 2, fx.sized);
+    (x.b0, x.ns, x.na, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, na, sup.len() as u32, 2, fx.sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut vec![]) { let t = g.traits[m]; fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name))); }
-    let (b0, nb) = (x.b0 + ns, x.nb - ns);
+    let (b0, nb) = (x.b0 + na, x.nb - na);
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
     for c in t.c0..t.c0 + t.nc { let c = g.consts.at(c as usize); (c.b0, c.nb) = (b0, nb); }
     for a in t.t0..t.t0 + t.nt {
@@ -745,6 +751,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.tok(q) & 63 != k::LC && g.tok(q) != kw(s::WHERE) { fail(q, "expected `{`"); }
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
+    if fx.constrained() { fail(im.ty_tok, "associated item constraints are not allowed here"); }
     if g.traits[tr as usize].lang == La::TSIZED as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Sized` trait are not permitted"); }
     if g.fn_ptr_trait(tr) { fail(im.ty_tok, "explicit impls for the `FnPtr` trait are not permitted"); }
     if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
@@ -765,6 +772,9 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if !im.uns && t.uns && !im.neg { fail(im.ty_tok, format!("the trait `{}` requires an `unsafe impl` declaration", name())); }
     if im.neg && im.n != 0 { fail(im.ty_tok, "negative impls cannot have any items"); }
     if im.neg && tr == DROP { fail(im.ty_tok, "negative `Drop` impls are not supported"); }
+    if im.konst && !t.konst { fail(im.ty_tok, format!("const `impl` for trait `{}` which is not `const`", name())); }
+    let own = g.own(t.tok);
+    if own && g.feat(mac::IMPLR) && !collect::may_impl(g, &t, im.module) { fail(im.ty_tok, format!("trait `{}` cannot be implemented here: its `impl` restriction says where", name())); }
     let id = im.id;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
     let b0 = g.bounds.extend(&l);
@@ -772,7 +782,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         let tx = { let e = g.names.get(TROWN | tr, n); if dk(x) == d::ATYPE { e.ty } else { e.val } };
         if tx == 0 || dk(tx) != dk(x) { fail(im.ty_tok, format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
         match dk(x) {
-            d::FN => { let f = g.fns.at(di(x)); (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
+            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(im.ty_tok, format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let f = g.fns.at(di(x)); (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
             d::CONST => { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, l.len() as u32, IMPLF | id, np); }
             _ => {}
         }
@@ -789,7 +799,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     // Associated types keep their token until `impl_types`.
     for x in &mut items[(t.nf + t.nc) as usize..] { *x = 0; }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, rlx: fx.rlx });
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module), rlx: fx.rlx });
 }
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has left in `next`.
 fn link_impl(g: &'static G, im: &Impl) {

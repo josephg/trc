@@ -321,7 +321,7 @@ impl Fx<'_> {
         let ty = self.sh(e.ty());
 
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
-        if self.kctx && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
+        if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         if let Lt::FnPtr(l) = self.lk_any(ty) { if marks(&self.elems(l)).1 & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }

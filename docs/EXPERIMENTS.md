@@ -1069,3 +1069,31 @@ PGO, leaf, `-j 1`, medians of 20, ms:
 | step 1, `is_open_ptr` constant `false` | 33.86 | 26.02 | 43.40 |
 
 So all of it was the question "thin or fat by instance?" in `cls` and `rv`, which every value passes, and not the layout of the code. Now `cls` asks in generic bodies only and `rv` not at all: such pointers are put together where they are made. In a second run (before 33.79, 25.92, 42.96) steps 1 and 2 together take 33.81, 25.80 and 43.06.
+
+## 40. FreeBSD on x86-64 (branch `freebsd`)
+`x86_64-unknown-freebsd` as fifth target. How it works: docs/design/targets.md, "FreeBSD". Code generator, C ABI, layouts and runtime routines are those of x86-64 Linux; new are about 45 lines in `elf.rs`, a row in `target.rs`, a table of names.
+Where a choice was open:
+
+| Choice | Taken | Why |
+|---|---|---|
+| `elf.rs` for both, or a file per system | one; a table `Os` and a few places that ask for FreeBSD | same segments, relocations and version tables |
+| Entry point: `__libc_start1`, or what it does | `atexit`, `main`, `exit` by ourselves | `__libc_start1` is there since 14.0 only, and does nothing more for a dynamic program |
+| Release of the table of names | 14.4, from the libraries themselves | what rustc's own builds link against, so a name means the same as there. Of the names that 12.0 has too, eight have another version or library since, so nearly all programs still start on 12.0. The lists in FreeBSD's sources need its build to be read right |
+| Names newer than the table | no version | the loader then takes the only one there is; tried with `memalignment` of 15 |
+| `name@VERSION` in `link_name` | supported, on Linux too | the crate libc uses it for `qsort_r` |
+| Release in the note | 12.0 | the oldest that has the versions of nearly all names; nothing in the kernel tells it from later ones for our programs |
+| Exports | only `environ` and `__progname`, one hash bucket | libc needs them from the program |
+
+What the first look would have got wrong, found in the sources of the loader and `crt1.o` and not by trial: without `DT_HASH` every reference fails, since the loader learns the number of symbols from it; without the program's `environ` libc does not load; without
+the note a program gets the behaviour of very old releases (before 7.0 and 8.0) for some signals and `mmap`. With these known the first program ran at the first attempt.
+
+**Tests** run on a server that has other things to do, so nothing is compiled there: `tests/remote.sh` sends 40 programs at a time, runs them one by one with limits and low priority in a directory that disappears afterwards, and brings back what they print. rustc has no
+library for FreeBSD on our machines, so its results for the host count. Three tests had to say more: `malloc` aligns up to 8 bytes to 8 only, `stdout` is `__stdoutp`, and libm's last digits differ (up to 2 units; `21_libm` allows that). `run_macros/q3` prints which system it is and is left out.
+On FreeBSD 15.1: 447 programs of `tests/run*`, `panic` and `core`, and 32 of `tests/crates`, all right; also with writable and executable memory forbidden, with ASLR on and off, and started through the loader. Not tried: other releases, other fuzzers' programs, the compiler itself there.
+
+**Cost for the others**: none. On the same sources (452 files, 440 for wasm, all but `run_freebsd`, whose `name@VERSION` is new for Linux) the output for the four older targets has the same hash as before. Time against main (6cd3ac1), leaf, PGO, minimum of 15: r100 35.88 -> 35.90 ms at `-j 1`, 9.18 -> 9.16 at `-j 8`; k100 26.85 -> 26.86, 6.82 -> 6.80; r1m 405.0 -> 405.8, 81.0 -> 82.3, whose medians are 82.95 and 83.05.
+
+**The compiler there** (`tools/freebsd_host.sh`): compiled by the rustc that the system had, it worked at the first start; the only thing that would have failed, the flags of `mmap`, had been seen while reading. The proof is that 467 programs (454 for wasm) come out with the same bytes for all five targets as on macOS, with
+`-j` 1, 2 and 4, and 1,882 rejected programs with the same messages. Programs of several crates, cargo (1.98) with derust as rustc, 200 damaged libraries and the tests of files, privacy and `cfg` pass as well.
+rustc is not asked there: expected results come from here. One early run of the script did ask it, about 1,882 wrong programs, as the mirror still had an older `reject.sh`; now each step first compares the commit of the mirror with HEAD.
+A plain build on a small, slow machine: r100 96 ms at `-j 1`, 32 at `-j 4`; k100 74 and 24. No comparison with other systems follows from that; the time is spent in the same phases in about the same proportions.

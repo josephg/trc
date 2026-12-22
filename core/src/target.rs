@@ -7,15 +7,16 @@ pub enum Arch { Arm64, X64, Wasm32 }
 pub struct Target { pub name: &'static str, pub arch: Arch, /// For files made for one target: never changes, never used again
     pub id: u8, /// log2 of the size of a pointer in bytes
     pub lg: u8, /// What `cfg` says, as rustc does
-    arch_name: &'static str, os: &'static str, family: &'static str, vendor: &'static str, env: &'static str, features: &'static str }
+    arch_name: &'static str, pub os: &'static str, family: &'static str, vendor: &'static str, env: &'static str, features: &'static str }
 /// Of the rules in `G::layout`: goes up when they change. Goes into the head of files that hold layouts, with `id`.
 #[allow(dead_code)]
 pub const LAYOUT: u32 = 2;
-pub const TARGETS: [Target; 4] = [
+pub const TARGETS: [Target; 5] = [
     Target { name: "aarch64-apple-darwin", arch: Arch::Arm64, id: 1, lg: 3, arch_name: "aarch64", os: "macos", family: "unix", vendor: "apple", env: "", features: "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh" },
     Target { name: "x86_64-unknown-linux-gnu", arch: Arch::X64, id: 2, lg: 3, arch_name: "x86_64", os: "linux", family: "unix", vendor: "unknown", env: "gnu", features: "fxsr sse sse2" },
     Target { name: "wasm32-wasip1", arch: Arch::Wasm32, id: 3, lg: 2, arch_name: "wasm32", os: "wasi", family: "wasm", vendor: "unknown", env: "p1", features: "bulk-memory crt-static multivalue mutable-globals nontrapping-fptoint reference-types sign-ext" },
     Target { name: "wasm32-unknown-unknown", arch: Arch::Wasm32, id: 4, lg: 2, arch_name: "wasm32", os: "unknown", family: "wasm", vendor: "unknown", env: "", features: "bulk-memory multivalue mutable-globals nontrapping-fptoint reference-types sign-ext" },
+    Target { name: "x86_64-unknown-freebsd", arch: Arch::X64, id: 5, lg: 3, arch_name: "x86_64", os: "freebsd", family: "unix", vendor: "unknown", env: "", features: "fxsr sse sse2" },
 ];
 impl Target {
     /// What is set for `cfg`, as rustc prints it.
@@ -30,4 +31,4 @@ impl Target {
 }
 pub fn find(name: &str) -> Option<&'static Target> { TARGETS.iter().find(|t| t.name == name) }
 /// The machine this compiler runs on.
-pub fn host() -> &'static Target { &TARGETS[cfg!(target_os = "linux") as usize] }
+pub fn host() -> &'static Target { &TARGETS[if cfg!(target_os = "linux") { 1 } else if cfg!(target_os = "freebsd") { 4 } else { 0 }] }

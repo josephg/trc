@@ -2,9 +2,6 @@
 //! `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own (`G::own_split`). Its parameters come behind those of the trait or impl.
 use super::*;
 
-/// In `binds`: with the name, `Item: Bounds`, and the type is where they are.
-pub(super) const LATER: u32 = 1 << 31;
-
 impl Fx<'_> {
     /// The arguments `<..>` at the cursor of associated type `it`, whose trait has the arguments `a`: those of `Tk::Proj`.
     #[inline]
@@ -54,7 +51,7 @@ impl Fx<'_> {
         self.ltl.extend(l);
         gv
     }
-    /// `Item<..> =` at the cursor, a constraint on an associated type with parameters: where the `=` is.
+    /// `Item<..> =` or `Item<..>:` at the cursor, a constraint on an associated type with parameters: where the `=` or `:` is.
     /// Its arguments, a tuple, or `()` without any.
     #[cold]
     pub(super) fn bind_args(&mut self) -> Ty { let n = self.binds.len(); let l = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } if l.is_empty() { t::UNIT } else { self.tuple(&l) } }
@@ -81,25 +78,44 @@ impl Fx<'_> {
             if d <= 0 { return (d == 0 && matches!(self.g.tok(q), k::EQ | k::COLON)).then_some(q); }
         }
     }
-    /// `Item: Bounds` in the arguments of a trait, from the bounds: they are read by `bounds_at` once the trait is known.
+    /// `const` or `[const]` before a trait. That a bound without it is not enough in a constant shows only when that is evaluated.
+    #[inline]
+    pub(super) fn const_mark(&mut self) -> bool { (self.t() & 63 == k::LB || self.t() == kw(s::CONST)) && self.const_mark1() }
     #[cold]
-    pub(super) fn later_bounds(&mut self, name: u32, own: Ty) {
-        self.used = true; self.binds.push((name | LATER, self.p, own));
+    fn const_mark1(&mut self) -> bool {
+        self.g.needs(self.p, crate::mac::CONSTT);
+        if self.eat(kw(s::CONST)) { return true; }
+        self.p += 1; self.want(kw(s::CONST), "`const`"); self.want(k::RB, "`]`");
+        true
+    }
+    /// Has `trait_ref` read `Item = Type` or `Item: Bounds`?
+    #[inline]
+    pub fn constrained(&self) -> bool { !self.binds.is_empty() }
+    /// Goes over the bounds at the cursor, in a list of arguments of a trait: `Item: A + B<C>`.
+    #[cold]
+    pub(super) fn skip_bounds(&mut self) {
         let mut d = 0;
         loop {
             let t = self.t();
-            match t & 63 { k::COMMA | k::GT | k::GE | k::SHREQ if d == 0 => return, k::SHR if d < 2 => { self.half = d == 1; return; } k::EOF | k::SEMI => self.err("expected `>`"), k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => self.p += t >> 6, _ => {} }
+            match t & 63 {
+                k::COMMA | k::GT | k::GE if d == 0 => return,
+                // The first half may end a list in them.
+                k::SHR | k::SHREQ if d < 2 => { self.half = d == 1; return; }
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => self.p += t >> 6, k::EOF | k::SEMI => self.err("expected `,` or `>`"), _ => {}
+            }
             self.p += 1;
         }
     }
+    /// The bounds at `at` on associated type `it` of the trait arguments `a`.
     #[cold]
-    pub(super) fn bounds_at(&mut self, it: u32, a: Ty, at: u32, out: &mut Vec<Bound>, tk: u32) {
-        let me = self.proj(it, a, tk);
-        let old = (self.p, self.half, self.halfo, self.sized);
+    pub(super) fn item_bounds(&mut self, it: u32, a: Ty, at: u32, out: &mut Vec<Bound>) {
+        let save = (self.p, self.half, self.halfo, self.eqp);
         (self.p, self.half, self.halfo) = (at, false, false);
+        let me = self.proj(it, a, at);
         self.bound_list(me, out);
-        if !matches!(self.t() & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ) { self.err("expected `,` or `>`"); }
-        (self.p, self.half, self.halfo, self.sized) = old;
+        if let Some(q) = (at..self.p).find(|q| self.g.tok(*q) == odd::QUEST) { fail(q, "this relaxed bound is not permitted here"); }
+        if !matches!(self.t(), k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ) { self.err("expected `,` or `>`"); }
+        (self.p, self.half, self.halfo, self.eqp) = save;
     }
     /// Reads the parameters and bounds of associated type `a` of trait `i`, whose parameters are in scope.
     #[cold]
