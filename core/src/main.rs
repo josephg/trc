@@ -99,7 +99,44 @@ static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::v
 /// Load our core (docs/design/core.md)? `AUTO`: if one of the commonest names occurs, or else after an error, which starts all again.
 static CORE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(AUTO);
 const NO: u8 = 0; const YES: u8 = 1; const AUTO: u8 = 2; const AGAIN: u8 = 3;
-pub fn core_wanted(g: &G) -> bool { match CORE.load(Relaxed) { NO => false, AUTO => ["Option", "Some", "Result", "Iterator", "PartialEq", "Default", "std"].iter().any(|n| g.syms.find(n).is_some()), _ => true } }
+pub fn core_wanted(g: &G, threads: usize) -> bool { match CORE.load(Relaxed) { NO => false, AUTO => core_named(g, threads), _ => true } }
+/// If the program likely needs our core: it names a type or trait of it that it does not define. A wrong guess costs time only:
+/// if it is wrongly no, an error follows, and all starts again with core.
+fn core_named(g: &G, threads: usize) -> bool {
+    use lex::{k, kw, s, tok};
+    let std = g.syms.find("std");
+    let l: Vec<u32> = ["Option", "Result", "Iterator", "PartialEq"].iter().map(|n| g.syms.find(n).map_or(k::EOF, |s| tok(k::IDENT, s))).collect();
+    if l.iter().all(|&x| x == k::EOF) && std.is_none() { return false; }
+    let (l4, std) = ([l[0], l[1], l[2], l[3]], std.map_or(k::EOF, |s| tok(k::IDENT, s)));
+    // Bit `j`: used, bit `j + 4`: defined, bit 8: `std::`.
+    let (seen, next) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    const PART: usize = 1 << 16;
+    let parts: Vec<(usize, usize)> = g.files.cuts.iter().flat_map(|c| { let (b, e) = (c.base as usize, (c.base + c.n) as usize); (b..e).step_by(PART).map(move |a| (a, e.min(a + PART))) }).collect();
+    par(threads.min(parts.len()), |_| while let Some(&(a, e)) = parts.get(next.fetch_add(1, Relaxed)) {
+        if seen.load(Relaxed) >> 8 != 0 { return; }
+        // SAFETY: these tokens are written, and below the first and after the last ones of a file there are others or zeros.
+        let t = unsafe { std::slice::from_raw_parts(g.toks.add(a), e - a) };
+        let mut bits = 0;
+        for (n, b) in t.chunks(64).enumerate() {
+            // Without branches, for the vector unit.
+            if !b.iter().fold(false, |a, &x| a | (x == l4[0]) | (x == l4[1]) | (x == l4[2]) | (x == l4[3]) | (x == std)) { continue; }
+            for (i, &x) in b.iter().enumerate() {
+                if x == k::EOF { continue; }
+                let q = (a + n * 64 + i) as u32;
+                let (prev, next) = (if q > 0 { g.tok(q - 1) } else { k::SEMI }, g.tok(q + 1));
+                if x == std && next == k::PATH && prev != k::PATH { bits |= 1 << 8; }
+                if let Some(j) = l4.iter().position(|&y| y == x) {
+                    if matches!(prev, y if y == kw(s::ENUM) || y == kw(s::STRUCT) || y == kw(s::TRAIT) || y == kw(s::TYPE)) { bits |= 16 << j; }
+                    // As a type or trait, not a variant or a function of that name.
+                    else if next == k::LT || j > 1 && matches!(prev & 63, k::COLON | k::PLUS | k::LP) || prev == kw(s::IMPL) || j == 3 && prev == k::COMMA { bits |= 1 << j; }
+                }
+            }
+        }
+        if bits != 0 { seen.fetch_or(bits, Relaxed); }
+    });
+    let x = seen.into_inner();
+    x >> 8 != 0 || x & !(x >> 4) & 15 != 0
+}
 /// Generates code for every requested instance, including those requested while doing so.
 fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<link::Batch>, threads: usize, errs: &Mutex<Vec<CompileError>>) {
     let (next, busy) = (Alone(AtomicUsize::new(0)), Alone(AtomicUsize::new(0)));

@@ -326,7 +326,7 @@ pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Res
         let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
         chunks = in_order(g, chunks, 0, &mut got)?;
     }
-    if crate::core_wanted(g) { chunks.extend(own_file(g, "<core>", include_str!("lib/core.rs"), u32::MAX - 2, collect::OURS)?); }
+    if crate::core_wanted(g, *threads) { chunks.extend(own_file(g, "<core>", include_str!("lib/core.rs"), u32::MAX - 2, collect::OURS)?); }
     if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, u32::MAX - 1, collect::EXTRA)?); }
     Ok(chunks)
 }
