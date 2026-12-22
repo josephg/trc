@@ -1130,8 +1130,8 @@ impl<'g> Fx<'g> {
     /// own copy before they are changed.
     fn own(&mut self, e: E) -> E {
         let (L(mut p, _) | M(mut p, _)) = e.v else { return e };
-        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::ELEM | op::PADD | op::FIELD) { p = self.b.insts[ri(p)].a; }
-        if rk(p) == TMP && self.b.insts[ri(p)].op == op::ACADDR || rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { self.temp(e) } else { e }
+        while rk(p) == TMP { let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR => return self.temp(e), _ => return e } }
+        if rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { self.temp(e) } else { e }
     }
     /// Address of a place, spilling rvalues to a function-long temporary.
     fn addr_of(&mut self, e: E) -> V {
@@ -2695,8 +2695,7 @@ impl<'g> Fx<'g> {
                 if !tup { self.pattern(e, mode, fl); } else {
                     let (e, mode) = self.strip(e, mode);
                     if self.p == end { self.must(t::UNIT, e.ty); self.p += 1; return; }
-                    if e.ty & LOCAL != 0 && matches!(self.lk(e.ty), Lt::Var) { self.tuple_shape(e.ty, end); }
-                    let e = E { ty: self.sh(e.ty), v: e.v };
+                    let e = if e.ty & LOCAL != 0 && matches!(self.lk(e.ty), Lt::Var) { self.tuple_shape(e.ty, end); E { ty: self.sh(e.ty), v: e.v } } else { e };
                     let Lt::Tuple(s0, n) = self.lk(e.ty) else { let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty)); self.err(m) };
                     let (p, o) = self.place(e);
                     let mut i = 0;
