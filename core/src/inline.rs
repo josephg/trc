@@ -88,6 +88,10 @@ impl<'g> Inl<'g> {
         self.nlab += b.labels.len() as u32;
         self.bigs.extend(b.bigs);
         for l in b.locals { let ty = if l.ty == NONE { t::USIZE } else { res(g, b.ltres, l.ty) }; self.locals.push(L_ { ty, flags: l.flags & (MEM | PAIR) }); }
+        // Two locals next to each other are one; `at(l)`: where local `l` of `b` is, and its type.
+        let mut second = vec![false; b.locals.len()];
+        for l in 0..b.locals.len() { if b.locals[l].flags & PAIR != 0 && (own.is_some() || !b.params.contains(&(l as u32))) { second[l + 1] = true; let x = &mut self.locals[l0 as usize + l]; (x.ty, x.flags) = (g.intern_tuple(&[t::USIZE, t::USIZE]), MEM); } }
+        let at = |s: &Self, l: usize| if second[l] { (mk(ADDR, l0 + l as u32 - 1), g.pw, t::USIZE) } else { let t = s.locals[l0 as usize + l].ty; (mk(ADDR, l0 + l as u32), 0, if g.layout(t).kind == 0 { t::USIZE } else { t }) };
         // What stands for a local of the callee.
         let mut subst: Vec<Ref> = vec![NOREF; if own.is_some() { b.locals.len() } else { 0 }];
         if let Some((args, sret, ..)) = own {
@@ -95,7 +99,7 @@ impl<'g> Inl<'g> {
             for i in b.insts { if i.op == op::SET { fixed[i.a as usize] = false; } }
             for (i, l) in b.locals.iter().enumerate() { if l.flags & MEM != 0 { fixed[i] = false; } }
             let mut give = |s: &mut Self, l: usize, r: Ref| {
-                if fixed[l] && rk(r) != TMP { subst[l] = r; } else if b.locals[l].flags & MEM != 0 { let t = s.locals[l0 as usize + l].ty; let t = if g.layout(t).kind == 0 { t::USIZE } else { t }; s.put(op::STORE, 0, t, mk(ADDR, l0 + l as u32), r); } else { s.put(op::SET, 0, 0, l0 + l as u32, r); }
+                if fixed[l] && rk(r) != TMP { subst[l] = r; } else if b.locals[l].flags & MEM != 0 { let (a, o, t) = at(s, l); s.put(op::STORE, o as u16, t, a, r); } else { s.put(op::SET, 0, 0, l0 + l as u32, r); }
             };
             if b.sret != NOREF && sret != NOREF { give(self, ri(b.sret), sret); }
             for (i, &p) in b.params.iter().enumerate() {
@@ -115,13 +119,13 @@ impl<'g> Inl<'g> {
         for (n, i) in b.insts.iter().enumerate() {
             while open.last().is_some_and(|l| b.loops[*l].end as usize <= n) { open.pop(); self.put(MARK, 0, 0, 2, 0); }
             while li < lp.len() && b.loops[lp[li]].start as usize <= n { if b.loops[lp[li]].end as usize > n { open.push(lp[li]); self.put(MARK, 0, 0, 1, 0); } li += 1; }
-            let m = |s: &mut Self, r: Ref| if r == NOREF { r } else { match rk(r) { TMP => { let x = map[ri(r)]; if x == NOREF { mk(IMM, 0) } else { x } } LOC => if own.is_some() && subst[ri(r)] != NOREF { subst[ri(r)] } else if b.locals[ri(r)].flags & MEM != 0 { let t = s.locals[l0 as usize + ri(r)].ty; s.put(op::LOAD, 0, t, mk(ADDR, l0 + ri(r) as u32), 0) } else { r + l0 }, ADDR => r + l0, BIG => r + big, _ => r } };
+            let m = |s: &mut Self, r: Ref| if r == NOREF { r } else { match rk(r) { TMP => { let x = map[ri(r)]; if x == NOREF { mk(IMM, 0) } else { x } } LOC => if own.is_some() && subst[ri(r)] != NOREF { subst[ri(r)] } else if b.locals[ri(r)].flags & MEM != 0 { let (a, o, t) = at(s, ri(r)); s.put(op::LOAD, 0, t, a, o) } else { r + l0 }, ADDR => r + l0, BIG => r + big, _ => r } };
             let lab = |l: u32| { let mut l = l; while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } lab0 + l };
             let ty = if i.ty == NONE { NONE } else { res(g, b.ltres, i.ty) };
             let r = match i.op {
                 op::LABEL | op::JMP => self.put(i.op, 0, 0, lab(i.a), 0),
                 op::BRT | op::BRF => { let a = m(self, i.a); self.put(i.op, 0, 0, a, lab(i.b)) }
-                op::SET => { let v = m(self, i.b); if b.locals[i.a as usize].flags & MEM != 0 { let t = self.locals[(l0 + i.a) as usize].ty; self.put(op::STORE, 0, t, mk(ADDR, l0 + i.a), v) } else { self.put(op::SET, 0, 0, i.a + l0, v) } }
+                op::SET => { let v = m(self, i.b); if b.locals[i.a as usize].flags & MEM != 0 { let (a, o, t) = at(self, i.a as usize); self.put(op::STORE, o as u16, t, a, v) } else { self.put(op::SET, 0, 0, i.a + l0, v) } }
                 op::LOAD => { let a = m(self, i.a); let (a, o) = self.at(a, i.b); self.put(op::LOAD, 0, ty, a, o) }
                 op::STORE => { let (a, v) = (m(self, i.a), m(self, i.b)); let (a, o) = self.at(a, i.x as u32); if o < 65536 { self.put(op::STORE, o as u16, ty, a, v) } else { let p = self.put(op::PADD, 0, 0, a, o); self.put(op::STORE, 0, ty, p, v) } }
                 op::PADD | op::FIELD => { let a = m(self, i.a); let o = if i.op == op::PADD { i.b } else { g.field_off(ty, i.b) as u32 }; let (a, o) = self.at(a, o); self.put(op::PADD, 0, 0, a, o) }
