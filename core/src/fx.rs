@@ -940,7 +940,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn auto(&self, tr: u32, t: Ty) -> u8 {
         let t = self.norm(t, false);
-        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![], 0)
+        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![])
     }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
     pub fn builtin(&self, tr: u32, t: Ty) -> u8 {
@@ -1095,7 +1095,7 @@ impl<'g> Fx<'g> {
     pub fn check_impl(&mut self, im: &TImpl) {
         let g = self.g;
         let t = g.traits[im.tr as usize];
-        if t.nb | t.nt == 0 { return; }
+        if t.nb | t.nt == 0 || im.neg { return; }
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for v in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize) { self.nz(*v - 1); }

@@ -1,0 +1,1 @@
+struct L(Option<Box2<L>>, B2); struct B2(Option<Box2<L>>); struct Box2<T>(*mut T); unsafe impl<T: Send> Send for Box2<T> {} trait W { fn w() {} } impl<T: Send> W for T {} fn s<T: W + Send>() { T::w() } fn main() { s::<L>(); s::<B2>(); s::<(B2, L, [L; 2])>(); }
