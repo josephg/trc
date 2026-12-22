@@ -235,7 +235,7 @@ impl Fx<'_> {
         if self.is_var(from) && is_int(to) { self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
         let e = self.decay(e);
-        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
+        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.cmode { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
         self.bad_cast(from, to)
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?

@@ -251,7 +251,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, tag: 0, derive: flags & 3, variants: self.o.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, tag: 0, derive: flags & 3, variants: self.o.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
@@ -260,9 +260,11 @@ impl<'g> Collect<'g> {
                         if self.p == end { break; }
                         let vn = self.ident();
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
-                        self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, kind });
                         if kind != 2 { self.skip_group(); }
-                        while self.p < end && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.skip_group() } else { self.p += 1 } }
+                        let mut tok = 0;
+                        if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); }
+                        if self.p != end && self.t() != k::COMMA { fail(self.p, "expected one of `,` or `}`"); }
+                        self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, tok, kind, state: 0 });
                         self.p += 1; a.nvariants += 1;
                     }
                     self.p = end + 1;
@@ -300,7 +302,7 @@ impl<'g> Collect<'g> {
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); self.define(n, 0, c, vis, at); }
-            s::TYPE => { let n = self.ident(); self.skip_generics(); self.want(k::EQ, "`=`"); self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, self_ty: NONE }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
+            s::TYPE => { let n = self.ident(); let (gt, np) = self.skip_generics(); self.want(k::EQ, "`=`"); self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
         }
     }

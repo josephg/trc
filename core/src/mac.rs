@@ -480,6 +480,7 @@ impl G {
         if x.t(q) == k::EQ { q = x.expr(q + 1, false); }
         q + (self.tok(q) == k::COMMA) as u32
     }
+    pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
         let mut x = Skim { g: self, half: false, halfo: false, cmp: false };
