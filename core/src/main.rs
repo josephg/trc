@@ -50,7 +50,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
         if cur.crates().iter().any(|x| x.id == c.id) { continue; }
         let mut ids: Vec<u8> = cur.crates().iter().flat_map(|c| c.id.to_le_bytes()).collect();
         ids.extend(c.id.to_le_bytes());
-        let name = format!("derust-set-{:016x}.img", image::hash(&ids));
+        // An older one, of crates with these names, is replaced.
+        let name = format!("derust-set-{:016x}.img", image::hash(cur.crates().iter().chain([*c]).map(|c| format!("{} {}\n", c.name, c.metadata)).collect::<String>().as_bytes()));
         let good = |p: &std::path::Path| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.crates().iter().flat_map(|c| c.id.to_le_bytes()).eq(ids.iter().copied()));
         let mut found = None;
         // Where the libraries are, or where one may always write.
@@ -256,7 +257,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
     mark!("collect");
-    let r = guard(|| signatures(g, threads, o.lib, trusted));
+    let r = guard(|| signatures(g, threads, o.lib));
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("sigs");
     let mut lib = vec![];
@@ -733,10 +734,10 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
 }
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
-/// `lib`: there is no `main`. `trusted`: all is known to be right.
-fn signatures(g: &'static G, threads: usize, lib: bool, trusted: bool) {
+/// `lib`: there is no `main`.
+fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
-    let tr = g.traits.len() as u32 > g.base.traits;
+    let tr = g.traits.len() as u32 > NBT;
     if tr { traits(g); }
     let impls = g.impls.slice(0, g.impls.len());
     let clash = each(g, &mut fx, threads, impls.len(), |fx, i, clash| if impls[i].for_tok != 0 { trait_impl(g, fx, &impls[i]) } else { inherent_impl(g, fx, &impls[i], clash) });
@@ -819,7 +820,6 @@ fn signatures(g: &'static G, threads: usize, lib: bool, trusted: bool) {
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);
     subt("fnsigs");
-    if trusted { return; }
     cabi::check(g);
     if tr { self_by_value(g); overlaps(g, &mut fx); }
     for i in g.base.timpls as usize..g.timpls.len() { fx.check_impl(&g.timpls[i]); }

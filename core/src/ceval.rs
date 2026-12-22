@@ -24,7 +24,7 @@ fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 { unsafe { std::sync::
 #[inline]
 pub fn need(g: &G, c: usize) { if state(g, c).load(Acquire) != 2 { make(g, c); } }
 #[cold]
-fn make(g: &G, c: usize) { let _held = hold(g); if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); } }
+fn make(g: &G, c: usize) { let _held = hold(g); crate::image::within(g, g.consts[c].module, || if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); }) }
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
     if kc.state == 1 { fail(kc.tok, format!("cycle while evaluating constant `{}`", g.name(kc.name))); }
@@ -98,10 +98,10 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let mut r = KInst { c, args, scalar: false, val: 0, obj: 0 };
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
-    if k2.np == 0 { eval(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
+    if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj) = (k2.scalar, k2.val, k2.obj); }
     else if (c2, a2) != (c, args) { let x = g.kinsts[inst(g, c2, a2) as usize]; (r.scalar, r.val, r.obj) = (x.scalar, x.val, x.obj); }
     else {
-        build(g, c as usize);
+        need(g, c as usize);
         let Tk::Tuple(s, n) = g.tys[args as usize] else { unreachable!() };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
