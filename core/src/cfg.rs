@@ -5,14 +5,15 @@ use crate::{collect::OFF, glob::*, lex::*};
 use std::sync::OnceLock;
 
 /// What is set: `name` or `name="value"`. As symbols (name, literal or 0), made when the first predicate is met.
-pub struct Cfg { pub list: Vec<String>, set: OnceLock<Vec<(u32, u32)>> }
+pub struct Cfg { pub list: Vec<String>, set: OnceLock<Vec<(u32, u32)>>, /* some value has an escape */ esc: bool }
 /// Room that the text of all names needs, in front of what macros make.
 pub const TEXT: usize = 1 << 14;
 impl Cfg {
     pub fn new(target: &crate::target::Target, more: &[String]) -> Self {
         let mut list = target.cfgs();
         list.extend_from_slice(more);
-        Cfg { list, set: OnceLock::new() }
+        let esc = list.iter().any(|x| x.contains('\\'));
+        Cfg { list, set: OnceLock::new(), esc }
     }
 }
 impl G {
@@ -48,33 +49,40 @@ impl G {
         }
         let mut v = 0;
         if self.tok(*q) == k::EQ { v = self.tok(*q + 1); if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); } v >>= 6; *q += 2; }
-        self.cfgs().contains(&(t >> 6, v))
+        if self.cfgs().contains(&(t >> 6, v)) { return true; }
+        // The same value written in another way.
+        let text = |v: u32| str_bytes(self.lit(v), 0);
+        v != 0 && (self.cfg.esc || { let l = self.lit(v); l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\') }) && self.cfgs().iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
     }
-    /// The end of an element of a list that ends at `end`, after the comma. `angles`: it is a type, not an expression.
-    pub fn skip_elem(&self, mut q: u32, end: u32, angles: bool) -> u32 {
+    /// The end of a field at `q` in a list that ends at `end`, after the comma.
+    pub fn skip_field(&self, mut q: u32, end: u32) -> u32 {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
             match t & 63 {
                 k::COMMA if d <= 0 => return q + 1,
                 k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
-                k::PATH if !angles && matches!(self.tok(q + 1), k::LT | k::SHL) => { q = self.skip_angles(q + 1); continue; }
-                k::LT if angles => d += 1, k::SHL if angles => d += 2, k::GT if angles => d -= 1, k::SHR if angles => d -= 2,
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
                 _ => {}
             }
             q += 1;
         }
         end
     }
+    /// Fails if there is nothing at `q` that the attributes before it could belong to.
+    fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
     /// The end of the item at `q`, after its attributes.
     pub fn skip_item(&self, mut q: u32) -> u32 {
-        let (mut semi, mut first) = (false, true);
+        self.attributed(q, NONE);
+        // `d`: depth of `<`. Braces in there are arguments.
+        let (mut semi, mut first, mut d) = (false, true, 0);
         loop {
             let t = self.tok(q);
             match t & 63 {
-                k::EOF | k::RC => return q,
+                k::EOF | k::RC => fail(q, "unexpected end of an item"),
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
                 k::SEMI => return q + 1,
-                k::LC if !semi => return q + (t >> 6) + 1,
+                k::LC if !semi && d <= 0 => return q + (t >> 6) + 1,
                 k::LP | k::LB | k::LC => q += t >> 6,
                 k::KW if first => match t >> 6 {
                     s::PUB => { q += 1; if self.tok(q) & 63 == k::LP { q += (self.tok(q) >> 6) + 1; } continue; }
@@ -90,7 +98,7 @@ impl G {
     }
     /// Skips attributes and all that they cut out, up to `end`: the position of what stays, or `end`. `skip`: finds the end of what is cut out.
     pub fn present(&self, mut p: u32, end: u32, skip: impl Fn(u32) -> u32) -> u32 {
-        while p < end && self.tok(p) == k::HASH { let (q, r) = crate::collect::attrs(self, p); if r & OFF == 0 { return q; } p = skip(q); }
+        while p < end && self.tok(p) == k::HASH { let (q, r) = crate::collect::attrs(self, p); self.attributed(q, end); if r & OFF == 0 { return q; } p = skip(q); }
         p
     }
 }
