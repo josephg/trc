@@ -132,12 +132,16 @@ impl<'g> Fx<'g> {
     pub(super) fn mac_ty(&mut self) -> Ty {
         let t = self.t();
         if t & 63 == k::NTO { if matches!(self.nt_kind(), fr::TY | fr::PATH) { return self.inside(|s| s.ty_unsized()); } self.err("expected type, found a matched fragment"); }
-        if t & 63 != k::MACID && t & 63 != k::PATH { self.err("expected type"); }
+        if t & 63 != k::MACID && !self.at_mac_path() { self.err("expected type"); }
+        self.no_include("type");
         self.within("type", |s| s.ty_unsized())
     }
+    /// `include!` only makes items and expressions.
+    fn no_include(&self, what: &str) { if self.t() == tok(k::MACID, s::INCLUDE) && unsafe { (*self.x.find(self.p).0).native } == crate::mac::Native::Include { self.err(&format!("non-{what} macro in {what} position: include")); } }
     #[inline(never)]
     pub(super) fn mac_pat(&mut self, e: E, mode: u32, fl: u32) {
         if self.t() & 63 == k::NTO { if matches!(self.nt_kind(), fr::PAT | fr::PATP) { return self.inside(|s| s.pattern(e, mode, fl)); } return self.inside(|s| s.pat1(e, mode, fl)); }
+        self.no_include("pattern");
         self.within("pattern", |s| s.pattern(e, mode, fl))
     }
     /// Defines the `macro_rules!` at the cursor. It goes out of scope with the variables: `scope` of `G::nsym` is the last macro.

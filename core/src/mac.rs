@@ -41,7 +41,7 @@ struct MVar { sym: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X:
 struct Rep { depth: u32, vars: Vec<u32> }
 struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError, CfgSelect, /* `#[rustc_builtin_macro]`: what the compiler has under this name */ Item }
+pub enum Native { No, Stringify, Concat, Line, Column, File, ModulePath, Cfg, CompileError, CfgSelect, Include, IncludeStr, IncludeBytes, Env, OptionEnv, /* `#[rustc_builtin_macro]`: what the compiler has under this name */ Item }
 pub struct Macro {
     pub name: u32, arms: Vec<Arm>, pub native: Native,
     /// Number of expansions that the definition is in: within its fn, or else within the source.
@@ -105,6 +105,7 @@ macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $
 macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r {} else { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } }; } } }
 macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r { ~($($t)+) } } }; } } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
+macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(v) => v, $crate::result::Result::Err(e) => { return $crate::result::Result::Err($crate::convert::From::from(e)); } } } }
 "#;
 
 /// Features for which it is checked that the crate has them, and the error.
@@ -807,7 +808,7 @@ impl Def_<'_> {
 /// Reads the rules between `q`, their opening bracket, and its partner.
 pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let mut m = Macro::new(name, Native::No, depth, at);
-    (m.open, m.dollar) = (q, g.crate_at(q).dollar);
+    (m.open, m.dollar) = (q, if q < X0 && q >= X0 - PTOKS as u32 { g.crates[0].dollar } else { g.crate_at(q).dollar });
     // `macro name(..) { .. }` is a rule without brackets around it.
     let new = g.tok(q - 2) == kw(s::MACRO);
     let one = new && g.tok(q) & 63 == k::LP;
@@ -931,11 +932,11 @@ impl<'g> X<'g> {
     /// Writes a token with a `side` word that does not refer to this expansion.
     #[inline]
     fn push(&mut self, t: u32, side: u32) { self.need(1); self.set(self.pos, t, side); self.pos += 1; }
-    /// Starts an expansion of the call at `call` with one context per entry of `ctxs`.
-    fn begin(&mut self, call: u32, at: u32, ctxs: &[u32]) {
+    /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `open`: where the macro is, or 0.
+    fn begin(&mut self, call: u32, at: u32, open: u32, ctxs: &[u32]) {
         self.start = self.pos;
         self.need(2 * ctxs.len() as u32);
-        for c in ctxs { self.set(self.pos, call, *c); self.set(self.pos + 1, tok(63, at), 0); self.pos += 2; }
+        for c in ctxs { self.set(self.pos, call, *c); self.set(self.pos + 1, tok(63, at), open); self.pos += 2; }
     }
     /// The first token of the expansion, after `n` contexts, and its end.
     fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); (self.start + 2 * n as u32, self.pos - 1) }
@@ -994,7 +995,7 @@ impl<'g> X<'g> {
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | name).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "println" | "print" | "eprintln" | "eprint" | "format" | "format_args" | "write" | "writeln" | "vec" | "dbg" | "thread_local" | "env" | "option_env" | "include" | "include_str" | "include_bytes" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "println" | "print" | "eprintln" | "eprint" | "format" | "format_args" | "write" | "writeln" | "vec" | "dbg" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
@@ -1028,7 +1029,7 @@ impl<'g> X<'g> {
         let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
         for arm in &m.arms {
             if !self.run(arm, s, e, call) { continue; }
-            self.begin(call, m.at.load(Relaxed), &m.ctxs);
+            self.begin(call, m.at.load(Relaxed), m.open, &m.ctxs);
             self.reps.clear(); self.at.clear(); self.at.resize(arm.vars.len(), (0, 0));
             self.write(m, arm, 0, arm.out.len());
             return self.done(m.ctxs.len());
@@ -1358,10 +1359,64 @@ impl X<'_> {
             Native::Cfg => { let mut q = s; let r = g.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
             Native::CompileError => { let mut b = vec![]; let q = self.piece(s, false, &mut b); if q < e && (q + 1 != e || g.tok(q) != k::COMMA) { fail(q, "compile_error! takes 1 argument"); } fail(call, String::from_utf8_lossy(&b).into_owned()) }
             Native::CfgSelect => return self.select(call, s, e),
+            Native::Include => { let p = self.one_str(call, s, e); let p = g.beside(call, &p); return self.include(call, &p); }
+            Native::IncludeStr | Native::IncludeBytes => {
+                let p = self.one_str(call, s, e); let p = g.beside(call, &p);
+                let c = g.asset(call, &format!("{}{p}", crate::load::TEXT), NONE).unwrap_or_else(|e| fail(call, format!("couldn't read `{p}`: {e}")));
+                let b = &g.src[c.s..c.e];
+                if matches!(n, Native::IncludeStr) { if std::str::from_utf8(b).is_err() { fail(call, format!("`{p}` wasn't a utf-8 file")); } string(b) } else { tok(k::BSTR, g.new_bytes(b)) }
+            }
+            Native::Env | Native::OptionEnv => {
+                let opt = matches!(n, Native::OptionEnv);
+                let mut b = vec![]; let mut q = self.piece(s, false, &mut b);
+                let v = String::from_utf8_lossy(&b).into_owned();
+                let mut say = vec![];
+                if !opt && q + 1 < e && g.tok(q) == k::COMMA { q = self.piece(q + 1, false, &mut say); }
+                if q < e && (q + 1 != e || g.tok(q) != k::COMMA) { fail(q, if opt { "option_env! takes 1 argument" } else { "`env!()` takes 1 or 2 arguments" }); }
+                let c = g.asset(call, &format!("{}{v}", crate::load::ENV), NONE).unwrap_or_else(|e| fail(call, e));
+                let set = !c.file.path.starts_with(crate::load::UNSET);
+                let t = string(&g.src[c.s..c.e]);
+                if opt {
+                    self.begin(call, GLOBAL, 0, &[0]);
+                    let name = |n: &str| tok(k::IDENT, g.sym_of(n, false));
+                    let mut l = vec![kw(g.crates[0].dollar), k::PATH, name("option"), k::PATH, name("Option"), k::PATH];
+                    // `None::<&'static str>`
+                    if set { l.push(name("Some")); } else { l.extend([name("None"), k::PATH, k::LT, k::AND, tok(k::LIFE, s::STATIC), tok(k::IDENT, s::TSTR), k::GT]); }
+                    for t in l { self.own1(t); }
+                    if set { let at = self.pos - self.start; self.own1(k::LP); self.own1(t); self.close(at, k::RP); }
+                    return self.done(1);
+                }
+                if !set { fail(call, if say.is_empty() { format!("environment variable `{v}` not defined at compile time") } else { String::from_utf8_lossy(&say).into() }); }
+                t
+            }
             Native::No | Native::Item => unreachable!(),
         };
-        self.begin(call, GLOBAL, &[0]);
+        self.begin(call, GLOBAL, 0, &[0]);
         self.own1(t);
+        self.done(1)
+    }
+    /// The only argument, a string.
+    fn one_str(&mut self, call: u32, s: u32, e: u32) -> String {
+        if s == e { fail(call, format!("{}! takes 1 argument", self.g.name(self.g.tok(call) >> 6))); }
+        let mut b = vec![]; let q = self.piece(s, false, &mut b);
+        if q < e && (q + 1 != e || self.g.tok(q) != k::COMMA) { fail(q, format!("{}! takes 1 argument", self.g.name(self.g.tok(call) >> 6))); }
+        String::from_utf8_lossy(&b).into()
+    }
+    /// The items or the expression in the file `p`.
+    fn include(&mut self, call: u32, p: &str) -> (u32, u32) {
+        let g = self.g;
+        let items = self.scope.is_some();
+        let c = g.asset(call, p, if items { self.module } else { NONE }).unwrap_or_else(|e| fail(call, format!("couldn't read `{p}`: {e}")));
+        let (s, mut e) = (c.base, c.base + c.n);
+        if !items {
+            if s == e || !begins_expr(g.tok(s)) { fail(s, "expected expression"); }
+            let x = (Skim { g, half: false, halfo: false, eq: false, cmp: false }).frag(fr::EXPR, s);
+            // A lint; what follows counts for nothing.
+            if x != e && g.syms.find("incomplete_include").is_none() { fail(call, "include macro expected single expression in source"); }
+            e = x;
+        }
+        self.begin(call, GLOBAL, 0, &[0]);
+        self.flat(s, e, None);
         self.done(1)
     }
     /// `cfg_select!`: what the first branch that holds has in its braces, or its expression.
@@ -1379,7 +1434,7 @@ impl X<'_> {
             if on && hit.is_none() { hit = Some((a, b)); }
         }
         let Some((a, b)) = hit else { fail(call, "none of the predicates in this `cfg_select` evaluated to true") };
-        self.begin(call, GLOBAL, &[0]);
+        self.begin(call, GLOBAL, 0, &[0]);
         self.flat(a, b, None);
         self.done(1)
     }
@@ -1489,6 +1544,11 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
+    /// The edition of the crate where the token at `q` was written.
+    pub fn edition_of(&self, mut q: u32) -> &str {
+        while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) { 0 => self.tok(w & !CTX), o => o } }; }
+        &self.crate_at(q).edition
+    }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
         // Mostly the caller is a macro, and the start of the closest macro call before it is known (`lex::bang`).
@@ -1562,6 +1622,13 @@ impl G {
     fn new_str(&self, b: &[u8]) -> u32 {
         let mut v = vec![b'"'];
         for c in b { if *c == b'\r' { v.extend(b"\\r"); continue; } if matches!(c, b'"' | b'\\') { v.push(b'\\'); } v.push(*c); }
+        v.push(b'"');
+        self.new_text(&v)
+    }
+    /// The same for a byte string.
+    fn new_bytes(&self, b: &[u8]) -> u32 {
+        let mut v = b"b\"".to_vec();
+        for c in b { match c { b'"' | b'\\' => v.extend([b'\\', *c]), b'\r' => v.extend(b"\\r"), 128.. => v.extend(format!("\\x{c:02x}").as_bytes()), _ => v.push(*c) } }
         v.push(b'"');
         self.new_text(&v)
     }
@@ -1642,7 +1709,7 @@ const PTEXT: [&str; 47] = ["(", "[", "{", ")", "]", "}", ",", ";", ":", "::", ".
 /// Enters the macros of `core`: `n` tokens at `p`.
 pub fn prelude(g: &G, p: u32, n: u32) {
     let add = |name: u32, m: Macro| g.names.set(CORE, MACSYM | name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m)))));
-    for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError, Native::CfgSelect].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
+    for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError, Native::CfgSelect, Native::Include, Native::IncludeStr, Native::IncludeBytes, Native::Env, Native::OptionEnv].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
     *g.mac.core.get_mut() = true;
     let mut q = p;
     while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL, 0)); q = after; }

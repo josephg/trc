@@ -146,9 +146,14 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
-        s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); for q in p + 2..end - 1 {
+        s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
+            q += 1;
+            if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
+            if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
+                const AT: [(&str, &str); 9] = [("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
+                match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ => fail(q, "unsupported: this path to a derive macro") }
+            }
             let t = g.tok(q);
-            if t == k::COMMA || *r & OFF != 0 { continue; }
             let bit = if t == tok(k::IDENT, s::CLONE) { CLONE } else if t == tok(k::IDENT, s::COPY) { COPY } else { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => 8 + i as u32, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, _ => fail(q, "unsupported derive") } };
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
             *r |= 1 << bit;

@@ -47,13 +47,16 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
         return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
     }
-    if t & 63 != k::IDENT { fail(p, "expected identifier"); }
-    let n = g.name(t >> 6);
-    if g.tok(p + 1) == k::PATH {
+    let first = p + (t == k::PATH) as u32;
+    if g.tok(first) & 63 != k::IDENT { fail(first, "expected identifier"); }
+    let n = g.name(g.tok(first) >> 6);
+    if first != p || g.tok(p + 1) == k::PATH {
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { return; }
         if n == "lint" { return g.needs(p, crate::mac::TOOL); }
-        if matches!(n, "core" | "std") { fail(p, "unsupported: path to an attribute of the library"); }
-        fail(p, format!("cannot find `{n}`, of which an attribute is used here"));
+        // `core::prelude::v1::derive`: as if it were there without the path.
+        if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.syms.find("derive_macro_global_path").is_some() || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
+        if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
+        refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
     form(g, p, end, n);
     match n {
@@ -87,6 +90,19 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
 }
 /// Fails at `p`, unless a later `cfg` cuts out what the attribute that ends before `end` is of.
 #[cold]
+/// For a path at `p` into the library: where its last name is, and the module before that with where it is.
+pub fn lib_path(g: &G, p: u32, end: u32) -> Option<(u32, String)> {
+    let mut q = p + (g.tok(p) == k::PATH) as u32;
+    if g.tok(q) & 63 != k::IDENT || !matches!(g.name(g.tok(q) >> 6), "core" | "std") { return None; }
+    let mut m = String::new();
+    loop {
+        if g.tok(q + 1) != k::PATH || g.tok(q + 2) & 63 != k::IDENT || q + 2 >= end { return None; }
+        q += 2;
+        if g.tok(q + 1) != k::PATH { return Some((q, m)); }
+        if !m.is_empty() { m += "::"; }
+        m += g.name(g.tok(q) >> 6);
+    }
+}
 fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);

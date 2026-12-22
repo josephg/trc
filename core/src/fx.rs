@@ -3952,12 +3952,17 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn let_chain_on(&mut self, start: u32, guard: bool, m: usize, mut l: Vec<(u32, usize)>) -> u32 {
         if self.t() == k::ANDAND {
-            if !guard && !self.g.since2024() { let mut q = start; if self.g.tok(q) != kw(s::LET) { q = self.p; while self.g.tok(q) != kw(s::LET) { q += 1; } } fail(q, "let chains are only allowed in Rust 2024 or later"); }
+            if !guard {
+                // The `if` and each `let` must be written in 2024: macros of other crates may give some of them.
+                let old = |q: u32| self.g.edition_of(q) < "2024";
+                let first = (start..).find(|q| self.g.tok(*q) == kw(s::LET)).unwrap();
+                if old(start - 1) || old(first) { fail(first, "let chains are only allowed in Rust 2024 or later"); }
+            }
             let mut q = start; while q < self.p { let t = self.g.tok(q); if t == k::OROR { fail(q, "`||` operators are not supported in let chain conditions"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
         }
         let div = self.div;
         while self.eat(k::ANDAND) {
-            if self.eat(kw(s::LET)) { let f = self.let_cond(); l.push((f, self.d.scr)); } else {
+            if self.eat(kw(s::LET)) { if !guard && self.g.edition_of(self.p - 1) < "2024" { fail(self.p - 1, "let chains are only allowed in Rust 2024 or later"); } let f = self.let_cond(); l.push((f, self.d.scr)); } else {
                 let n = self.due(); self.d.tail = n as u32;
                 let mut e = self.binary(3, t::BOOL, ND);
                 if self.due() > n { e = self.rv(e); self.leave(n); }

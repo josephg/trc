@@ -34,11 +34,24 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
     }
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
-struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>> }
+/// `assets`: see `G::assets`.
+#[derive(Clone)]
+struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String> }
 fn drive(o: &opts::Opts) -> i32 {
-    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
+    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None, assets: vec![] }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
 }
-fn run(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
+fn run(mut j: Job) -> i32 {
+    loop {
+        let r = once(j.clone());
+        let l = std::mem::take(&mut *load::WANTED.lock().unwrap());
+        // Each go knows more, so there is an end.
+        if r != AGAIN { return r; }
+        j.assets.extend(l);
+    }
+}
+/// What `compile` returns if bodies needed files that were not read before.
+const AGAIN: i32 = -1;
+fn once(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
 fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
@@ -55,7 +68,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         if let Ok(m) = image::open(&p, target) { return Ok(m); }
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/libm.rs")).as_bytes())]);
         let o = opts::Opts { input: "<core>".into(), name: "core".into(), cfgs: target.cfgs(), rlib: p.to_string(), ..opts::Opts::none(target) };
-        if run(Job { o: &o, base: None, externs: vec![], given: Some(given) }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
+        if run(Job { o: &o, base: None, externs: vec![], given: Some(given), assets: vec![] }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
     }
     Err("cannot write the image of the library".into())
 }
@@ -101,7 +114,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
             if found.is_some() { break; }
             let (input, given) = m.sources();
             let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
-            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given) }) == 0 { found = good(&p); }
+            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given), assets: vec![] }) == 0 { found = good(&p); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
@@ -386,7 +399,7 @@ fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
-fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
+fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
     let t0 = Instant::now();
@@ -420,7 +433,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
-        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
+        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let n = |l: usize| l as u32;
         *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
@@ -466,6 +479,8 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         else if let Some(t) = (g.base.traits as usize..g.traits.len()).map(|i| &g.traits[i]).filter(|t| t.lang != 0).map(|t| t.tok).chain((g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.lang != 0).map(|a| a.tok)).next() { fail(t, "the attribute `lang` is for the library only"); }
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
+        *g.files.known.get_mut() = assets; g.assets();
+        *g.nsym.get_mut() = g.syms.count();
         if *g.main == u32::MAX && !o.lib { fail(0, "`main` function not found in crate"); }
         *g.dfn0.get_mut() = g.fns.len() as u32;
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
@@ -475,7 +490,9 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
     mark!("collect");
+    let again = || !load::WANTED.lock().unwrap().is_empty();
     let r = guard(|| signatures(g, threads, o.lib));
+    if again() { return AGAIN; }
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("sigs");
     if one { threads = wanted; }
@@ -554,6 +571,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         }
     }
     subt("instances");
+    if again() { return AGAIN; }
     let mut errs = errs.into_inner().unwrap();
     if !errs.is_empty() { errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); for e in errs.iter().take(20) { report(g, e); } return 1; }
     if check {
