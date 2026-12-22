@@ -417,12 +417,12 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     continue;
                 }
                 op::SIZEOF => if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, g.layout(res(g, b.ltres, ins.ty)).size as i64); self.fin(b, i, d); },
-                op::ACONST | op::ACADDR => if ins.uses != 0 {
-                    let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b));
+                // Evaluated even if nobody uses it: that may fail.
+                op::ACONST | op::ACADDR => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if ins.uses != 0 {
                     let d = self.dst(b, i);
                     if ins.op == op::ACONST { self.movi(d, g.kinsts[v as usize].val); } else { let o = crate::ceval::obj(g, v); self.objaddr(d, o); }
                     self.fin(b, i, d);
-                },
+                } },
                 op::FNADDR => if ins.uses != 0 {
                     let target = RADDR | g.code_of(res(g, b.ltres, ins.b), self.depth + 1);
                     let d = self.dst(b, i);

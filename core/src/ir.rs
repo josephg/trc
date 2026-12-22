@@ -50,6 +50,7 @@ pub const DF_ONCE: u16 = 1; pub const DF_FLAG: u16 = 2; pub const DF_OPEN: u16 =
 pub const ST_DEAD: u32 = u32::MAX; pub const ST_LIVE: u32 = u32::MAX - 1;
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
 pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`
+pub const DEADB: u16 = 1; // of a NOP: here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the same
 pub const FUSED: u16 = 1 << 14; // compare consumed by the branch right after it
 pub const HINT: u16 = FUSED - 1;
 pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
@@ -89,7 +90,8 @@ pub struct Path { pub par: u32, pub fld: u32, pub ty: u32 }
 #[derive(Default)]
 pub struct Body {
     pub insts: Vec<Inst>, pub extra: Vec<u32>, pub locals: Vec<Local>, pub labels: Vec<Lab>, pub loops: Vec<LoopRange>,
-    pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub unsorted: bool, pub max_args: u32, pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
+    pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub unsorted: bool, /// There is a `DEADB`.
+    pub deadb: bool, pub max_args: u32, pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
     pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
@@ -106,7 +108,7 @@ pub struct Body {
 pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
     pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path], pub hops: &'a [(u32, u32)],
-    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub cabi: bool,
+    pub sret: u32, pub ret: crate::glob::Ty, pub ncalls: u32, pub max_args: u32, pub ndrops: u32, pub unsorted: bool, pub deadb: bool, pub cabi: bool,
 }
 pub type Kept = Ir<'static>;
 /// Copies a list to `*p`, which has room for it, and moves `*p` past it.
@@ -176,19 +178,19 @@ impl Body {
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, cabi: self.cabi };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), hops: keep(p, &self.hops), ndrops: self.ndrops, sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear(); self.hops.clear();
         if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
-        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.cabi = false; self.max_args = 0;
+        self.sret = NOREF; self.ret = 0; self.ncalls = 0; self.unsorted = false; self.deadb = false; self.cabi = false; self.max_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
     pub fn ir(&self) -> Ir<'_> {
         Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, hops: &self.hops, ndrops: self.ndrops,
-            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, cabi: self.cabi }
+            sret: self.sret, ret: self.ret, ncalls: self.ncalls, max_args: self.max_args, unsorted: self.unsorted, deadb: self.deadb, cabi: self.cabi }
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
@@ -221,6 +223,20 @@ impl<'a> Ir<'a> {
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
+    /// Evaluates what follows a `DEADB`: that may fail.
+    #[cold]
+    #[inline(never)]
+    pub fn required(&self, g: &crate::glob::G) {
+        let mut on = false;
+        for i in self.insts {
+            match i.op {
+                op::NOP if i.x == DEADB => on = true,
+                op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
+                op::ACONST | op::ACADDR if on => { crate::ceval::inst(g, i.a, crate::glob::res(g, self.ltres, i.b)); }
+                _ => {}
+            }
+        }
+    }
     /// Is there anything to drop, given what its types are?
     #[inline(never)]
     pub fn drops(&self, g: &crate::glob::G) -> bool { self.insts.iter().any(|i| i.op == op::DROP && g.needs_drop(crate::glob::res(g, self.ltres, i.ty))) }

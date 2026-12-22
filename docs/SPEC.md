@@ -307,10 +307,11 @@ name may occur once in a pattern, and once in a parameter list.
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
 - `!` occurs only as a fn return type; it is also the type of diverging expressions.
-- Field order, padding, enum tag size and niche use are the implementation's choice, as in rustc. Programs must not
-  observe them: `size_of` results may be used for allocation but not printed. `size_of::<T>()` must be a multiple of the
-  alignment, and an array has no extra padding. Suggested: declaration order with C alignment; enum = tag (1/2/4 bytes)
-  + union of payloads. Zero-sized types are ordinary values.
+- Layout of `repr(Rust)` types: field order and padding are the implementation's choice, but what Rust guarantees must hold:
+  `Option<T>` (and any enum of the same shape) of `&T`, `&mut T`, fn pointers, and later `Box`, `NonNull` and `NonZero*` has the size,
+  alignment and C ABI of `T`, with `None` all zero. Goal beyond that: the sizes of rustc (fields ordered by alignment, invalid values
+  of `bool`, `char`, references and enums hold the tag, also through several levels), because programs and upstream tests assert them.
+  TODO on main 7bfe82c: neither is there yet; `Option<&u8>` has 16 bytes, fields are in the order of declaration.
 - A type containing itself without indirection is an error and must be detected, not looped on. Same for cycles among
   type aliases and among consts.
 - Enum discriminants count up from 0, or from the previous explicit `= constant` plus 1. Explicit discriminants are
@@ -443,9 +444,15 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - `&constexpr` within a const or static initialiser refers to anonymous read-only static data, so statics may contain
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
-- Static promotion in fn bodies (`return &5;`) is **not** required and Mini programs must not rely on it. Literals
-  (`"…"`, `b"…"`) are always static.
-- Statics cannot contain raw pointers (rustc: not `Sync`). Mini initialisers do not mention other statics.
+- Static promotion: `&` before a constant expression in a body refers to a static of its own (`return &5;`, `&[N, 1]`, `&None`). The expression may consist of literals, consts, constructors and operators on numbers
+  (`/` and `%` only by a literal that is not 0), not of statics, calls or anything with `Drop`. `&mut` only extends the life of a temporary.
+- `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
+- A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.
+- What a constant computes on the way counts even if its value is known without it: `const _: () = assert!(..)`.
+- A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
+- A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
+- A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
+- Not checked: `Sync` of statics. Missing: statics in `extern` blocks ("unsupported").
 
 ## 8. Evaluation
 

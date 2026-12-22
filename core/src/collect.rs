@@ -426,7 +426,7 @@ impl<'g> Collect<'g> {
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
             if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.extern_items(e); }); continue; }
             let start = self.p;
-            let vis = self.vis(); self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } self.define(n, 0, f, vis, at);
+            let vis = self.vis(); if self.t() == kw(s::STATIC) { fail(self.p, "unsupported: statics in `extern` blocks"); } self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } self.define(n, 0, f, vis, at);
         }
         true
     }
