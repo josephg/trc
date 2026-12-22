@@ -1,5 +1,5 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
-use crate::{cg::*, glob::*, util::*};
+use crate::{attr::OWN, cg::*, glob::*, util::*};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
@@ -11,10 +11,10 @@ unsafe impl Sync for Img {}
 
 /// The names of the imported fns in declaration order, noted in `Func::import`, and the number of `exit`.
 pub fn imports(g: &G) -> (Vec<&str>, usize) {
-    let mut names = vec![];
+    let mut names: Vec<&str> = vec![];
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
+        if f.body == 0 && f.tr == 0 && f.import & OWN == 0 { let n = g.link_name(f); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
     }
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
@@ -64,6 +64,7 @@ pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec
 pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>, stubs: usize, stub: usize, t: u32) -> usize {
     if t & RINST != 0 { return bases[ipos[(t & (RINST - 1)) as usize] as usize]; }
     let fi = &g.fns[t as usize];
+    if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
 pub fn place<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, s: Shape) -> Place {
