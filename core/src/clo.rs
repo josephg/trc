@@ -50,7 +50,7 @@ impl Fx<'_> {
         let i = self.pclos.partition_point(|x| x.id < c);
         &self.pclos[i]
     }
-    fn elems(&self, t: Ty) -> Vec<Ty> { let t = self.sh(t); if t == t::UNIT { return vec![]; } let Lt::Tuple(s, n) = self.lk(t) else { unreachable!() }; (0..n).map(|i| self.telem(t, s, i)).collect() }
+    fn elems(&self, t: Ty) -> Vec<Ty> { let t = self.sh(t); if t == t::UNIT { return vec![]; } let Lt::Tuple(s, n) = self.lk(t) else { self.err("the parameters of `Fn` traits must be a tuple") }; (0..n).map(|i| self.telem(t, s, i)).collect() }
     /// The signature of a fn item type.
     fn fn_sig(&mut self, f: u32, a: Ty) -> (Ty, Ty) {
         let l = self.elems(a);

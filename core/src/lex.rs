@@ -301,7 +301,7 @@ static PUNCT: [[u8; 4]; 128] = { // without `!`: [single, with '=', doubled, spe
     p!(b':', COLON); t[b':' as usize][2] = k::PATH as u8; p!(b'.', DOT); t[b'.' as usize][2] = k::DOT2 as u8;
     t };
 
-/// `inner` gets the tokens within brackets that are in `ITEMS`: there may be items in the bodies of fns.
+/// `inner` gets the tokens within brackets that are in `ITEMS`, or `macro_rules`: there may be items in the bodies of fns.
 /// Lexes `src[p..end]`; `src` must be followed by at least 128 NUL bytes. Tokens go to `out`.
 /// `pos` optionally receives byte offsets (diagnostics only). Returns the token count (without EOF).
 ///
@@ -415,7 +415,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 if c >= 128 { return Err(LexErr(st, "unexpected character")); }
                 let t = PUNCT[c as usize];
                 if t[0] == 0 {
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms, if POS { None } else { Some((src, st)) }); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
@@ -440,11 +440,12 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
 /// Notes that the last token is directly before a `!`, and as its `side` word where it starts (+ 1): `line!` wants to know.
 #[cold]
 #[inline(never)]
-fn bang(out: *mut u32, n: usize, syms: &Syms, at: Option<(&[u8], usize)>) {
+fn bang(out: *mut u32, n: usize, syms: &Syms, at: Option<(&[u8], usize)>, inner: Option<&mut Vec<u32>>) {
     if n == 0 { return; }
     let t = unsafe { &mut *out.add(n - 1) };
     if *t & 63 != k::IDENT { return; }
     *t += k::MACID - k::IDENT;
+    if let (Some(l), true) = (inner, *t >> 6 == s::MACRO_RULES) { l.push(n as u32 - 1); }
     if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); }
     let Some((src, mut p)) = at else { return };
     while p > 0 && src[p - 1].is_ascii_whitespace() { p -= 1; }
