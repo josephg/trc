@@ -119,3 +119,17 @@ One instance per body now costs 1.34x the hand-written form (was 1.78x). `T` alw
 
 Tokens as the AST, one fused pass per body, one IR, instances by table substitution. Before traits: values whose type is still unknown when emitted, and method tables keyed
 by head type constructor. Fallback if look-ahead becomes unmanageable: a tree for the affected constructs only (architecture.md, candidate C).
+
+## 18. Against Go and Clang on the same program
+
+`experiments/go_compare` writes one synthetic program (structs, calls, loops, integer arithmetic; no generics or library) in Mini, Go and C.
+M1, one thread, Go 1.26.3 (`compile -c=1`, `GOMAXPROCS=1`), Apple Clang, plain build of `core` at b2e0b12, machine shared (load 4-6). `core` includes linking and signing; the others stop at an object file.
+
+| ms, minimum (empty program subtracted) | core | Go `-N -l` | Go default | Clang `-O0` |
+|---|---|---|---|---|
+| 2,880 lines | 0.5 | 63 | 70 | 31 |
+| 30,333 lines | 8.6 | 729 | 818 | 319 |
+| 595,109 lines (nothing subtracted) | 150 | 15,770 | 17,840 | 6,340 |
+
+On its own `go/types` (24,024 lines, `-N -l`, dependencies prebuilt) Go takes 0.81 s, ~30,000 lines/s, much like the synthetic figure. This is not like for like:
+Go also emits debug info, stack maps, write barriers and export data and always builds SSA; Mini has no library, macros, borrow checking or drops yet.

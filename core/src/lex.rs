@@ -27,7 +27,7 @@ syms! { NPRE:
   BOOL "bool" TCHAR "char" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" TSTR "str"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
-  DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
+  SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
   READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" }
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
@@ -168,7 +168,7 @@ static CLASS: [u8; 256] = { // 1 ident-continue, 2 ident-start, 4 digit, 8 white
     let mut t = [0u8; 256]; let mut i = 0;
     while i < 256 { let c = i as u8;
         if c.is_ascii_alphabetic() || c == b'_' { t[i] = 3 } else if c.is_ascii_digit() { t[i] = 5 }
-        else if c == b' ' || c == b'\n' || c == b'\t' || c == b'\r' { t[i] = 8 } i += 1; }
+        else if c == b' ' || c >= 9 && c <= 13 { t[i] = 8 } i += 1; }
     t };
 
 pub struct LexErr(pub usize, pub &'static str);
@@ -185,15 +185,17 @@ struct Bits { id: u64, start: u64, nl: u64 }
 fn classify(p: *const u8) -> (u64, u64, u64) {
     use std::arch::aarch64::*;
     // Nibble-table classification: bit set in LO[c & 15] & HI[c >> 4] when c is an identifier byte.
-    // 1: digits 30-39, 2: 41-4F/61-6F, 4: 50-5A/70-7A, 8: 5F
-    const LO: [u8; 16] = [5, 7, 7, 7, 7, 7, 7, 7, 7, 7, 6, 2, 2, 2, 2, 10];
-    const HI: [u8; 16] = [0, 0, 0, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0];
+    // 1: digits 30-39, 2: 41-4F/61-6F, 4: 50-5A/70-7A, 8: 5F; and for whitespace 16: 09-0D, 32: 20
+    const LO: [u8; 16] = [37, 7, 7, 7, 7, 7, 7, 7, 7, 23, 22, 18, 18, 18, 2, 10];
+    const HI: [u8; 16] = [16, 0, 32, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0];
     unsafe {
         let v = vld1q_u8_x4(p);
         let (lo, hi, m) = (vld1q_u8(LO.as_ptr()), vld1q_u8(HI.as_ptr()), vdupq_n_u8(15));
         let bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040_2010_0804_0201));
-        let id = |x| vtstq_u8(vqtbl1q_u8(lo, vandq_u8(x, m)), vqtbl1q_u8(hi, vshrq_n_u8::<4>(x)));
-        let ws = |x| vcleq_u8(vsubq_u8(x, vdupq_n_u8(1)), vdupq_n_u8(31)); // 1..=32; other controls are rejected later
+        let class = |x| vandq_u8(vqtbl1q_u8(lo, vandq_u8(x, m)), vqtbl1q_u8(hi, vshrq_n_u8::<4>(x)));
+        let c = (class(v.0), class(v.1), class(v.2), class(v.3));
+        let id = |x| vtstq_u8(x, m);
+        let ws = |x| vcgtq_u8(x, m);
         let nl = |x| vceqq_u8(x, vdupq_n_u8(10));
         let mask = |a, b, c, d| {
             let s0 = vpaddq_u8(vandq_u8(a, bit), vandq_u8(b, bit));
@@ -201,7 +203,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
             let s = vpaddq_u8(s0, s1);
             vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(s, s)))
         };
-        (mask(id(v.0), id(v.1), id(v.2), id(v.3)), mask(ws(v.0), ws(v.1), ws(v.2), ws(v.3)), mask(nl(v.0), nl(v.1), nl(v.2), nl(v.3)))
+        (mask(id(c.0), id(c.1), id(c.2), id(c.3)), mask(ws(c.0), ws(c.1), ws(c.2), ws(c.3)), mask(nl(v.0), nl(v.1), nl(v.2), nl(v.3)))
     }
 }
 // x86-64 picks its version at compile time, so that it inlines: see .cargo/config.toml.
@@ -210,12 +212,12 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 fn classify(p: *const u8) -> (u64, u64, u64) {
     use std::arch::x86_64::*;
     // Bit 7 set for identifier bytes; VPERMI2B looks up all of ASCII at once.
-    static ID: [u8; 128] = { let mut t = [0; 128]; let mut i = 0; while i < 128 { t[i] = (CLASS[i] & 1) << 7; i += 1; } t };
+    static ID: [u8; 128] = { let mut t = [0; 128]; let mut i = 0; while i < 128 { t[i] = (CLASS[i] & 1) << 7 | CLASS[i] & 8; i += 1; } t };
     unsafe {
         let v = _mm512_loadu_si512(p.cast());
         let id = _mm512_permutex2var_epi8(_mm512_loadu_si512(ID.as_ptr().cast()), v, _mm512_loadu_si512(ID.as_ptr().add(64).cast()));
-        let ws = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8(1)), _mm512_set1_epi8(31)); // 1..=32, as above
-        (_mm512_movepi8_mask(id) & !_mm512_movepi8_mask(v), ws, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(10)))
+        let (hi, ws) = (_mm512_movepi8_mask(v), _mm512_test_epi8_mask(id, _mm512_set1_epi8(8)));
+        (_mm512_movepi8_mask(id) & !hi, ws & !hi, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(10)))
     }
 }
 #[cfg(all(target_arch = "x86_64", not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))))]
@@ -229,7 +231,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
         let within = |x, lo, n| { let d = _mm_sub_epi8(x, c(lo)); _mm_cmpeq_epi8(_mm_min_epu8(d, c(n)), d) }; // lo..=lo+n
         let mask = |x| (_mm_movemask_epi8(x) as u64) << (i * 16);
         let id = _mm_or_si128(_mm_or_si128(within(_mm_or_si128(v, c(32)), b'a' as i8, 25), within(v, b'0' as i8, 9)), _mm_cmpeq_epi8(v, c(b'_' as i8)));
-        r = (r.0 | mask(id), r.1 | mask(within(v, 1, 31)), r.2 | mask(_mm_cmpeq_epi8(v, c(10))));
+        r = (r.0 | mask(id), r.1 | mask(_mm_or_si128(within(v, 9, 4), _mm_cmpeq_epi8(v, c(32)))), r.2 | mask(_mm_cmpeq_epi8(v, c(10))));
     } }
     r
 }
@@ -237,7 +239,7 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 #[inline(always)]
 fn classify(p: *const u8) -> (u64, u64, u64) {
     let (mut a, mut b, mut c) = (0, 0, 0);
-    for i in 0..64 { let x = unsafe { *p.add(i) }; a |= ((CLASS[x as usize] & 1) as u64) << i; b |= ((1..=32).contains(&x) as u64) << i; c |= ((x == 10) as u64) << i; }
+    for i in 0..64 { let x = unsafe { *p.add(i) }; a |= ((CLASS[x as usize] & 1) as u64) << i; b |= ((CLASS[x as usize] >> 3 & 1) as u64) << i; c |= ((x == 10) as u64) << i; }
     (a, b, c)
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
@@ -444,6 +446,6 @@ fn classify_matches_the_class_table() {
     for c in 0..=255u8 { for at in 0..64 { for fill in [b' ', b'a', 0, 255] {
         let mut b = [fill; 64]; b[at] = c;
         let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
-        assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| (1..=32).contains(&x)), bits(|x| x == b'\n')), "byte {c} at {at}");
+        assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')), "byte {c} at {at}");
     } } }
 }

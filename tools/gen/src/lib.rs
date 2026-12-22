@@ -9,6 +9,7 @@ pub mod kinds;
 pub mod names;
 pub mod rng;
 pub mod stats;
+pub mod traits;
 pub mod world;
 
 pub use emit::program;
