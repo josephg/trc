@@ -26,8 +26,9 @@ enum Cls { Unit, Scalar, Fat, Agg }
 enum Lt { IntVar, Var, Link(Ty), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), App(u32, u32, u32) }
 #[derive(Clone, Copy)]
 struct Var_ { ty: Ty, v: V }
-struct LoopCx { label: u32, brk: u32, cont: u32, res: E, dst: Dst, slot: u32, want: Ty, is_loop: bool }
-struct Merge { ty: Ty, want: Ty, dst: Dst, slot: u32, any: bool, done: bool }
+struct LoopCx { label: u32, brk: u32, cont: u32, res: E, dst: Dst, slot: u32, want: Ty, hint: Ty, is_loop: bool }
+/// `want` is what arms coerce to; `hint` is only passed down to them.
+struct Merge { ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, done: bool }
 enum P { Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool) }
 
 pub struct Fx<'g> {
@@ -686,9 +687,7 @@ impl<'g> Fx<'g> {
                 let m = self.eat(kw(s::MUT));
                 let kd = if m { MUTREF } else { REF };
                 let mut iw = NONE;
-                if want != NONE { let w = self.sh(want); if mods(w) != 0 { let (_, i) = self.g.deref(w); let i = self.sh(i); iw = if t == k::ANDAND { if mods(i) != 0 { self.g.deref(i).1 } else { NONE } } else { i };
-                    // `&[..]` where a slice is expected: only the element type carries over, via coercion below.
-                    if iw != NONE && mods(iw) == 0 && iw & LOCAL == 0 && iw >= t::STR && matches!(self.g.tys[iw as usize], Tk::Slice(_)) { iw |= 0; } } }
+                if want != NONE { let w = self.sh(want); if mods(w) != 0 { let (_, i) = self.g.deref(w); let i = self.sh(i); iw = if t == k::ANDAND { if mods(i) != 0 { self.g.deref(i).1 } else { NONE } } else { i }; } }
                 let e = self.unary(iw, ND);
                 if self.sh(e.ty) == t::NEVER { return e; }
                 let v = self.addr_of(e);
@@ -1080,7 +1079,7 @@ impl<'g> Fx<'g> {
                     let lab = if self.t() & 63 == k::LIFE { self.p += 1; self.g.tok(self.p - 1) >> 6 } else { 0 };
                     let Some(i) = self.cx.iter().rposition(|c| lab == 0 || c.label == lab) else { fail(tk, "break or continue outside of a loop") };
                     if t == kw(s::CONTINUE) { let c = self.cx[i].cont; self.jmp(c); return Self::never(); }
-                    let mut m = Merge { ty: self.cx[i].res.ty, want: self.cx[i].want, dst: self.cx[i].dst, slot: self.cx[i].slot, any: self.cx[i].res.v != Unit, done: false };
+                    let mut m = Merge { ty: self.cx[i].res.ty, want: self.cx[i].want, hint: self.cx[i].hint, dst: self.cx[i].dst, slot: self.cx[i].slot, any: self.cx[i].res.v != Unit, done: false };
                     let e = if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, d) = self.mw(&m); self.expr(w, d) };
                     self.join(&mut m, e);
                     self.cx[i].res = E { ty: m.ty, v: if m.any { Done } else { Unit } }; self.cx[i].slot = m.slot;
@@ -1316,12 +1315,16 @@ impl<'g> Fx<'g> {
 
     // ---- control flow
     /// Destination and expected type for the next arm of a merge.
-    fn mw(&self, m: &Merge) -> (Ty, Dst) { (if m.any && m.want == NONE { m.ty } else { m.want }, m.dst) }
+    fn mw(&self, m: &Merge) -> (Ty, Dst) { (if m.any && m.want == NONE { m.ty } else { m.hint }, m.dst) }
+    /// The operand of `&` is told `[T]` where `&[T]` is expected, but is itself an array.
+    fn unsized_(&self, t: Ty) -> bool { t != NONE && { let t = self.sh(t); mods(t) == 0 && t >= t::STR && matches!(self.lk(t), Lt::Slice(_) | Lt::Link(t::STR)) } }
     fn merge(&mut self, want: Ty, dst: Dst) -> Merge {
         // Two fresh locals: a scalar uses the first, a fat pointer both, an aggregate the first as memory.
-        if dst.p != NOREF || want == t::UNIT { return Merge { ty: t::NEVER, want, dst, slot: NOREF, any: false, done: false }; }
+        let hint = want;
+        let want = if self.unsized_(want) { NONE } else { want };
+        if dst.p != NOREF || want == t::UNIT { return Merge { ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, done: false }; }
         let l = self.newlocal(NONE, 0); self.newlocal(NONE, 0);
-        Merge { ty: t::NEVER, want, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, done: false }
+        Merge { ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, done: false }
     }
     fn join(&mut self, m: &mut Merge, e: E) {
         if self.sh(e.ty) == t::NEVER { return; }
@@ -1496,8 +1499,8 @@ impl<'g> Fx<'g> {
         let head = self.label();
         if !self.dead { self.b.labels[head as usize].refs += 1; self.bind(head); }
         let (brk, cont) = (self.label(), if is_loop { head } else { self.label() });
-        let m = if is_loop { self.merge(want, dst) } else { Merge { ty: t::NEVER, want: t::UNIT, dst: ND, slot: NOREF, any: false, done: false } };
-        self.cx.push(LoopCx { label, brk, cont, res: E { ty: t::NEVER, v: Unit }, dst: m.dst, slot: m.slot, want: m.want, is_loop });
+        let m = if is_loop { self.merge(want, dst) } else { Merge { ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, done: false } };
+        self.cx.push(LoopCx { label, brk, cont, res: E { ty: t::NEVER, v: Unit }, dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop });
         head
     }
     fn exit_loop(&mut self) -> LoopCx {
@@ -1516,7 +1519,7 @@ impl<'g> Fx<'g> {
             let c = self.exit_loop();
             self.dead = true;
             self.bind(c.brk);
-            return self.merged(Merge { ty: c.res.ty, want: c.want, dst: c.dst, slot: c.slot, any: c.res.v != Unit, done: false }, dst);
+            return self.merged(Merge { ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, done: false }, dst);
         }
         if t == kw(s::WHILE) {
             let head = self.enter_loop(label, t::UNIT, ND, false);
@@ -1605,9 +1608,8 @@ impl<'g> Fx<'g> {
             if t == k::SEMI { self.p += 1; continue; }
             if t == kw(s::LET) { self.let_(); continue; }
             if self.is_blocklike(self.p) {
-                let is_tail = want != t::UNIT && self.stmt_end(self.p) == end || want == t::UNIT;
-                let (w, d) = if is_tail && want != t::UNIT { (want, dst) } else { (NONE, ND) };
-                let w = if want == t::UNIT && self.stmt_end(self.p) == end { t::UNIT } else { w };
+                let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
+                let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
                 let mut e = self.primary(w, d);
                 if self.t() == k::DOT { e = self.postfix(e); e = self.binary_from(e, 1, w); if self.t() & 63 == k::EQ { self.err("unsupported assignment form"); } } else {
                     if self.p == end { r = e; tail = true; break; }
@@ -1625,7 +1627,7 @@ impl<'g> Fx<'g> {
             self.want(k::SEMI, "`;` or `}`");
             self.discard(e);
         }
-        if tail { r = self.pre(r); if let J(..) = r.v { r = self.rv(r); } } else if self.dead { r = Self::never(); }
+        if tail { r = self.pre(r); if let J(..) = r.v { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty)) != 0 { r = self.coerce(r, want); } } else if self.dead { r = Self::never(); }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.p = end + 1;
@@ -1634,14 +1636,35 @@ impl<'g> Fx<'g> {
     /// Force side effects of a pending bool.
     fn discard(&mut self, e: E) { if let J(..) = e.v { self.rv(e); } }
     fn is_tail(&self, end: u32) -> bool { let mut q = self.p; while q < end { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::SEMI => return false, _ => {} } q += 1; } true }
-    /// End of the block-like expression starting at `q` (heuristic for odd heads; only used for hints).
+    /// End of the block-like expression starting at `q`. In a head, a `{` where an operand is due opens a
+    /// nested block; any other one is the body.
     fn stmt_end(&self, mut q: u32) -> u32 {
+        if self.g.tok(q) & 63 == k::LIFE { q += 2; }
         loop {
-            loop { let t = self.g.tok(q); match t & 63 { k::LC => { q += (t >> 6) + 1; break; } k::LP | k::LB => q += (t >> 6) + 1, k::EOF | k::RC => return q, _ => q += 1 } }
+            let t = self.g.tok(q);
+            if t & 63 != k::LC { q += 1; }
+            let mut due = t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR);
+            if t == kw(s::FOR) { q = self.pat_end(q, kw(s::IN)); }
+            loop {
+                let t = self.g.tok(q);
+                match t & 63 {
+                    k::LC => { q += (t >> 6) + 1; if !due { break; } due = false; }
+                    k::LP | k::LB => { q += (t >> 6) + 1; due = false; }
+                    k::EOF | k::RC => return q,
+                    k::KW => match t >> 6 {
+                        s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => { q = self.stmt_end(q); due = false; }
+                        s::LET => q = self.pat_end(q, k::EQ),
+                        x => { q += 1; due = !matches!(x, s::TRUE | s::FALSE | s::SELF | s::SELFTY); }
+                    },
+                    x => { q += 1; due = !(k::IDENT..=k::BSTR).contains(&x); }
+                }
+            }
             if self.g.tok(q) != kw(s::ELSE) { return q; }
             q += 1;
         }
     }
+    /// Position after the next `t` outside brackets.
+    fn pat_end(&self, mut q: u32, t: u32) -> u32 { loop { let x = self.g.tok(q); match x & 63 { k::LP | k::LB | k::LC => q += x >> 6, k::EOF | k::RC => return q, _ => {} } q += 1; if x == t { return q; } } }
     fn let_(&mut self) {
         self.p += 1;
         let pat = self.p;
