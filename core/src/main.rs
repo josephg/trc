@@ -109,11 +109,15 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
     Ok((Some(cur), externs))
 }
 
+/// Sets the prelude to that of `edition`.
+fn prelude_of(g: &G, edition: &str) {
+    let m = |m: u32, n: &str| g.syms.find(n).map_or(0, |s| di(g.lookup(m, s, 0)) as u32);
+    let p = m(g.core.0, "prelude");
+    *g.prel.get_mut() = if p == 0 { 0 } else { m(p, match edition { "2015" => "rust_2015", "2018" => "rust_2018", "2021" => "rust_2021", _ => "rust_2024" }) };
+}
 /// Finds what the compiler must know of core.
 fn lang_items(g: &G) {
-    let m = |x: Def, n: &str| g.syms.find(n).map_or(0, |s| g.lookup(di(x) as u32, s, 0));
-    let c = mkdef(d::MOD, g.core.0);
-    *g.prel.get_mut() = di(m(c, "prelude")) as u32;
+    prelude_of(g, "2021");
     let l = g.lang.get_mut();
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
@@ -381,6 +385,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
+        if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
     });
     if let Err(e) = r { report(g, &e); return 1; }
