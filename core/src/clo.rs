@@ -223,8 +223,12 @@ impl Fx<'_> {
         let base = self.args.len();
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
+        let (mut once, mut me) = (false, NOREF);
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
+            once = self.dr && kind == 1 && self.nd(ty);
+            if once { if let M(..) = e.v { e = self.own_temp(e, true); } if let L(p, o) = e.v { self.moved(p, o, ty); } }
             let S(p) = self.addr_of(e) else { unreachable!() };
+            if once { self.part(ty, p, 0); me = p; }
             self.note(p, 0, match kind { 3 => READ, 2 => WRITE, _ => MOVE_ }, ty, p);
             let t0 = self.pos(); self.args.push((p, t0));
             FCALL
@@ -242,7 +246,9 @@ impl Fx<'_> {
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty);
         self.b.gcalls.push((f, a, 1));
-        self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, true)
+        let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, true);
+        if once { self.drop_callee(ty, me); }
+        r
     }
 
     // ------------------------------------------------------------ arguments
@@ -377,10 +383,11 @@ impl Fx<'_> {
             let body = s.p;
             let first = s.undo.len();
             for (i, &q) in pats.iter().enumerate() {
+                if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
                 if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { s.push_var(nt >> 6, ptys[i], vals[i]); }
-                else { s.bind_base = s.undo.len(); s.p = pats[i]; s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
+                else { s.bind_base = s.undo.len(); s.p = pats[i]; let b0 = s.pends(); s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -401,6 +408,7 @@ impl Fx<'_> {
         (self.incl, self.slow, self.vbase) = (true, true, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
+        let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
         let mut vals = Vec::with_capacity(tys.len());
         for &ty in tys {
@@ -421,11 +429,13 @@ impl Fx<'_> {
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         let (nodes, items, kind) = self.captures(mv, ty);
+        if self.dr { self.elab(); }
         if !items.is_empty() { self.b.params.insert(0, env); }
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
         // Back in the enclosing body.
         let body = replace(&mut self.b, outer);
+        let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
@@ -436,7 +446,9 @@ impl Fx<'_> {
         if !items.is_empty() {
             let (ds, r) = self.aggdst(ty, dst);
             v = r;
-            for (k, it) in items.iter().enumerate() { let t = self.capture(ty, ds, k as u32, it, &nodes); caps.push(t); }
+            let s0 = self.due();
+            for (k, it) in items.iter().enumerate() { let t = self.capture(ty, ds, k as u32, it, &nodes, chains.get(k).map_or(&[], |c| c)); caps.push(t); if self.dr && it.val { let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, k as u32); self.part(t, f, 0); } }
+            self.land(s0);
         }
         self.pclos.push(PClo { id, kind, params, ret, caps, tok: tk, body });
         E { ty, v }
@@ -446,11 +458,12 @@ impl Fx<'_> {
     pub(super) fn clo_ret(&mut self, e: E) {
         let rt = self.sh(self.ret);
         match self.cls(rt) {
-            Cls::Agg if self.is_open(rt) => { let d = self.memlocal(rt); self.put(d, e); self.u(d.p); let p = self.b.sret; self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
-            Cls::Agg => { let d = Dst { p: self.b.sret, off: 0 }; self.put(d, e); self.raw(op::RET, 0, 0, NOREF, NOREF); }
+            Cls::Agg if self.is_open(rt) => { let d = self.memlocal(rt); self.put(d, e); self.exit_to(0); self.u(d.p); let p = self.b.sret; self.u(p); self.raw(op::RETG, 0, rt, d.p, p); }
+            Cls::Agg => { let d = Dst { p: self.b.sret, off: 0 }; self.put(d, e); self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); }
             _ => {
                 let e = self.rv(e);
                 let (a, b) = match e.v { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
+                self.exit_to(0);
                 if a != NOREF { self.u(a); } if b != NOREF { self.u(b); }
                 self.raw(op::RET, 0, 0, a, b);
             }
@@ -467,7 +480,9 @@ impl Fx<'_> {
             let r = self.e1(op::FIELD, t::UNIT, mk(LOC, 0), 0);
             let r = self.load(t::USIZE, r, 0);
             self.notes.roots.push((ri(r) as u32, i));
-            return E { ty: x.ty, v: L(r, 0) };
+            let e = E { ty: x.ty, v: L(r, 0) };
+            if self.dr { self.note_captured(i, e); }
+            return e;
         }
         if let Var(l) = x.v { let t = self.norm(x.ty, false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.v = L(mk(ADDR, l), 0); } }
         E { ty: x.ty, v: x.v }
@@ -500,7 +515,9 @@ impl Fx<'_> {
         };
         let L(mut r, _) = self.slow_var(var).v else { return e };
         for x in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; }
-        E { ty: e.ty, v: L(r, o) }
+        let n = E { ty: e.ty, v: L(r, o) };
+        if self.dr { self.note_same(e, n); }
+        n
     }
     /// Instruction `r`, or the last one, reads without moving.
     #[cold]
@@ -514,9 +531,10 @@ impl Fx<'_> {
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// The rules are those of edition 2021.
     fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
-        if self.notes.roots.is_empty() { self.notes.clear(); return (vec![], vec![], 3); }
+        if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], clo, 3); } return (vec![], vec![], 3); }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
+        self.b.paths = std::mem::take(&mut b.paths);
         let Scratch { mut im, mut lm, mut nset, mut peek, mut taken, mut uses, mut of } = std::mem::take(&mut self.scratch);
         let n = b.insts.len();
         // For each instruction whose value is an address in a captured variable: node + 1, offset, access + 1.
@@ -528,7 +546,7 @@ impl Fx<'_> {
         let mut kind = 3;
         let add = |nodes: &mut Vec<Node>, x: Node| nodes.iter().position(|y| *y == x).unwrap_or_else(|| { nodes.push(x); nodes.len() - 1 }) as u32 + 1;
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
-        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); kind = kind.min(k); uses.push(Use { acc: m.2 - 1, it }); } }; }
+        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, mut it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); if self.dr && it.val && it.at.ty != NONE && self.builtin(COPY, it.at.ty) != 2 { it.at = self.whole_at(&im, &lm, it.at); } kind = kind.min(k); uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
         blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
@@ -557,6 +575,7 @@ impl Fx<'_> {
                     im[i] = if self.conc(ty) { (m.0, m.1 + self.g.field_off(ty, ins.b) as u32, m.2) } else { (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Field(ins.b, ins.ty) }), 0, m.2) };
                 }
                 op::ELEM => { let m = at!(ins.a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Elem }), 0, m.2); } val!(ins.b); }
+                op::DROP => { let m = at!(ins.a); if m.0 != 0 { used!(m, ins.ty, WRITE); } }
                 op::STORE => { let m = at!(ins.a); if m.0 != 0 { used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE); } val!(ins.b); }
                 op::COPY | op::FILL => {
                     let x = [0, 1, 2, 3].map(|j| b.extra[ins.a as usize + j]);
@@ -600,6 +619,19 @@ impl Fx<'_> {
             // A reference to all that one points to is a copy of that one.
             if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }, val: true, reborrow: true, ..*it }; }
         }
+        let mut own: Vec<u32> = if self.dr { items.iter().map(|it| if it.val { self.path_for(&im, &lm, it.at) } else { NONE }).collect() } else { vec![] };
+        if own.iter().filter(|q| **q != NONE).count() > 1 {
+            // The parts of one variable are dropped in the order of their fields.
+            for v in &vars {
+                let l: Vec<usize> = (0..items.len()).filter(|&i| items[i].var == *v && own[i] != NONE).collect();
+                let mut m = l.clone();
+                m.sort_by_key(|&i| self.chain(own[i]).iter().map(|x| x.0).collect::<Vec<_>>());
+                if m == l { continue; }
+                let (i0, o0) = (items.clone(), own.clone());
+                for (&to, &from) in l.iter().zip(&m) { items[to] = i0[from]; own[to] = o0[from]; }
+                for o in &mut of { if let Some(k) = m.iter().position(|x| *x as u32 == *o) { *o = l[k] as u32; } }
+            }
+        }
         // Rewrite the accesses. The captured part stands alone in the closure: steps to it lead nowhere.
         for (a, &(r, _)) in notes.roots.iter().enumerate() {
             let r = r as usize;
@@ -624,8 +656,25 @@ impl Fx<'_> {
         notes.clear();
         self.notes = notes;
         self.scratch = Scratch { im, lm, nset, peek, taken, uses, of };
+        b.paths = std::mem::take(&mut self.b.paths);
         self.b = b;
+        if self.dr { self.end_env(&own, clo, kind); }
         (nodes, items, kind)
+    }
+    /// The path whose value is at a captured place.
+    fn path_for(&self, im: &[Addr], lm: &[Addr], at: Place) -> u32 {
+        self.path_places().find(|(_, x, (r, o))| { let m = match rk(*r) { TMP => im[ri(*r)], LOC => lm[ri(*r)], _ => (0, 0, 0) }; m.0 == at.node + 1 && m.1 + o == at.off && x.ty != NONE && (at.ty == NONE || self.same(x.ty, at.ty) != 0) }).map_or(NONE, |x| x.0)
+    }
+    /// What a move from there captures: nothing can be moved out of a type with a `drop` of its own.
+    #[cold]
+    fn whole_at(&self, im: &[Addr], lm: &[Addr], at: Place) -> Place {
+        let q = self.path_for(im, lm, at);
+        if q == NONE { return at; }
+        let Some(w) = self.whole(q) else { return at };
+        let (_, x, (r, o)) = self.path_places().nth(w as usize).unwrap();
+        let m = match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => return at };
+        if m.0 == 0 { return at; }
+        Place { node: m.0 - 1, off: m.1 + o, size: self.size_of(x.ty), ty: x.ty }
     }
     /// What the use `mode` of a place alone would capture, and which `Fn` trait it leaves (3 `Fn`, 2 `FnMut`, 1 `FnOnce`).
     fn use_of(&self, mv: bool, nodes: &[Node], node: u32, off: u32, ty: Ty, mode: u8) -> (u8, Item) {
@@ -687,14 +736,18 @@ impl Fx<'_> {
         l.push(u);
     }
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
-    fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node]) -> Ty {
+    fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> Ty {
         let x = self.vars[it.var as usize];
         let e = if self.slow { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
         let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
         let mut path = vec![it.at.node];
         loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
         let mut v = e.v;
-        for n in path.iter().rev().skip(1) {
+        if !chain.is_empty() {
+            let ((mut p, mut o), mut t) = (self.place(e), e.ty);
+            for &(f, ft) in chain { (p, o) = if self.adt_of(self.sh(t)).is_some() { let r = self.fplace(t, p, o, f); (r.1, r.2) } else { let L(p, o) = self.sub(p, o, t, f, ft).v else { unreachable!() }; (p, o) }; t = ft; }
+            v = L(p, o);
+        } else { for n in path.iter().rev().skip(1) {
             let n = nodes[*n as usize];
             v = shift(v, n.off);
             let r = match n.step {
@@ -703,7 +756,7 @@ impl Fx<'_> {
                 _ => unreachable!(),
             };
             v = L(r, 0);
-        }
+        } }
         let field = |s: &mut Self| { let q = s.addr(ds.p, ds.off); s.e1(op::FIELD, clo, q, k) };
         let m = if it.mode == READ { REF } else { MUTREF };
         if !it.val {
@@ -714,7 +767,7 @@ impl Fx<'_> {
             return m << 24;
         }
         let ty = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
-        let v = shift(v, it.at.off);
+        let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
         let r = self.rv(E { ty, v });
         if self.incl && mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF {
             if let S(q) | F(q, _) = r.v { if it.reborrow { let i = self.g.deref(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
