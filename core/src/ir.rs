@@ -74,7 +74,27 @@ pub struct Body {
     /// Calls of generic fns: (fn, first type argument in `gargs`, count).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
 }
+/// The IR of a generic fn, kept for its instances: an exact copy in the shared arena, so that the buffers it was built
+/// in stay with the body pass, already grown and mapped.
+#[derive(Clone, Copy)]
+pub struct Kept {
+    insts: &'static [Inst], extra: &'static [u32], locals: &'static [Local], labels: &'static [Lab], loops: &'static [LoopRange], bigs: &'static [i64], params: &'static [u32],
+    ltres: &'static [u32], bigcross: &'static [(u32, u32)], gcalls: &'static [(u32, u32, u32)], gargs: &'static [u32],
+    sret: u32, ncalls: u32, max_stack_args: u32, unsorted: bool,
+}
+fn keep<T: Copy>(a: &crate::util::VArr<u64>, v: &[T]) -> &'static [T] {
+    const { assert!(std::mem::align_of::<T>() <= 8) };
+    if v.is_empty() { return &[]; }
+    unsafe { let p = a.alloc(std::mem::size_of_val(v).div_ceil(8)) as *mut T; std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len()); std::slice::from_raw_parts(p, v.len()) }
+}
+#[inline]
+fn refill<T: Copy>(d: &mut Vec<T>, s: &[T]) { d.clear(); d.extend_from_slice(s); }
 impl Body {
+    pub fn keep(&self, a: &crate::util::VArr<u64>) -> *const Kept {
+        let k = Kept { insts: keep(a, &self.insts), extra: keep(a, &self.extra), locals: keep(a, &self.locals), labels: keep(a, &self.labels), loops: keep(a, &self.loops), bigs: keep(a, &self.bigs), params: keep(a, &self.params),
+            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), gargs: keep(a, &self.gargs), sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+        &keep(a, &[k])[0]
+    }
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear();
         self.sret = NOREF; self.ncalls = 0; self.unsorted = false; self.max_stack_args = 0;
@@ -82,20 +102,20 @@ impl Body {
     }
     /// Makes `self` the instance of generic body `s` for `args`: copies it and replaces every type, so
     /// that codegen needs to know nothing about generics.
-    pub fn instantiate(&mut self, g: &crate::glob::G, s: &Body, args: &[u32]) {
+    pub fn instantiate(&mut self, g: &crate::glob::G, s: &Kept, args: &[u32]) {
         use crate::glob::{mods, LOCAL, NONE};
-        self.insts.clone_from(&s.insts); self.extra.clone_from(&s.extra); self.locals.clone_from(&s.locals); self.labels.clone_from(&s.labels); self.loops.clone_from(&s.loops); self.bigs.clone_from(&s.bigs);
-        self.ltres.clone_from(&s.ltres); self.bigcross.clone_from(&s.bigcross); self.gcalls.clone_from(&s.gcalls); self.gargs.clone_from(&s.gargs);
+        refill(&mut self.insts, s.insts); refill(&mut self.extra, s.extra); refill(&mut self.locals, s.locals); refill(&mut self.labels, s.labels); refill(&mut self.loops, s.loops); refill(&mut self.bigs, s.bigs);
+        refill(&mut self.ltres, s.ltres); refill(&mut self.bigcross, s.bigcross); refill(&mut self.gcalls, s.gcalls); refill(&mut self.gargs, s.gargs);
         (self.sret, self.ncalls, self.unsorted, self.max_stack_args) = (s.sret, s.ncalls, s.unsorted, s.max_stack_args);
         let mut last = (NONE, 0);
         let mut sub = |t: &mut u32| if *t & LOCAL == 0 && *t != 0 && g.hasp(*t) { if last.0 != *t { last = (*t, g.subst(*t, args)); g.layout(last.1); } *t = last.1; };
         for i in &mut self.insts { sub(&mut i.ty); if i.op == op::CAST { sub(&mut i.b); } }
-        for i in &s.insts { if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { if *t != NONE { sub(t); } } } }
+        for i in s.insts { if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { if *t != NONE { sub(t); } } } }
         for t in &mut self.ltres { sub(t); }
         for t in &mut self.gargs { sub(t); }
         for l in &mut self.locals { if l.ty != NONE { sub(&mut l.ty); } }
         self.params.clear();
-        for &p in &s.params {
+        for &p in s.params {
             if p & PARAMT == 0 { self.params.push(p); continue; }
             let l = p & !PARAMT;
             let t = self.locals[l as usize].ty;

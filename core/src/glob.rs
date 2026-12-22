@@ -101,7 +101,8 @@ pub struct G {
     pub insts: VArr<Instance>,
     pub instmap: Mutex<HashMap<(u32, Ty), u32, Bh>>,
     /// IR of generic fns, indexed by fn.
-    pub gbodies: VArr<*const crate::ir::Body>,
+    pub gbodies: VArr<*const crate::ir::Kept>,
+    pub arena: VArr<u64>,
     pub modules: VArr<Module>,
     pub globs: VArr<Glob>,
     pub fields: VArr<Field>,

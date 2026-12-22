@@ -87,6 +87,12 @@ impl<T: Copy> VArr<T> {
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
         n as u32
     }
+    /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
+    pub fn alloc(&self, n: usize) -> *mut T {
+        let i = self.len.fetch_add(n, AcqRel);
+        assert!(i + n <= self.cap, "table full");
+        unsafe { self.ptr.add(i) }
+    }
     #[inline]
     pub fn set(&self, i: usize, v: T) {
         debug_assert!(i < self.cap);
