@@ -198,6 +198,33 @@ impl G {
             _ => vec![],
         }
     }
+    /// `T: Unsize<U>` for the pair of types `args`.
+    #[cold]
+    pub fn unsizes(&self, args: Ty) -> bool {
+        let (t, u) = self.pair(args);
+        if mods(u) != 0 { return false; }
+        if self.is_dyn(u) {
+            let up = self.is_dyn(t);
+            if !up && self.no_size(t) { return false; }
+            return self.dyn_bounds(u).iter().all(|b| {
+                let (a, v) = if b.tr & BIND != 0 { let (a, v) = self.pair(b.args); (a, Some(v)) } else { (b.args, None) };
+                let of = if b.tr & BIND != 0 { self.atys[(b.tr & !BIND) as usize].tr } else { b.tr };
+                let a = self.on_self(t, &self.trargs(of, &a)[1..]);
+                if up && v.is_none() && !self.is_auto(of) { return self.virt(of, a); }
+                self.holds(b.tr, v.map_or(a, |v| self.intern_tuple(&[a, v])), 0)
+            });
+        }
+        if mods(t) != 0 { return false; }
+        match (self.tys[t as usize], self.tys[u as usize]) {
+            (Tk::Array(x, _), Tk::Slice(y)) => x == y,
+            (Tk::App(d, a, n), Tk::App(x, b, _)) if d == x && self.adts[d as usize].kind != 3 => {
+                // Only the last field may change, by one parameter that is the end of it.
+                let i = self.adts[d as usize].tail.wrapping_sub(t::PARAM0);
+                i < n && (0..n).all(|j| j == i || self.tylist[(a + j) as usize] == self.tylist[(b + j) as usize]) && self.unsizes(self.intern_tuple(&[self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]]))
+            }
+            _ => false,
+        }
+    }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
     pub fn virt(&self, tr: u32, args: Ty) -> bool { self.has_dyn() && self.is_dyn(self.trargs(tr, &args)[0]) && self.dyn_bounds(self.trargs(tr, &args)[0]).contains(&Bound { tr, args }) }

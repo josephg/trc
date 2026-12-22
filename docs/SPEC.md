@@ -646,8 +646,9 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - **`dyn A + Send`**: at most one trait that is no auto trait, all of its associated types (also those of supertraits) given unless they have `where Self: Sized` or a supertrait bound fixes them.
   The trait must be fit for it by rustc's rules (E0038, checked where the type is written). A pointer to it is an address and the address of a vtable. Pointers to a type that
   implements all of it coerce to it, `dyn B` to `dyn A` if `A` is a supertrait, structs by their last field, and auto traits can be dropped. `dyn A` has the methods of `A` and its supertraits
-  without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. Unsupported: receivers other than `self`, `&self` and
-  `&mut self`, calls of `self` by value.
+  without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. `self` may have another type if it
+  leads to `Self` by `Deref` through pointers, `Pin` and other types with `LegacyReceiver` (E0307, E0658); in an object it must be one that converts. A fn with `self` by value makes no trait unfit, but it cannot be called on an object (E0161).
+- **Coercion of structs**: `S<T>` to `S<U>` with an impl of `CoerceUnsized`: the one field that differs is coerced, the others are copied.
 - No higher-ranked bounds except in `dyn` and `Fn`, no specialisation.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
   bounds), else find the unique impl whose header unifies with it, then prove that impl's own bounds recursively. If
