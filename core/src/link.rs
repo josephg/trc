@@ -44,6 +44,50 @@ pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str
     for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in unsafe { &(*g.objs[i]).relocs } { add(r.1); } }
     out
 }
+/// Those of the imported fns `ext` and slots `cells` that something refers to that `main` gets to. A program does not start if an import does not
+/// exist, and to a linker that throws away what nothing uses the others would not matter. The search ends when all are found: mostly at once.
+#[allow(clippy::too_many_arguments)]
+pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: &[(u32, u32)], ext: &mut Vec<u32>) {
+    use std::collections::{HashMap, HashSet};
+    let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
+    let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
+    if left.is_empty() { return; }
+    let code: HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
+    let mut todo = vec![*g.main];
+    while let Some(t) = todo.pop() {
+        let x = t & 0x3fff_ffff;
+        match t >> 30 {
+            1 => {
+                if std::mem::replace(&mut objs[x as usize], true) { continue; }
+                if cells.contains_key(&x) { left.remove(&t); if left.is_empty() { return; } } else if let Some(c) = code.get(&x) { todo.push(*c); }
+                todo.extend(unsafe { &(*g.objs[x as usize]).relocs }.iter().map(|r| 1 << 30 | r.1));
+            }
+            2 => {}
+            _ => {
+                let (b, from, to) = if x & RINST != 0 {
+                    let i = (x & (RINST - 1)) as usize;
+                    if std::mem::replace(&mut insts[i], true) { continue; }
+                    let b = &o.all[o.ipos[i] as usize]; (b, 0, u32::MAX)
+                } else {
+                    if std::mem::replace(&mut fns[x as usize], true) { continue; }
+                    let f = &g.fns[x as usize];
+                    if f.body == 0 { if f.import & OWN != 0 { todo.push(f.import & !OWN); } else { left.remove(&x); if left.is_empty() { return; } } continue; }
+                    let (b, from) = fnpos[x as usize];
+                    let b = &o.all[b as usize];
+                    // Up to the next one.
+                    (b, from, (x + 1..b.f1).find(|&f| { let f = &g.fns[f as usize]; f.body != 0 && f.np == 0 }).map_or(u32::MAX, |f| fnpos[f as usize].1))
+                };
+                let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
+                let l = &l[l.partition_point(|r| r.at < from)..];
+                todo.extend(l.iter().take_while(|r| r.at < to).map(|r| r.target));
+            }
+        }
+    }
+    // Code that never runs calls whatever comes first.
+    ext.retain(|&f| { let l = left.contains(&f); if l { g.fns.at(f as usize).import = 0; } !l });
+    g.cells.lock().unwrap().retain(|c| !left.contains(&(1 << 30 | c.0)));
+}
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
 pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32> }
