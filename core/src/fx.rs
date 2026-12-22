@@ -4322,9 +4322,18 @@ impl<'g> Fx<'g> {
                         // Not in `as *const T`, `&raw const` and `as unsafe fn()`.
                         x if matches!(x, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP) || matches!(x, s::UNSAFE | s::CONST) && self.g.tok(q + 1) & 63 == k::LC => { q = self.stmt_end(q); due = false; }
                         s::LET => q = self.pat_end(q, k::EQ),
+                        // A type, whose `<` is none of an operator.
+                        s::AS => {
+                            q += 1;
+                            while matches!(self.g.tok(q) & 63, k::STAR | k::AND | k::LIFE) || self.g.tok(q) == kw(s::CONST) || self.g.tok(q) == kw(s::MUT) { q += 1; }
+                            if self.g.tok(q) & 63 == k::IDENT { q += 1; while self.g.tok(q) == k::PATH && self.g.tok(q + 1) & 63 == k::IDENT { q += 2; } if self.at_lt(q - self.p) { q = self.g.skip_angles(q); } }
+                            due = false;
+                        }
                         x => { q += 1; due = !matches!(x, s::TRUE | s::FALSE | s::SELF | s::SELFTY); }
                     },
                     k::ODD => q += 1,
+                    // Arguments of generics.
+                    k::PATH if self.at_lt(q + 1 - self.p) => { q = self.g.skip_angles(q + 1); due = false; }
                     x => { q += 1; due = !(k::IDENT..=k::BSTR).contains(&x); }
                 }
             }
@@ -4409,7 +4418,7 @@ impl<'g> Fx<'g> {
             return if l.len() == 1 && !comma { l[0] } else { self.tuple(&l) };
         }
         let n = if t == kw(s::MUT) { self.p += 1; self.g.tok(self.p - 1) } else { t };
-        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
+        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
         let ty = self.newvar(false);
         let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0);
         let n = self.bsym(self.p - 1, n >> 6);
@@ -4604,6 +4613,10 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ functions
     /// Parses a signature. Parameter types are appended to `out`; `params` is relative to it until
     /// the caller publishes the list, so that workers touch the shared table once per batch.
+    /// Is the parameter at the cursor but a type?
+    #[cold]
+    #[inline(never)]
+    fn unnamed(&self, end: u32) -> bool { self.g.crate_at(self.p).edition == "2015" && !self.g.colon(self.p, end) }
     pub fn signature(&mut self, f: usize, out: &mut Vec<Ty>) {
         let g = self.g;
         let fun = g.fns.at(f);
@@ -4627,8 +4640,9 @@ impl<'g> Fx<'g> {
                 if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.unsized_(fun.self_ty) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; self.eat(k::COMMA); continue; }
                 self.p = q;
             }
-            if fun.body == 0 && self.peek(1) != k::COLON && self.t() & 63 != k::NTO { self.err("patterns aren't allowed in functions without bodies"); }
-            self.skip_to(k::COLON); self.p += 1;
+            // `fn f(u8);` in a trait, before 2018.
+            let anon = (fun.body == 0 || tr) && self.peek(1) != k::COLON && self.t() & 63 != k::NTO && { let a = tr && self.unnamed(end); if !a && fun.body == 0 { self.err("patterns aren't allowed in functions without bodies"); } a };
+            if !anon { self.skip_to(k::COLON); self.p += 1; }
             // Without a body nothing is passed.
             let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() }; out.push(t); n += 1;
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
@@ -4744,8 +4758,9 @@ impl<'g> Fx<'g> {
             let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
             if self.dr { self.declare(ty, v, true); }
             let nt = g.tok(q);
-            if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && g.patsym.raw_get(nt >> 6) & 1 == 0 { let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
-            self.skip_to(k::COLON);
+            let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed(fun.sig + (g.tok(fun.sig) >> 6));
+            if anon {} else if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && g.patsym.raw_get(nt >> 6) & 1 == 0 { let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let (b0, k0) = (self.pends(), self.pn.len()); self.pat1(E::new(ty, v), 0, 0); self.irrefutable(ty, k0, q, exh::PARAM); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
+            if !anon { self.skip_to(k::COLON); }
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;
         }

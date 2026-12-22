@@ -225,7 +225,7 @@ impl Fx<'_> {
                 let mut e = e;
                 for &m in &[REF, m][(t != k::ANDAND) as usize..] { let ty = self.sh(e.ty()); let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty }; if mods(ty) == 0 || self.der(ty).0 != m { let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty)); self.err(m); } e = self.deref(e); }
                 self.pat1(e, 0, fl);
-                if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ)) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
+                if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != k::DOT) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
             }
             k::LB => self.slice_pat(e, mode, fl),
             k::LP => {
@@ -350,6 +350,8 @@ impl Fx<'_> {
             return self.is_num(v, ty, lo, fl);
         }
         self.p += 1;
+        // `a...b`
+        let t = if t == k::DOT2 && self.t() == k::DOT { if self.g.crate_at(self.p).edition.as_str() >= "2021" { fail(self.p - 1, "`...` range patterns are not allowed"); } self.p += 1; k::DOT2EQ } else { t };
         let u = self.t();
         let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
         if !ends && t == k::DOT2EQ { fail(self.p - 1, "inclusive range with no end"); }

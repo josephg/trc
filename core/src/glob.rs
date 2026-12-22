@@ -685,6 +685,8 @@ impl G {
     /// Of a fn pointer: parameters, result, and is it `extern "C"`?
     pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, bool) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m & 1 != 0) }
     /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
+    /// Is there a `:` in the parameter at `q`?
+    pub fn colon(&self, mut q: u32, end: u32) -> bool { while q < end { let t = self.tok(q); match t & 63 { k::COLON => return true, k::COMMA => return false, k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::LT => { q = self.skip_angles(q); continue; } _ => {} } q += 1; } false }
     pub fn abi(&self, p: u32) -> (u32, bool) {
         let t = self.tok(p);
         if t & 63 != k::STR { return (p, true); }

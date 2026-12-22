@@ -247,7 +247,7 @@ impl G {
             if x.body != 0 || x.tr != 0 { continue; }
             let Some(&f) = names.get(self.link_name(x)) else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
-            if !self.fns[f as usize].cabi { fail(x.sig, "unsupported: this names a fn of the program that is not `extern \"C\"`"); }
+            if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             self.fns.at(i).import = f | OWN;
         }
         for i in 0..self.consts.len() {
