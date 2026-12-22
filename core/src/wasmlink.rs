@@ -29,7 +29,7 @@ fn sig_of(g: &G, f: &Func) -> Sig {
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let lit = *g.nstr1 as usize;
     let fnobjs = g.fnobjs.lock().unwrap();
-    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs, None);
     let wasi = g.target.name == "wasm32-wasip1";
     let module = |f: usize| g.name(g.modules[g.fns[f].module as usize].name);
     // Imported fns: those of the runtime, our own, or from outside.
