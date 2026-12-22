@@ -163,6 +163,22 @@ impl<T> Deref for Phase<T> {
     }
 }
 
+/// Equality of short lists, without a call of `memcmp`.
+#[inline]
+pub fn same(a: &[u32], b: &[u32]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y) }
+/// A list of types that is rarely long: up to 8 without an allocation.
+pub struct Few { n: usize, a: [u32; 8], v: Vec<u32> }
+impl Few {
+    /// `f(i)` for each `i` in `s..s + n`.
+    #[inline]
+    pub fn new(s: u32, n: u32, mut f: impl FnMut(u32) -> u32) -> Self {
+        let mut l = Few { n: n as usize, a: [0; 8], v: vec![] };
+        if n <= 8 { for i in 0..n { l.a[i as usize] = f(s + i); } } else { l.v.extend((s..s + n).map(f)); }
+        l
+    }
+}
+impl Deref for Few { type Target = [u32]; #[inline] fn deref(&self) -> &[u32] { if self.n <= 8 { &self.a[..self.n] } else { &self.v } } }
+
 #[inline]
 pub fn mix(a: u64, b: u64) -> u64 {
     let r = (a as u128) * (b as u128);

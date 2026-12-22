@@ -316,7 +316,7 @@ impl G {
     fn intern_list(&self, adt: u32, l: &[Ty]) -> Ty {
         let mut h = mix(adt as u64 ^ 0x243f_6a88_85a3_08d3, 0x9E37_79B9_7F4A_7C15);
         for x in l { h = mix(h ^ *x as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15); }
-        self.tymap.get(h, |t| match self.tys[t as usize] { Tk::Tuple(a, n) if adt == NONE => self.tylist.slice(a as usize, n as usize) == l, Tk::App(d, a, n) if d == adt => self.tylist.slice(a as usize, n as usize) == l, _ => false }, || {
+        self.tymap.get(h, |t| match self.tys[t as usize] { Tk::Tuple(a, n) if adt == NONE => same(self.tylist.slice(a as usize, n as usize), l), Tk::App(d, a, n) if d == adt => same(self.tylist.slice(a as usize, n as usize), l), _ => false }, || {
             let a = self.tylist.extend(l);
             self.lay.push(UNSET);
             let canon = adt != NONE && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
@@ -334,8 +334,8 @@ impl G {
             Tk::Array(e, n) => self.intern(Tk::Array(self.subst(e, args), n)),
             Tk::Slice(e) => self.intern(Tk::Slice(self.subst(e, args))),
             Tk::Ptr(e) => self.intern(Tk::Ptr(self.subst(e, args))),
-            Tk::Tuple(a, n) => { let l: Vec<Ty> = (a..a + n).map(|i| self.subst(self.tylist[i as usize], args)).collect(); self.intern_tuple(&l) }
-            Tk::App(d, a, n) => { let l: Vec<Ty> = (a..a + n).map(|i| self.subst(self.tylist[i as usize], args)).collect(); self.intern_app(d, &l) }
+            Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
+            Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::Proj(it, a) => { let a = self.subst(a, args); if self.hasp(a) || *self.ready == 0 { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
@@ -484,9 +484,10 @@ impl G {
             return Err(self.instance(f, args, depth));
         }
         let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
-        let mut l = self.tylist.slice(a as usize, n as usize).to_vec();
-        l.extend(rest);
-        if l.is_empty() { Ok(di(m) as u32) } else { Err(self.instance(di(m) as u32, self.intern_tuple(&l), depth)) }
+        let k = n + rest.len() as u32;
+        if k == 0 { return Ok(di(m) as u32); }
+        let l = if rest.is_empty() { s.iargs } else { self.intern_tuple(&Few::new(0, k, |i| if i < n { self.tylist[(a + i) as usize] } else { rest[(i - n) as usize] })) };
+        Err(self.instance(di(m) as u32, l, depth))
     }
     /// The definition, with its arguments, of const `c` applied to `args`.
     pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {

@@ -1,7 +1,7 @@
 //! The fused body pass: parse + name lookup + inference + type check + IR generation in one forward
 //! walk over the tokens. There is no AST; the few constructs whose evaluation order differs from
 //! source order rewind the token cursor instead.
-use crate::{glob::*, ir::*, lex::*};
+use crate::{glob::*, ir::*, lex::*, util::{same, Few}};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum V {
@@ -161,7 +161,7 @@ impl<'g> Fx<'g> {
         let mut h = l.len() as u64;
         for x in l { h = crate::util::mix(h ^ *x as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15); }
         let c = &self.tycache[256 + (h & 255) as usize];
-        if let Tk::Tuple(a, n) = c.get().0 { if self.g.tylist.slice(a as usize, n as usize) == l { return c.get().1; } }
+        if let Tk::Tuple(a, n) = c.get().0 { if same(self.g.tylist.slice(a as usize, n as usize), l) { return c.get().1; } }
         let t = self.g.intern_tuple(l);
         c.set((self.g.tys[t as usize], t));
         t
@@ -213,8 +213,8 @@ impl<'g> Fx<'g> {
             Lt::IntVar if dflt => t::I32,
             Lt::Array(e, n) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::Array(e, n)) }
             Lt::Slice(e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::Slice(e)) }
-            Lt::App(d, a, n) => { let l: Vec<Ty> = (a..a + n).map(|i| self.norm(self.ltl[i as usize], dflt)).collect(); if l.iter().any(|x| x & LOCAL != 0) { return t; } self.g.intern_app(d, &l) }
-            Lt::Tuple(a, n) => { let l: Vec<Ty> = (a..a + n).map(|i| self.norm(self.ltl[i as usize], dflt)).collect(); if l.iter().any(|x| x & LOCAL != 0) { return t; } self.intern_tuple(&l) }
+            Lt::App(d, a, n) => { let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt)); if l.iter().any(|x| x & LOCAL != 0) { return t; } self.g.intern_app(d, &l) }
+            Lt::Tuple(a, n) => { let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt)); if l.iter().any(|x| x & LOCAL != 0) { return t; } self.intern_tuple(&l) }
             _ => return t,
         };
         self.remod(r, mods(t))
@@ -263,7 +263,7 @@ impl<'g> Fx<'g> {
     fn trref(&mut self, tr: u32, gv: u32) -> Ty {
         let n = self.g.traits[tr as usize].np;
         if n == 1 { return self.norm(self.ltl[gv as usize], false); }
-        let l: Vec<Ty> = (gv..gv + n).map(|i| self.norm(self.ltl[i as usize], false)).collect();
+        let l = Few::new(gv, n, |i| self.norm(self.ltl[i as usize], false));
         self.tuple(&l)
     }
     fn tuple(&mut self, l: &[Ty]) -> Ty { if l.iter().all(|x| x & LOCAL == 0) { self.intern_tuple(l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l); self.newlt(Lt::Tuple(s, l.len() as u32)) } }
@@ -790,17 +790,19 @@ impl<'g> Fx<'g> {
     }
     /// `n` fresh inference variables in `ltl`; returns where they start.
     fn fresh(&mut self, n: u32) -> u32 { let s = self.ltl.len() as u32; self.fresh_more(n); s }
+    /// Arguments for a trait's item: `x` as `Self`, and `n - 1` variables.
+    fn fresh_on(&mut self, x: Ty, n: u32) -> u32 { let s = self.ltl.len() as u32; self.ltl.push(x); self.fresh_more(n - 1); s }
     /// Instantiates a global type with the arguments at `ltl[gv..]`.
     fn inst(&mut self, t: Ty, gv: u32) -> Ty {
         if t == NONE || !self.g.hasv(t) { return t; }
-        let list = |s: &mut Self, a: u32, n: u32| -> (Vec<Ty>, bool) { let l: Vec<Ty> = (a..a + n).map(|i| { let e = s.g.tylist[i as usize]; let e = s.inst(e, gv); s.norm(e, false) }).collect(); let c = l.iter().all(|x| x & LOCAL == 0); (l, c) };
+        let list = |s: &mut Self, a: u32, n: u32| -> (Few, bool) { let l = Few::new(a, n, |i| { let e = s.g.tylist[i as usize]; let e = s.inst(e, gv); s.norm(e, false) }); let c = l.iter().all(|x| x & LOCAL == 0); (l, c) };
         let r = match self.g.tys[(t & BASE) as usize] {
             Tk::Param(i) => { let v = self.ltl[(gv + i) as usize]; self.sh(v) }
             Tk::Array(e, n) => { let e = self.inst(e, gv); let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { self.newlt(Lt::Array(e, n)) } }
             Tk::Slice(e) => { let e = self.inst(e, gv); self.mkslice(e) }
             Tk::Ptr(e) => { let e = self.inst(e, gv); if e & LOCAL != 0 { self.err("type annotations needed"); } self.intern(Tk::Ptr(e)) }
-            Tk::Tuple(a, n) => { let (l, c) = list(self, a, n); if c { self.intern_tuple(&l) } else { let s = self.ltl.len() as u32; self.ltl.extend(&l); self.newlt(Lt::Tuple(s, n)) } }
-            Tk::App(d, a, n) => { let (l, c) = list(self, a, n); if c { self.g.intern_app(d, &l) } else { let s = self.ltl.len() as u32; self.ltl.extend(&l); self.newlt(Lt::App(d, s, n)) } }
+            Tk::Tuple(a, n) => { let (l, c) = list(self, a, n); if c { self.intern_tuple(&l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::Tuple(s, n)) } }
+            Tk::App(d, a, n) => { let (l, c) = list(self, a, n); if c { self.g.intern_app(d, &l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::App(d, s, n)) } }
             Tk::Proj(it, a) => { let a = self.inst(a, gv); self.proj(it, a, self.p.saturating_sub(1)) }
             _ => t & BASE,
         };
@@ -1718,8 +1720,7 @@ impl<'g> Fx<'g> {
                 }
                 let Some((f, x)) = hit else { continue };
                 let fun = &self.g.fns[f];
-                let gv = self.fresh(fun.np as u32);
-                self.ltl[gv as usize] = x;
+                let gv = self.fresh_on(x, fun.np as u32);
                 self.bind_targs(nt, fun.nig as u32, fun.np as u32, gv);
                 let r = if adj == 0 { e } else { let e = if adj == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); E { ty: self.g.ptr_to(c, adj), v } };
                 let base = self.args.len();
@@ -1748,12 +1749,13 @@ impl<'g> Fx<'g> {
     }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
+        if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
         if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM) && tr > CLONE && tr != self.own && self.lookup(self.module, SCOPE | tr, 0) == 0 { return false; }
-        if env { return self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2); }
+        if env { return true; }
+        if self.g.traits[tr as usize].np == 1 && *self.g.ready == 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
         let (l, m) = (self.ltl.len(), self.lt.len());
-        let a = self.fresh(self.g.traits[tr as usize].np);
-        self.ltl[a as usize] = x;
+        let a = self.fresh_on(x, self.g.traits[tr as usize].np);
         let a = self.trref(tr, a);
         self.fuel = FUEL;
         let r = !matches!(self.select(tr, a, 0), Pick::No);
