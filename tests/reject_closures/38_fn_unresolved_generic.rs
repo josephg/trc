@@ -1,0 +1,6 @@
+fn id<T>(t: T) -> T {
+    t
+}
+fn main() {
+    let f = id;
+}

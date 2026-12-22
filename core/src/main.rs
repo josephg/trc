@@ -362,7 +362,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.tok(q) & 63 != k::LC && g.tok(q) != kw(s::WHERE) { fail(q, "expected `{`"); }
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
-    if tr < NBT { fail(im.ty_tok, if tr <= CLONE { "unsupported: impl of `Copy` or `Clone` other than by `derive`" } else { "unsupported: impl of an `Fn` trait" }); }
+    if tr < NBT { fail(im.ty_tok, if tr <= CLONE { "unsupported: impl of `Copy` or `Clone` other than by `derive`" } else { "manual implementations of `Fn` traits are not allowed" }); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     fx.enter_impl(im, tr, args);
     fx.p = q;

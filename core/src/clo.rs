@@ -6,17 +6,18 @@ use super::*;
 /// A closure of the fn being checked. Its types may still be inferred.
 pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub tok: u32, pub body: Body }
 /// How a place is used, strongest last.
-const COPYREF: u8 = 0; // through a reference, which itself is only read
-const READ: u8 = 1;
-const WRITE: u8 = 2;
-const MOVE_: u8 = 3;
+const READ: u8 = 0;
+const WRITE: u8 = 1;
+const MOVE_: u8 = 2;
 /// Notes taken while the body of a closure is compiled.
 #[derive(Default)]
 pub struct Notes {
     /// Accesses to variables of enclosing bodies: (instruction with the variable's address, variable).
     roots: Vec<(u32, u32)>,
-    /// Addresses taken: (instruction, use, type of the place).
-    bor: Vec<(u32, u8, Ty)>,
+    /// Uses that the IR does not show: (address, offset, use, type of the place).
+    uses: Vec<(Ref, u32, u8, Ty)>,
+    /// References whose use as a value is among those.
+    taken: Vec<u32>,
     /// Reads that move nothing, whatever the type.
     peeks: Vec<u32>,
 }
@@ -25,12 +26,13 @@ pub struct Notes {
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty), Elem }
 #[derive(Clone, Copy, PartialEq)]
 struct Node { par: u32, off: u32, step: Step }
-/// `size` bytes at `off` in node `node`, which has no dereference on its way.
+/// `size` bytes at `off` from node `node`.
 #[derive(Clone, Copy, PartialEq)]
 struct Place { node: u32, off: u32, size: u64, ty: Ty }
-struct Use { acc: u32, at: Place, mode: u8 }
+/// A captured place: its value, or a reference to it. `reborrow`: the value is a reference, of which only the target is borrowed.
 #[derive(Clone, Copy)]
-struct Item { var: u32, at: Option<Place>, mode: u8 }
+struct Item { var: u32, at: Place, val: bool, mode: u8, reborrow: bool }
+struct Use { acc: u32, it: Item }
 const INF: u64 = 1 << 40;
 
 impl Fx<'_> {
@@ -93,6 +95,7 @@ impl Fx<'_> {
         while i < todo.len() {
             let b = todo[i];
             i += 1;
+            if b.tr >= OPQ { continue; }
             if b.tr & BIND != 0 {
                 if b.tr != BIND | OUTPUT { continue; }
                 let (a, r) = self.pair(b.args);
@@ -162,10 +165,40 @@ impl Fx<'_> {
         self.must(w, f);
         e
     }
+    /// An operator whose left operand has a type not known yet. As in rustc nothing follows until it is, not even that both operands
+    /// have the same type.
+    #[cold]
+    pub(super) fn open_op(&mut self, o: u8, l: E, r: E) -> E {
+        let cmp = (op::EQ..=op::GE).contains(&o);
+        let ty = if cmp { t::BOOL } else { self.newvar(false) };
+        let args = self.tuple(&[l.ty, r.ty, ty]);
+        let (a, b) = (self.s(l), self.s(r));
+        self.oblige(OPQ + o as u32, args, self.p - 1);
+        E { ty, v: S(self.e2(o, l.ty, a, b)) }
+    }
+    /// Decides an operator once its left operand is known.
+    #[cold]
+    pub(super) fn prove_op(&mut self, o: u8, a: Ty, tk: u32) -> bool {
+        let l = self.elems(a);
+        let (x, y) = (self.sh(l[0]), self.sh(l[1]));
+        let shift = o == op::SHL || o == op::SHR;
+        if self.is_var(x) { return false; }
+        if x == t::NEVER { return true; }
+        if x & LOCAL != 0 && matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) { return false; }
+        if shift && self.is_var(y) { return false; }
+        let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
+        if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
+        let x = self.sh(x);
+        let cmp = (op::EQ..=op::GE).contains(&o);
+        let ptr = mods(x) != 0 && self.g.deref(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
+        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
+        true
+    }
     /// Casts that only fn pointers, and types not known yet, allow.
     #[cold]
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if self.is_var(from) && is_int(to) { let e = self.force(e, 3); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
+        if self.is_var(from) && is_int(to) { self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
@@ -186,7 +219,7 @@ impl Fx<'_> {
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             let S(p) = self.addr_of(e) else { unreachable!() };
-            self.note(p, match kind { 3 => READ, 2 => WRITE, _ => MOVE_ }, ty);
+            self.note(p, 0, match kind { 3 => READ, 2 => WRITE, _ => MOVE_ }, ty, p);
             let t0 = self.pos(); self.args.push((p, t0));
             FCALL
         };
@@ -431,61 +464,70 @@ impl Fx<'_> {
     }
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
     #[cold]
-    pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, if m == MUTREF { WRITE } else { READ }, ty); } }
-    fn note(&mut self, r: Ref, mode: u8, ty: Ty) { if self.incl && rk(r) == TMP { self.notes.bor.push((ri(r) as u32, mode, ty)); } }
+    pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) { if let S(r) | F(r, _) = v { self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r); } }
+    /// The place at `r + off` is used, by means of the reference `by`.
+    fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) { if self.incl { self.notes.uses.push((r, off, mode, ty)); if rk(by) == TMP { self.notes.taken.push(ri(by) as u32); } } }
+    /// All of the place at `r + off` counts as read although only a part is: an array that is indexed, an enum whose variant is tested.
+    #[cold]
+    pub(super) fn note_all(&mut self, r: Ref, off: u32, ty: Ty) { self.notes.uses.push((r, off, READ, ty)); }
+    /// The same place by an access of its own, so that parts of a pattern can be captured one by one.
+    #[cold]
+    pub(super) fn leaf(&mut self, e: E) -> E {
+        let L(mut r, o) = e.v else { return e };
+        let mut l = vec![];
+        let var = loop {
+            match rk(r) {
+                TMP => {
+                    let i = ri(r) as u32;
+                    if let Some(x) = self.notes.roots.iter().rev().find(|x| x.0 == i) { break x.1; }
+                    let x = self.b.insts[i as usize];
+                    if !matches!(x.op, op::PADD | op::FIELD | op::ELEM) && (x.op != op::LOAD || mods(x.ty) == 0) { return e; }
+                    l.push(x); r = x.a;
+                }
+                LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
+                _ => return e,
+            }
+        };
+        let L(mut r, _) = self.slow_var(var).v else { return e };
+        for x in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; }
+        E { ty: e.ty, v: L(r, o) }
+    }
     /// Instruction `r`, or the last one, reads without moving.
     #[cold]
     pub(super) fn peek_at(&mut self, r: Option<Ref>) { let i = match r { Some(r) if rk(r) == TMP => ri(r) as u32, _ => self.pos().wrapping_sub(1) }; self.notes.peeks.push(i); }
     /// Forgets notes on instructions that were dropped.
     #[cold]
-    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.bor.retain(|r| r.0 < n); x.peeks.retain(|r| *r < n); }
+    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); }
 
     // ------------------------------------------------------------ captures
     fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return if self.is_fat(t) { 16 } else { 8 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
+    /// The rules are those of edition 2021.
     fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
         let notes = std::mem::take(&mut self.notes);
         if notes.roots.is_empty() { return (vec![], vec![], 3); }
-        let b = std::mem::take(&mut self.b);
+        let mut b = std::mem::take(&mut self.b);
         let n = b.insts.len();
-        // For each instruction whose value is an address in a captured variable: node + 1, offset, access.
+        // For each instruction whose value is an address in a captured variable: node + 1, offset, access + 1.
         let mut im = vec![(0u32, 0u32, 0u32); n];
         let mut lm = vec![(0u32, 0u32, 0u32); b.locals.len()];
         let mut nset = vec![0u8; b.locals.len()];
         for i in &b.insts { if i.op == op::SET { let x = &mut nset[i.a as usize]; *x = x.saturating_add(1); } }
+        for (x, l) in nset.iter_mut().zip(&b.locals) { if l.flags & MEM != 0 { *x = 9; } }
         let mut nodes: Vec<Node> = vec![];
         let mut uses: Vec<Use> = vec![];
         let mut kind = 3;
         let add = |nodes: &mut Vec<Node>, x: Node| nodes.iter().position(|y| *y == x).unwrap_or_else(|| { nodes.push(x); nodes.len() - 1 }) as u32 + 1;
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
-        let use_ = |s: &Self, nodes: &[Node], m: (u32, u32, u32), ty: Ty, mode: u8, uses: &mut Vec<Use>| {
-            // The part of the place before the first dereference is what matters; behind one, only whether it is written.
-            let (mut i, mut hit, mut unique) = (m.0 - 1, None, true);
-            loop {
-                let x = nodes[i as usize];
-                match x.step {
-                    Step::Var(_) => break,
-                    Step::Deref(t) => { hit = Some((x.par, x.off, t, COPYREF)); unique &= s.g.deref(t).0 == MUTREF; }
-                    Step::Elem => if hit.is_none_or(|h| h.3 != COPYREF) { hit = Some((x.par, x.off, NONE, mode)); } else { hit = Some((x.par, x.off, NONE, READ)); },
-                    Step::Field(..) => {}
-                }
-                i = x.par;
-            }
-            let (node, off, ty, md) = hit.unwrap_or((m.0 - 1, m.1, ty, mode));
-            let md = if md == MOVE_ && s.builtin(COPY, ty) != 0 { READ } else { md };
-            let k = if md == MOVE_ { 1 } else if mode == WRITE && unique { 2 } else { 3 };
-            uses.push(Use { acc: m.2 - 1, at: Place { node, off, size: s.size_of(ty), ty }, mode: md });
-            k
-        };
-        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let k = use_(self, &nodes, m, $ty, $mode, &mut uses); kind = kind.min(k); } }; }
+        macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); kind = kind.min(k); uses.push(Use { acc: m.2 - 1, it }); } }; }
+        macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
         let mut peek = vec![false; n];
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
         let mut taken = vec![false; n];
-        for x in &notes.bor { taken[x.0 as usize] = true; }
+        for x in &notes.taken { taken[*x as usize] = true; }
         for i in 0..n {
             let ins = b.insts[i];
-            macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
-            // An address or reference used as a value: what for was noted if a `&` made it.
+            // A reference used as a value: borrows its target again.
             macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !(rk(r) == TMP && taken[ri(r)]) { let md = if let Step::Deref(t) = nodes[m.0 as usize - 1].step { if self.g.deref(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
             match ins.op {
                 op::LOAD => {
@@ -494,16 +536,21 @@ impl Fx<'_> {
                     let ty = if mods(ins.ty) != 0 { ins.ty } else { self.sh(ins.ty) };
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
-                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + 8 == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { continue; } }
-                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); if ins.uses == 0 { used!(im[i], NONE, READ); } }
-                    else { used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
+                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + 8 == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; continue; } }
+                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); if ins.uses == 0 && !taken[i] { used!(im[i], NONE, READ); } }
+                    else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
                 op::PADD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (m.0, m.1.wrapping_add(ins.b), m.2); } }
-                op::FIELD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Field(ins.b, ins.ty) }), 0, m.2); } }
+                op::FIELD => {
+                    let m = at!(ins.a);
+                    if m.0 == 0 { continue; }
+                    let ty = self.norm(ins.ty, false);
+                    im[i] = if self.conc(ty) { (m.0, m.1 + self.g.field_off(ty, ins.b) as u32, m.2) } else { (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Field(ins.b, ins.ty) }), 0, m.2) };
+                }
                 op::ELEM => { let m = at!(ins.a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Elem }), 0, m.2); } val!(ins.b); }
                 op::STORE => { let m = at!(ins.a); if m.0 != 0 { used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE); } val!(ins.b); }
                 op::COPY | op::FILL => {
-                    let x = &b.extra[ins.a as usize..ins.a as usize + 4];
+                    let x = [0, 1, 2, 3].map(|j| b.extra[ins.a as usize + j]);
                     let m = at!(x[0]);
                     if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { NONE }, WRITE); }
                     let m = at!(x[2]);
@@ -519,41 +566,78 @@ impl Fx<'_> {
                 _ => {}
             }
         }
-        for &(i, mode, ty) in &notes.bor { let m = im[i as usize]; if m.0 != 0 { used!(m, ty, mode); } }
-        self.b = b;
+        for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { used!((m.0, m.1 + off, m.2), ty, mode); } }
         // One variable at a time, in the order in which they first occur.
         let mut items: Vec<Item> = vec![];
         let mut of: Vec<u32> = vec![NONE; notes.roots.len()];
         for r in 0..notes.roots.len() {
             let v = notes.roots[r].1;
             if notes.roots[..r].iter().any(|x| x.1 == v) { continue; }
-            let accs: Vec<u32> = (r..notes.roots.len()).filter(|a| notes.roots[*a].1 == v).map(|a| a as u32).collect();
-            self.items_of(mv, v, &accs, &uses, &nodes, &mut items, &mut of);
+            let us: Vec<&Use> = uses.iter().filter(|u| u.it.var == v).collect();
+            let k0 = items.len();
+            items.extend(Self::merge_uses(&us, &nodes));
+            for u in &us { let k = items[k0..].iter().position(|i| Self::holds(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
+            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) {
+                // An access that no single part serves: all of the variable.
+                items.truncate(k0);
+                let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
+                items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty }, val: us.iter().any(|u| u.it.val), mode: us.iter().map(|u| u.it.mode).max().unwrap(), reborrow: false });
+                for u in us { of[u.acc as usize] = k0 as u32; }
+            }
+        }
+        for it in &mut items {
+            let Node { par, off, step: Step::Deref(t) } = nodes[it.at.node as usize] else { continue };
+            // A reference to all that one points to is a copy of that one.
+            if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }, val: true, reborrow: true, ..*it }; }
         }
         // Rewrite the accesses.
         for (a, &(r, _)) in notes.roots.iter().enumerate() {
             let r = r as usize;
+            let mine = |i: usize| im[i].2 == a as u32 + 1;
             let Some(it) = items.get(of[a] as usize) else {
                 // Not really used.
-                (self.b.insts[r - 1].op, self.b.insts[r - 1].b) = (op::PADD, 0);
-                (self.b.insts[r].op, self.b.insts[r].b) = (op::PADD, 0);
+                for i in r - 1..n { if i <= r || mine(i) && b.insts[i].op == op::LOAD { (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD, 0, 0); } }
                 continue;
             };
-            (self.b.insts[r - 1].ty, self.b.insts[r - 1].b) = (clo, of[a]);
-            let Some(p) = it.at else { continue };
-            // The captured part stands alone in the closure: steps to it lead nowhere.
-            (self.b.insts[r].op, self.b.insts[r].ty) = (op::PADD, 0);
-            let mut path = vec![p.node];
+            (b.insts[r - 1].ty, b.insts[r - 1].b) = (clo, of[a]);
+            let base = if it.val { 0u32.wrapping_sub(it.at.off) } else { 0 };
+            let mut path = vec![it.at.node];
             loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
-            if path.len() == 1 { self.b.insts[r].b = 0u32.wrapping_sub(p.off); continue; }
-            for (i, m) in im.iter().enumerate().skip(r + 1) {
-                if m.2 != a as u32 + 1 || !path.contains(&(m.0 - 1)) { continue; }
-                let x = &mut self.b.insts[i];
-                if x.op == op::FIELD { *x = Inst { op: op::PADD, ty: 0, b: if m.0 - 1 == p.node { 0u32.wrapping_sub(p.off) } else { 0 }, ..*x }; }
-                else if x.op == op::PADD && m.0 - 1 != p.node { x.b = 0; }
+            // The captured part stands alone in the closure: steps to it lead nowhere.
+            if it.val { (b.insts[r].op, b.insts[r].ty, b.insts[r].b) = (op::PADD, 0, if path.len() == 1 { base } else { 0 }); }
+            if path.len() == 1 { continue; }
+            for i in r + 1..n {
+                let (node, ..) = im[i];
+                if node == 0 || !mine(i) || !path.contains(&(node - 1)) { continue; }
+                let last = node - 1 == it.at.node;
+                let x = b.insts[i];
+                let step = at!(x.a).0 != node;
+                if !last || step { b.insts[i] = Inst { op: op::PADD, ty: 0, b: if last { base } else { 0 }, ..x }; }
             }
         }
+        self.b = b;
         (nodes, items, kind)
+    }
+    /// What the use `mode` of a place alone would capture, and which `Fn` trait it leaves (3 `Fn`, 2 `FnMut`, 1 `FnOnce`).
+    fn use_of(&self, mv: bool, nodes: &[Node], node: u32, off: u32, ty: Ty, mode: u8) -> (u8, Item) {
+        let mut path = vec![node];
+        loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
+        let Step::Var(var) = nodes[*path.last().unwrap() as usize].step else { unreachable!() };
+        let mode = if mode == MOVE_ && self.builtin(COPY, ty) != 0 { READ } else { mode };
+        let kind = 3 - mode;
+        let val = mv || mode == MOVE_;
+        let mut at = Place { node, off, size: self.size_of(ty), ty };
+        // Arrays are captured whole, which a use of its own says.
+        if let Some(&n) = path.iter().rev().find(|n| nodes[**n as usize].step == Step::Elem) { let x = nodes[n as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; path.drain(..=path.iter().position(|p| *p == n).unwrap()); }
+        let mut derefs = path.iter().filter(|n| matches!(nodes[**n as usize].step, Step::Deref(_)));
+        if val {
+            if let Some(&n) = derefs.next_back() { let Node { par, off, step: Step::Deref(t) } = nodes[n as usize] else { unreachable!() }; at = Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }; }
+        } else if let Some(&n) = derefs.next() {
+            let Step::Deref(t) = nodes[n as usize].step else { unreachable!() };
+            let (k, inner) = self.g.deref(t);
+            if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
+        }
+        (kind, Item { var, at, val, mode, reborrow: false })
     }
     /// Does place `a` hold all of `b` (2), some of it or the reverse (1), or nothing (0)?
     fn holds(nodes: &[Node], a: Place, b: Place) -> u8 {
@@ -566,115 +650,83 @@ impl Fx<'_> {
         while x.0 != y.0 { up(&mut x); up(&mut y); }
         if dx != dy || x.3 == NONE {
             let (xe, ye) = (x.1 as u64 + x.2, y.1 as u64 + y.2);
-            if dx <= dy && x.1 <= y.1 && (ye <= xe && (y.3 == NONE || (y.1 as u64) < xe)) { return 2; }
+            if x.3 == NONE && x.1 <= y.1 && ye <= xe && (y.3 == NONE || (y.1 as u64) < xe) { return 2; }
             return ((y.1 as u64) < xe.max(x.1 as u64 + 1) && (x.1 as u64) < ye.max(y.1 as u64 + 1)) as u8;
         }
-        0 // different fields
+        // Different steps from one node.
+        0
     }
-    /// What the closure holds for variable `v`, whose accesses are `accs`: a reference to it, copies of places in it, or both.
-    #[allow(clippy::too_many_arguments)]
-    fn items_of(&self, mv: bool, v: u32, accs: &[u32], uses: &[Use], nodes: &[Node], items: &mut Vec<Item>, of: &mut [u32]) {
-        let us: Vec<&Use> = uses.iter().filter(|u| accs.contains(&u.acc)).collect();
-        let most = |m: u8| us.iter().any(|u| u.mode == m);
-        let k0 = items.len() as u32;
-        let mode = if us.iter().any(|u| u.mode == WRITE) { WRITE } else { READ };
-        let root = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
-        let whole = Place { node: root, off: 0, size: INF, ty: self.vars[v as usize].ty };
-        let all = |items: &mut Vec<Item>, of: &mut [u32], at: Option<Place>, mode: u8| { items.truncate(k0 as usize); items.push(Item { var: v, at, mode }); for a in accs { of[*a as usize] = k0; } };
-        if us.is_empty() { return; }
-        let moves = most(MOVE_);
-        if !mv && !moves && (most(READ) || most(WRITE)) { return all(items, of, None, mode); }
-        // The largest place each access uses, or none that holds the others.
-        let mut tops: Vec<(u32, Option<Place>)> = vec![];
-        for &a in accs {
-            let mut l = us.iter().filter(|u| u.acc == a).peekable();
-            let Some(f) = l.peek() else { continue };
-            let mut top = f.at;
-            for u in l.clone() { if Self::holds(nodes, u.at, top) == 2 { top = u.at; } }
-            let ok = l.all(|u| Self::holds(nodes, top, u.at) == 2);
-            tops.push((a, ok.then_some(top)));
-        }
-        // By value: the places moved, or all of them; and references that are only followed.
-        let mut vals: Vec<Place> = vec![];
-        let mut refs: Vec<u32> = vec![];
-        for &(a, top) in &tops {
-            let own = mv || us.iter().any(|u| u.acc == a && u.mode == MOVE_);
-            let pure = !most(WRITE) && us.iter().all(|u| u.acc != a || u.mode == COPYREF);
-            if !own && !pure { refs.push(a); continue; }
-            let Some(mut p) = top.filter(|p| p.ty != NONE) else { return if own { all(items, of, Some(whole), mode) } else { all(items, of, None, mode) } };
+    /// The places that hold all that is used of one variable.
+    fn merge_uses(us: &[&Use], nodes: &[Node]) -> Vec<Item> {
+        let mut l: Vec<Item> = vec![];
+        for u in us {
+            let mut u = u.it;
             let mut i = 0;
-            while i < vals.len() {
-                match (Self::holds(nodes, vals[i], p), Self::holds(nodes, p, vals[i])) {
-                    (2, _) => { p = vals[i]; vals.remove(i); }
-                    (_, 2) => { vals.remove(i); }
-                    (0, 0) => i += 1,
-                    _ => return all(items, of, Some(whole), mode),
-                }
+            while i < l.len() {
+                let e = l[i];
+                let (d, r) = (Self::holds(nodes, e.at, u.at), Self::holds(nodes, u.at, e.at));
+                if d != 2 && r != 2 { i += 1; continue; }
+                let mut at = if d == 2 { e.at } else { u.at };
+                // Of a value and its only part, the value counts.
+                if d == r && (at.ty == NONE || u.at.ty != NONE && u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM) { at.ty = u.at.ty; }
+                u = Item { at, val: e.val | u.val, mode: e.mode.max(u.mode), ..u };
+                l.remove(i);
             }
-            vals.push(p);
+            l.push(u);
         }
-        for &a in &refs {
-            for u in us.iter().filter(|u| u.acc == a) { for p in &vals { if Self::holds(nodes, *p, u.at) == 1 { return all(items, of, Some(whole), mode); } } }
-        }
-        for p in &vals { items.push(Item { var: v, at: Some(*p), mode }); }
-        for &(a, top) in &tops {
-            let hit = vals.iter().position(|p| us.iter().filter(|u| u.acc == a).all(|u| Self::holds(nodes, *p, u.at) == 2));
-            let _ = top;
-            let some = vals.iter().any(|p| us.iter().any(|u| u.acc == a && Self::holds(nodes, *p, u.at) != 0));
-            match hit {
-                Some(i) => of[a as usize] = k0 + i as u32,
-                None if some => return all(items, of, Some(whole), mode),
-                None => { if items.last().unwrap().at.is_some() { items.push(Item { var: v, at: None, mode }); } of[a as usize] = items.len() as u32 - 1; }
-            }
-        }
+        l
     }
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node]) -> Ty {
         let x = self.vars[it.var as usize];
-        let mut e = if self.slow { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
+        let e = if self.slow { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
+        let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
+        let mut path = vec![it.at.node];
+        loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
+        let mut v = e.v;
+        for n in path.iter().rev().skip(1) {
+            let n = nodes[*n as usize];
+            v = shift(v, n.off);
+            let r = match n.step {
+                Step::Field(i, ty) => { let (r, o) = self.place(E { ty: e.ty, v }); let q = self.addr(r, o); self.e1(op::FIELD, ty, q, i) }
+                Step::Deref(ty) => { let (S(r) | F(r, _)) = self.rv(E { ty, v }).v else { self.err("unsupported capture") }; r }
+                _ => unreachable!(),
+            };
+            v = L(r, 0);
+        }
         let field = |s: &mut Self| { let q = s.addr(ds.p, ds.off); s.e1(op::FIELD, clo, q, k) };
-        let Some(p) = it.at else {
-            let ty = e.ty;
-            let S(r) = self.addr_of(e) else { self.err("unsupported capture") };
-            let m = if it.mode == WRITE { MUTREF } else { REF };
-            if self.incl { self.note(r, it.mode, ty); }
+        let m = if it.mode == READ { REF } else { MUTREF };
+        if !it.val {
+            let S(r) = self.addr_of(E { ty: e.ty, v }) else { self.err("unsupported capture") };
+            self.note(r, it.at.off, it.mode, it.at.ty, r);
             let f = field(self);
             self.store(t::USIZE, f, 0, r);
             return m << 24;
-        };
-        let scalar = matches!(e.v, Var(_));
-        if !scalar && p.size != INF || p.node != 0 && nodes[p.node as usize].par != NONE {
-            let mut path = vec![p.node];
-            loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
-            let (mut r, mut o) = self.place(e);
-            for n in path.iter().rev().skip(1) {
-                let n = nodes[*n as usize];
-                let Step::Field(i, ty) = n.step else { unreachable!() };
-                let q = self.addr(r, o + n.off);
-                (r, o) = (self.e1(op::FIELD, ty, q, i), 0);
-            }
-            e = E { ty: p.ty, v: L(r, o + p.off) };
-        } else { e.ty = p.ty; }
-        let e = self.rv(e);
-        // Following a unique reference only to read is no write.
-        if self.incl && it.mode != WRITE { if let S(r) | F(r, _) = e.v { if mods(self.sh(e.ty)) != 0 { self.note(r, READ, NONE); } } }
+        }
+        let ty = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
+        let v = shift(v, it.at.off);
+        let r = self.rv(E { ty, v });
+        if self.incl && mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF {
+            if let S(q) | F(q, _) = r.v { if it.reborrow { let i = self.g.deref(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
+        }
         let f = field(self);
-        self.put(Dst { p: f, off: 0 }, e);
-        e.ty
+        self.put(Dst { p: f, off: 0 }, r);
+        if it.reborrow { let i = self.g.deref(ty).1; return self.g.ptr_to(i, m); }
+        ty
     }
 
     // ------------------------------------------------------------ end of the enclosing fn
-    /// Checks that wait for final types, and closures whose result nothing determines because they do not return.
+    /// Casts to an integer that waited for the final type.
     #[cold]
     pub(super) fn check_later(&mut self) {
-        for (ty, tk, req) in std::mem::take(&mut self.later) {
+        for (ty, tk) in std::mem::take(&mut self.later) {
             let t = self.norm(ty, true);
             if self.is_var(t) { fail(tk, "type annotations needed"); }
             if t == t::NEVER { continue; }
             let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
             let thin = mods(t) != 0 && self.g.deref(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
-            let ok = is_int(t) || t == t::BOOL || match req { 1 => false, 2 => t == t::CHAR || ptr, _ => t == t::CHAR || ptr || en };
+            let ok = is_int(t) || t == t::BOOL || t == t::CHAR || ptr || en;
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
         }
     }

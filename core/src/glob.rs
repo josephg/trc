@@ -622,7 +622,10 @@ impl G {
                 let c = &self.clos[c as usize];
                 let a = self.tuple_of(a);
                 let (mut sz, mut al) = (0, 1);
-                let of: Vec<u32> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = self.layout(self.subst(*t, a)); sz = up(sz, l.align); let o = sz; sz += l.size as u64; al = al.max(l.align); o as u32 }).collect();
+                // The most aligned captures first: no padding between them.
+                let ls: Vec<Layout> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.layout(self.subst(*t, a))).collect();
+                let mut of = vec![0u32; ls.len()];
+                for q in [16, 8, 4, 2, 1] { for (o, l) in of.iter_mut().zip(&ls) { if l.align == q { *o = sz as u32; sz += l.size as u64; al = al.max(q); } } }
                 self.appoff.set(i, self.offs.extend(&of));
                 std::sync::atomic::fence(Release);
                 self.lay_ok(up(sz, al), al)

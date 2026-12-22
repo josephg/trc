@@ -81,7 +81,7 @@ pub struct Fx<'g> {
     notes: clo::Notes,
     pclos: Vec<clo::PClo>,
     pool: Vec<Body>,
-    later: Vec<(Ty, u32, u8)>, // checks at the end: (type, token, see `force`)
+    later: Vec<(Ty, u32)>, // cast to an integer: (type, token), checked at the end
     divs: Vec<Ty>, // results of closures that may never return
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
@@ -128,6 +128,8 @@ pub struct Fx<'g> {
 }
 
 const NCB: u32 = 11;
+/// `Ob::tr` of an operator on operands not known yet: this plus the operation; the arguments are the types of both and of the result.
+const OPQ: u32 = BIND | 1 << 29;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
@@ -712,6 +714,7 @@ impl<'g> Fx<'g> {
         let a = self.norm(args, false);
         let a = if a & LOCAL == 0 { self.nz(a) } else { a };
         if tr & BIND != 0 {
+            if tr >= OPQ { return self.prove_op((tr - OPQ) as u8, a, tk); }
             let (x, t) = self.pair(a);
             let x = self.norm(x, false);
             let Some(r) = (if self.conc(x) { Some(self.proj_conc(tr & !BIND, x, tk)) } else { self.try_proj(tr & !BIND, x, tk) }) else { return false };
@@ -1255,21 +1258,19 @@ impl<'g> Fx<'g> {
     }
     /// A left operand in memory: its type must be known here, the other operand does not settle it.
     #[cold]
-    fn known(&mut self, l: E, pr: u8) -> E {
+    fn known(&mut self, l: E) -> E {
         if !self.is_var(l.ty) { return l; }
         // Every type that has operators is scalar; which one it is can wait, but not when the value is read.
-        if !self.learn(l.ty) { if pr >= 7 { self.need_int(l.ty); } else { return self.force(l, if pr == 3 { 2 } else { 1 }); } }
+        if !self.learn(l.ty) { return E { ty: l.ty, v: S(self.s(l)) }; }
         self.rv(l)
     }
-    /// Reads a value of open type as a scalar. `req` is checked at the end: 1 integer or `bool`, 2 comparable, 3 castable to an integer.
-    #[cold]
-    fn force(&mut self, e: E, req: u8) -> E { self.later.push((e.ty, self.p - 1, req)); E { ty: e.ty, v: S(self.s(e)) } }
     fn arith(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
         let o = (tk - k::STAR) as u8;
         self.hzv(l.v, t0);
-        if o == op::SHL || o == op::SHR { self.need_int(l.ty); self.need_int(r.ty); } else {
+        if l.ty & LOCAL != 0 && self.is_var(l.ty) { return self.open_op(o, l, r); }
+        if o == op::SHL || o == op::SHR { if r.ty & LOCAL != 0 && self.is_var(r.ty) { let v = self.newvar(true); self.unify(r.ty, v); } self.need_int(l.ty); self.need_int(r.ty); } else {
             self.must(l.ty, r.ty);
-            if !((o == op::AND || o == op::OR || o == op::XOR) && (self.sh(l.ty) == t::BOOL || self.is_var(l.ty) && { self.later.push((l.ty, self.p - 1, 1)); true })) { self.need_int(l.ty); }
+            if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty) == t::BOOL) { self.need_int(l.ty); }
         }
         let (a, b) = (self.s(l), self.s(r));
         if o == op::SHL || o == op::SHR {
@@ -1281,7 +1282,6 @@ impl<'g> Fx<'g> {
     fn need_int(&mut self, t: Ty) {
         let t = self.sh(t);
         if is_int(t) || t == t::NEVER || t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::IntVar) { return; }
-        if self.is_var(t) { let v = self.newvar(true); self.unify(t, v); return; }
         let m = format!("expected integer, found `{}`", self.tn(t)); self.err(m)
     }
     fn cast(&mut self, e: E, to: Ty) -> E {
@@ -1384,12 +1384,13 @@ impl<'g> Fx<'g> {
                 }
                 3 => {
                     l = self.rv(l);
-                    if let M(..) = l.v { l = self.known(l, pr); }
+                    if let M(..) = l.v { l = self.known(l); }
                     let t0 = self.pos();
                     let r = self.binary(4, l.ty, ND);
+                    if l.ty & LOCAL != 0 && self.is_var(l.ty) { let r = self.rv(r); self.hzv(l.v, t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty, r.ty);
                     let ty = self.sh(l.ty);
-                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !self.is_var(ty) && !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
+                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
                     self.hzv(l.v, t0);
                     let (a, b) = (self.s(l), self.s(r));
                     l = E { ty: t::BOOL, v: S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)) };
@@ -1397,7 +1398,7 @@ impl<'g> Fx<'g> {
                 }
                 _ => {
                     l = self.rv(l);
-                    if let M(..) = l.v { l = self.known(l, pr); }
+                    if let M(..) = l.v { l = self.known(l); }
                     let t0 = self.pos();
                     let r = self.binary(pr + 1, if pr == 7 { NONE } else if self.sh(l.ty) == t::NEVER { want } else { l.ty }, ND);
                     let r = self.rv(r);
@@ -1429,7 +1430,6 @@ impl<'g> Fx<'g> {
                 let e = self.unary(want, ND);
                 let e = self.pre(e);
                 if self.sh(e.ty) == t::BOOL { let J(c, t, f) = self.boolv(e) else { unreachable!() }; let c = self.not(c); return E { ty: t::BOOL, v: if t | f == 0 { S(c) } else { J(c, f, t) } }; }
-                if self.is_var(e.ty) { let e = self.force(e, 1); let a = self.s(e); return E { ty: e.ty, v: S(self.e1(op::NOT, e.ty, a, 0)) }; }
                 self.need_int(e.ty);
                 let a = self.s(e);
                 let kd = self.kind(e.ty);
@@ -1543,7 +1543,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ => { let m = format!("cannot index into a value of type `{}`", self.tn(ty)); self.err(m) } };
-        if len.is_some() { let (p, o) = self.place(e); e.v = L(p, o); }
+        if len.is_some() { let (p, o) = self.place(e); e.v = L(p, o); if self.incl { self.note_all(p, o, ty); } }
         let t0 = self.pos();
         let parts = |s: &mut Self, v: V| match (v, len) { (L(p, o), Some(n)) => { let l = s.imm(n as i64); (p, o, l) } (F(p, l), _) => (p, 0, l), _ => { let z = s.imm(0); (z, 0, z) } };
         // Range index?
@@ -2157,7 +2157,7 @@ impl<'g> Fx<'g> {
             if self.eat(k::DOT2) {
                 let b = self.expr(ty, ND); self.must(ty, b.ty);
                 let b = self.rv(b);
-                if let M(p, o) = b.v { for i in 0..n { if i >= 128 || seen >> i & 1 == 0 { let (fty, sp, so) = self.fplace(ty, p, o, fields + i); let (_, dp, doff) = self.fplace(ty, ds.p, ds.off, fields + i); self.put(Dst { p: dp, off: doff }, E { ty: fty, v: L(sp, so) }); } } }
+                if let M(p, o) = b.v { for i in 0..n { if i >= 128 || seen >> i & 1 == 0 { let (fty, sp, so) = self.fplace(ty, p, o, fields + i); let (_, dp, doff) = self.fplace(ty, ds.p, ds.off, fields + i); let e = E { ty: fty, v: L(sp, so) }; let e = if self.incl { self.leaf(e) } else { e }; self.put(Dst { p: dp, off: doff }, e); } } }
                 cnt = n;
                 break;
             }
@@ -2714,6 +2714,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ patterns
     fn bindname(&mut self, name: u32, e: E, mode: u32) {
+        let e = if self.incl { self.leaf(e) } else { e };
         let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.g.ptr_to(self.sh(e.ty), mode), v) };
         // A later alternative of an or-pattern re-binds the same storage.
         for i in self.bind_base..self.undo.len() { if self.undo[i].0 == name { let x = self.vars[self.scope[name as usize] as usize - 1]; self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; } }
@@ -2815,8 +2816,8 @@ impl<'g> Fx<'g> {
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
                     let v = self.g.variants[di(x)];
                     let c = self.imm(v.disc);
-                    if scalar { let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
-                    else { let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); }
+                    if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+                    else { if self.incl { self.note_all(pl.0, pl.1, ty); } let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); }
                 }
                 if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
                 let end = self.p + (self.t() >> 6);
@@ -2851,6 +2852,7 @@ impl<'g> Fx<'g> {
     }
     fn range_or_lit(&mut self, e: E, fl: u32) {
         if self.is_var(e.ty) { let q = self.p; self.patlit(e.ty); self.p = q; }
+        let e = if self.incl { self.leaf(e) } else { e };
         let v = self.s(e);
         let v = if rk(v) == TMP { let l = self.newlocal(e.ty, 0); self.set(l, v); mk(LOC, l) } else { v };
         let lo = self.patlit(e.ty);
