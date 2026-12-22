@@ -697,9 +697,14 @@ impl G {
     pub fn tuple_of(&self, t: Ty) -> &[Ty] { let Tk::Tuple(a, n) = self.tys[t as usize] else { unreachable!() }; self.tylist.slice(a as usize, n as usize) }
     /// Of a fn pointer: parameters, result, and is it `extern "C"`?
     pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, bool) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m & 1 != 0) }
+    /// Is `"Rust"` at `p`, maybe as a fragment? `rust_end`: the position after it.
+    pub fn rust_abi(&self, p: u32) -> bool { let t = self.tok(p + (self.tok(p) & 63 == k::NTO) as u32); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0) == b"Rust" }
+    pub fn rust_end(&self, p: u32) -> u32 { p + if self.tok(p) & 63 == k::NTO { 3 } else { 1 } }
     /// Skips the name of an ABI, which must be C's.
     pub fn abi(&self, p: u32) -> u32 {
         let t = self.tok(p);
+        // `$abi:literal`, `$abi:expr`.
+        if t & 63 == k::NTO && self.tok(p + 1) & 63 == k::STR && t >> 6 == 2 { self.abi(p + 1); return p + 3; }
         if t & 63 != k::STR { return p; }
         if !matches!(&str_bytes(self.lit(t >> 6), 0)[..], b"C" | b"system" | b"C-unwind") { fail(p, "invalid or unsupported ABI"); }
         p + 1

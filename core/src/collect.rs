@@ -143,7 +143,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
-        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; }
+        s::MACRO_EXPORT => { if p + 1 != end && (g.tok(p + 1) & 63 != k::LP || !(p + 4 == end && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") && g.syms.find("invalid_macro_export_arguments").is_none()) { attr::malformed(g, p, end); } *r |= EXPORTED; if p + 1 != end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros" { *r |= crate::mac::LOCAL_INNER; } }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
         s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); let mut q = p + 1; while q + 2 < end {
@@ -311,9 +311,9 @@ impl<'g> Collect<'g> {
             s::MACRO => self.decl(at - 1, vis, flags),
             s::USE => { self.use_tree(0, vis); self.want(k::SEMI, "`;`"); }
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
-                self.eat(kw(s::EXTERN)); self.p = g.abi(self.p);
+                self.eat(kw(s::EXTERN)); let rust = g.rust_abi(self.p); if !rust || t == kw(s::EXTERN) && g.tok(self.p + 1) & 63 == k::LC { self.p = g.abi(self.p); } else { self.p = g.rust_end(self.p); }
                 if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
-                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e, t == kw(s::UNSAFE))); }
+                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= if rust { 0 } else { CDEF } | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e, t == kw(s::UNSAFE))); }
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
@@ -480,11 +480,13 @@ impl<'g> Collect<'g> {
         let end = self.p + (self.t() >> 6);
         let nb = self.bodies.len();
         let l = (self.o.names.len(), self.o.fns.len(), self.o.consts.len(), self.o.atys.len(), self.o.titems.len(), self.o.assoc.len());
-        let known = (self.x.is_none() || !self.waits()) && { self.p += 1; if self.t() == k::HASH { let r; (self.p, r) = inner(self.g, self.p); if r & OFF != 0 { fail(self.p - 1, "unsupported: `#![cfg]` here"); } } f(self, end) };
+        let mut off = false;
+        let known = (self.x.is_none() || !self.waits()) && { self.p += 1; if self.t() == k::HASH { let r; (self.p, r) = inner(self.g, self.p); off = r & OFF != 0; } !off && f(self, end) };
         self.p = end + 1;
         if !known {
             self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5); self.bodies.truncate(nb);
-            self.hole(first, false);
+            // Without what a `#![cfg]` cuts out there is nothing to come back to.
+            if !off { self.hole(first, false); }
         }
         known
     }
@@ -561,7 +563,7 @@ impl<'g> Collect<'g> {
                 self.skip_to_semi();
             }
             else if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); self.o.consts[di(x)].tr = id + 1; }
-            else if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.trait_items(e, id); }); continue; }
+            else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.trait_items(e, id); }); continue; }
             else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1; let q = self.o.fns[di(x)].sig; let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
             self.o.titems.push(TItem { def: x, tr: id, next: nm });
         }
@@ -579,7 +581,7 @@ impl<'g> Collect<'g> {
     /// `unsafe extern "C" fn ..`, see `func`.
     fn qualified(&mut self, kind: u32) -> (u32, Def) {
         let u = self.eat(kw(s::UNSAFE));
-        let c = self.eat(kw(s::EXTERN)); if c { self.p = self.g.abi(self.p); }
+        let c = self.eat(kw(s::EXTERN)) && { let r = self.g.rust_abi(self.p); self.p = if r { self.g.rust_end(self.p) } else { self.g.abi(self.p) }; !r };
         self.want(kw(s::FN), "`fn`");
         let r = self.func(kind);
         self.o.fns[di(r.1)].tr |= if c { CDEF } else { 0 } | if u { UNSAFE } else { 0 };
@@ -786,7 +788,7 @@ impl<'g> Collect<'g> {
             let (name, open, after) = rules(g, p);
             let depth = self.x.as_ref().map_or(0, |x| x.depth);
             let mut m = Box::new(if flags & BUILTIN != 0 { Macro::builtin(name, depth) } else { define(g, name, open, GLOBAL, depth) });
-            (m.exported, m.order) = (flags & EXPORTED != 0, self.order.into());
+            (m.exported, m.inner, m.order) = (flags & EXPORTED != 0, flags & crate::mac::LOCAL_INNER != 0, self.order.into());
             let m: &Macro = Box::leak(m);
             self.p = after;
             if self.x.is_none() { return self.marks.push(Mark::Macro(m, after)); }

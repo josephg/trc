@@ -3925,6 +3925,7 @@ impl<'g> Fx<'g> {
     fn let_cond(&mut self) -> u32 {
         let pat = self.p;
         self.skip_to(k::EQ);
+        let eq = self.p;
         self.p += 1;
         // Not `&&` and what binds less.
         let e = match if self.refs(pat, self.p) { self.held_all(k::LC) } else { None } { Some(e) => e, _ => self.binary(3, NONE, ND) };
@@ -3938,6 +3939,7 @@ impl<'g> Fx<'g> {
         self.d.top = true;
         let k0 = self.pn.len();
         self.pattern(e, 0, f);
+        if self.p != eq { self.err("expected `=`"); }
         self.pn.truncate(k0);
         self.matched(b0);
         self.p = end;
@@ -4311,7 +4313,9 @@ impl<'g> Fx<'g> {
         let from = if self.macs { self.range_in() } else { vec![] };
         let a = self.binary(1, NONE, ND);
         let a = self.given(a);
-        let a = self.rv(a);
+        let mut a = self.rv(a);
+        // `1.. {`: no end.
+        if self.on() && self.t() == k::DOT2 && (self.peek(1) & 63 == k::LC || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
         if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ { self.range_out(from); for _ in 0..close { self.want(k::RP, "`)`"); } self.nostruct = ns; return self.for_iter(label, pat, a, pat); }
         let i = self.newlocal(a.ty(), 0);
         if self.is_open(a.ty()) || self.wide(a.ty()) { self.b.locals[i as usize].flags |= MEM; self.put(Dst { p: mk(ADDR, i), off: 0 }, a); } else { let av = self.s(a); self.set(i, av); }
@@ -4589,7 +4593,7 @@ impl<'g> Fx<'g> {
             return if l.len() == 1 && !comma { l[0] } else { self.tuple(&l) };
         }
         let n = if t == kw(s::MUT) { self.p += 1; self.g.tok(self.p - 1) } else { t };
-        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
+        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
         let ty = self.newvar(false);
         let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0);
         let n = self.bsym(self.p - 1, n >> 6);
@@ -4739,7 +4743,7 @@ impl<'g> Fx<'g> {
             k::KW if matches!(t >> 6, s::FN | s::FOR | s::UNSAFE | s::EXTERN) => {
                 self.for_lifetimes();
                 let u = self.eat(kw(s::UNSAFE));
-                let c = self.eat(kw(s::EXTERN)); if c { self.p = self.g.abi(self.p); }
+                let c = self.eat(kw(s::EXTERN)) && { let r = self.g.rust_abi(self.p); self.p = if r { self.g.rust_end(self.p) } else { self.g.abi(self.p) }; !r };
                 self.want(kw(s::FN), "`fn`");
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 if self.inbody { self.g.lifes.lock().unwrap().push(self.p); }
