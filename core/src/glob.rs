@@ -175,6 +175,8 @@ pub struct G {
     pub toks: *const u32,
     pub syms: Phase<Syms>,
     pub path: String,
+    /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
+    pub vispaths: std::sync::Mutex<Vec<(u32, u32, u32)>>,
     pub files: crate::load::Files,
     pub tys: VArr<Tk>,
     pub lay: VArr<u64>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`

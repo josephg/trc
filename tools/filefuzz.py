@@ -12,8 +12,9 @@ Sources: `files`, by default those in tests/ (and with --gen, small programs of 
 --vis      takes away or narrows one visibility at random: COMPILER must accept and reject what rustc does (which runs every time).
 --rustc K  gives every K-th tree to rustc as well (default 20; 0: never). A tree that COMPILER fails goes to rustc in any case: if rustc
            does not take it either, it is counted as `invalid`, the fault of this script.
+--tmp DIR: where to work; default: a directory of its own for each run, which is removed if nothing failed.
 --cc rustc tests this script. A failure keeps its tree and prints how to repeat it: the seed alone decides, given the same `files`."""
-import argparse, glob, os, random, re, shutil, subprocess, sys, threading, time
+import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 # ---- tokens: (kind, text), blanks and comments included, so that ''.join gives the text back
@@ -322,7 +323,7 @@ def base(a, f):
         return l[1]
 def one(a, seed):
     if time.time() > a.stop: return 'not run', ''
-    R = random.Random(seed * 7919); f = R.choice(a.files); b = base(a, f)
+    R = random.Random(seed * 7919); f = R.choice(a.mods if a.mods and R.random() < .4 else a.files); b = base(a, f)
     if not b: return 'not usable', ''
     name, src, want = b
     d = f'{a.tmp}/f{seed}'; shutil.rmtree(d, ignore_errors=True)
@@ -350,14 +351,16 @@ def one(a, seed):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); A = ap.add_argument
     A('--cc', required=True); A('-n', type=int, default=1000); A('-s', type=int, default=1); A('-j', type=int, default=4); A('-t', type=float, default=50); A('--rustc', type=int, default=20)
-    A('--flat', action='store_true'); A('--vis', action='store_true'); A('--gen'); A('--tmp', default='/tmp/filefuzz'); A('--keep', action='store_true'); A('-v', action='store_true'); A('files', nargs='*')
-    a = ap.parse_args(); os.makedirs(a.tmp, exist_ok=True); a.stop = time.time() + a.t
-    files = a.files or sorted(f for d in ('run', 'run_tier1', 'run_generics', 'run_traits', 'run_closures', 'run_drop', 'run_macros', 'spec_traits', 'spec_closures', 'spec_drop', 'spec_macros', 'spec_privacy') for f in glob.glob(f'{ROOT}/tests/{d}/*.rs'))
+    A('--flat', action='store_true'); A('--vis', action='store_true'); A('--gen'); A('--tmp'); A('--keep', action='store_true'); A('-v', action='store_true'); A('files', nargs='*')
+    a = ap.parse_args(); own = not a.tmp; a.tmp = a.tmp or tempfile.mkdtemp(prefix='filefuzz-'); os.makedirs(a.tmp, exist_ok=True); a.stop = time.time() + a.t
+    files = a.files or sorted(f for d in ('run', 'run_tier1', 'run_generics', 'run_traits', 'run_closures', 'run_drop', 'run_macros', 'spec_traits', 'spec_closures', 'spec_drop', 'spec_macros', 'spec_privacy', 'run_privacy', 'run_chunks') for f in glob.glob(f'{ROOT}/tests/{d}/*.rs'))
     if a.gen:
         for i, p in enumerate(['', '--profile generics', '--profile traits', '--profile real --closures --drop', '--profile real']):
             f = f'{a.tmp}/gen{i}.rs'; r = run([a.gen, '--lines', '300', '--seed', str(i + 1), *p.split()] , 20)
             if r[0] == 0: open(f, 'wb').write(r[1]); files.append(f)
             else: print('no program from', p, r[2][:100])
+    # Few programs have modules and restricted visibilities, which is what moves can break: they get 40% of the seeds.
+    a.mods = [f for f in files if re.search(r'^\s*(pub |pub\(.*\) )?mod \w+ \{|pub\(in', open(f).read(), re.M)]
     a.files, n, whys = files, {}, {}
     with ThreadPoolExecutor(a.j) as ex:
         print(len(files), 'programs', flush=True)
@@ -366,4 +369,6 @@ if __name__ == '__main__':
             if k == 'FAIL': print(m[:400], flush=True)
             if k == 'invalid': whys[m[:90]] = whys.get(m[:90], 0) + 1
     if a.v: print('\n'.join(f'{v:5} {k}' for k, v in sorted(whys.items(), key=lambda x: -x[1])[:25]))
-    print(n); sys.exit(1 if n.get('FAIL') else 0)
+    print(n)
+    if own and not a.keep and not n.get('FAIL'): shutil.rmtree(a.tmp, ignore_errors=True)
+    sys.exit(1 if n.get('FAIL') else 0)

@@ -535,9 +535,22 @@ fn within(g: &G, m: u32, mut q: u32) -> u32 {
     while g.tok(q + 1) == k::PATH {
         q += 2;
         let sym = g.tok(q) >> 6;
-        if sym == s::SUPER { i += 1; } else if i == 0 || i >= up.len() || g.modules[up[i - 1] as usize].name != sym { fail(q, "visibilities can only be restricted to ancestor modules"); } else { i -= 1; }
+        if sym == s::SUPER { i += 1; continue; }
+        if i >= up.len() { fail(q, NOTAROUND); }
+        // The name may be an import. Those are not resolved yet, so the first module inwards of this name is taken, and looked at again in `within_check`.
+        let Some(j) = up[..i].iter().rposition(|m| g.modules[*m as usize].name == sym) else { fail(q, NOTAROUND) };
+        if j + 1 != i { g.vispaths.lock().unwrap().push((q, up[i], up[j])); }
+        i = j;
     }
     up.get(i).copied().unwrap_or_else(|| fail(q, "there are too many leading `super` keywords"))
+}
+
+const NOTAROUND: &str = "visibilities can only be restricted to ancestor modules";
+/// Were the guesses of `within` right?
+pub fn within_check(g: &G) {
+    let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
+    l.sort_by_key(|x| g.order(x.0));
+    for (q, m, r) in l { if g.lookup(m, g.tok(q) >> 6, 0) != mkdef(d::MOD, r) { fail(q, NOTAROUND); } }
 }
 
 /// The visibility at `*q` of something in module `m`, and moves past it.
