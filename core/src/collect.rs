@@ -56,7 +56,7 @@ pub struct Chunk {
     /// It is the start of this one.
     pub file: Option<&'static crate::load::File>,
     /// The walk that found it: where that began, and how many it had found before. What the first one was called with.
-    from: (u32, u32), args: Option<Box<(u32, u8, Vec<u32>)>>,
+    from: (u32, u32), args: Option<(u32, u8)>,
     /// Calls of macros in bodies with what may be items in the arguments. Has `unname` been called?
     calls: Vec<u32>, unnamed: bool,
 }
@@ -80,14 +80,12 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub c
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* from `lex`, and how far it is read */ inner: Vec<u32>, at: usize, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32 }
+pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32 }
 /// Lists the items in the chunk at `p..end`.
-/// `cand`: what may be items in bodies, see `lex`.
-pub fn walk(g: &G, p: u32, end: u32, start: u8, cand: Vec<u32>) -> Vec<Chunk> { walk1(g, p, end, start, cand, vec![]) }
-fn walk1(g: &G, p: u32, end: u32, start: u8, cand: Vec<u32>, force: Vec<u32>) -> Vec<Chunk> {
+pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
+fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut c = Collect::new(g, p, UP, None);
     c.force = force;
-    c.inner = cand;
     c.o = Piece::new((end - p) as usize / 128);
     if start != MIDDLE {
         let r;
@@ -100,7 +98,7 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, cand: Vec<u32>, force: Vec<u32>) ->
     c.items(end);
     if start >= EXTRA { c.m = UP; }
     c.cut(None);
-    c.ended[0].args = Some(Box::new((end, start, c.inner)));
+    c.ended[0].args = Some((end, start));
     c.ended
 }
 /// The module around `m`.
@@ -183,7 +181,7 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
 
 const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
-    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), exports: vec![], order: 0, ended: vec![], paths: vec![], inner: vec![], at: 0, bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p } }
+    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -520,18 +518,15 @@ impl<'g> Collect<'g> {
     /// Notes the body from `b` to the cursor, of fn `f` - 1 if not 0, if there may be items in it.
     #[inline]
     fn body(&mut self, b: u32, f: u32) {
-        if self.x.is_none() {
-            while self.inner.get(self.at).is_some_and(|q| *q <= b) { self.at += 1; }
-            if self.inner.get(self.at).is_none_or(|q| *q >= self.p) { return; }
-        }
-        self.body1(b, f);
+        let t = unsafe { std::slice::from_raw_parts(self.g.toks.add(b as usize + 1) as *const u32, (self.p - b).saturating_sub(1) as usize) };
+        let (l, rest) = t.as_chunks::<16>();
+        if self.x.is_some() || l.iter().any(|c| c.iter().fold(false, |a, t| a | crate::lex::itemlike(*t))) || rest.iter().any(|t| crate::lex::itemlike(*t)) { self.body1(b, f); }
     }
     #[cold]
     #[inline(never)]
     fn body1(&mut self, b: u32, f: u32) {
         let (g, end) = (self.g, self.p);
-        let any = if self.x.is_none() { self.inner[self.at..].iter().take_while(|q| **q < end).any(|q| g.item_kw(*q)) } else { (b..end).any(|q| g.item_kw(q) || named(g, q)) };
-        if any { self.bodies.push((b, end, f)); }
+        if (b + 1..end).any(|q| g.item_kw(q) || self.x.is_some() && named(g, q)) { self.bodies.push((b, end, f)); }
     }
     /// Must the item at `start` become a hole for the macros called in bodies in it: because they make items, or since they are not known yet?
     #[cold]
@@ -884,7 +879,10 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items { names[m.name as usize] = true; any = true; } }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
-    for a in chunks.iter().filter_map(|c| c.args.as_ref()) { for &q in a.2.iter().filter(|q| g.tok(**q) & 63 == k::MACID) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } }
+    if g.syms.rules.load(Relaxed) { for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) { while p < a.0 {
+        if opens(g.tok(p)) { for q in p + 1..p + (g.tok(p) >> 6) { if g.tok(q) == tok(k::MACID, s::MACRO_RULES) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } } p += g.tok(p) >> 6; }
+        p += 1;
+    } } }
     loop {
         let mut more = false;
         for m in chunks.iter().flat_map(|c| &c.marks) { if let Mark::Macro(m, _) = m { if !names[m.name as usize] && m.makes_items(&names) { names[m.name as usize] = true; more = true; } } }
@@ -917,7 +915,7 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         l.retain(|q| { let i = holes.partition_point(|h| h.0 <= *q); i == 0 || holes[i - 1].1 < *q });
         if l.is_empty() { continue; }
         let a = chunks[i].args.take().unwrap();
-        let mut new = walk1(g, p, a.0, a.1, a.2, l);
+        let mut new = walk1(g, p, a.0, a.1, l);
         for c in chunks.iter_mut().filter(|c| c.from.0 == p) {
             let n = &mut new[c.from.1 as usize];
             (c.mods, c.marks, c.pieces) = (std::mem::take(&mut n.mods), std::mem::take(&mut n.marks), std::mem::take(&mut n.pieces));

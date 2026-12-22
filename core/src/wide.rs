@@ -57,26 +57,26 @@ impl Fx<'_> {
         let d = self.memlocal(ty);
         self.store(W, d.p, 0, a); self.store(W, d.p, 8, b);
         self.whalf = (d.p, a, b, self.pos());
-        E { ty, v: M(d.p, 0) }
+        E::new(ty, M(d.p, 0))
     }
     pub(super) fn wlit(&mut self, ty: Ty, v: u128) -> E { let (a, b) = (self.imm(v as i64), self.imm((v >> 64) as i64)); self.wjoin(ty, a, b) }
     pub(super) fn halves(&mut self, e: E) -> (Ref, Ref) {
-        match e.v {
+        match e.v() {
             F(a, b) => (a, b),
-            _ if self.sh(e.ty) == t::NEVER => { let z = self.imm(0); (z, z) }
+            _ if self.sh(e.ty()) == t::NEVER => { let z = self.imm(0); (z, z) }
             M(p, 0) if { let w = self.whalf; w.0 == p && w.3 == self.last_side && self.block_start <= w.3 && w.3 <= self.pos() } => (self.whalf.1, self.whalf.2),
             M(..) | L(..) => {
                 // What a closure reads of a variable is a whole value.
-                let e = if self.incl { let d = self.memlocal(e.ty); self.put(d, e); E { ty: e.ty, v: M(d.p, 0) } } else { e };
-                let (M(p, o) | L(p, o)) = e.v else { unreachable!() };
+                let e = if self.incl { let d = self.memlocal(e.ty()); self.put(d, e); E::new(e.ty(), M(d.p, 0)) } else { e };
+                let (M(p, o) | L(p, o)) = e.v() else { unreachable!() };
                 (self.load(W, p, o), self.load(W, p, o + 8))
             }
-            _ => { let m = format!("expected a value of type `{}`", self.tn(e.ty)); self.err(m) }
+            _ => { let m = format!("expected a value of type `{}`", self.tn(e.ty())); self.err(m) }
         }
     }
     /// The same, where the operand may change before it is used.
-    pub(super) fn wread(&mut self, e: E) -> E { let e = self.rv(e); let (a, b) = self.halves(e); E { ty: e.ty, v: F(a, b) } }
-    fn wmem(&mut self, e: E) -> E { match e.v { F(a, b) => self.wjoin(e.ty, a, b), _ => e } }
+    pub(super) fn wread(&mut self, e: E) -> E { let e = self.rv(e); let (a, b) = self.halves(e); E::new(e.ty(), F(a, b)) }
+    fn wmem(&mut self, e: E) -> E { match e.v() { F(a, b) => self.wjoin(e.ty(), a, b), _ => e } }
     fn flag(&mut self, c: Ref) -> Ref { match self.b.cval(c) { Some(_) => c, _ => self.e1(op::CAST, W, c, t::BOOL) } }
     /// Panics if `c`.
     fn never_if(&mut self, c: Ref) {
@@ -85,8 +85,8 @@ impl Fx<'_> {
     }
     fn wrt(&mut self, r: u32, args: &[E], ret: Ty) -> E {
         let base = self.args.len();
-        let l: Vec<E> = args.iter().map(|a| if self.wide(a.ty) { self.wmem(*a) } else { *a }).collect();
-        for a in l { if let M(p, o) = a.v { let p = self.addr(p, o); self.args.push((p, NONE)); } else { self.push_arg(a); } }
+        let l: Vec<E> = args.iter().map(|a| if self.wide(a.ty()) { self.wmem(*a) } else { *a }).collect();
+        for a in l { if let M(p, o) = a.v() { let p = self.addr(p, o); self.args.push((p, NONE)); } else { self.push_arg(a); } }
         self.rt_call(r, ret, base)
     }
     /// The high half of the product of two `u64`.
@@ -94,7 +94,7 @@ impl Fx<'_> {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { return self.imm(((x as u64 as u128 * y as u64 as u128) >> 64) as i64); }
         if self.b.cval(a) == Some(0) || self.b.cval(b) == Some(0) { return self.imm(0); }
         if self.g.target.arch != crate::target::Arch::Wasm32 { return self.e2(op::UMULH, W, a, b); }
-        let e = self.wrt(UMULH, &[E { ty: W, v: S(a) }, E { ty: W, v: S(b) }], W); self.s(e)
+        let e = self.wrt(UMULH, &[E::new(W, S(a)), E::new(W, S(b))], W); self.s(e)
     }
     fn wbin(&mut self, o: u8, a: Ref, b: Ref) -> Ref {
         // 0 is common: the upper half of what was a `u64`.
@@ -113,7 +113,7 @@ impl Fx<'_> {
     }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
-        let ty = self.sh(l.ty);
+        let ty = self.sh(l.ty());
         let sg = ty == t::I128;
         let a = self.halves(l);
         if o == op::SHL || o == op::SHR { let n = self.wamount(r); return self.wshift(o, ty, a, n); }
@@ -134,7 +134,7 @@ impl Fx<'_> {
             }
             op::MUL if !sg && small => self.wwrap(op::WMUL, a, b),
             op::MUL | op::DIV | op::REM => {
-                let (l, r) = (E { ty, v: F(a.0, a.1) }, E { ty, v: F(b.0, b.1) });
+                let (l, r) = (E::new(ty, F(a.0, a.1)), E::new(ty, F(b.0, b.1)));
                 return self.wrt(match o { op::MUL => MULU, op::DIV => DIVU, _ => REMU } + sg as u32, &[l, r], ty);
             }
             _ => self.wwrap(o, a, b),
@@ -152,7 +152,7 @@ impl Fx<'_> {
     }
     /// A comparison: a `bool`.
     pub(super) fn wcmp(&mut self, o: u8, l: E, r: E) -> Ref {
-        let sg = self.sh(l.ty) == t::I128;
+        let sg = self.sh(l.ty()) == t::I128;
         let (a, b) = (self.halves(l), self.halves(r));
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { return self.imm(fold128(o, x, y, sg).unwrap() as i64); }
         match o {
@@ -163,8 +163,8 @@ impl Fx<'_> {
     }
     /// The amount of a shift, of any type, as a `u64` that is too large if it is negative or too large.
     pub(super) fn wamount(&mut self, r: E) -> Ref {
-        if self.wide(r.ty) { let (l, h) = self.halves(r); let z = self.imm(0); let c = self.bin(op::NE, W, h, z); self.never_if(c); return l; }
-        let ty = self.sh(r.ty);
+        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); let c = self.bin(op::NE, W, h, z); self.never_if(c); return l; }
+        let ty = self.sh(r.ty());
         let v = self.s(r);
         if self.b.cval(v).is_some() { v } else { self.e1(op::CAST, W, v, ty) }
     }
@@ -185,15 +185,15 @@ impl Fx<'_> {
         let top = self.imm(128);
         let c = self.bin(op::GE, W, n, top);
         self.never_if(c);
-        self.wrt(if o == op::SHL { SHL } else if sg { SAR } else { SHR }, &[E { ty, v: F(l, h) }, E { ty: W, v: S(n) }], ty)
+        self.wrt(if o == op::SHL { SHL } else if sg { SAR } else { SHR }, &[E::new(ty, F(l, h)), E::new(W, S(n))], ty)
     }
     /// `-e`; `lit`: of a literal, which may be one more than there is without the sign.
     pub(super) fn wneg(&mut self, e: E, lit: bool) -> E {
         let (r, z) = (self.wread(e), self.imm(0));
-        let z = E { ty: e.ty, v: F(z, z) };
+        let z = E::new(e.ty(), F(z, z));
         self.warith(if lit { op::WSUB } else { op::SUB }, z, r)
     }
-    pub(super) fn wnot(&mut self, e: E) -> E { let (a, b) = self.halves(e); let m = self.imm(-1); let (a, b) = (self.bin(op::XOR, W, a, m), self.bin(op::XOR, W, b, m)); self.wjoin(e.ty, a, b) }
+    pub(super) fn wnot(&mut self, e: E) -> E { let (a, b) = self.halves(e); let m = self.imm(-1); let (a, b) = (self.bin(op::XOR, W, a, m), self.bin(op::XOR, W, b, m)); self.wjoin(e.ty(), a, b) }
     /// A cast from or to a wide type.
     #[cold]
     pub(super) fn wcast(&mut self, e: E, from: Ty, to: Ty) -> E {
@@ -205,22 +205,22 @@ impl Fx<'_> {
                 if to & LOCAL != 0 { self.must(to, t::F64); }
                 let single = self.sh(to) == t::F32;
                 let r = match (single, sg) { (false, false) => U2D, (false, true) => I2D, (true, false) => U2S, _ => I2S };
-                if let Some(v) = self.wval((a, b)) { return E { ty: to, v: S(self.imm(native(r, &[v]).unwrap() as i64)) }; }
-                return self.wrt(r, &[E { ty: from, v: F(a, b) }], to);
+                if let Some(v) = self.wval((a, b)) { return E::new(to, S(self.imm(native(r, &[v]).unwrap() as i64))); }
+                return self.wrt(r, &[E::new(from, F(a, b))], to);
             }
             if !(is_int(to) || mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar || to == t::CHAR && from == t::U8) || self.kctx && mods(to) != 0 { return self.bad_cast(from, to); }
             let kt = self.kind(to);
-            if let Some(v) = self.b.cval(a) { return E { ty: to, v: S(self.imm(wrap(v, kt))) }; }
-            return E { ty: to, v: S(if kt & 3 == 3 { a } else { self.e1(op::CAST, to, a, W) }) };
+            if let Some(v) = self.b.cval(a) { return E::new(to, S(self.imm(wrap(v, kt)))); }
+            return E::new(to, S(if kt & 3 == 3 { a } else { self.e1(op::CAST, to, a, W) }));
         }
         if self.is_flo(from) {
             let r = self.s(e);
             let v = self.e1(op::CAST, t::F64, r, from);
             if self.is_var(from) { self.later.push((from, self.p - 1 | 1 << 31)); }
-            return self.wrt(if to == t::I128 { D2I } else { D2U }, &[E { ty: t::F64, v: S(v) }], to);
+            return self.wrt(if to == t::I128 { D2I } else { D2U }, &[E::new(t::F64, S(v))], to);
         }
         let e = if is_int(from) || self.is_var(from) { e } else { self.decay(e) };
-        let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty), Lt::FnPtr(_));
+        let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_));
         if self.is_var(from) { self.narrow_(from); self.later.push((from, self.p - 1)); }
         else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !ptr { return self.bad_cast(from, to); }
         if self.kctx && ptr { self.err("pointers cannot be cast to integers in constants"); }
@@ -239,8 +239,8 @@ impl Fx<'_> {
         self.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b)
     }
     /// For a loop over a wide range: compares local `i` with what is at `end`; adds 1.
-    pub(super) fn wide_end(&mut self, o: u8, ty: Ty, i: u32, end: Ref) -> Ref { self.wcmp(o, E { ty, v: M(mk(ADDR, i), 0) }, E { ty, v: M(end, 0) }) }
-    pub(super) fn wide_step(&mut self, ty: Ty, i: u32) { let a = self.wread(E { ty, v: M(mk(ADDR, i), 0) }); let one = self.wlit(ty, 1); let r = self.warith(op::WADD, a, one); self.put(Dst { p: mk(ADDR, i), off: 0 }, r); }
+    pub(super) fn wide_end(&mut self, o: u8, ty: Ty, i: u32, end: Ref) -> Ref { self.wcmp(o, E::new(ty, M(mk(ADDR, i), 0)), E::new(ty, M(end, 0))) }
+    pub(super) fn wide_step(&mut self, ty: Ty, i: u32) { let a = self.wread(E::new(ty, M(mk(ADDR, i), 0))); let one = self.wlit(ty, 1); let r = self.warith(op::WADD, a, one); self.put(Dst { p: mk(ADDR, i), off: 0 }, r); }
     /// Something was done with a value of type `t`, which is not known, that is right only if it is not wide.
     #[cold]
     pub(super) fn narrow_(&mut self, t: Ty) { let t = self.sh(t); if t & LOCAL != 0 && mods(t) == 0 { self.narrow.push(t & (LOCAL - 1)); } }

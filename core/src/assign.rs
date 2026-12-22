@@ -23,15 +23,15 @@ impl Fx<'_> {
         if self.g.tok(tk) == kw(s::UNDERSCORE) {
             let e = self.expr(NONE, ND);
             // A place is not even read.
-            if !matches!(e.v, L(..) | Var(_)) { if dr { self.drop_unused(e); } else { self.rv(e); } }
+            if !matches!(e.v(), L(..) | Var(_)) { if dr { self.drop_unused(e); } else { self.rv(e); } }
             return Self::unit();
         }
         let m0 = self.due();
         let old = if dr { self.begin_let() } else { (0, 0) };
         let e = self.expr(NONE, ND);
         let e = self.given(e);
-        let mut out = Parts { l: vec![], place: matches!(e.v, L(..)) };
-        let e = if dr && self.nd(e.ty) && matches!(e.v, M(..)) { self.let_scrut(e, false) } else { self.scrut(e) };
+        let mut out = Parts { l: vec![], place: matches!(e.v(), L(..)) };
+        let e = if dr && self.nd(e.ty()) && matches!(e.v(), M(..)) { self.let_scrut(e, false) } else { self.scrut(e) };
         self.tagc = (NOREF, 0, NOREF);
         let end = std::mem::replace(&mut self.p, tk);
         let b0 = self.pends();
@@ -41,11 +41,11 @@ impl Fx<'_> {
         for x in out.l {
             self.p = x.tk;
             let pl = self.binary(1, NONE, ND);
-            if !matches!(pl.v, Var(_) | L(..) | F(..) | Unit) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RB | k::RC | k::NTC) { self.err("invalid left-hand side of assignment"); }
+            if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RB | k::RC | k::NTC) { self.err("invalid left-hand side of assignment"); }
             let pl = self.own(pl);
             let path = if dr { self.path_at(pl) } else { NONE };
-            let r = self.pre(E { ty: x.ty, v: x.v });
-            let r = self.coerce(r, pl.ty);
+            let r = self.pre(E::new(x.ty, x.v));
+            let r = self.coerce(r, pl.ty());
             if dr { self.drop_old(pl, path); }
             self.assign(pl, r);
             if dr { self.filled(path); }
@@ -64,7 +64,7 @@ impl Fx<'_> {
                 let (ty, _, _, kind) = self.ctor(vd, own);
                 if kind == 2 {
                     if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt as usize].nvariants > 1 { self.err("refutable pattern in an assignment"); }
-                    self.must(e.ty, ty); return true;
+                    self.must(e.ty(), ty); return true;
                 }
             }
         }
@@ -85,21 +85,21 @@ impl Fx<'_> {
                 if t & 63 == k::LP && self.p != end && self.t() != k::DOT2 && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
                 let l = self.parts(end);
                 let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
-                if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty, t); }
-                self.learn(e.ty);
-                let e = E { ty: self.sh(e.ty), v: e.v };
-                let (n, known) = match self.lk_any(e.ty) { Lt::Tuple(_, n) if t & 63 == k::LP => (n, true), Lt::Array(_, n) if t & 63 == k::LB => (self.known_len(n, l.len() as u32, rest.is_none(), self.p), true), _ if t & 63 == k::LP && l.is_empty() => { self.must(e.ty, t::UNIT); (0, true) } _ => (0, false) };
-                if !known { if self.is_var(e.ty) { self.err("type annotations needed"); } let m = format!("mismatched types: `{}` cannot be taken apart like this", self.tn(e.ty)); self.err(m); }
+                if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty()) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty(), t); }
+                self.learn(e.ty());
+                let e = e.typed(self.sh(e.ty()));
+                let (n, known) = match self.lk_any(e.ty()) { Lt::Tuple(_, n) if t & 63 == k::LP => (n, true), Lt::Array(_, n) if t & 63 == k::LB => (self.known_len(n, l.len() as u32, rest.is_none(), self.p), true), _ if t & 63 == k::LP && l.is_empty() => { self.must(e.ty(), t::UNIT); (0, true) } _ => (0, false) };
+                if !known { if self.is_var(e.ty()) { self.err("type annotations needed"); } let m = format!("mismatched types: `{}` cannot be taken apart like this", self.tn(e.ty())); self.err(m); }
                 let given = l.len() as u32 - rest.is_some() as u32;
-                if given > n || given != n && rest.is_none() { let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty)); self.err(m); }
+                if given > n || given != n && rest.is_none() { let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty())); self.err(m); }
                 if l.is_empty() { self.p = end + 1; return; }
                 let (p, o) = self.place(e);
                 // Nothing tracks the elements of an array: each becomes a value of its own, in the reverse of the order they are dropped in,
                 // which is rustc's: the elements that the pattern takes and the runs between them backwards, a run itself forwards.
                 let mut own = vec![];
-                if let (Lt::Array(t, _), true) = (self.lk(e.ty), self.dr) { if self.nd(t) {
+                if let (Lt::Array(t, _), true) = (self.lk(e.ty()), self.dr) { if self.nd(t) {
                     if out.place && (rest.is_some() || l.iter().any(|q| self.g.tok(q.0) == kw(s::UNDERSCORE))) { self.err("unsupported: moving some elements out of an array"); }
-                    self.moved(p, o, e.ty);
+                    self.moved(p, o, e.ty());
                     let ne = self.norm(t, false);
                     own.resize(n as usize, Self::unit());
                     let part = |i: u32| { let r = rest.map_or(n, |r| r as u32); let q = if i < r { i } else if i < r + n - given { return true } else { i - (n - given) + 1 }; self.g.tok(l[q as usize].0) == kw(s::UNDERSCORE) };
@@ -108,17 +108,17 @@ impl Fx<'_> {
                     while a < n {
                         let mut b = a + 1;
                         while loose[a as usize] && b < n && loose[b as usize] { b += 1; }
-                        for i in (a..b).rev() { let (q, x) = (self.addr(p, o), self.imm(i as i64)); let q = self.e2(op::ELEM, ne, q, x); own[i as usize] = self.own_temp(E { ty: t, v: M(q, 0) }, true); }
+                        for i in (a..b).rev() { let (q, x) = (self.addr(p, o), self.imm(i as i64)); let q = self.e2(op::ELEM, ne, q, x); own[i as usize] = self.own_temp(E::new(t, M(q, 0)), true); }
                         a = b;
                     }
                 } }
                 for (i, &(a, b)) in l.iter().enumerate() {
                     if rest == Some(i) { continue; }
                     let i = if rest.is_some_and(|r| r < i) { n - (l.len() - i) as u32 } else { i as u32 };
-                    let x = match self.lk(e.ty) {
-                        Lt::Tuple(s, _) => { let t = self.telem(e.ty, s, i); self.sub(p, o, e.ty, i, t) }
+                    let x = match self.lk(e.ty()) {
+                        Lt::Tuple(s, _) => { let t = self.telem(e.ty(), s, i); self.sub(p, o, e.ty(), i, t) }
                         Lt::Array(..) if !own.is_empty() => own[i as usize],
-                        Lt::Array(t, _) => { let ne = self.norm(t, false); let (q, i) = (self.addr(p, o), self.imm(i as i64)); if self.incl { self.note_all(p, o, e.ty); } E { ty: t, v: L(self.e2(op::ELEM, ne, q, i), 0) } }
+                        Lt::Array(t, _) => { let ne = self.norm(t, false); let (q, i) = (self.addr(p, o), self.imm(i as i64)); if self.incl { self.note_all(p, o, e.ty()); } E::new(t, L(self.e2(op::ELEM, ne, q, i), 0)) }
                         _ => unreachable!(),
                     };
                     self.p = a;
@@ -137,8 +137,8 @@ impl Fx<'_> {
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
                 if named == (kind == 1) && !(named && self.peek(1) & 63 == k::INT) || kind == 2 && !named { self.err("wrong kind of pattern for this constructor"); }
-                self.must(e.ty, ty);
-                let ty = self.sh(e.ty);
+                self.must(e.ty(), ty);
+                let ty = self.sh(e.ty());
                 self.p += 1;
                 let end = end - 1;
                 let l = self.parts(end);
@@ -162,14 +162,14 @@ impl Fx<'_> {
                     self.see_field(&self.g.fields[(fields + i) as usize], a);
                     let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
                     self.p = a;
-                    self.take_apart(E { ty: ft, v: L(fp, fo) }, b, out);
+                    self.take_apart(E::new(ft, L(fp, fo)), b, out);
                 }
                 self.p = end + 1;
             }
             _ => {
                 let e = if self.incl { self.leaf(e) } else { e };
-                let v = if self.dr && self.nd(e.ty) { self.bind_value(NONE, e) } else { let r = self.rv(e); let v = self.storage(e.ty); self.assign(E { ty: e.ty, v }, r); v };
-                out.l.push(Leaf { tk, ty: e.ty, v });
+                let v = if self.dr && self.nd(e.ty()) { self.bind_value(NONE, e) } else { let r = self.rv(e); let v = self.storage(e.ty()); self.assign(E::new(e.ty(), v), r); v };
+                out.l.push(Leaf { tk, ty: e.ty(), v });
                 self.p = end;
             }
         }

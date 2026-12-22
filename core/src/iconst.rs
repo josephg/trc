@@ -7,18 +7,18 @@ pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body, /// No
 
 impl Fx<'_> {
     /// The cursor is at `const`.
-    pub(super) fn inline_const(&mut self, want: Ty) -> E { self.p += 1; let e = self.apart(want, false); if let L(..) = e.v { self.pre(e) } else { e } }
+    pub(super) fn inline_const(&mut self, want: Ty) -> E { self.p += 1; let e = self.apart(want, false); if let L(..) = e.v() { self.pre(e) } else { e } }
     /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference lives on.
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         let e = if matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
-        if self.wide(e.ty) && matches!(e.v, M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: false, own: NONE, var: false }); return E { ty: e.ty, v: L(mk(OBJ, o), 0) }; } }
+        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         // Eight bytes do for any size it may turn out to have.
-        if let S(r) = e.v { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E { ty: e.ty, v: L(mk(OBJ, o), 0) }; } }
+        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         e
     }
     /// The same for `&&expr`, the cursor at the `&&`.
-    pub(super) fn promoted2(&mut self, want: Ty) -> E { let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 { want } else { NONE }; let e = self.apart(want, true); if let L(..) = e.v { self.pre(e) } else { e } }
+    pub(super) fn promoted2(&mut self, want: Ty) -> E { let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 { want } else { NONE }; let e = self.apart(want, true); if let L(..) = e.v() { self.pre(e) } else { e } }
     /// May the operand of `&` at the cursor be promoted?
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
@@ -147,14 +147,14 @@ impl Fx<'_> {
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx), self.holes, self.cold, self.cmut) = flow;
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
-        if let Some(v) = plain { self.pool.push(body); return E { ty, v: S(self.imm(v)) }; }
+        if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
         let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
         let r = self.raw(op::ACADDR, 0, t::USIZE, c, a);
-        E { ty, v: L(r, 0) }
+        E::new(ty, L(r, 0))
     }
     /// Types are known now. Those outside of generic fns get their values, the others are kept for the instances.
     #[cold]

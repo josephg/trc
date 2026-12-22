@@ -980,3 +980,26 @@ Auto traits are the one thing that leaks: a bound such as `impl A: Send` is take
 **Associated types with parameters** (core/src/gat.rs). Lifetimes are erased, so `type Item<'a>` is an ordinary associated type, and that is most of them. With types or constants
 the arguments of the projection are a pair, those of the trait and a tuple of its own, and only what takes a projection apart had to learn of it. In a generic body such a
 type may have arguments that are not known yet (`m.go(k)` where `M::Out<K, 3>` is expected): there is nothing more to resolve then, so it is compared part by part, as an opaque type is.
+
+## 38. What unused features cost at `-j 1` (branch `crates-2`)
+User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
+
+| | 05a014e | d6b253d | with this | d6b253d: instructions | with this |
+|---|---|---|---|---|---|
+| m1 | +9.1% | +14.7% | **+9.9%** | +17.0% | +13.5% |
+| k100 | +10.9% | +16.5% | **+11.0%** | +16.8% | +13.3% |
+| r100 | +9.8% | +14.5% | **+11.8%** | +14.6% | +12.0% |
+| r1m | +9.2% | +12.9% | **+11.1%** | +14.6% | +12.0% |
+
+Part of the cost was not more work but waiting: a struct written in parts of 4 bytes and then copied or read as 8 or 16 has to leave the store buffer first (`ls_bad_status2.stli_other:u`). k100 had 2.78 M such stalls at 4e0b906, 3.25 M at 05a014e, 1.85 M with the first three steps below.
+Points of cycles that each step took off the distance to 4e0b906, in the order made, measured on 05a014e's successor 1beb850. One run each, so half a point means little.
+
+| Step | m1 | k100 | r100 | r1m |
+|---|---|---|---|---|
+| The lexer notes no item keywords; `Collect::body` looks for them, 16 tokens at a time. `scoped` without recursion, ranges out of `expr1` | 2.9 | 2.2 | 1.4 | 1.2 |
+| `E`, an expression's type and value, is two words instead of four parts; labels of a pending bool are in a table beside it | 0.7 | 0.8 | 0.7 | 0.4 |
+| `&Func` instead of copies of it, variables are `E`, `pre` returns what it does not change | 1.9 | 1.5 | 1.3 | 2.0 |
+| The code generator reads instructions by reference | 0.9 | 1.5 | 1.5 | 1.3 |
+
+No gain, left out: remembering that a name does not exist; lists of types filled in place; copying runs of a string at once, and a table of which fns have code for the linker; `E` with a packed `V` (+6% instructions).
+What is left is not explained. 8 to 9 points of instructions came between 05a014e and d6b253d, after the measurements above, and nobody has looked for them yet. Random function orders, to tell layout from work, have not been run for this.

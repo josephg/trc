@@ -136,10 +136,10 @@ impl Fx<'_> {
         if f as u32 == FCLONE {
             // It has no code: `|x| x.clone()`.
             let (t, u) = (l[0], self.ptr_to(l[0], REF));
-            return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
+            return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E::new(u, v[0])); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
         }
         let a = self.tuple(&l);
-        E { ty: self.mkfndef(f as u32, a), v: Unit }
+        E::new(self.mkfndef(f as u32, a), Unit)
     }
     /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`.
     #[cold]
@@ -153,17 +153,17 @@ impl Fx<'_> {
             _ => (vec![ty, ty], ty),
         };
         self.closure_with(tk, false, &ps, ret, ND, |s, v| {
-            let a = s.rv(E { ty: ps[0], v: v[0] });
-            match (name, a.v) {
-                (s::LEN | s::AS_BYTES, F(p, n)) => E { ty: ret, v: if name == s::LEN { S(n) } else { F(p, n) } },
+            let a = s.rv(E::new(ps[0], v[0]));
+            match (name, a.v()) {
+                (s::LEN | s::AS_BYTES, F(p, n)) => E::new(ret, if name == s::LEN { S(n) } else { F(p, n) }),
                 _ if is_wide(ty) => {
                     let a = s.wread(a);
-                    if name == s::WNEG { s.wneg(a, true) } else { let b = s.rv(E { ty, v: v[1] }); s.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
+                    if name == s::WNEG { s.wneg(a, true) } else { let b = s.rv(E::new(ty, v[1])); s.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
                 }
                 (_, S(a)) => {
                     let z = s.imm(0);
-                    let b = if ps.len() == 2 { let b = s.rv(E { ty, v: v[1] }); s.s(b) } else { z };
-                    E { ty: ret, v: S(match name { s::WNEG => s.bin(op::WSUB, ty, z, a), s::IS_NULL => s.bin(op::EQ, t::USIZE, a, z), s::WADD => s.bin(op::WADD, ty, a, b), s::WSUB => s.bin(op::WSUB, ty, a, b), _ => s.bin(op::WMUL, ty, a, b) }) }
+                    let b = if ps.len() == 2 { let b = s.rv(E::new(ty, v[1])); s.s(b) } else { z };
+                    E::new(ret, S(match name { s::WNEG => s.bin(op::WSUB, ty, z, a), s::IS_NULL => s.bin(op::EQ, t::USIZE, a, z), s::WADD => s.bin(op::WADD, ty, a, b), s::WSUB => s.bin(op::WSUB, ty, a, b), _ => s.bin(op::WMUL, ty, a, b) }))
                 }
                 _ => unreachable!(),
             }
@@ -181,8 +181,8 @@ impl Fx<'_> {
         let fields = if dk(x) == d::VARIANT { self.g.variants[di(x)].fields } else { self.g.adts[di(x)].fields };
         let (ds, r) = self.aggdst(ty, self.rdst);
         self.tag(x, ds);
-        for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E { ty: t, v: pls[i] }); }
-        self.ret_(E { ty, v: r });
+        for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
+        self.ret_(E::new(ty, r));
     }
     /// Is a value of this type a fn item, or a closure that captures nothing?
     pub(super) fn is_code(&self, t: Ty) -> bool {
@@ -191,15 +191,15 @@ impl Fx<'_> {
     }
     /// Makes a fn pointer of a fn item or a closure without captures.
     fn reify(&mut self, e: E) -> E {
-        let (_, p, r) = self.callable(e.ty).unwrap();
+        let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(f, _) = self.lk_any(e.ty) { let f = &self.g.fns[f as usize]; let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI); }
+        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) { let f = &self.g.fns[f as usize]; let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI); }
         let l = self.tuple(&l);
-        E { ty: self.mkfnptr(l), v: S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty))) }
+        E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
     }
     /// Where values of different fn types may meet, as in the arms of an `if`: pointers from the first on.
     #[inline(never)]
-    pub(super) fn decay(&mut self, e: E) -> E { if self.is_code(e.ty) { self.reify(e) } else { e } }
+    pub(super) fn decay(&mut self, e: E) -> E { if self.is_code(e.ty()) { self.reify(e) } else { e } }
     /// If `w` is a pointer to a safe fn and `f` an unsafe fn or a pointer to one: `w` as an unsafe pointer.
     pub(super) fn raised(&mut self, w: Ty, f: Ty) -> Option<Ty> {
         let (w, f) = (self.sh(w), self.sh(f));
@@ -214,20 +214,20 @@ impl Fx<'_> {
     /// Before `e` becomes one of the values in `m`. As in rustc the first arm may become unsafe because of the second, and in an `if` any of them.
     #[inline(never)]
     pub(super) fn raise(&mut self, m: &mut Merge, e: &E) {
-        if m.any && m.back { if let Some(t) = self.raised(m.ty, e.ty) { m.ty = t; } }
+        if m.any && m.back { if let Some(t) = self.raised(m.ty, e.ty()) { m.ty = t; } }
         if m.any { m.back = false; }
-        m.code = self.is_code(e.ty);
+        m.code = self.is_code(e.ty());
     }
     /// `e`, of type `f`, does not have type `w`: is it a fn item or closure for a fn pointer?
     #[cold]
     pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
         if let Lt::FnPtr(a) = self.lk_any(w) {
             let r = if self.is_code(f) { self.reify(e) } else { e };
-            if let Lt::FnPtr(b) = self.lk_any(r.ty) {
+            if let Lt::FnPtr(b) = self.lk_any(r.ty()) {
                 // Safe ones go where unsafe ones may be.
                 let (a, mut b) = (self.elems(a), self.elems(b));
-                let ty = if marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty };
-                self.must(w, ty); return E { ty: w, v: r.v };
+                let ty = if marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty() };
+                self.must(w, ty); return r.typed(w);
             }
         }
         self.must(w, f);
@@ -238,14 +238,14 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn open_op(&mut self, o: u8, l: E, r: E) -> E {
         let cmp = (op::EQ..=op::GE).contains(&o);
-        self.narrow_(l.ty);
+        self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
-        if self.wide(r.ty) && !shift { self.unify(l.ty, r.ty); }
+        if self.wide(r.ty()) && !shift { self.unify(l.ty(), r.ty()); }
         let ty = if cmp { t::BOOL } else { self.newvar(false) };
-        let args = self.tuple(&[l.ty, r.ty, ty]);
-        let (a, b) = (self.s(l), if shift && self.wide(r.ty) { self.wamount(r) } else { self.s(r) });
+        let args = self.tuple(&[l.ty(), r.ty(), ty]);
+        let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r) } else { self.s(r) });
         self.oblige(OPQ + o as u32, args, self.p - 1);
-        E { ty, v: S(self.e2(o, l.ty, a, b)) }
+        E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
     /// Decides an operator once its left operand is known.
     #[cold]
@@ -270,18 +270,18 @@ impl Fx<'_> {
     /// Casts that only fn pointers, and types not known yet, allow.
     #[cold]
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E { ty: to, v: S(self.e1(op::CAST, to, a, from)) }; }
+        if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E::new(to, S(self.e1(op::CAST, to, a, from))); }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
-            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E { ty, v: S(v) }, to); }
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
         let e = self.decay(e);
-        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
+        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
         // All that would also happen without the cast.
         if mods(from) != 0 && mods(to) != 0 { return self.coerce(e, to); }
-        if !self.is_var(from) && self.unify(from, to) { return E { ty: to, v: e.v }; }
+        if !self.is_var(from) && self.unify(from, to) { return e.typed(to); }
         self.bad_cast(from, to)
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
@@ -292,8 +292,8 @@ impl Fx<'_> {
     pub(super) fn call_val(&mut self, e: E) -> E {
         let tk = self.p;
         let mut e = self.autoderef(e);
-        if self.learn(e.ty) { e = self.autoderef(e); }
-        let ty = self.sh(e.ty);
+        if self.learn(e.ty()) { e = self.autoderef(e); }
+        let ty = self.sh(e.ty());
 
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.kctx && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
@@ -304,7 +304,7 @@ impl Fx<'_> {
         let (mut once, mut me) = (false, NOREF);
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);
-            if once { if let M(..) = e.v { e = self.own_temp(e, true); } if let L(p, o) = e.v { self.moved(p, o, ty); } }
+            if once { if let M(..) = e.v() { e = self.own_temp(e, true); } if let L(p, o) = e.v() { self.moved(p, o, ty); } }
             let S(p) = self.addr_of(e) else { unreachable!() };
             if once { self.part(ty, p, 0); me = p; }
             self.note(p, 0, match kind { 3 => READ, 2 => WRITE, _ => MOVE_ }, ty, p);
@@ -475,7 +475,7 @@ impl Fx<'_> {
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
                 if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { let n = s.bsym(q, nt >> 6); s.push_var(n, ptys[i], vals[i]); }
-                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
+                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -542,7 +542,7 @@ impl Fx<'_> {
             self.land(s0);
         }
         self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, body });
-        E { ty, v }
+        E::new(ty, v)
     }
     /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not yet.
     #[inline(never)]
@@ -553,7 +553,7 @@ impl Fx<'_> {
             Cls::Agg => { let d = Dst { p: self.b.sret, off: 0 }; self.put(d, e); self.exit_to(0); self.raw(op::RET, 0, 0, NOREF, NOREF); }
             _ => {
                 let e = self.rv(e);
-                let (a, b) = match e.v { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
+                let (a, b) = match e.v() { S(a) => (a, NOREF), F(a, b) => (a, b), _ => (NOREF, NOREF) };
                 self.exit_to(0);
                 if a != NOREF { self.u(a); } if b != NOREF { self.u(b); }
                 self.raw(op::RET, 0, 0, a, b);
@@ -566,17 +566,17 @@ impl Fx<'_> {
     pub(super) fn slow_var(&mut self, i: u32) -> E {
         let mut x = self.vars[i as usize];
         if i < self.vbase {
-            if x.v == Unit { return E { ty: x.ty, v: Unit }; }
+            if x.v() == Unit { return E::new(x.ty(), Unit); }
             // Two instructions, whose meaning `captures` decides.
             let r = self.e1(op::FIELD, t::UNIT, mk(LOC, 0), 0);
             let r = self.load(t::USIZE, r, 0);
             self.notes.roots.push((ri(r) as u32, i));
-            let e = E { ty: x.ty, v: L(r, 0) };
+            let e = E::new(x.ty(), L(r, 0));
             if self.dr { self.notes.order.push((ri(r) as u32, i)); self.note_captured(i, e); }
             return e;
         }
-        if let Var(l) = x.v { let t = self.norm(x.ty, false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.v = L(mk(ADDR, l), 0); } }
-        E { ty: x.ty, v: x.v }
+        if let Var(l) = x.v() { let t = self.norm(x.ty(), false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.set_v(L(mk(ADDR, l), 0)); } }
+        x
     }
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
     #[cold]
@@ -589,7 +589,7 @@ impl Fx<'_> {
     /// The same place by an access of its own, so that parts of a pattern can be captured one by one.
     #[cold]
     pub(super) fn leaf(&mut self, e: E) -> E {
-        let L(mut r, o) = e.v else { return e };
+        let L(mut r, o) = e.v() else { return e };
         let mut l = vec![];
         let var = loop {
             match rk(r) {
@@ -604,9 +604,9 @@ impl Fx<'_> {
                 _ => return e,
             }
         };
-        let L(mut r, _) = self.slow_var(var).v else { return e };
+        let L(mut r, _) = self.slow_var(var).v() else { return e };
         for x in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; }
-        let n = E { ty: e.ty, v: L(r, o) };
+        let n = E::new(e.ty(), L(r, o));
         if self.dr { self.note_same(e, n); }
         n
     }
@@ -710,7 +710,7 @@ impl Fx<'_> {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
-                items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty }, val: us.iter().any(|u| u.it.val), mode: us.iter().map(|u| u.it.mode).max().unwrap(), reborrow: false });
+                items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty() }, val: us.iter().any(|u| u.it.val), mode: us.iter().map(|u| u.it.mode).max().unwrap(), reborrow: false });
                 for u in us { of[u.acc as usize] = k0 as u32; }
             }
         }
@@ -842,23 +842,23 @@ impl Fx<'_> {
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> (Ty, Ty) {
         let x = self.vars[it.var as usize];
-        let e = if self.fast == 0 { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
+        let e = if self.fast == 0 { self.slow_var(it.var) } else { x };
         let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
         let mut path = vec![it.at.node];
         loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
-        let mut v = e.v;
+        let mut v = e.v();
         if !chain.is_empty() {
             // Notes the path on the way, though a reference will not point to it but to the variable.
-            let ((mut p, mut o), mut t) = (self.place(e), e.ty);
-            for &(f, ft) in chain { (p, o) = if self.adt_of(self.sh(t)).is_some() { let r = self.fplace(t, p, o, f); (r.1, r.2) } else { let L(p, o) = self.sub(p, o, t, f, ft).v else { unreachable!() }; (p, o) }; t = ft; }
+            let ((mut p, mut o), mut t) = (self.place(e), e.ty());
+            for &(f, ft) in chain { (p, o) = if self.adt_of(self.sh(t)).is_some() { let r = self.fplace(t, p, o, f); (r.1, r.2) } else { let L(p, o) = self.sub(p, o, t, f, ft).v() else { unreachable!() }; (p, o) }; t = ft; }
             if it.val { v = L(p, o); }
         }
         if chain.is_empty() || !it.val { for n in path.iter().rev().skip(1) {
             let n = nodes[*n as usize];
             v = shift(v, n.off);
             let r = match n.step {
-                Step::Field(i, ty) => { let (r, o) = self.place(E { ty: e.ty, v }); let q = self.addr(r, o); self.e1(op::FIELD, ty, q, i) }
-                Step::Deref(ty) => { let (S(r) | F(r, _)) = self.rv(E { ty, v }).v else { self.err("unsupported capture") }; r }
+                Step::Field(i, ty) => { let (r, o) = self.place(E::new(e.ty(), v)); let q = self.addr(r, o); self.e1(op::FIELD, ty, q, i) }
+                Step::Deref(ty) => { let (S(r) | F(r, _)) = self.rv(E::new(ty, v)).v() else { self.err("unsupported capture") }; r }
                 _ => unreachable!(),
             };
             v = L(r, 0);
@@ -866,18 +866,18 @@ impl Fx<'_> {
         let field = |s: &mut Self| { let q = s.addr(ds.p, ds.off); s.e1(op::FIELD, clo, q, k) };
         let m = if it.mode == READ { REF } else { MUTREF };
         if !it.val {
-            let S(r) = self.addr_of(E { ty: e.ty, v }) else { self.err("unsupported capture") };
+            let S(r) = self.addr_of(E::new(e.ty(), v)) else { self.err("unsupported capture") };
             self.note(r, it.at.off, it.mode, it.at.ty, r);
             let f = field(self);
             self.store(t::USIZE, f, 0, r);
-            let t = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
+            let t = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
             return (m << 24, self.ptr_to(t, m));
         }
-        let ty = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
+        let ty = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
-        let r = self.rv(E { ty, v });
+        let r = self.rv(E::new(ty, v));
         if self.incl && mods(ty) != 0 && self.der(ty).0 <= MUTREF {
-            if let S(q) | F(q, _) = r.v { if it.reborrow { let i = self.der(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
+            if let S(q) | F(q, _) = r.v() { if it.reborrow { let i = self.der(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
         }
         let f = field(self);
         self.put(Dst { p: f, off: 0 }, r);

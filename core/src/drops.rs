@@ -100,7 +100,7 @@ impl Fx<'_> {
         if off == 0 && matches!(rk(p), ADDR | LOC) { if let Some(&q) = self.b.lroot.get(ri(p)) { if q != 0 && self.same(self.b.paths[q as usize - 1].ty, ty) != 0 { return q - 1; } } }
         NONE
     }
-    pub(super) fn path_at(&self, e: E) -> u32 { match e.v { L(p, o) => self.path_of(p, o, e.ty), Var(l) => self.path_of(mk(ADDR, l), 0, e.ty), _ => NONE } }
+    pub(super) fn path_at(&self, e: E) -> u32 { match e.v() { L(p, o) => self.path_of(p, o, e.ty()), Var(l) => self.path_of(mk(ADDR, l), 0, e.ty()), _ => NONE } }
     /// `n` is the place of field `fld`, of type `fty`, of the value of type `ty` at `o`.
     #[inline(never)]
     pub(super) fn note_field(&mut self, o: (Ref, u32), ty: Ty, fld: u32, fty: Ty, n: (Ref, u32)) {
@@ -110,7 +110,7 @@ impl Fx<'_> {
         self.d.recs.push((n.0, n.1, fty, q));
     }
     /// The same place, by another access.
-    pub(super) fn note_same(&mut self, a: E, b: E) { let q = self.path_at(a); if let L(p, o) = b.v { if q != NONE { self.d.recs.push((p, o, b.ty, q)); } } }
+    pub(super) fn note_same(&mut self, a: E, b: E) { let q = self.path_at(a); if let L(p, o) = b.v() { if q != NONE { self.d.recs.push((p, o, b.ty(), q)); } } }
     #[inline]
     pub(super) fn recs(&self) -> usize { self.d.recs.len() }
     #[inline]
@@ -216,28 +216,28 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn own_temp(&mut self, e: E, track: bool) -> E {
         let ext = std::mem::take(&mut self.d.extm);
-        let p = match e.v { M(p, 0) if rk(p) == ADDR && self.b.lroot.get(ri(p)).is_none_or(|q| *q == 0) => p, _ => { let d = self.memlocal(e.ty); self.put(d, e); d.p } };
+        let p = match e.v() { M(p, 0) if rk(p) == ADDR && self.b.lroot.get(ri(p)).is_none_or(|q| *q == 0) => p, _ => { let d = self.memlocal(e.ty()); self.put(d, e); d.p } };
         let cond = ext && self.b.labels.len() as u32 != self.d.labs;
-        let path = if track || cond { self.root(p, e.ty, if cond { COND } else { 0 }) } else { NONE };
+        let path = if track || cond { self.root(p, e.ty(), if cond { COND } else { 0 }) } else { NONE };
         if path != NONE { self.ev(op::INITP, path, 0); }
         if cond { self.d.moves += 1; }
-        self.d.sch.push(Sch { ty: e.ty, p, off: 0, path, lim: if ext { self.d.lim } else { u32::MAX }, tail: self.d.tail, own: Own::Value, cond });
-        E { ty: e.ty, v: L(p, 0) }
+        self.d.sch.push(Sch { ty: e.ty(), p, off: 0, path, lim: if ext { self.d.lim } else { u32::MAX }, tail: self.d.tail, own: Own::Value, cond });
+        E::new(e.ty(), L(p, 0))
     }
     /// A value nobody uses.
     #[inline(never)]
     pub(super) fn drop_unused(&mut self, e: E) {
-        if !self.nd(e.ty) { if let J(..) = e.v { self.rv(e); } return; }
+        if !self.nd(e.ty()) { if let J(..) = e.v() { self.rv(e); } return; }
         let e = self.rv(e);
-        if let M(..) = e.v { self.own_temp(e, false); }
+        if let M(..) = e.v() { self.own_temp(e, false); }
     }
     /// `pl = v` is about to store: drops what is there. `path` is that of the place.
     #[inline(never)]
     pub(super) fn drop_old(&mut self, pl: E, path: u32) {
-        if !self.nd(pl.ty) { return; }
-        let (p, off) = match pl.v { L(p, o) => (p, o), Var(l) => (mk(ADDR, l), 0), _ => return };
-        let x = if self.pk && self.unaligned(pl.ty, p, off) != NONE { DF_PACK } else { 0 };
-        self.drop_at(pl.ty, p, off, path, x);
+        if !self.nd(pl.ty()) { return; }
+        let (p, off) = match pl.v() { L(p, o) => (p, o), Var(l) => (mk(ADDR, l), 0), _ => return };
+        let x = if self.pk && self.unaligned(pl.ty(), p, off) != NONE { DF_PACK } else { 0 };
+        self.drop_at(pl.ty(), p, off, path, x);
     }
     pub(super) fn filled(&mut self, path: u32) { if path != NONE { self.ev(op::INITP, path, 0); } }
 
@@ -286,14 +286,14 @@ impl Fx<'_> {
     pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
         let src = self.path_at(e);
         if src != NONE && !self.dead { self.movable(src); }
-        let v = self.pre0(e).v;
-        let e = E { ty: e.ty, v };
+        let v = self.pre0(e).v();
+        let e = E::new(e.ty(), v);
         let old = self.bound(name);
-        let pl = match old { Some(x) => { self.must(x.ty, e.ty); x.v } None => self.storage(e.ty) };
-        self.assign(E { ty: e.ty, v: pl }, e);
-        if old.is_none() && name != NONE { self.push_var(name, e.ty, pl); }
+        let pl = match old { Some(x) => { self.must(x.ty(), e.ty()); x.v() } None => self.storage(e.ty()) };
+        self.assign(E::new(e.ty(), pl), e);
+        if old.is_none() && name != NONE { self.push_var(name, e.ty(), pl); }
         let p = match pl { L(p, _) => p, Var(l) => mk(ADDR, l), _ => return pl };
-        self.d.pend.push(Pend { src, p, ty: e.ty, sel: vec![], done: false });
+        self.d.pend.push(Pend { src, p, ty: e.ty(), sel: vec![], done: false });
         pl
     }
     /// Binds `name` to elements `run` of the array of type `ty` at `o`, as an array `e`.
@@ -360,10 +360,10 @@ impl Fx<'_> {
     }
     /// The place `e` is all of variable `i` of an enclosing body.
     pub(super) fn note_captured(&mut self, i: u32, e: E) {
-        let L(p, o) = e.v else { return };
-        if !self.nd(e.ty) { return; }
-        let q = match self.d.roots.iter().find(|r| r.0 == i) { Some(r) => { let q = r.1; if self.d.at[q as usize].0 == NOREF { self.d.at[q as usize] = (p, o); } q } None => { let q = self.new_path(NONE, LIVE_IN, e.ty, (p, o)); self.d.roots.push((i, q)); q } };
-        self.d.recs.push((p, o, e.ty, q));
+        let L(p, o) = e.v() else { return };
+        if !self.nd(e.ty()) { return; }
+        let q = match self.d.roots.iter().find(|r| r.0 == i) { Some(r) => { let q = r.1; if self.d.at[q as usize].0 == NOREF { self.d.at[q as usize] = (p, o); } q } None => { let q = self.new_path(NONE, LIVE_IN, e.ty(), (p, o)); self.d.roots.push((i, q)); q } };
+        self.d.recs.push((p, o, e.ty(), q));
     }
     /// Paths of the body with a place each has been seen at.
     pub(super) fn path_places(&self) -> impl Iterator<Item = (u32, Path, (Ref, u32))> + '_ { self.b.paths.iter().zip(&self.d.at).enumerate().map(|(i, (p, a))| (i as u32, *p, *a)) }

@@ -1288,7 +1288,7 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
         std::ptr::copy_nonoverlapping(PRELUDE.as_ptr(), (src as *mut u8).add(end), PRELUDE.len());
         std::slice::from_raw_parts(src, end + PRELUDE.len() + 128)
     };
-    let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None, &mut vec![]).unwrap_or_else(|e| panic!("prelude: {}", e.1));
+    let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
     for i in 0..n { let t = unsafe { &mut *out.add(i) }; if *t == odd::TILDE { *t = odd::TRAP; } }
     n
@@ -1340,7 +1340,7 @@ impl G {
     /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
     fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
-        while let Err(LexErr(at, m)) = lex(&self.src[..file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default()), &mut vec![]) {
+        while let Err(LexErr(at, m)) = lex(&self.src[..file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())) {
             if m != UNMATCHED { break; }
             pos.push(at as u32);
             s = at + 1;

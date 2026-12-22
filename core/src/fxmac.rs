@@ -191,7 +191,7 @@ impl<'g> Fx<'g> {
     pub(super) fn stmt_value<const DR: bool>(&mut self, e: E) -> bool {
         let f = *self.up.last().unwrap();
         if f.last { return false; }
-        if !f.semi { let ty = self.sh(e.ty); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
+        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
         self.discard::<DR>(e);
         true
     }
@@ -247,7 +247,7 @@ impl<'g> Fx<'g> {
                 let name = if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { self.p += 2; Some(self.g.name(self.g.tok(self.p - 2) >> 6)) } else { if args.iter().any(|a: &(Option<&str>, Ty)| a.0.is_some()) { self.err("positional arguments cannot follow named arguments"); } None };
                 // Like `&argument`.
                 let e = self.expr(NONE, ND);
-                let ty = e.ty;
+                let ty = e.ty();
                 if self.sh(ty) != t::NEVER { self.addr_of(e); }
                 args.push((name, ty));
             }
@@ -287,7 +287,7 @@ impl<'g> Fx<'g> {
                     for sym in 0..*g.nsym as u32 { if g.name(sym) == arg { found = Some(sym); break; } }
                     let v = found.map_or(0, |sym| self.scope_named(sym, tk));
                     if v == 0 { if found.is_some_and(|sym| matches!(dk(self.lookup(self.module, sym, 1)), d::CONST)) { continue; } fail(tk, format!("cannot find value `{arg}` in this scope")); }
-                    let ty = self.vars[v as usize - 1].ty;
+                    let ty = self.vars[v as usize - 1].ty();
                     self.printable(ty, debug, kind, tk);
                     continue;
                 }

@@ -450,7 +450,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut i = 0;
         let mut returns = false;
         while i < n {
-            let ins = b.insts[i];
+            let ins = &b.insts[i];
             match ins.op {
                 op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
@@ -458,7 +458,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::RETG => {
                     let t = res(g, b.ltres, ins.ty);
                     let l = g.layout(t);
-                    if b.cabi && l.kind == 0 && !g.is_unit(t) { self.c_give(g, b, ins, t); returns = true; i = self.skip(b, i); if i < n_ { self.jump_end(); } continue; }
+                    if b.cabi && l.kind == 0 && !g.is_unit(t) { self.c_give(g, b, *ins, t); returns = true; i = self.skip(b, i); if i < n_ { self.jump_end(); } continue; }
                     let (n, o) = self.base(b, ins.a, Self::A);
                     if mods(t) != 0 && g.is_fat(t) { if Self::R0 == Self::A { self.mem(false, KPTR, Self::R1, n, o + 8); self.mem(false, KPTR, Self::R0, n, o); } else { self.mem(false, KPTR, Self::R0, n, o); self.mem(false, KPTR, Self::R1, n, o + 8); } }
                     else if l.kind != 0 { self.mem(false, l.kind, if b.cabi && l.kind & FL != 0 { 32 } else { Self::R0 }, n, o); }
@@ -482,7 +482,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     self.fin(b, i, d);
                 },
                 op::RET => {
-                    if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, ins); }
+                    if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, *ins); }
                     returns = true;
                     if is_main { self.movi(Self::R0, 0); }
                     i = self.skip(b, i);
@@ -491,7 +491,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 }
                 op::CALL | op::CALLG => { self.call(g, b, i); }
                 op::RET2 => if ins.uses != 0 { let r = self.dst(b, i); self.mov(r, Self::R1); self.fin(b, i, r); },
-                op::BRT | op::BRF => self.branch(g, b, ins),
+                op::BRT | op::BRF => self.branch(g, b, *ins),
                 op::SET => {
                     let l = ins.a as usize;
                     let h = self.home[l];
@@ -513,8 +513,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::FILL => self.fill(g, b, i),
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
-                op::DSET => self.set_flags(b, ins),
-                op::CHKIDX | op::CHKLE => self.check(b, ins),
+                op::DSET => self.set_flags(b, *ins),
+                op::CHKIDX | op::CHKLE => self.check(b, *ins),
                 _ => {
                     // Pure or trapping value producers.
                     if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }

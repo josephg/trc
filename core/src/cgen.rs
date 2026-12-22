@@ -117,7 +117,7 @@ impl Fx<'_> {
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
         self.uns = uns;
-        let ty = self.norm(e.ty, false);
+        let ty = self.norm(e.ty(), false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
         if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, self.self_ty, ty, one).0); }

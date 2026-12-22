@@ -21,7 +21,7 @@ fn after(v: i128) -> Pt { if v == i128::MAX { (v, true) } else { (v + 1, false) 
 impl Fx<'_> {
     /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at `k0`.
     pub(super) fn covered(&mut self, e: E, k0: usize, tk: u32, valid: bool) {
-        if !self.sure(k0) { let nodes = self.pn[k0..].to_vec(); self.chk.push(Chk { ty: e.ty, valid, tk, what: MATCH, nodes }); }
+        if !self.sure(k0) { let nodes = self.pn[k0..].to_vec(); self.chk.push(Chk { ty: e.ty(), valid, tk, what: MATCH, nodes }); }
         self.pn.truncate(k0);
     }
     /// Is something that matches everything among the rows, or each variant without conditions on its fields?
