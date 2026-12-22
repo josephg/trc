@@ -428,7 +428,7 @@ bindings, `&p`, constants and string literals do not strip references: a string 
 - Literal and range patterns take the type of the scrutinee. Ranges are ordered per that type, must not be empty, and may lack either end.
 - `[..]` matches arrays and slices. Of a slice it tests the length; an array must have a length that fits. `x @ ..` binds the rest: a slice, or an array of what is left. Elements of an array
   can be moved out one by one, unless `x @ ..` takes them together. What is left goes from the last to the first, where a run of elements that nothing takes out counts as one value.
-- Const patterns are taken apart: numbers, `bool`, `char`, references, tuples, arrays, slices and text. Structs and enums need a derived `PartialEq`, which does not exist yet, so they are an error. So are constants
+- Const patterns are taken apart: numbers, `bool`, `char`, references, tuples, arrays, slices and text. Structs and enums must derive `PartialEq`, or it is an error. So are constants
   that depend on type parameters; one from an impl for all types would do for rustc if it does not, here it is "unsupported".
 - Arms are tried top to bottom, first match wins; guards are evaluated after their pattern matches.
 - A `match` must be exhaustive, and patterns in `let`, `for` and parameters irrefutable, by the rules of rustc: arms with guards do not count, `usize` and `isize` end nowhere (only `0..` covers all), variants with a

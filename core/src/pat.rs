@@ -189,7 +189,7 @@ impl Fx<'_> {
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
                 let q = self.p; let n = self.ident(); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.lookup(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
                 self.p += 1; self.eat(kw(s::MUT));
                 let q = self.p;
@@ -580,6 +580,8 @@ impl Fx<'_> {
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
+                // A `==` by hand may do anything.
+                if a.der & 1 == 0 { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
                     let v = num(c, a.tag);
@@ -602,12 +604,10 @@ impl Fx<'_> {
         match g.tys[ty as usize] {
             Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
             Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.structural(g.adt(ty).unwrap()),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => { let eq = self.lang(La::EQ); eq != 0 && g.holds(eq, self.intern_tuple(&[ty, ty]), 0) }
             _ => true,
         }
     }
-    /// Does `==` on the type compare what is in it? Only then do constants of it stand for a pattern.
-    fn structural(&self, _: &Adt) -> bool { false }
     /// Tests that `e`, an enum of type `ty`, is of variant `x`; returns its place, unless it is held in a register.
     fn is_a(&mut self, e: E, ty: Ty, x: u32, fl: u32) -> (Ref, u32) {
         let scalar = self.is_cenum(ty);

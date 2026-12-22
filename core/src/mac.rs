@@ -852,7 +852,7 @@ impl<'g> X<'g> {
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || g.first(self.module, g.tok(a) >> 6, 0) == 0) { return (core(), q, q + 2); } }
+            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 || *g.core != 0 && x == mkdef(d::MOD, *g.core) }) { return (core(), q, q + 2); } }
             let mut x = if a != p { g.names.get(0, g.tok(a) >> 6).ty } else { g.first(self.module, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, self.module) }; a += 2; }
@@ -1372,8 +1372,8 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     q != p && g.tok(q) & 63 == k::MACID
 }
 /// In what `collect::attrs` returns: `#[macro_use]`, `#[macro_export]`.
-pub const USED: u8 = 1 << 6;
-pub const EXPORTED: u8 = 1 << 7;
+pub const USED: u32 = 1 << 6;
+pub const EXPORTED: u32 = 1 << 7;
 
 /// Resolves imports of macros; is there progress?
 pub fn macro_imports(g: &G) -> bool {

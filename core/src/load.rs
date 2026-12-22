@@ -281,7 +281,7 @@ impl Files {
 }
 /// A rule for make: the program and all files it was made from.
 pub fn dep_info(g: &G, out: &str) -> String {
-    let l: Vec<String> = g.files.list().iter().filter(|f| f.path != "<runtime>").map(|f| f.path.replace(' ', "\\ ")).collect();
+    let l: Vec<String> = g.files.list().iter().filter(|f| !f.path.starts_with('<')).map(|f| f.path.replace(' ', "\\ ")).collect();
     format!("{}: {}\n\n{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>())
 }
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
@@ -326,16 +326,20 @@ pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Res
         let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
         chunks = in_order(g, chunks, 0, &mut got)?;
     }
-    if !rt.is_empty() {
-        let mut room = Room::new(g, rt.len() + PAD);
-        let (s, e) = (room.s, room.s + rt.len());
-        unsafe { std::ptr::copy_nonoverlapping(rt.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), rt.len()); }
-        let file: &'static File = Box::leak(Box::new(File { path: "<runtime>".into(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: (u32::MAX - 1).into(), lines: OnceLock::new() }));
-        let c = lex_whole(g, file, s, &mut room)?;
-        all.push(c); all.sort_unstable_by_key(|c| c.base);
-        chunks.extend(collect::walk(g, c.base, c.base + c.n, collect::EXTRA));
-    }
+    if crate::core_wanted(g, *threads) { chunks.extend(own_file(g, "<core>", include_str!("lib/core.rs"), u32::MAX - 2, collect::OURS)?); }
+    if !rt.is_empty() { chunks.extend(own_file(g, "<runtime>", rt, u32::MAX - 1, collect::EXTRA)?); }
     Ok(chunks)
+}
+/// A file that comes with the compiler.
+fn own_file(g: &G, name: &str, text: &str, rank: u32, start: u8) -> Result<Vec<Chunk>, CompileError> {
+    let mut room = Room::new(g, text.len() + PAD);
+    let (s, e) = (room.s, room.s + text.len());
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len()); }
+    let file: &'static File = Box::leak(Box::new(File { path: name.into(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new() }));
+    let c = lex_whole(g, file, s, &mut room)?;
+    let all = g.files.cuts.get_mut();
+    all.push(c); all.sort_unstable_by_key(|c| c.base);
+    Ok(collect::walk(g, c.base, c.base + c.n, start))
 }
 /// Puts the chunks of all files in the order of the source, or returns the first error in it. `first`: the number of the first file that `chunks` name.
 fn in_order(g: &G, chunks: Vec<Chunk>, first: usize, got: &mut [Option<Got>]) -> Result<Vec<Chunk>, CompileError> {
