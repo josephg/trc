@@ -299,14 +299,14 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     }
     late
 }
-/// Resolves function signatures in parallel. Aliases are resolved up front; whatever needs a constant
+/// Resolves function signatures in parallel. Aliases are resolved up front, one after the other; whatever needs a constant
 /// evaluated is put aside and done serially, because evaluation memoises into shared tables.
 fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let n = g.fns.len();
     let threads = threads.min(n / 512 + 1);
-    if threads == 1 { sig_batch(g, fx, NBF as usize..n, false); return; }
     fx.resolve_aliases();
     subt(" aliases");
+    if threads == 1 { sig_batch(g, fx, NBF as usize..n, false); return; }
     let next = AtomicUsize::new(NBF as usize);
     let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);

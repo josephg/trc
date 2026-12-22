@@ -1055,6 +1055,22 @@ impl<'g> Fx<'g> {
     }
     /// Definition to look names up in for type `t`; applied types also set `pty`.
     fn tdef(&mut self, t: Ty) -> Def { if mods(t) == 0 && t & LOCAL == 0 { if let Tk::App(a, ..) = self.g.tys[t as usize] { self.pty = t; return mkdef(d::TYPE, self.g.adts[a as usize].ty); } } mkdef(d::TYPE, t) }
+    /// The same for a type that may be open; none if it has no definition.
+    fn nominal(&mut self, t: Ty) -> Option<Def> {
+        if t & LOCAL == 0 && mods(t) == 0 && (t < t::NPRIM || matches!(self.g.tys[t as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return Some(self.tdef(t)); }
+        let t = self.sh(t);
+        let a = self.adt_of(t)?;
+        self.pty = t;
+        Some(mkdef(d::TYPE, self.g.adts[a as usize].ty))
+    }
+    /// What `td` stands for in front of `{`, with the arguments that the path had at its end.
+    #[inline]
+    fn unalias(&mut self, td: Def) -> Def {
+        if dk(td) != d::ALIAS { return td; }
+        let l = std::mem::take(&mut self.targs);
+        let t = self.applied_alias(di(td), l, self.p - 1, true);
+        self.nominal(t).unwrap_or(0)
+    }
     /// `<` type arguments `>` with the cursor at `<`.
     fn targ_list(&mut self) -> Vec<Ty> {
         self.open_lt();
@@ -2055,7 +2071,7 @@ impl<'g> Fx<'g> {
             self.p += 1;
             let l = self.targ_list();
             if self.t() != k::PATH { self.targs = l; return P::Def(cur, self.lookup(self.module, sym, 1)); }
-            if dk(cur) == d::TRAIT { self.used = true; self.tq = l; } else if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } else { self.pty = self.apply(start, di(cur) as u32, &l); }
+            if dk(cur) == d::TRAIT { self.used = true; self.tq = l; } else if dk(cur) == d::ALIAS { let t = self.applied_alias(di(cur), l, start, true); match self.nominal(t) { Some(x) => cur = x, _ => return self.tyrel(t, false) } } else if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } else { self.pty = self.apply(start, di(cur) as u32, &l); }
         }
         if cur == 0 && sym == s::CORE && self.peek(1) == tok(k::IDENT, s::MEM) && self.peek(3) == tok(k::IDENT, s::SIZE_OF) {
             self.p += 4; self.want(k::PATH, "`::<`"); if !self.at_lt(0) { self.err("expected `<`"); } self.open_lt();
@@ -2065,7 +2081,7 @@ impl<'g> Fx<'g> {
         let mut sup = sym == s::SUPER;
         while self.eat(k::PATH) {
             if cur == 0 && self.t() & 63 != k::MACID { fail(self.p - 2, format!("cannot find `{}` in this scope", self.g.name(self.g.tok(self.p - 2) >> 6))); }
-            if dk(cur) == d::ALIAS { let t = self.alias_ty(di(cur)); cur = self.tdef(t); }
+            if dk(cur) == d::ALIAS { let t = self.applied_alias(di(cur), vec![], start, true); match self.nominal(t) { Some(x) => cur = x, _ => { self.p -= 1; return self.tyrel(t, false); } } }
             let t = self.t();
             if !matches!(t & 63, k::IDENT | k::KW) { if t & 63 == k::MACID { self.p = start; return P::Mac; } self.err("expected path segment"); }
             self.p += 1;
@@ -2074,7 +2090,7 @@ impl<'g> Fx<'g> {
             if self.t() == k::PATH && self.at_lt(1) {
                 self.p += 1;
                 let l = self.targ_list();
-                if self.t() == k::PATH { cur = self.member(cur, t >> 6, 0); if dk(cur) == d::TRAIT { self.used = true; self.tq = l; continue; } if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } self.pty = self.apply(start, di(cur) as u32, &l); continue; }
+                if self.t() == k::PATH { cur = self.member(cur, t >> 6, 0); if dk(cur) == d::TRAIT { self.used = true; self.tq = l; continue; } if dk(cur) == d::ALIAS { let t = self.applied_alias(di(cur), l, start, true); match self.nominal(t) { Some(x) => cur = x, _ => return self.tyrel(t, false) } continue; } if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } self.pty = self.apply(start, di(cur) as u32, &l); continue; }
                 self.targs = l;
             }
             if self.t() != k::PATH {
@@ -2279,7 +2295,7 @@ impl<'g> Fx<'g> {
         };
         let own = self.pty;
         let nx = self.t() & 63;
-        if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td }; let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
+        if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = self.unalias(td); let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
         match dk(vd) {
             d::FN => {
                 if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(vd)); }
@@ -3319,7 +3335,7 @@ impl<'g> Fx<'g> {
                 let (e, mode) = self.strip(e, mode);
                 let nx = self.t() & 63;
                 if dk(vd) == d::CONST || vd == 0 && td == 0 || nx == k::DOT2EQ { self.p = start; return self.range_or_lit(e, fl); }
-                let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td };
+                let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
                 if !matches!(dk(x), d::VARIANT | d::CTOR) { fail(start, "expected pattern"); }
                 let own = self.pty;
@@ -3389,28 +3405,41 @@ impl<'g> Fx<'g> {
         if self.nolazy { self.deferred = true; return t::UNIT; }
         if al.state == 1 { fail(al.tok, "cycle in type alias"); }
         al.state = 1;
-        let save = (self.p, self.module, self.self_ty, self.holes);
-        (self.p, self.module, self.self_ty, self.holes) = (al.tok, al.module, NONE, false);
-        let ty = self.ty();
-        (self.p, self.module, self.self_ty, self.holes) = save;
+        let save = (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), std::mem::take(&mut self.psc));
+        (self.module, self.holes, self.inbody) = (al.module, false, false);
+        let ty = self.read_alias(a);
+        (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
         al.ty = ty; al.state = 2;
         ty
     }
-    /// Resolves every alias that does not depend on evaluating a constant.
-    pub fn resolve_aliases(&mut self) {
-        for a in 0..self.g.aliases.len() { self.reset(); self.deferred = false; self.lazy_alias(a); }
-        self.deferred = false;
-    }
-    fn lazy_alias(&mut self, a: usize) {
-        let al = self.g.aliases.at(a);
-        if al.state != 0 { return; }
-        // One hop only: an alias of an unresolved alias stays unresolved and its users are deferred.
-        self.nolazy = true;
+    fn read_alias(&mut self, a: usize) -> Ty {
+        let al = self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, NONE);
+        self.unscope();
+        if al.gt == 0 { return self.ty(); }
+        self.used = true; self.pl = al.gt;
+        self.generics(al.gt, 0, false);
         let ty = self.ty();
-        self.nolazy = false;
-        if !self.deferred { al.ty = ty; al.state = 2; }
+        if self.t() != k::SEMI { self.err("expected `;`"); }
+        // Each parameter must occur.
+        for i in 0..al.np {
+            let l: Vec<Ty> = (0..al.np).map(|j| t::PARAM0 + if j == i { al.np } else { j }).collect();
+            if self.g.subst(ty, &l) == ty { fail(al.gt, format!("type parameter `{}` is never used", self.g.name(self.psc[i as usize].0))); }
+        }
+        ty
     }
+    /// Alias `a` with arguments `l`. `open`: they may be left out, and are inferred then.
+    fn applied_alias(&mut self, a: usize, l: Vec<Ty>, tk: u32, open: bool) -> Ty {
+        let ty = self.alias_ty(a);
+        let np = self.g.aliases[a].np;
+        if np == 0 && l.is_empty() { return ty; }
+        if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
+        if self.deferred { return t::UNIT; }
+        let gv = if l.is_empty() { self.fresh(np) } else if l.iter().all(|x| x & LOCAL == 0) { let t = self.g.subst(ty, &l); return if self.inbody { self.nz(t) } else { t }; } else { let s = self.ltl.len() as u32; self.ltl.extend(l); s };
+        self.inst(ty, gv)
+    }
+    /// Resolves every alias, also those that nothing uses: they may be wrong.
+    pub fn resolve_aliases(&mut self) { for a in 0..self.g.aliases.len() { if self.g.aliases[a].state != 2 { self.reset(); self.alias_ty(a); } } }
     /// A type that may be a slice.
     pub fn ty_unsized(&mut self) -> Ty {
         if self.t() & 63 != k::LB { return self.ty(); }
@@ -3478,7 +3507,7 @@ impl<'g> Fx<'g> {
                 let cur = self.tpath(sym);
                 if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; return self.mac_ty(); }
                 let l = if self.at_lt(0) { let n = self.binds.len(); let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } l } else { vec![] };
-                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.alias_ty(di(cur)), _ => fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(start) >> 6))) }
+                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), _ => fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(start) >> 6))) }
             }
             _ => self.mac_ty(),
         }

@@ -221,7 +221,7 @@ impl<'g> Collect<'g> {
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); self.define(n, 0, c, vis, at); }
-            s::TYPE => { let n = self.ident(); self.skip_generics(); self.want(k::EQ, "`=`"); self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, self_ty: NONE }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
+            s::TYPE => { let n = self.ident(); let (gt, np) = self.skip_generics(); self.want(k::EQ, "`=`"); self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
         }
     }

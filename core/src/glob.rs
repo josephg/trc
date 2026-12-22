@@ -139,7 +139,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
-pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty, pub state: u8, pub self_ty: Ty }
+pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub np: u32 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
 #[derive(Clone, Copy)]
 pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
