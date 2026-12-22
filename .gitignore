@@ -6,3 +6,4 @@ target/
 
 # agent worktrees
 .claude/worktrees/
+__pycache__/

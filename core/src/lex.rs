@@ -29,7 +29,7 @@ syms! { NPRE:
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
   READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
-  FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" }
+  FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop" }
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
 #[inline]

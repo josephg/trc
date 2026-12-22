@@ -60,6 +60,7 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                         let ins = g.insts[i];
                         let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                         let e = guard(|| {
+                            if ins.f == FDROP { c.depth = ins.depth; return c.glue(g, ins.args); }
                             let b = unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }.instance(g, ins.args, &mut own);
                             c.depth = ins.depth;
                             c.func(g, &b, false);
@@ -148,7 +149,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         src, toks, syms, path: input.to_string(), chunks,
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(nsym + 1), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(nsym + 1), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -164,11 +165,15 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         let fa = g.intern_tuple(&[t::PARAM0, t::PARAM0 + 1]);
         g.traits.push(Trait { name: lex::s::FNONCE, np: 2, nt: 1, ns: 0, nb: 0, ..own });
         for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
+        // `trait Drop { fn drop(&mut self); }`
+        g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
         let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0 }));
         g.names.get_mut().slot(TROWN | FNONCE, lex::s::OUTPUT).ty = x;
         let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true }));
         g.names.get_mut().slot(TROWN | CLONE, lex::s::FCLONE).val = x;
-        for _ in FCALL..NBF { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
+        for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
+        g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
+        g.names.get_mut().slot(TROWN | DROP, lex::s::FDROP).val = mkdef(d::FN, FDROP);
         g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
         subt("-");
         let mut c = Collect { g, p: 0, m: 0 };
@@ -369,7 +374,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.tok(q) & 63 != k::LC && g.tok(q) != kw(s::WHERE) { fail(q, "expected `{`"); }
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
-    if tr < NBT { fail(im.ty_tok, if tr <= CLONE { "unsupported: impl of `Copy` or `Clone` other than by `derive`" } else { "manual implementations of `Fn` traits are not allowed" }); }
+    if tr < DROP { fail(im.ty_tok, if tr <= CLONE { "unsupported: impl of `Copy` or `Clone` other than by `derive`" } else { "manual implementations of `Fn` traits are not allowed" }); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     fx.enter_impl(im, tr, args);
     fx.p = q;
@@ -395,11 +400,39 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     for i in 0..t.nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
     for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
     for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
+    if tr == DROP { drop_impl(g, ty, id, np, im); }
     let e = g.names.get_mut().slot(TROWN | tr, HEAD | g.head(g.trargs(tr, &args)[0]));
     // Associated types keep their token until `impl_types`.
     for x in &mut items[(t.nf + t.nc) as usize..] { *x = 0; }
     g.timpls.push(TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: e.val, tok: im.ty_tok });
     e.val = id + 1;
+}
+/// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
+fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
+    let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
+    let x = g.adts.at(a as usize);
+    if let Tk::App(_, s, n) = g.tys[ty as usize] {
+        let l = g.tylist.slice(s as usize, n as usize);
+        if n != np || l.iter().enumerate().any(|(i, t)| t.wrapping_sub(t::PARAM0) >= t::NPARAM || l[..i].contains(t)) { fail(im.ty_tok, "`Drop` impls cannot be specialized"); }
+    }
+    if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
+    x.drop = id + 1;
+    *g.dr.get_mut() = true;
+}
+/// The bounds of an impl of `Drop` must follow from those of the type.
+fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
+    for i in 0..g.adts.len() {
+        let a = &g.adts[i];
+        if a.derive >> COPY & 1 != 0 && g.nd(if a.np == 0 { a.ty } else { g.intern_app(i as u32, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()) }) == 2 { fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop"); }
+        if a.drop == 0 { continue; }
+        let im = g.timpls[a.drop as usize - 1];
+        if im.nb == 0 { continue; }
+        // From the parameters of the impl to those of the type.
+        let mut to = vec![0; im.np as usize];
+        if let Tk::App(_, s, n) = g.tys[im.args as usize] { for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() { to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32; } }
+        fx.enter_wf(a.b0, a.nb, None);
+        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
+    }
 }
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
 fn has_init(g: &G, mut q: u32) -> bool { loop { match g.tok(q) & 63 { lex::k::EQ => return true, lex::k::SEMI => return false, lex::k::LP | lex::k::LB => q += g.tok(q) >> 6, _ => {} } q += 1; } }
@@ -496,6 +529,8 @@ fn signatures(g: &'static G, threads: usize) {
             g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
         }
     }
+    if *g.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, FDROP), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
+    let tr = tr || *g.dr;
     *g.ready.get_mut() = 1;
     if tr { for (id, im) in g.impls.get_mut().iter().filter(|im| im.for_tok != 0).enumerate() { impl_types(g, &mut fx, im, id); } }
     *g.ready.get_mut() = 2;
@@ -571,6 +606,7 @@ fn signatures(g: &'static G, threads: usize) {
     if tr { self_by_value(g); overlaps(g, &mut fx); }
     for i in 0..g.timpls.len() { fx.check_impl(&g.timpls[i]); }
     if *g.adtb { well_formed(g, &mut fx); }
+    if *g.dr { drop_bounds(g, &mut fx); }
     let mf = g.fns[*g.main as usize];
     if mf.nparams != 0 || mf.ret != t::UNIT { fail(mf.sig, "`main` must take no arguments and return `()`"); }
     *g.nstr0.get_mut() = g.objs.len() as u32;

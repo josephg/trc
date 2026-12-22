@@ -305,3 +305,13 @@ Two runs per file and thread count, as in `tools/check.sh`, miss that nearly alw
 
 **Left, by expected gain.** Collecting items and imports is serial, 24-28 ms of r1m at any `-j`: a fifth of the time at `-j 8`. Entering impls in the names table: 7-10 ms, serial; it includes one rehash of 2.7 ms. Instance arguments without a tuple when there is only one:
 1-2 M cycles of l1-k1 (estimate). A closed list of bounds per impl, kept for all its methods; prefetching the next instances: not estimated.
+
+## 23. Drop
+Design, rejected alternatives and costs: docs/design/drop.md. In short: programs without `Drop` pay 0.5-0.6% more instructions (r100, r1m; PGO as shipped);
+programs with it compile 4-5% more instructions than the same with clean-up calls by hand, and the result is smaller and as fast. Drop flags for all
+tracked values instead of those that need one: code +5 to +10%.
+**What tests missed.** The author's and an independent set of tests passed, and some 5,000 random programs, while a value moved on some paths only
+lost its own `drop` whenever one of its fields was mentioned. The generator only ever moved values; once it also read, borrowed, matched and
+assigned parts, it found that within minutes, and a bug on main without any `Drop`: a `move` closure that calls a method through a reference to part of a captured
+variable captured that part twice and changed only one copy (`tests/run_closures/parts_by_reference.rs`). Generate uses of a value, not only its life.
+**To be confirmed on leaf:** all times, r100 and r1m at `-j 1` and 8 above all, and k100 and m1 against b2e0b12.

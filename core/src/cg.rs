@@ -250,6 +250,7 @@ impl Cg {
     fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         let leaf = b.ncalls == 0;
         let n = b.locals.len();
+        let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear(); self.home.resize(n, i32::MAX);
         self.kinds.clear(); self.kinds.resize(n, KPTR);
         self.keys.clear();
@@ -261,7 +262,8 @@ impl Cg {
             let lay = if l.ty == NONE { Layout { size: 8, align: 8, kind: KPTR } } else { g.layout(res(g, b.ltres, l.ty)) };
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
-                let (sz, al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
+                let (mut sz, mut al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
+                if l.flags & DFLAG != 0 { if !g.needs_drop(res(g, b.ltres, l.ty)) { continue; } (sz, al) = (1, 1); }
                 mem = (mem + al - 1) & !(al - 1);
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;
@@ -285,7 +287,7 @@ impl Cg {
             let mut l = b.locals[i as usize];
             let lp = b.loops[l.loopid as usize];
             if lp.end > l.end { l.end = lp.end; l.call_e = lp.calls; }
-            let crosses = l.call_s != l.call_e;
+            let crosses = l.call_s != l.call_e && !quiet;
             let mut got = 32;
             if !crosses { let mut m = avail; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
             if got == 32 { let mut m = CALLEE; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
@@ -328,6 +330,7 @@ impl Cg {
         }
         if self.frame != 0 { self.sp(0xd1000000); }
         self.params(g, b, leaf, save);
+        if b.ndrops != 0 { self.flags(b); }
         // Body.
         let n = b.insts.len();
         let n_ = n;
@@ -404,6 +407,9 @@ impl Cg {
                 }
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], B); let (d, d0) = self.base(b, x[0], A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
                 op::FILL => self.fill(g, b, i),
+                op::NOP | op::INITP | op::MOVEP | op::VARP => {}
+                op::DROP => self.drop_value(g, b, i),
+                op::DSET => self.set_flags(b, ins),
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 15, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
                 _ => {
                     // Pure or trapping value producers.
@@ -707,6 +713,118 @@ impl Cg {
         let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
+    }
+    // ---- drop
+    /// Drop flags that something may ask for before anything has set them.
+    #[inline(never)]
+    fn flags(&mut self, b: &Ir) {
+        for (i, l) in b.locals.iter().enumerate() { if l.flags & DFLAG != 0 && l.depth != 0 && self.home[i] != i32::MAX { let r = if l.depth == 1 { ZR } else { self.movi(A, 1); A }; self.mem(true, 8, r, SP, !self.home[i]); } }
+    }
+    #[inline(never)]
+    fn set_flags(&mut self, b: &Ir, ins: Inst) {
+        let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] };
+        let mut r = ZR;
+        for &l in l { let h = self.home[l as usize]; if h != i32::MAX { if ins.x != 0 && r == ZR { self.movi(A, 1); r = A; } self.mem(true, 8, r, SP, !h); } }
+    }
+    #[inline(never)]
+    fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let t = res(g, b.ltres, ins.ty);
+        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
+        if ins.x & DF_OPEN != 0 {
+            let x = ins.b as usize;
+            let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
+            if rk(ins.a) == ADDR { return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)])); }
+            // The address has to outlast several calls.
+            let (n, off) = self.base(b, ins.a, A);
+            self.addi(A, n, off as i64);
+            let s = self.slot();
+            self.mem(true, KPTR, A, SP, s);
+            self.open(g, b, &st, 0, t, (Some(s), 0));
+            self.slots_free.push((s as u32 - self.spill_base) / 8);
+            return;
+        }
+        let skip = if ins.x & DF_FLAG != 0 { self.if_flag(ins.b) } else { None };
+        let (target, o) = g.drop_target(t, self.depth + 1);
+        let (n, off) = self.base(b, ins.a, 0);
+        self.addi(0, n, off as i64 + o as i64);
+        self.bl(target);
+        if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+    }
+    fn bl(&mut self, target: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x94000000); self.free |= 0xff; }
+    /// Skips what follows, up to where the result gets patched to, unless the flag is set.
+    fn if_flag(&mut self, l: u32) -> Option<usize> { self.mem(false, 8, A, SP, !self.home[l as usize]); self.w(0x34000000 | A); Some(self.code.n - 1) }
+    /// Drops what is left of the value of type `t` whose path is `st[q].0`, at `at`: the address in a slot, or the frame, plus an offset.
+    fn open(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: (Option<i32>, i32)) {
+        let (path, own) = st[q];
+        if !g.needs_drop(t) { return; }
+        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) {
+            if own == ST_DEAD { return; }
+            let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
+            let (target, o) = g.drop_target(t, self.depth + 1);
+            let n = self.at(at, 0);
+            self.addi(0, n, at.1 as i64 + o as i64);
+            self.bl(target);
+            if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+            return;
+        }
+        let l = g.drop_fields(t);
+        for f in l.chunk_by(|x, y| x.0 == y.0) {
+            let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+            if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
+            let mut skip = None;
+            if f[0].0 != NONE {
+                let k = g.adt(t).unwrap().tag;
+                let n = self.at(at, A);
+                self.mem(false, k, A, n, at.1);
+                self.movi(B, g.variants[f[0].0 as usize].disc);
+                self.w(rrr(0x6b00001f | sf(k), 0, A, B));
+                skip = Some(self.code.n); self.w(0x54000000 | NE);
+            }
+            for &(_, i, ty) in f {
+                let at = (at.0, at.1 + g.field_off(t, i) as i32);
+                match kid(i) { Some(k) => self.open(g, b, st, k, ty, at), None => self.open(g, b, &[(NONE, own)], 0, ty, at) }
+            }
+            if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+        }
+    }
+    fn at(&mut self, at: (Option<i32>, i32), r: u32) -> u32 { match at.0 { None => SP, Some(s) => { self.mem(false, KPTR, r, SP, s); r } } }
+    /// The code that drops a value of type `t`: its own `drop`, then its fields.
+    pub fn glue(&mut self, g: &G, t: Ty) {
+        self.w(0xa9be7bfd); self.w(0x910003fd); self.w(0xa90153f3); // stp x29,x30,[sp,#-32]!; mov x29,sp; stp x19,x20,[sp,#16]
+        let end = |s: &mut Self| { s.w(0xa94153f3); s.w(0xa8c27bfd); };
+        self.mov(19, 0);
+        if let Tk::Array(e, n) = g.tys[t as usize] {
+            let (target, o) = g.drop_target(e, self.depth + 1);
+            self.movi(20, n as i64);
+            let top = self.code.n as u32;
+            self.addi(0, 19, o as i64);
+            self.bl(target);
+            self.addi(19, 19, g.layout(e).size as i64);
+            self.w(0xf1000400 | 20 | 20 << 5);
+            self.w(0x54000000 | NE); let at = self.code.n - 1; self.patch(at, top);
+            end(self); self.w(0xd65f03c0);
+            return;
+        }
+        if let Some(a) = g.adt(t).filter(|a| a.drop != 0) { let f = g.own_drop(a, t, self.depth + 1); self.bl(f); }
+        let l = g.drop_fields(t);
+        let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| for (i, x) in f.iter().enumerate() {
+            let (target, o) = g.drop_target(x.2, s.depth + 1);
+            s.addi(0, 19, g.field_off(t, x.1) as i64 + o as i64);
+            if i + 1 < f.len() { s.bl(target); } else { end(s); s.bl(target); *s.code.at(s.code.n - 1) = 0x14000000; }
+        };
+        if l.is_empty() || l[0].0 != NONE {
+            if !l.is_empty() { let k = g.adt(t).unwrap().tag; self.mem(false, k, 20, 19, 0); }
+            for f in l.chunk_by(|x, y| x.0 == y.0) {
+                let k = g.adt(t).unwrap().tag;
+                self.movi(B, g.variants[f[0].0 as usize].disc);
+                self.w(rrr(0x6b00001f | sf(k), 0, 20, B));
+                self.w(0x54000000 | NE); let at = self.code.n - 1;
+                fields(self, f);
+                let n = self.code.n as u32; self.patch(at, n);
+            }
+            end(self); self.w(0xd65f03c0);
+        } else { fields(self, &l); }
     }
     fn copy(&mut self, d: u32, mut doff: i32, s: u32, mut soff: i32, size: u32) {
         let mut n = size;

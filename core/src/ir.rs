@@ -37,7 +37,17 @@ ops! {
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
   TRAP
+  NOP
+  // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
+  // variant b, or not if b has the top bit
+  INITP MOVEP VARP
+  DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
+  DSET      // drop flag (a local) a = x, or b flags at extra[a..]
 }
+/// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
+/// what is left: count, then per path, parents first, (path, `ST_*` or flag local).
+pub const DF_ONCE: u16 = 1; pub const DF_FLAG: u16 = 2; pub const DF_OPEN: u16 = 4;
+pub const ST_DEAD: u32 = u32::MAX; pub const ST_LIVE: u32 = u32::MAX - 1;
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
 pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`
 pub const FUSED: u16 = 1 << 14; // compare consumed by the branch right after it
@@ -52,6 +62,7 @@ pub struct Inst { pub op: u8, pub uses: u8, pub x: u16, pub ty: u32, pub a: u32,
 pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
+pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1
 #[derive(Clone, Copy)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
@@ -68,6 +79,10 @@ pub struct LoopRange { pub start: u32, pub end: u32, pub calls: u32 }
 #[derive(Clone, Copy)]
 pub struct Lab { pub refs: u32, pub alias: u32 }
 
+/// A value whose moves are tracked: a variable or temporary, or field `fld` (numbered as in `FIELD`) of `par`.
+#[derive(Clone, Copy)]
+pub struct Path { pub par: u32, pub fld: u32, pub ty: u32 }
+
 /// Everything codegen needs about one function body; buffers are reused between functions.
 #[derive(Default)]
 pub struct Body {
@@ -76,14 +91,16 @@ pub struct Body {
     pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
+    /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
+    pub paths: Vec<Path>, pub lroot: Vec<u32>, pub ndrops: u32,
 }
 /// A finished body as codegen reads it. That of a generic fn is an exact copy in the shared arena, so that the buffers it was
 /// built in stay with the body pass, already grown and mapped; its instances read it in place, with their own `ltres` and `params`.
 #[derive(Clone, Copy)]
 pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
-    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32],
-    pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub unsorted: bool,
+    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32], pub paths: &'a [Path],
+    pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub ndrops: u32, pub unsorted: bool,
 }
 pub type Kept = Ir<'static>;
 /// Copies a list to `*p`, which has room for it, and moves `*p` past it.
@@ -122,6 +139,7 @@ impl Body {
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
         }
         for l in &mut self.locals { slot(&mut l.ty); }
+        for p in &mut self.paths { slot(&mut p.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
         (self.ltres, self.slots) = (new, old);
     }
@@ -136,27 +154,29 @@ impl Body {
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
         }
         for l in &mut self.locals { f(&mut l.ty); }
+        for p in &mut self.paths { f(&mut p.ty); }
         self.ltres = lt;
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
         let head = std::mem::size_of::<Kept>() / 8;
-        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls);
+        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.paths);
         let k = g.arena.alloc(n);
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], paths: keep(p, &self.paths), ndrops: self.ndrops, sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear();
+        if self.ndrops != 0 || !self.paths.is_empty() { self.paths.clear(); self.lroot.clear(); self.ndrops = 0; }
         self.sret = NOREF; self.ncalls = 0; self.unsorted = false; self.max_stack_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
     pub fn ir(&self) -> Ir<'_> {
-        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs,
+        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs, paths: &self.paths, ndrops: self.ndrops,
             sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted }
     }
     #[inline]
@@ -167,6 +187,9 @@ fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 
 impl<'a> Ir<'a> {
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
+    /// Is there anything to drop, given what its types are?
+    #[inline(never)]
+    pub fn drops(&self, g: &crate::glob::G) -> bool { self.insts.iter().any(|i| i.op == op::DROP && g.needs_drop(crate::glob::res(g, self.ltres, i.ty))) }
     /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
     /// so nothing else needs a look: codegen resolves them as it does inferred types.
     pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
@@ -185,7 +208,9 @@ impl<'a> Ir<'a> {
             let y = g.layout(t);
             if mods(t) != 0 && g.is_fat(t) { own.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { own.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { own.params.push(l | PM_PTR << 30); }
         }
-        Ir { params: &own.params, ..b }
+        // If nothing it drops needs that, and it calls nothing else, it is a leaf.
+        let still = self.ndrops != 0 && self.ndrops == self.ncalls && !b.drops(g);
+        Ir { params: &own.params, ncalls: if still { 0 } else { b.ncalls }, ..b }
     }
 }
 /// Truncates `v` to scalar kind `k` and re-extends: the canonical constant form.
