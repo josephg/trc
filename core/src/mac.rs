@@ -542,6 +542,11 @@ impl Def_<'_> {
         let g = self.g;
         while q < end {
             let t = g.tok(q);
+            // Documentation comments match nothing.
+            if t == k::HASH { let b = q + 1 + (g.tok(q + 1) == k::BANG) as u32; if b + 3 < end && g.tok(b) & 63 == k::LB && g.tok(b + 3) & 63 == k::STR && g.lit(g.tok(b + 3) >> 6)[0] == b'/' {
+                if let Some(Op::Frag(fr::EXPR | fr::EXPR21 | fr::STMT | fr::PAT | fr::PATP | fr::PATH | fr::TY | fr::VIS, _)) = self.arm.ops.last() { fail(q, "a fragment is followed by a documentation comment, which is not allowed"); }
+                q = b + 5; continue;
+            } }
             if t == odd::DOLLAR && g.tok(q + 1) & 63 == k::LP {
                 let (after, sep, op) = self.rep(q);
                 let id = self.arm.reps.len() as u32;
@@ -1339,7 +1344,10 @@ impl G {
     fn spaced(&self, q: u32) -> bool {
         let r = if q < X0 { q } else { self.sidew(q) };
         if r & CTX != 0 { return true; }
-        self.src[self.offset(r) + self.raw_len(r)].is_ascii_whitespace()
+        let at = self.offset(r);
+        // The tokens of a documentation comment are all where that is.
+        if self.src[at] == b'/' && !matches!(self.tok(r), k::SLASH | k::DIVEQ) { return true; }
+        self.src[at + self.raw_len(r)].is_ascii_whitespace()
     }
     /// Length of a token in the source.
     fn raw_len(&self, q: u32) -> usize {

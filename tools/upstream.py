@@ -158,7 +158,7 @@ def compile_(t, src, args, sec=10, out=None):
     out = out or os.path.join(A.dir, 'prog')
     try: os.remove(out)
     except FileNotFoundError: pass
-    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + A.cc_args + args, os.path.dirname(src), sec)
+    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + args, os.path.dirname(src), sec)
     e = e.decode('utf-8', 'replace'); first = e.strip().split('\n')[0]
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''

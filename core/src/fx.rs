@@ -2452,6 +2452,7 @@ impl<'g> Fx<'g> {
             if !matches!(t & 63, k::IDENT | k::KW) { if t & 63 == k::MACID { self.p = start; return P::Mac; } self.err("expected path segment"); }
             self.p += 1;
             if sup && t == kw(s::SUPER) { cur = self.up(cur); continue; }
+            if t & 63 == k::KW { fail(self.p - 1, format!("expected identifier, found keyword `{}`", self.g.name(t >> 6))); }
             sup = false;
             if self.t() == k::PATH && self.at_lt(1) {
                 self.p += 1;
