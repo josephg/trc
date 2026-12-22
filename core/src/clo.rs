@@ -167,7 +167,7 @@ impl Fx<'_> {
     /// A tuple struct or variant as a fn: `|a, b| x(a, b)`.
     pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: u32, n: u32, tk: u32) -> E {
         let ty = self.sh(ty);
-        let ps: Vec<Ty> = (0..n).map(|i| { let f = self.g.fields[(fields + i) as usize].ty; let gv = self.app_args(ty); self.inst(f, gv) }).collect();
+        let ps: Vec<Ty> = (0..n).map(|i| { let f = self.g.fields[(fields + i) as usize]; self.see_field(&f, tk); let f = f.ty; let gv = self.app_args(ty); self.inst(f, gv) }).collect();
         let p2 = ps.clone();
         self.closure_with(tk, false, &ps, ty, ND, |s, v| {
             let (ds, r) = s.aggdst(ty, s.rdst);

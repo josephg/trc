@@ -119,13 +119,15 @@ fn read_fields(g: &G, adt: u32) {
         while p < end {
             p = g.present(p, end, |q| g.skip_field(q, end));
             if p >= end { break; }
-            if g.tok(p) == kw(s::PUB) { p += 1; if g.tok(p) & 63 == k::LP && matches!(g.tok(p + 1), x if x == kw(s::CRATE) || x == kw(s::SUPER) || x == kw(s::SELF) || x == kw(s::IN)) { p += (g.tok(p) >> 6) + 1; } }
+// Fields of variants are as visible as the enum.
+            let vis = if a.kind != 3 { crate::collect::vis_at(g, a.module, &mut p) } else if g.tok(p) == kw(s::PUB) { fail(p, "visibility qualifiers are not permitted here") } else { 0 };
             let name = if kind == 0 { if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { (l.len() - first) as u32 };
             if a.gt == 0 { fx.reset_sig(); }
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { NONE });
             let ty = fx.ty();
             if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
-            l.push(Field { name, ty, off: 0 });
+            let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
+            l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
             p = fx.p;
             if p < end { if g.tok(p) != k::COMMA { fail(p, "expected `,`"); } p += 1; }
         }

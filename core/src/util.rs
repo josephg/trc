@@ -30,6 +30,12 @@ pub fn soon_used(p: *mut u8, bytes: usize) {
     { let s = p as usize & !4095; unsafe { madvise(s as *mut c_void, (p as usize + bytes).next_multiple_of(4096) - s, 23); } } // MADV_POPULATE_WRITE; may fail
     let _ = (p, bytes);
 }
+/// One thread will fill these `n` bytes, front to back. On Linux it gets the pages at once, huge ones where a whole one fits.
+pub fn will_fill(p: *mut u8, n: usize) {
+    #[cfg(target_os = "linux")]
+    if n >= HUGE { unsafe { let s = p.add(p.align_offset(HUGE)); madvise(s as *mut c_void, (p as usize + n - s as usize) & !(HUGE - 1), 14); } return; } // MADV_HUGEPAGE
+    soon_used(p, n);
+}
 /// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the pages, each thread its
 /// own part: faults of several threads close to each other wait for one another, and on a huge page each clears one and all but one are thrown away.
 pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
@@ -67,32 +73,24 @@ pub fn reserve_more(bytes: usize, sure: usize, more: usize) -> *mut u8 {
     reserve(bytes + more)
 }
 
-/// Maps a file read-only, followed by at least `pad` zero bytes. Pages are faulted in by whoever
-/// touches them first, which moves the cost of reading into the parallel lexer. The file must not
-/// be truncated while the compiler runs.
-/// `more` bytes that can be written to follow at the next multiple of `PAGE` after file and padding.
-/// `tail` is added at the end.
-pub fn map_file(path: &str, tail: &[u8], pad: usize, more: usize) -> std::io::Result<(&'static [u8], usize)> {
+/// Maps a file read-only at the start of `size` bytes, of which the rest reads as zeros and can be written to from the next multiple of `PAGE` on.
+/// Pages are faulted in by whoever touches them first, which moves the cost of reading into the parallel lexer. The file must not
+/// be truncated while the compiler runs. Returns all of it and the length of the file.
+pub fn map_file(path: &str, size: usize) -> std::io::Result<(&'static [u8], usize)> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;
     let md = f.metadata()?;
     if !md.is_file() { return Err(std::io::Error::other("not a regular file")); }
-    let mut len = md.len() as usize;
-    let p = reserve(len + tail.len() + pad + PAGE + more);
-    // With a tail, the last page is ours to write to and gets a copy of the end of the file.
-    let whole = if tail.is_empty() { len } else { len & !(PAGE - 1) };
-    if whole != 0 {
+    let len = md.len() as usize;
+    if len + PAGE > size { return Err(std::io::Error::other("file too large")); }
+    let p = reserve(size + HUGE);
+    let p = unsafe { p.add(p.align_offset(HUGE)) };
+    if len != 0 {
         // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
-        let q = unsafe { mmap(p as *mut c_void, whole, 1, 2 | 0x10, f.as_raw_fd(), 0) };
+        let q = unsafe { mmap(p as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
         if q as isize == -1 { return Err(std::io::Error::last_os_error()); }
     }
-    if !tail.is_empty() {
-        std::os::unix::fs::FileExt::read_exact_at(&f, unsafe { std::slice::from_raw_parts_mut(p.add(whole), len - whole) }, whole as u64)?;
-        unsafe { *p.add(len) = b'\n'; std::ptr::copy_nonoverlapping(tail.as_ptr(), p.add(len + 1), tail.len()); }
-        len += 1 + tail.len();
-    }
-    // The rest of the file's last page reads as zeros, and the reservation continues after it.
-    Ok((unsafe { std::slice::from_raw_parts(p, len + pad) }, len))
+    Ok((unsafe { std::slice::from_raw_parts(p, size) }, len))
 }
 
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of

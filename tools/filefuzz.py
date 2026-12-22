@@ -12,8 +12,9 @@ Sources: `files`, by default those in tests/ (and with --gen, small programs of 
 --vis      takes away or narrows one visibility at random: COMPILER must accept and reject what rustc does (which runs every time).
 --rustc K  gives every K-th tree to rustc as well (default 20; 0: never). A tree that COMPILER fails goes to rustc in any case: if rustc
            does not take it either, it is counted as `invalid`, the fault of this script.
+--tmp DIR: where to work; default: a directory of its own for each run, which is removed if nothing failed.
 --cc rustc tests this script. A failure keeps its tree and prints how to repeat it: the seed alone decides, given the same `files`."""
-import argparse, glob, os, random, re, shutil, subprocess, sys, threading, time
+import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 # ---- tokens: (kind, text), blanks and comments included, so that ''.join gives the text back
@@ -210,7 +211,7 @@ FLAGS = ['--cfg', 'fz_on', '--cfg', 'fz="v"']
 def off(R): p = R.choice(OFF); return f'#[cfg({p})] ' if R.random() < .7 else f'#[cfg_attr({R.choice(ON)}, cfg({p}))] ' if R.random() < .6 else f'#[cfg({R.choice(ON)})] #[allow(unused)] #[cfg({p})] '
 def on(R): p = R.choice(ON); return f'#[cfg({p})] ' if R.random() < .7 else R.choice([f'#[cfg_attr({R.choice(OFF)}, cfg({R.choice(OFF)}), nope(1))] ', f'#[cfg_attr({R.choice(ON)}, cfg({p}))] '])
 STMTS = ['let x: Missing<u8, u8> = nope(1, |a, b| a);', '{ return nope; }', 'loop { break 5; }', 'nope! { } }', 'if a { b } else if c { d } else { e }', 'match x { A { b, .. } | C(b) => { } _ => 1 }', 'nope();', 'let Some(x) = y else { return };', 'for i in 0..3 { nope(i) }',
-    'macro_rules! p { ($($t:tt)*) => { 7 } }', 'macro_rules! nope ( () => { } );', 'x = |a, b| a as Map<u8, u8>;', 'match x { _ => 1 }?;', 'nope! { a }.b(|c, d| c);', '&raw const x;', 'union U { a: u8 }', 'fn f(a: B<{ 1 }>) -> C { }', 'use a::{b, c};', 'const X: A<{ 1 }> = { 2 };']
+    'macro_rules! p { ($($t:tt)*) => { 7 } }', 'macro_rules! nope ( () => { } );', 'nope(|a, b| a as Map<u8, u8>, 1);', 'match x { _ => 1 }?;', 'nope! { a }.b(|c, d| c);', '&raw const x;', 'union U { a: u8 }', 'fn f(a: B<{ 1 }>) -> C { }', 'use a::{b, c};', 'const X: A<{ 1 }> = { 2 };']
 ARMS = ['1 => |a, b| a + b,', '1 if a < b => |a: M<B, C>, d| -> M<B, C> { d },', '1 => match x { _ => |a, b| a }.c,', 'A { a, .. } | B(a, _) => { a }', '1 => x as M<B, C>,', '1 => { a } ']
 def cfgs(text, R, new, rate):
     T, eds = Toks(text), []
@@ -305,7 +306,8 @@ RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overf
 def build(cc, f, out, more=[]):
     c = run((RUSTC if os.path.basename(cc) == 'rustc' else [cc]) + [f, '-o', out] + FLAGS + more, 60 if cc == 'rustc' else 10)
     if c[0] != 0: return ('no', c[0], c[2])
-    r = run([out], 10); return ('runs', 101 if r[0] == -6 else r[0], r[1])
+    # On Linux abort() loses what is still in the buffer of stdout.
+    r = run((['stdbuf', '-o0'] if sys.platform == 'linux' and os.path.basename(cc) == 'rustc' else []) + [out], 10); return ('runs', 101 if r[0] == -6 else r[0], r[1])
 def why(c): return next((l for l in c[2].splitlines() if 'error' in l or 'panicked' in l), str(c[1])) if c[0] == 'no' else f'ends with {c[1]}, prints {c[2][:60]}'
 BASE, LOCK = {}, threading.Lock()
 def base(a, f):
@@ -322,17 +324,18 @@ def base(a, f):
         return l[1]
 def one(a, seed):
     if time.time() > a.stop: return 'not run', ''
-    R = random.Random(seed * 7919); f = R.choice(a.files); b = base(a, f)
+    R = random.Random(seed * 7919); f = R.choice(a.mods if a.mods and R.random() < .4 else a.files); b = base(a, f)
     if not b: return 'not usable', ''
     name, src, want = b
-    d = f'{a.tmp}/f{seed}'; shutil.rmtree(d, ignore_errors=True)
+    top = f'{a.tmp}/f{seed}'; shutil.rmtree(top, ignore_errors=True)
+    d = top + '/1/2/3/4/5/6/7/8'   # `../` may lead out of the tree, but not to that of another seed
     F = tree(src, seed, a.flat)
     if a.vis and not narrow(F, R): return 'nothing to narrow', ''
     for x in F.dirs: os.makedirs(os.path.join(d, x), exist_ok=True)
     for f, b in F.files.items(): p = os.path.join(d, f); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
     f, j = d + '/main.rs', [] if a.cc == 'rustc' else ['-j', str(1 + seed % 8)]
     def done(k, m=''):
-        if not a.keep and k != 'FAIL': shutil.rmtree(d, ignore_errors=True)
+        if not a.keep and k != 'FAIL': shutil.rmtree(top, ignore_errors=True)
         return k, (f'{d}/main.rs -s {seed} (from {name}): {m}' if k == 'FAIL' else m)
     c = build(a.cc, f, d + '/a.out', j)
     if a.vis:
@@ -340,6 +343,8 @@ def one(a, seed):
         if c[0] == 'no' and c[1] != 1: return done('FAIL', f'status {c[1]} {why(c)}')
         if r[0] == 'no' and not re.search(r'^error\[E0(603|616|624|451|364|365|423|532|425|433|432|412|599|659|446)\]|^error: .*(private|inaccessible|macro)', r[2], re.M): return done('invalid', why(r))
         if c[0] == r[0] and (c[0] == 'no' or c[1:] == r[1:]): return done('both reject' if c[0] == 'no' else 'both accept')
+        # rustc finds the imports in `pub(in crate::a)` only if a macro made the item (SPEC 4.5); we always do.
+        if c[0] == 'runs' and re.search(r'^error\[E0(433|578)\].*\n *--> .*\n *\|\n.*pub\(in', r[2], re.M): return done('rustc cannot tell')
         return done('FAIL', f'rustc: {why(r)}; compiler: {why(c)}')
     if c[0] == 'runs' and c[1:] == want and not (a.rustc and seed % a.rustc == 0 and a.cc != 'rustc'): return done('ok')
     if a.cc != 'rustc':
@@ -350,14 +355,16 @@ def one(a, seed):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); A = ap.add_argument
     A('--cc', required=True); A('-n', type=int, default=1000); A('-s', type=int, default=1); A('-j', type=int, default=4); A('-t', type=float, default=50); A('--rustc', type=int, default=20)
-    A('--flat', action='store_true'); A('--vis', action='store_true'); A('--gen'); A('--tmp', default='/tmp/filefuzz'); A('--keep', action='store_true'); A('-v', action='store_true'); A('files', nargs='*')
-    a = ap.parse_args(); os.makedirs(a.tmp, exist_ok=True); a.stop = time.time() + a.t
-    files = a.files or sorted(f for d in ('run', 'run_tier1', 'run_generics', 'run_traits', 'run_closures', 'run_drop', 'run_macros', 'spec_traits', 'spec_closures', 'spec_drop', 'spec_macros', 'spec_privacy') for f in glob.glob(f'{ROOT}/tests/{d}/*.rs'))
+    A('--flat', action='store_true'); A('--vis', action='store_true'); A('--gen'); A('--tmp'); A('--keep', action='store_true'); A('-v', action='store_true'); A('files', nargs='*')
+    a = ap.parse_args(); own = not a.tmp; a.tmp = a.tmp or tempfile.mkdtemp(prefix='filefuzz-'); os.makedirs(a.tmp, exist_ok=True); a.stop = time.time() + a.t
+    files = a.files or sorted(f for d in ('run', 'run_tier1', 'run_generics', 'run_traits', 'run_closures', 'run_drop', 'run_macros', 'spec_traits', 'spec_closures', 'spec_drop', 'spec_macros', 'spec_privacy', 'run_privacy', 'run_chunks') for f in glob.glob(f'{ROOT}/tests/{d}/*.rs'))
     if a.gen:
         for i, p in enumerate(['', '--profile generics', '--profile traits', '--profile real --closures --drop', '--profile real']):
             f = f'{a.tmp}/gen{i}.rs'; r = run([a.gen, '--lines', '300', '--seed', str(i + 1), *p.split()] , 20)
             if r[0] == 0: open(f, 'wb').write(r[1]); files.append(f)
             else: print('no program from', p, r[2][:100])
+    # Few programs have modules and restricted visibilities, which is what moves can break: they get 40% of the seeds.
+    a.mods = [f for f in files if re.search(r'^\s*(pub |pub\(.*\) )?mod \w+ \{|pub\(in', open(f).read(), re.M)]
     a.files, n, whys = files, {}, {}
     with ThreadPoolExecutor(a.j) as ex:
         print(len(files), 'programs', flush=True)
@@ -366,4 +373,6 @@ if __name__ == '__main__':
             if k == 'FAIL': print(m[:400], flush=True)
             if k == 'invalid': whys[m[:90]] = whys.get(m[:90], 0) + 1
     if a.v: print('\n'.join(f'{v:5} {k}' for k, v in sorted(whys.items(), key=lambda x: -x[1])[:25]))
-    print(n); sys.exit(1 if n.get('FAIL') else 0)
+    print(n)
+    if own and not a.keep and not n.get('FAIL'): shutil.rmtree(a.tmp, ignore_errors=True)
+    sys.exit(1 if n.get('FAIL') else 0)

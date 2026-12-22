@@ -1,0 +1,6 @@
+# gcc: status of each test for tools/upstream.py, written by --update --shim, target x86_64-unknown-linux-gnu. Tests that are not here are missing features (gap) or not relevant (skip).
+# {'gap': 25, 'pass': 2, 'shim': 1, 'skip': 33}
+= pass
+.: aarch64_crc32 aarch64_rdma
+= shim
+.: atomic_u128

@@ -35,7 +35,7 @@ derust must produce programs for all of these. A program accepted for one target
 
 ## 1. Program
 
-A program is one UTF-8 file: the crate root module. It must contain `fn main()` with no parameters and no return type.
+A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
 There is no standard library and no prelude; macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
 `extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures, ABIs other than C's, and variadic fns are errors.
 
@@ -70,7 +70,7 @@ and constants of §6.6, and the path `core::mem::size_of`.
 - **String** `"…"`: type `&'static str`, UTF-8, may contain newlines. **Byte string** `b"…"`: ASCII source characters,
   type `&'static [u8; N]`.
 - **Escapes**: `\n \r \t \\ \0 \' \"`; `\xHH` (≤ `7F` in char and string; any in byte forms); `\u{H…}` with 1–6 hex
-  digits (char and string only). No line-continuation escape. No raw strings.
+  digits (char and string only). A `\` at the end of a line in a string skips all white space that follows. CR LF in a string is one LF. No raw strings.
 - **Punctuation**, longest match first: `<<= >>= ..= && || == != <= >= += -= *= /= %= ^= &= |= << >> -> => :: .. + - * /
   % ^ & | ! = < > @ . , ; : # ( ) [ ] { }`. The parser splits `&&` where it expects `&`, and `>>`, `>=`, `>>=` where it
   expects a closing `>`.
@@ -89,7 +89,7 @@ OuterAttr   = "#" "[" AttrBody "]"              (* any balanced token sequence; 
 Vis         = "pub" ( "(" ( "crate" | "self" | "super" | "in" SimplePath ) ")" )?
 Item        = OuterAttr* Vis? ( Mod | Use | Fn | Struct | Enum | Impl | Const | Static
                               | TypeAlias | ExternBlock | Trait[T1] )
-Mod         = "mod" IDENT "{" InnerAttr* Item* "}"
+Mod         = "mod" IDENT ( "{" InnerAttr* Item* "}" | ";" )       (* ";": from a file, 4.7 *)
 Use         = "use" UseTree ";"
 UseTree     = SimplePath ( "as" ( IDENT | "_"[T1] ) )?
             | ( SimplePath "::" )? ( "*" | "{" UseTree,* "}" )
@@ -233,7 +233,7 @@ constructors). A tuple or unit struct is in both. Enum variants live in their en
 of one name in one namespace of a module: error. Functions contain no items.
 
 ### 4.2 Path resolution
-`crate` is the root, `self` the current module, `super` the parent (repeatable). `Self` is the impl's type. Otherwise
+`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate; there are none yet. `Self` is the impl's type. Otherwise
 the first segment is looked up as in §4.3; each later segment is looked up in the module, enum or type named so far.
 `Type::name` finds a variant first, then an associated fn or const from any inherent impl. For a multi-segment path the
 first segment uses the type namespace.
@@ -241,21 +241,31 @@ first segment uses the type namespace.
 ### 4.3 Lookup order for a single name
 1. Value namespace only: local bindings, innermost scope first.
 2. The enclosing module's own items and explicit `use` imports (a clash between these is an error).
-3. The module's glob imports. Two globs supplying *different* items: error only if the name is used.
+3. The module's glob imports. Two globs supplying *different* items: error only if the name is used (E0659), also in a longer path. (Not checked yet in `use` and for macros.) The same item by several ways is no clash.
 4. Primitive types, and `core`. Lookup does **not** continue into the parent module.
 
 ### 4.4 `use`
 Paths in `use` resolve like other paths, including through other imports, so resolution is a fixpoint over the crate. An
 import binds the name in every namespace in which the target exists. `use a::b::{self}` imports only the type-namespace
 `b`. An import is itself an item with its own visibility: `pub use` re-exports, plain `use` is private to the module and
-its descendants. `use Enum::*` and `use Enum::{A, B}` import variants. Globs form cycles legally (`mod a { pub use
+its descendants. It cannot make something visible further out than it is: `pub use` of a name that no namespace allows is an error (E0364, E0365), a glob leaves it out. `use Enum::*` and `use Enum::{A, B}` import variants. Globs form cycles legally (`mod a { pub use
 crate::b::*; }` and vice versa).
 
 ### 4.5 Visibility and attributes
-Unchecked, with one exception that affects meaning: a glob import brings in only names *visible* from the importing
-module (`pub`, `pub(crate)`, `pub(super)`/`pub(in …)` as applicable, or private items of an ancestor-or-self module).
+Every item, field, inherent method, associated fn and const is visible in one module and all below it: that of its definition, or with `pub` everywhere, `pub(crate)` the
+root, `pub(super)` the parent, `pub(in path)` the module named, which must be an ancestor (its path may go through imports, where rustc wants that the item comes out of a macro; not through one that renames it); `pub(self)` says nothing new. Using what is not visible is an error, as in rustc:
+- each segment of a path, `use` included; a glob import brings in only names visible from the importing module;
+- fields in `x.f`, struct literals, patterns; all fields with `..base`. A private field is passed over in autoderef if a further type has a visible one;
+- methods and associated items; a private method is passed over if a trait or a further type has a visible one of that name;
+- the constructor of a tuple struct is visible where all its fields are, at most where the struct is. With a name in both namespaces only what is visible is taken;
+- variants, their fields and the items of traits are as visible as the enum or trait; writing `pub` on them, on an `impl` or an `extern` block is an error;
+- a value whose type is less visible than the place where it is used (rustc: "type `P` is private").
+Macros by example have no say in this: a name is checked as seen from the module in which the expansion stands.
+
+`#[cfg]`, `#[cfg_attr]`: docs/design/crates.md. Inner attributes `#![..]` stand before all else in a file, module, block, `impl`, `trait` or `extern` block, elsewhere they are an error.
+`#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
 Accepted and ignored attributes: `allow warn deny expect inline cold must_use repr doc`. `derive(...)` accepts `Clone`
-and `Copy`. Any other attribute, including `cfg`, is an error, since ignoring it could change meaning.
+and `Copy`. Any other attribute is an error, since ignoring it could change meaning.
 
 ### 4.6 Patterns and locals
 An identifier pattern without `ref`, `mut` or `@` that resolves in the value namespace (§4.3 steps 2–3) to a const, unit
@@ -263,6 +273,18 @@ struct or unit variant is a path pattern, not a binding. So each such identifier
 binding may shadow a fn. Shadowing a static or tuple struct is an error (unchecked). `let` bindings are in scope from
 the *end* of the `let` statement. All alternatives of an or-pattern bind the same names with the same types. Otherwise a
 name may occur once in a pattern, and once in a parameter list.
+
+### 4.7 Files
+`mod x;` stands for `mod x { .. }` with the text of a file.
+- The file is `x.rs` or `x/mod.rs` in the directory of the module; both or neither: error. For the root, for a `mod.rs` and for a file named by `#[path]` that is where the file is; for another file `d/y.rs` it is `d/y`. An inline module adds its name.
+- `#[path = ".."]` names the file: relative to the directory of the file it stands in, or within inline modules to the directory above. On an inline module it names the directory instead of the module's name. Also in `cfg_attr`. The first of several counts.
+- A module that `cfg` leaves out is not read. With `#![cfg(off)]` in the file, the module does not exist, nor do its files.
+- `mod x;` may come from a macro. The directory is that of the call. Not in fn bodies: there are no items there yet.
+- `macro_rules!` go through files as if the text stood there: `#[macro_use]` on `mod x;` or `#![macro_use]` in it lets them out.
+- A file that contains itself: error. One file may be several modules.
+- A file may begin with a BOM and then a first line `#!..`, unless the next token after `#!` is `[`. Both count for columns and lines as in rustc.
+- `file!` is the path as the compiler opened it; `line!` and `column!` count in the file.
+`--dep-info FILE` writes the list of all files read as a rule for make.
 
 ## 5. Types and layout
 
@@ -494,7 +516,8 @@ with status 1. Recovery and message quality are out of scope.
 
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
-  initialisation, mutability, `unsafe`, visibility (except §4.5).
+  initialisation, mutability, `unsafe`.
+- Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
 - Exhaustiveness and reachability of patterns; refutable patterns where irrefutable ones are required.
 - `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
   the deny-by-default lints of §9.
@@ -632,7 +655,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking, exhaustiveness checking | Per-fn analyses on an IR that parallelise trivially. They will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn`, let chains, slice patterns, string patterns, exclusive range patterns | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
-| Multiple files and crates, incremental builds, debug info | Concern the driver, not the core. Splitting the file at top-level `mod` boundaries simulates multiple files. |
+| Several crates, incremental builds, debug info | docs/design/crates.md; not there yet. |
 
 ## 13. Representativeness
 
