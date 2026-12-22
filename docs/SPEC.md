@@ -545,16 +545,23 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 `impl Drop for S { fn drop(&mut self) {…} }`. A type *needs drop* if it implements `Drop` or contains one that does.
 Dropping a value runs its own `drop`, then its fields in declaration order (elements in index order, the active
 variant's fields for enums). References and raw pointers never drop.
-- Locals drop at scope exit in reverse declaration order; parameters after all other locals, also in reverse. Every exit
-  path (`break`, `continue`, `return`, fallthrough) drops what it leaves. The return value is computed first.
+- Locals drop at scope exit in reverse declaration order; parameters after all other locals, also in reverse. Of a parameter
+  that is a pattern, the bindings drop first, then the rest; `_` drops in its place. Every exit path (`break`, `continue`,
+  `return`, fallthrough) drops what it leaves. The return value is computed first.
 - A moved-from place is not dropped. If moved or initialised on only some paths, a run-time **drop flag** decides. Moves
   are tracked per *move path*: a local, or a field path of one through structs and tuples (not through references or out
-  of a type implementing `Drop`). Matching by value moves only what is bound; `_` moves nothing.
+  of a type implementing `Drop`, which is an error). Matching by value moves only what is bound; `_` moves nothing.
 - `x = v`: evaluate `v`, drop the old `x` if initialised, then store. `*p = v` always drops the old `*p`.
 - Temporaries drop at the end of their statement, in reverse creation order; those in a block's **tail expression** drop
-  after the block's locals (edition 2021). `if` and `while` conditions drop temporaries before the body; `match` and `if
-  let` scrutinee temporaries live to the end of the whole expression. `let x = &temp;` extends the temporary to the
-  block. `let _ = value();` drops at once.
+  after the block's locals (edition 2021). A `match` or `if let` without `;` at the end of a unit block is its tail. Plain
+  nested blocks pass this on; the blocks of `if`, arms and loops do not. Conditions of `if` and `while`, guards, and each
+  operand of `&&` and `||` drop theirs at once; `match` and `if let` scrutinee temporaries live to the end of the
+  statement; those in the head of a `for` until the loop ends. `let x = &temp;` extends the temporary to the block.
+  `let _ = value();` drops at once.
+- An exit in the middle of an expression drops finished owned operands first, then temporaries.
+- By-value captures are fields of the closure: dropped in the order of first use, parts of one variable in field order. With
+  `move`, a `Copy` field is copied and its owner stays outside. Moving out of a type with `Drop` captures all of it.
+- A const whose evaluation would drop a value is an error.
 - A panic runs no destructors (§8.3).
 
 ## 12. Left out, and why

@@ -48,18 +48,10 @@ impls to search. A fn pointer to a closure is the address of its instance: a clo
 **Several threads.** A `Clo` entry is written by the worker that compiles the fn, or under `klock` for a constant. Others can only reach it through
 an instance or a constant that is published afterwards. Layouts and offsets use `VArr::publish` and `read`.
 
-## `Drop`, the next feature
-Nothing is built, but this design was chosen with it in mind.
-- A closure's by-value captures are its fields. They drop with the closure, in capture order (order of first use, not the order in memory).
-- Precise places matter then. A by-value capture of `s.a` is a partial move: drop flags of the enclosing fn are needed per captured place. A type
-  with a `Drop` impl cannot be moved out of, so rustc captures the whole value there: `use_of` must stop at such a type.
-- With `move`, capturing also only a `Copy` field leaves the rest in the enclosing fn, to be dropped there.
-- An `FnOnce`-only body owns its environment. It drops what is left of the captures at its end, and on every `return`.
-- `Fn` and `FnMut` bodies borrow the environment, but may be called through `FnOnce`. Then the *caller* must drop the environment after the
-  call. This is known only per instance (`F: FnOnce` in a generic fn), so `callv` in `cg.rs` must do it, or a small extra instance.
-- `Copy` closures have no captures that need dropping.
+## `Drop`
+Built; see drop.md, "Closures".
 
 ## Differences to rustc
 - A captured variable of type `()` takes no space (by reference: 8 bytes in rustc).
 - Accepted though rustc rejects them: `let q = r;` with a captured `r: &mut T` counts as mutation, not as a move, so the closure is `FnMut`. The
-  statement `x;` does not move `x`. There is no borrow checking, as elsewhere.
+  statement `x;` does not move `x`, unless the crate has an impl of `Drop`. There is no borrow checking, as elsewhere.

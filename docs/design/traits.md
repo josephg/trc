@@ -78,6 +78,8 @@ or it is one atomic word. An index that travels through memory without a lock is
 | `lay` | any worker, on demand | One word (`Layout::pack`), `publish` and `read`. Workers that race store the same. Before, size and alignment were stored apart: a reader could see the new size with alignment 0, and locals overlapped |
 | `appoff`, `offs` | who computes a layout, or an associated type | Offsets are written first, then their start is `publish`ed in `appoff`, then the layout. Racing workers may store different starts, of equal contents. For a projection `appoff` is the result, a type id, published likewise |
 | `gp` bits 2-4 (`Copy`, `Clone`) | any worker, on demand | One atomic byte. The other bits never change, racing workers store the same, and nothing else is read because of it: `Relaxed` |
+| `nds` (does a type need drop) | any worker, on demand | One atomic byte per type, 0 until known. Racing workers store the same and nothing else is read because of it: `Relaxed`. Types with closures are asked only after the body pass; before, `Fx::nd` looks at them itself |
+| `dtarget` (what drops a type) | codegen | One word, `publish` and `read`: callee and offset. The callee is an instance, whole before its index is known |
 | `sels` | who selects | Whole before the slot in `selmap`; never changed. Two workers may select the same; the second finds the first's |
 | `insts` | codegen | Pushed under the lock of `instmap` (one part, so in order); the length is stored with `Release` after the element, and `instances` reads it with `Acquire`. Each is claimed by one worker, by compare-and-swap on `next` |
 | end of `instances` | | A worker counts itself busy before it looks for work, and adds instances only while busy. So "nobody busy and nothing left" is final |
