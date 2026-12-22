@@ -154,6 +154,7 @@ impl Cg<X64> {
     }
 }
 impl Emit for Cg<X64> {
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, insts, threads) }
     const TEMPS: u32 = 0b111 << 8;
     const ARGS: u32 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u32 = 0xff;
     const LOCALS: u32 = 0;
@@ -181,7 +182,7 @@ impl Emit for Cg<X64> {
         self.rm(f, op, r, n, off);
     }
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32) {
-        let mut go = |c: &mut Self, lg: u32, at: i32| {
+        let go = |c: &mut Self, lg: u32, at: i32| {
             let (load, store, f, g) = match lg { 4 => (MOVUPS, MOVUPS + 0x100, 0, 0), 3 => (0x7e0f, 0xd60f, F3, P16), _ => (0x6e0f, 0x7e0f, P16, P16) };
             c.rm(f, load, 0, s, soff + at); c.rm(g, store, 0, d, doff + at);
         };
@@ -325,9 +326,10 @@ impl Emit for Cg<X64> {
                     Src::M(off) => { self.mov(d, n); self.rm(w, IMUL, d, RSP, off); }
                 }
                 if chk {
-                    if small { if sg { self.ext(A, d, k); self.alu(7, 10, false, A, Src::R(d)); self.trap_if(NE); } else { self.alu(7, 10, false, d, Src::I((1 << (8 << (k & 3))) - 1)); self.trap_if(HI); } }
+                    let q = if d == A { B } else { A };
+                    if small { if sg { self.ext(q, d, k); self.alu(7, 10, false, q, Src::R(d)); self.trap_if(NE); } else { self.alu(7, 10, false, d, Src::I((1 << (8 << (k & 3))) - 1)); self.trap_if(HI); } }
                     else if sg { self.trap_if(O); }
-                    else { self.mov(A, d); self.rr(W, 0xc1, 5, A); self.e(32, 1); self.trap_if(NE); }
+                    else { self.mov(q, d); self.rr(W, 0xc1, 5, q); self.e(32, 1); self.trap_if(NE); }
                 }
                 if small { self.ext(d, d, k); }
                 self.fin(b, i, d);

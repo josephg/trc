@@ -1768,7 +1768,9 @@ impl<'g> Fx<'g> {
     }
     /// Queues an argument passed by address, or a value of open type living at `p`.
     fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
-    fn push_arg(&mut self, e: E) {
+    fn push_arg(&mut self, mut e: E) {
+        // Operands on a wasm stack have a type, which a constant alone does not tell.
+        if self.g.pw == 4 { if let S(a) = e.v { if matches!(rk(a), IMM | BIG) { e.v = S(self.raw(op::CAST, 0, e.ty, a, e.ty)); } } }
         let t0 = self.pos();
         match e.v { S(a) => self.args.push((a, t0)), F(a, b) => { self.args.push((a, t0)); self.args.push((b, t0)); } _ => {} }
     }
@@ -3529,6 +3531,7 @@ impl<'g> Fx<'g> {
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
+        self.b.ret = fun.ret;
         if self.cls(fun.ret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
             if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }

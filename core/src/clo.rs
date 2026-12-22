@@ -351,6 +351,7 @@ impl Fx<'_> {
         // Where the closures will be, should a later argument leave.
         let held: Vec<(Ref, u32)> = if self.dr { (0..n).map(|i| if self.at_clo_in(at[i]) { self.reserve(ps[i]) } else { (NOREF, NONE) }).collect() } else { vec![] };
         self.jmp(lab[0]);
+        let (first, mut ends) = (self.pos(), vec![(0, 0); n]);
         let base = self.args.len();
         let mut got: Vec<Vec<(Ref, u32)>> = vec![vec![]; n];
         let mut kept: Vec<Ref> = vec![];
@@ -359,6 +360,7 @@ impl Fx<'_> {
             for i in 0..n {
                 if self.at_clo_in(at[i]) != clo { if !clo && self.dr { self.await_(ps[i], held[i]); } continue; }
                 self.b.labels[lab[i] as usize].refs += 1;
+                ends[i].0 = self.pos();
                 self.bind(lab[i]);
                 self.p = at[i];
                 self.arg(ps[i]);
@@ -370,12 +372,15 @@ impl Fx<'_> {
                 got[i] = self.args.split_off(base);
                 dead |= self.dead;
                 if !self.dead { self.jmp(lab[i + 1]); }
+                ends[i].1 = self.pos();
             }
         }
         self.p = at[n];
         self.loopstack.pop();
         self.b.loops[id as usize].end = self.pos();
         self.b.loops[id as usize].calls = self.b.ncalls;
+        let end = self.pos();
+        self.b.hops.push((first, ends[0].0)); for i in 0..n { self.b.hops.push((ends[i].1, ends.get(i + 1).map_or(end, |e| e.0))); }
         self.bind(lab[n]);
         for g in got { for (mut r, t) in g { if kept.contains(&r) { r = self.load(t::USIZE, r, 0); } self.args.push((r, t)); } }
         self.dead = dead;
@@ -439,6 +444,7 @@ impl Fx<'_> {
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
+        self.b.ret = ret;
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
         let mut vals = Vec::with_capacity(tys.len());
         for &ty in tys {

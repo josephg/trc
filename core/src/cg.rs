@@ -6,7 +6,7 @@
 //! is empty and there is nothing to merge.
 //!
 //! This file walks the IR and places values; `Emit` is what a machine adds to it: its registers and how each step is encoded.
-use crate::{glob::*, ir::*};
+use crate::{glob::*, ir::*, link::Batch, util::VArr};
 
 /// Growable raw code buffer in reserved memory. Positions are in bytes.
 pub struct Code { pub p: *mut u8, pub n: usize, cap: usize, hi: usize } // hi: bytes before this may be nonzero
@@ -35,6 +35,8 @@ pub trait Gen: Send + Sync + Sized {
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
     fn clone_glue(&mut self, g: &G, t: Ty);
+    /// Writes the program.
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
 }
 #[derive(Clone, Copy)]
 pub struct Reloc { pub at: u32, pub target: u32 } // target: kind in the top 2 bits
@@ -52,6 +54,7 @@ pub trait Emit: Sized {
     const HAS_ZR: bool; const ZR: u32; const SP: u32;
     /// Operand scratch registers, never allocated; the address of an aggregate result; results; registers that glue may keep.
     const A: u32; const B: u32; const SRET: u32; const R0: u32; const R1: u32; const KEEP: [u32; 3];
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
     fn arg(i: usize) -> u32;
     fn temps(&self) -> u32;
     fn movi(&mut self, r: u32, v: i64);
@@ -135,6 +138,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
         Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, isa: std::marker::PhantomData }
     }
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn stats(&self) -> &Stats { &self.stats }

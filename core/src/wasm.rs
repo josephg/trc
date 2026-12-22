@@ -1,0 +1,780 @@
+//! Code generation for wasm32, which is no register machine: operands sit on a stack that knows their types, and control flow nests.
+//!
+//! The IR is in evaluation order, so most temporaries can stay on the stack ("pending") until they are used. One that is used twice,
+//! or in another order, moves to a wasm local. Locals are wasm locals, or are in a frame in memory if they have an address.
+//! Blocks and loops are recovered from the order of the labels, see `nest`. Everything is LEB128 of minimal size, except what
+//! only the linker knows, which has a fixed size, so that code can be made in parallel and does not depend on who makes it.
+use crate::{cg::*, glob::*, ir::*};
+
+/// Relocation targets beside those of `cg`: types of indirect calls, from `isigs`; `RPANIC` is one of `HELP`.
+pub const RSIG: u32 = RPANIC | 1 << 29;
+/// Fns of the runtime that generated code calls.
+pub const HELP: [&str; 3] = ["panic", "umul", "smul"];
+const I32: u8 = 0; const I64: u8 = 1;
+/// Parameters and results of a function: result (0 none, 1 i32, 2 i64, 3 two i32), number of parameters, then a bit for each: i64.
+pub type Sig = u64;
+const SMAX: u32 = 55;
+
+// Opcodes. Those of i64 follow from those of i32 (see `Wasm::num`).
+const BLOCK: u8 = 2; const LOOP: u8 = 3; const IF: u8 = 4; const END: u8 = 0xb; const BR: u8 = 0xc; const BR_IF: u8 = 0xd; const RETURN: u8 = 0xf;
+const DROP_: u8 = 0x1a; const GET: u8 = 0x20; const SETL: u8 = 0x21; const TEE: u8 = 0x22; const GGET: u8 = 0x23; const GSET: u8 = 0x24;
+const EQZ: u8 = 0x45; const EQ: u8 = 0x46; const LT: u8 = 0x48; const GT: u8 = 0x4a; const LE: u8 = 0x4c; const GE: u8 = 0x4e; // unsigned: + 1
+const ADD: u8 = 0x6a; const SUB: u8 = 0x6b; const MUL: u8 = 0x6c; const DIV: u8 = 0x6d; const REM: u8 = 0x6f; const AND: u8 = 0x71; const OR: u8 = 0x72; const XOR: u8 = 0x73; const SHL: u8 = 0x74; const SHR: u8 = 0x75;
+const WRAP: u8 = 0xa7; const EXT_S: u8 = 0xac; const EXT_U: u8 = 0xad; const X32: u8 = 0xc4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tk_ { Dead, Stack, Local, Frame } // a value: on the stack | in wasm local `n` | nowhere yet, an address in the frame; each plus `off`
+#[derive(Clone, Copy)]
+struct Tmp { k: Tk_, ty: u8, own: bool, n: u32, off: i32 }
+/// An operand: its wasm type matters only for constants. `load`: it is the address, plus `off`, of a value of that kind, `more`: from
+/// which that many more loads lead to it.
+#[derive(Clone, Copy)]
+struct Opd { r: Ref, ty: u8, load: u8, more: u8, off: i32 }
+fn od(r: Ref, ty: u8) -> Opd { Opd { r, ty, load: 0, more: 0, off: 0 } }
+/// An address: wasm local plus offset.
+type At = (u32, i32);
+
+pub struct Wasm {
+    code: Code, relocs: Vec<Reloc>, stats: Stats, depth: u32, icache: Vec<(u32, u32, u32)>,
+    pub fns: Vec<(u32, Sig)>, pub isigs: Vec<Sig>,
+    tmp: Vec<Tmp>, st: Vec<u32>, uses: Vec<u8>,
+    home: Vec<i32>, // per local: wasm local, or !frame offset; i32::MAX if unused
+    kinds: Vec<u8>,
+    groups: Vec<(u32, u8)>, nloc: u32, idle: [Vec<u32>; 2], dying: Vec<(u32, u8)>,
+    fp: u32, frame: u32, leaf: bool, cold: bool,
+    ctrl: Vec<u32>, // what is open: label, or NONE
+    start: Vec<(u32, u32, u32)>, // (position, !end, label) of blocks and loops
+    first: Vec<u32>, last: Vec<u32>, pos: Vec<u32>, evs: Vec<(u32, u32)>, top: Vec<(u32, u32, u32)>, ends: Vec<u32>,
+    ops: Vec<Opd>, fl: Vec<(Ref, i32, u8)>, setat: usize,
+    seq: Vec<u32>, // the instructions in the order they execute, if that is not theirs
+}
+#[inline]
+fn wt(k: u8) -> u8 { (k & 3 == 3) as u8 }
+/// Is a result of this type written to where the caller says?
+fn agg(g: &G, t: Ty) -> bool { t != t::NEVER && !g.is_unit(t) && !(mods(t) != 0) && g.layout(t).kind == 0 }
+fn result(g: &G, t: Ty) -> u64 { if t == t::NEVER || g.is_unit(t) { 0 } else if mods(t) != 0 && g.is_fat(t) { 3 } else { let k = if mods(t) != 0 { KPTR } else { g.layout(t).kind }; if k == 0 { 0 } else { 1 + wt(if mods(t) != 0 { 10 } else { k }) as u64 } } }
+
+impl Gen for Wasm {
+    fn new(cap: usize, sure: usize) -> Self {
+        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [vec![], vec![]], dying: vec![], fp: 0, frame: 0, leaf: false, cold: false,
+            ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, seq: vec![] }
+    }
+    fn code(&self) -> &Code { &self.code }
+    fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
+    fn stats(&self) -> &Stats { &self.stats }
+    fn depth(&mut self, d: u32) { self.depth = d; }
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { let _ = fnpos; crate::wasmlink::link(g, cgs, batches, insts, threads) }
+    fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
+        assert!(self.code.n + b.insts.len() * 96 + 16384 < self.code.bytes(), "code buffer full");
+        let n0 = self.begin();
+        let r0 = self.relocs.len();
+        self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));
+        if self.tmp.len() < b.insts.len() { self.tmp.resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 }); }
+        let rt = res(g, b.ltres, b.ret);
+        self.order(b);
+        self.nest(b);
+        let sig = self.homes(g, b, rt);
+        self.enter(g, b);
+        self.ctrl.clear(); self.ctrl.push(NONE);
+        if self.cold { self.op2(BLOCK, 0x40); self.ctrl.push(NONE); }
+        self.start.sort_unstable();
+        let mut next = 0;
+        self.open(&mut next, 0);
+        let (n, mut p) = (self.len(b), 0);
+        while p < n {
+            let i = self.sq(p);
+            let ins = b.insts[i];
+            self.flush();
+            match ins.op {
+                op::LABEL => {
+                    while let Some(p) = self.st.pop() { self.tmp[p as usize].k = Tk_::Dead; self.op(DROP_); }
+                    let l = root(b, ins.a);
+                    while *self.ctrl.last().unwrap() == l { self.ctrl.pop(); self.op(END); }
+                    self.open(&mut next, 2 * p as u32 + 1);
+                }
+                op::JMP => { let l = root(b, ins.a); if !self.falls(b, p, l) { self.br(BR, l); } p = self.skip(b, p, &mut next); continue; }
+                op::BRT | op::BRF => {
+                    let l = root(b, ins.b);
+                    if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; let k = self.k(g, b, c.ty); self.cmp(b, k, if ins.op == op::BRF { not(c.op) } else { c.op }, c.a, c.b); }
+                    else { self.take(b, &[od(ins.a, I32)]); if ins.op == op::BRF { self.op(EQZ); } }
+                    self.br(BR_IF, l);
+                    self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
+                }
+                op::TRAP => { self.br(BR, NONE - 1); p = self.skip(b, p, &mut next); continue; }
+                op::RET | op::RETG => {
+                    if ins.op == op::RETG {
+                        let r = result(g, rt);
+                        if agg(g, rt) { let s = self.at(b, ins.a); let d = self.at(b, ins.b); self.copy(d, s, g.layout(rt).size); }
+                        else if r != 0 { let s = self.at(b, ins.a); let k = if r == 3 { g.pk } else { self.kt(g, rt) }; self.load(k, s); if r == 3 { self.load(k, (s.0, s.1 + 4)); } }
+                    } else if ins.a != NOREF && !is_main { let y = (result(g, rt) == 2) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
+                    self.leave();
+                    self.op(RETURN);
+                    p = self.skip(b, p, &mut next);
+                    continue;
+                }
+                op::CALL | op::CALLG => { p += self.call(g, b, i); }
+                op::SET => {
+                    let (l, h) = (ins.a as usize, self.home[ins.a as usize]);
+                    if h == i32::MAX { self.drop1(b, ins.b); }
+                    else if h >= 0 { self.take1(b, ins.b, wt(self.kinds[l])); self.set(h as u32); }
+                    else { let k = self.kinds[l]; self.store(b, k, od(ins.b, wt(k)), (self.fp, !h)); }
+                }
+                op::STORE => {
+                    let k = self.k(g, b, ins.ty);
+                    // The address was often computed first.
+                    let off = self.take(b, &[od(ins.a, I32), od(ins.b, wt(k))]);
+                    self.mem(true, k, off + ins.x as i32);
+                }
+                op::COPY => { let e = ins.a as usize; let x = [b.extra[e], b.extra[e + 1], b.extra[e + 2], b.extra[e + 3]]; let n = g.layout(res(g, b.ltres, ins.ty)).size; let s = self.at(b, x[2]); let d = self.at(b, x[0]); self.copy((d.0, d.1 + x[1] as i32), (s.0, s.1 + x[3] as i32), n); }
+                op::FILL => self.fill(g, b, i),
+                op::DROP => self.drop_value(g, b, i),
+                op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
+                op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
+                op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
+                _ => {
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR) { self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    else if ins.x != FUSED { self.value(g, b, i); }
+                }
+            }
+            p += 1;
+        }
+        if !self.cold && !matches!(b.insts[self.sq(n - 1)].op, op::RET | op::RETG) { self.op(0); }
+        self.end(n0, r0, sig, b.insts.len());
+        (n0 as u32, self.code.n as u32)
+    }
+    /// The code that drops a value of type `t`: its own `drop`, then its fields.
+    fn glue(&mut self, g: &G, t: Ty) {
+        let n0 = self.begin(); let r0 = self.relocs.len();
+        (self.nloc, self.frame, self.cold) = (1, 0, false);
+        if let Tk::Array(e, n) = g.tys[t as usize] {
+            let (target, o) = g.drop_target(e, self.depth + 1);
+            self.each(n, |s, _| { s.get(0); s.addi(o as i32); s.bl(target); s.get(0); s.addi(g.layout(e).size as i32); s.set(0); });
+        } else {
+            if let Some(a) = g.adt(t).filter(|a| a.drop != 0) { let f = g.own_drop(a, t, self.depth + 1); self.get(0); self.bl(f); }
+            for f in g.drop_fields(t).chunk_by(|x, y| x.0 == y.0) {
+                self.if_variant(g, t, f[0].0, (0, 0));
+                for x in f { let (target, o) = g.drop_target(x.2, self.depth + 1); self.get(0); self.addi(g.field_off(t, x.1) as i32 + o as i32); self.bl(target); }
+                if f[0].0 != NONE { self.op(END); }
+            }
+        }
+        self.end(n0, r0, 1 << 2, 0);
+    }
+    fn clone_glue(&mut self, g: &G, t: Ty) {
+        let n0 = self.begin(); let r0 = self.relocs.len();
+        let (r, a) = (result(g, t), agg(g, t));
+        (self.nloc, self.frame, self.cold) = (1 + a as u32, 0, false);
+        if r != 0 { let k = if r == 3 { g.pk } else { self.kt(g, t) }; self.load(k, (0, 0)); if r == 3 { self.load(k, (0, 4)); } }
+        else if g.flat(t) { if a { self.copy((1, 0), (0, 0), g.layout(t).size); } }
+        else {
+            let one = |s: &mut Self, t: Ty, o: i32| {
+                let args = g.intern_tuple(&[t]);
+                let target = s.callee(g, FCLONE, args);
+                let r = result(g, t);
+                if r != 0 { s.get(1); }
+                s.get(0); s.addi(o);
+                if agg(g, t) { s.get(1); s.addi(o); }
+                s.bl(target);
+                if r == 3 { let (x, y) = (s.local(I32), s.local(I32)); s.set(x); s.set(y); s.get(y); s.mem(true, g.pk, o); s.get(1); s.get(x); s.mem(true, g.pk, o + 4); s.free(x, I32); s.free(y, I32); }
+                else if r != 0 { let k = s.kt(g, t); s.mem(true, k, o); }
+            };
+            if let Tk::Array(e, n) = g.tys[t as usize] { let z = g.layout(e).size as i32; self.each(n, |s, _| { one(s, e, 0); for r in [0, 1] { s.get(r); s.addi(z); s.set(r); } }); }
+            else {
+                self.copy((1, 0), (0, 0), g.layout(t).size);
+                for f in g.clone_fields(t).chunk_by(|x, y| x.0 == y.0) {
+                    self.if_variant(g, t, f[0].0, (0, 0));
+                    for x in f { one(self, x.2, g.field_off(t, x.1) as i32); }
+                    if f[0].0 != NONE { self.op(END); }
+                }
+            }
+        }
+        self.end(n0, r0, r | (1 + a as u64) << 2, 0);
+    }
+}
+fn root(b: &Ir, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
+fn not(o: u8) -> u8 { match o { op::EQ => op::NE, op::NE => op::EQ, op::LT => op::GE, op::GE => op::LT, op::GT => op::LE, _ => op::GT } }
+/// Size of the header in front of a body, at most; the body is made after such a gap.
+const GAP: usize = 64;
+
+impl Wasm {
+    // ---- encoding
+    #[inline(always)]
+    fn op(&mut self, x: u8) { unsafe { *self.code.p.add(self.code.n) = x; } self.code.n += 1; }
+    #[inline(always)]
+    fn op2(&mut self, x: u8, y: u8) { unsafe { (self.code.p.add(self.code.n) as *mut [u8; 2]).write([x, y]); } self.code.n += 2; }
+    #[inline]
+    fn leb(&mut self, mut v: u32) { while v > 127 { self.op(v as u8 | 128); v >>= 7; } self.op(v as u8); }
+    #[inline]
+    fn sleb(&mut self, mut v: i64) { while !(-64..64).contains(&v) { self.op(v as u8 | 128); v >>= 7; } self.op(v as u8 & 127); }
+    fn opl(&mut self, x: u8, v: u32) { if v < 128 { self.op2(x, v as u8) } else { self.op(x); self.leb(v) } }
+    fn i32(&mut self, v: i32) { self.op(0x41); self.sleb(v as i64); }
+    fn cons(&mut self, ty: u8, v: i64) { self.op(0x41 + ty); self.sleb(if ty == I32 { v as i32 as i64 } else { v }); }
+    /// Operation `o` of i32, or that of i64.
+    #[inline]
+    fn num(&mut self, o: u8, ty: u8) { self.op(if ty == I32 { o } else if o == EQZ { 0x50 } else if o < 0x50 { o + 11 } else { o + 18 }); }
+    fn get(&mut self, l: u32) {
+        if self.setat == self.code.n && l < 128 && unsafe { *self.code.p.add(self.code.n - 1) } == l as u8 { unsafe { *self.code.p.add(self.code.n - 2) = TEE; } self.setat = 0; return; }
+        self.opl(GET, l);
+    }
+    fn set(&mut self, l: u32) { self.opl(SETL, l); if l < 128 { self.setat = self.code.n; } }
+    fn tee(&mut self, l: u32) { self.opl(TEE, l); }
+    fn addi(&mut self, v: i32) { if v != 0 { self.i32(v); self.op(ADD); } }
+    /// Load or store of a value of kind `k`; the address is on the stack, before the value.
+    fn mem(&mut self, store: bool, k: u8, off: i32) {
+        const L: [u8; 8] = [0x2d, 0x2f, 0x28, 0x29, 0x2c, 0x2e, 0x28, 0x29]; const S: [u8; 4] = [0x3a, 0x3b, 0x36, 0x37];
+        if off < 0 { fail(0, "negative offset"); }
+        self.op2(if store { S[k as usize & 3] } else { L[k as usize & 7] }, k & 3); self.leb(off as u32);
+    }
+    fn load(&mut self, k: u8, a: At) { self.get(a.0); self.mem(false, k, a.1); }
+    fn ext(&mut self, k: u8) { match k & 7 { 0 | 1 => { self.i32(if k & 3 == 0 { 0xff } else { 0xffff }); self.op(AND); } 4 => self.op(0xc0), 5 => self.op(0xc1), _ => {} } }
+    fn rel(&mut self, target: u32, n: usize) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.code.n += n; }
+    fn bl(&mut self, target: u32) { self.op(0x10); self.rel(target, 4); }
+    /// Traps if what is on the stack is not 0.
+    fn trap(&mut self) { self.br(BR_IF, NONE - 1); }
+    fn br(&mut self, o: u8, l: u32) { let i = if l == NONE - 1 { 1 } else { self.ctrl.iter().rposition(|x| *x == l).expect("target of a jump is open") }; let d = self.ctrl.len() - 1 - i; self.opl(o, d as u32); }
+    // ---- functions
+    fn begin(&mut self) -> usize { let n = self.code.n; self.code.n += GAP; self.groups.clear(); for l in &mut self.idle { l.clear(); } self.dying.clear(); self.st.clear(); self.setat = 0; n }
+    /// Completes the function that `begin` began at `n0`: header, and moves the body up to it.
+    fn end(&mut self, n0: usize, r0: usize, sig: Sig, insts: usize) {
+        if self.cold { self.op(END); self.bl(RPANIC); self.op(0); }
+        self.op(END);
+        let body = self.code.n - n0 - GAP;
+        self.code.n = n0;
+        let groups = std::mem::take(&mut self.groups);
+        let size = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7) as usize;
+        let decl = size(groups.len() as u32) + groups.iter().map(|x| size(x.0) + 1).sum::<usize>();
+        let h = size((decl + body) as u32) + decl;
+        unsafe { std::ptr::copy(self.code.p.add(n0 + GAP), self.code.p.add(n0 + h), body); }
+        self.leb((decl + body) as u32); self.leb(groups.len() as u32);
+        for (n, t) in &groups { self.leb(*n); self.op(0x7f - t); }
+        self.groups = groups;
+        for r in &mut self.relocs[r0..] { r.at = r.at + h as u32 - GAP as u32; }
+        self.code.n = n0 + h + body;
+        self.fns.push((n0 as u32, sig));
+        self.stats.insts += insts; self.stats.bytes += self.code.n - n0;
+    }
+    fn local(&mut self, ty: u8) -> u32 {
+        if let Some(l) = self.idle[ty as usize].pop() { return l; }
+        self.new_local(ty)
+    }
+    fn new_local(&mut self, ty: u8) -> u32 { match self.groups.last_mut() { Some(x) if x.1 == ty => x.0 += 1, _ => self.groups.push((1, ty)) } self.nloc += 1; self.nloc - 1 }
+    fn free(&mut self, l: u32, ty: u8) { self.idle[ty as usize].push(l); }
+    /// Wasm locals whose last use was in the previous instruction can hold something else now.
+    fn flush(&mut self) { while let Some((l, t)) = self.dying.pop() { self.free(l, t); } }
+    fn order(&mut self, b: &Ir) {
+        self.seq.clear();
+        if b.hops.is_empty() { return; }
+        let mut i = 0;
+        while i < b.insts.len() { self.seq.push(i as u32); i += 1; if let Some(h) = b.hops.iter().find(|h| h.0 as usize == i) { i = h.1 as usize; } }
+    }
+    fn len(&self, b: &Ir) -> usize { if self.seq.is_empty() { b.insts.len() } else { self.seq.len() } }
+    #[inline]
+    fn sq(&self, p: usize) -> usize { if self.seq.is_empty() { p } else { self.seq[p] as usize } }
+    /// Is label `l` what comes after `p`?
+    fn falls(&self, b: &Ir, p: usize, l: u32) -> bool { p + 1 < self.len(b) && { let x = b.insts[self.sq(p + 1)]; x.op == op::LABEL && root(b, x.a) == l } }
+    /// The next label.
+    fn after(&self, b: &Ir, p: usize) -> usize { let mut j = p + 1; while j < self.len(b) && b.insts[self.sq(j)].op != op::LABEL { j += 1; } j }
+    /// Which blocks and loops to open where, from the order of the labels. A block ends at its label and begins at the start of the
+    /// basic block of the first jump to it, a loop spans from its label to the last jump back; where two would cross, the later one
+    /// begins earlier.
+    fn nest(&mut self, b: &Ir) {
+        self.start.clear(); self.evs.clear(); self.top.clear(); self.cold = false;
+        let nl = b.labels.len();
+        self.first.clear(); self.first.resize(nl, NONE); self.last.clear(); self.last.resize(nl, 0); self.pos.clear(); self.pos.resize(nl, NONE);
+        self.ends.clear();
+        let (n, mut p, mut bb) = (self.len(b), 0, 0u32);
+        let jump = |s: &mut Self, l: u32, p: usize, bb: u32| { let l = root(b, l) as usize; if s.pos[l] != NONE { s.last[l] = p as u32 + 1; } else if s.first[l] == NONE { s.first[l] = bb; } s.evs.push((p as u32, l as u32)); };
+        while p < n {
+            let ins = b.insts[self.sq(p)];
+            match ins.op {
+                op::LABEL => { let l = root(b, ins.a) as usize; if self.pos[l] == NONE { self.pos[l] = p as u32; } bb = 2 * p as u32 + 1; self.evs.push((p as u32, l as u32)); }
+                op::BRT | op::BRF => { jump(self, ins.b, p, bb); bb = 2 * p as u32 + 2; }
+                op::JMP | op::TRAP | op::RET | op::RETG => {
+                    if ins.op == op::JMP && !self.falls(b, p, root(b, ins.a)) { jump(self, ins.a, p, bb); }
+                    if ins.op == op::TRAP { self.cold = true; }
+                    p = self.after(b, p);
+                    continue;
+                }
+                op::MUL..=op::SHR | op::NEG | op::CHKIDX | op::CHKLE => self.cold = true,
+                _ => {}
+            }
+            p += 1;
+        }
+        for e in 0..self.evs.len() {
+            let (i, l) = self.evs[e];
+            let li = l as usize;
+            // Positions: 2i is before instruction i, 2i + 1 after it.
+            let (s, end) = if self.pos[li] == i { if self.first[li] == NONE { continue; } (self.first[li], 2 * i) } else if self.last[li] == i + 1 { (2 * self.pos[li] + 1, 2 * i + 2) } else { continue };
+            let lp = self.pos[li] != i;
+            let mut s = s;
+            while let Some(&(x, y, _)) = self.top.last() { if y <= s { break; } if x < s { if lp { fail(0, "jump into a loop"); } s = x; } self.top.pop(); }
+            self.top.push((s, end, l));
+            self.start.push((s, !end, l | (lp as u32) << 31));
+            if lp { self.ends.push(i); }
+        }
+    }
+    /// Opens what begins at positions up to `p`.
+    fn open(&mut self, next: &mut usize, p: u32) {
+        if *next >= self.start.len() || self.start[*next].0 > p { return; }
+        self.spill(0);
+        while *next < self.start.len() && self.start[*next].0 <= p { let l = self.start[*next].2; self.op2(if l >> 31 != 0 { LOOP } else { BLOCK }, 0x40); self.ctrl.push(l & !(1 << 31)); *next += 1; }
+    }
+    /// Closes the loops whose last jump is instruction `i`.
+    fn loops(&mut self, i: usize) {
+        while let Some(&l) = self.ctrl.last() { if l >= NONE - 1 || self.last[l as usize] != i as u32 + 1 || self.pos[l as usize] > i as u32 { break; } self.ctrl.pop(); self.last[l as usize] = 0; self.op(END); }
+    }
+    /// Skips unreachable instructions after a jump.
+    fn skip(&mut self, b: &Ir, i: usize, next: &mut usize) -> usize {
+        for p in self.st.drain(..) { self.tmp[p as usize].k = Tk_::Dead; }
+        self.loops(i);
+        let j = self.after(b, i);
+        self.open(next, 2 * j as u32);
+        j
+    }
+    /// The kind of what an instruction makes.
+    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE => 8, _ => g.pk } }
+    fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
+        let n = b.locals.len();
+        self.leaf = b.ncalls == 0;
+        self.home.clear(); self.home.resize(n, i32::MAX);
+        self.kinds.clear(); self.kinds.resize(n, 0);
+        let (mut mem, mut pair) = (0u32, false);
+        for i in 0..n {
+            let l = b.locals[i];
+            let unused = l.end == 0 && l.weight == 0 && !pair;
+            let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
+            self.kinds[i] = if l.ty == NONE { 0 } else if lay.kind != 0 { lay.kind } else { g.pk };
+            if unused { continue; }
+            if l.flags & DFLAG != 0 { self.kinds[i] = 8; if g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = 0; } }
+            else if l.flags & MEM != 0 || pair {
+                let (sz, al) = (lay.size, lay.align as u32);
+                mem = (mem + al - 1) & !(al - 1);
+                self.home[i] = !(mem as i32); mem += sz;
+                pair = l.flags & PAIR != 0;
+            } else { self.home[i] = 0; }
+        }
+        // Locals for values that live longer than temporaries do have no type of their own.
+        for (i, ins) in b.insts.iter().enumerate() {
+            let (l, k) = if ins.x & CROSS != 0 && ins.uses != 0 { (cross(b, i), NONE) } else if ins.op == op::SET { (ins.a as usize, ins.b) } else { continue };
+            if self.kinds[l] == 0 { self.kinds[l] = if k == NONE { self.made(g, b, i) } else { match rk(k) { TMP => self.made(g, b, ri(k)), LOC => self.kinds[ri(k)], _ => 0 } }; }
+        }
+        for k in &mut self.kinds { if *k == 0 { *k = g.pk; } }
+        // What has no size needs an address too.
+        if mem == 0 && self.home.iter().any(|h| *h < 0) { mem = 1; }
+        self.frame = (mem + 15) & !15;
+        let mut sig = result(g, rt);
+        let mut np = 0;
+        let mut param = |ty: u8| { if np >= SMAX { fail(0, "unsupported: this many parameters"); } sig |= (ty as u64) << (8 + np); np += 1; np - 1 };
+        for &p in b.params {
+            let l = (p & 0x3fff_ffff) as usize;
+            let i = param(if matches!(p >> 30, PM_REG | PM_LO) && !(p >> 30 == PM_LO && g.is_fat(res(g, b.ltres, b.locals[l].ty))) { wt(self.kinds[l]) } else { I32 });
+            if p >> 30 == PM_REG && self.home[l] == 0 { self.home[l] = i as i32 | 1 << 30; }
+        }
+        if agg(g, rt) { let i = param(I32); let l = ri(b.sret); if self.home[l] == 0 { self.home[l] = i as i32 | 1 << 30; } }
+        self.nloc = np;
+        for ty in [I32, I64] { for i in 0..n { if self.home[i] == 0 && wt(self.kinds[i]) == ty { self.home[i] = self.new_local(ty) as i32 | 1 << 30; } } if ty == I32 && self.frame != 0 { self.fp = self.new_local(I32); } }
+        for h in &mut self.home { if *h >= 0 && *h != i32::MAX { *h &= !(1 << 30); } }
+        sig | (np as u64) << 2
+    }
+    fn enter(&mut self, g: &G, b: &Ir) {
+        if self.frame != 0 { self.op2(GGET, 0); self.i32(self.frame as i32); self.op(SUB); if self.leaf { self.opl(SETL, self.fp); } else { self.tee(self.fp); self.op2(GSET, 0); } }
+        for (i, &p) in b.params.iter().enumerate() {
+            let l = (p & 0x3fff_ffff) as usize;
+            let (h, i) = (self.home[l], i as u32);
+            if h >= 0 { continue; }
+            let t = res(g, b.ltres, b.locals[l].ty);
+            match p >> 30 {
+                PM_REG => { self.get(self.fp); self.get(i); self.mem(true, self.kinds[l], !h); }
+                PM_LO => { let k = if g.is_fat(t) { g.pk } else { self.kt(g, t) }; self.get(self.fp); self.get(i); self.mem(true, k, !h); }
+                PM_HI => { self.get(self.fp); self.get(i); self.mem(true, g.pk, !h + 4); }
+                _ => self.copy((self.fp, !h), (i, 0), g.layout(t).size),
+            }
+        }
+        if b.ndrops != 0 { for (i, l) in b.locals.iter().enumerate() { if l.flags & DFLAG != 0 && l.depth == 2 && self.home[i] != i32::MAX { self.i32(1); self.set(self.home[i] as u32); } } }
+    }
+    /// Gives the frame back; leaves alone what is on the stack.
+    fn leave(&mut self) { if self.frame != 0 && !self.leaf { self.get(self.fp); self.i32(self.frame as i32); self.op(ADD); self.op2(GSET, 0); } }
+    // ---- operands
+    fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return g.pk; } self.kt(g, res(g, b.ltres, t)) }
+    fn kt(&self, g: &G, t: Ty) -> u8 { if mods(t) != 0 { g.pk } else { g.layout(t).kind } }
+    fn is_tmp(b: &Ir, r: Ref) -> bool { rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 }
+    fn pending(&self, b: &Ir, r: Ref) -> bool { Self::is_tmp(b, r) && self.tmp[ri(r)].k == Tk_::Stack }
+    /// Moves the temporaries on the stack from the `from`th on to locals.
+    fn spill(&mut self, from: usize) {
+        while self.st.len() > from { let t = self.st.pop().unwrap() as usize; let ty = self.tmp[t].ty; let l = self.local(ty); self.set(l); (self.tmp[t].k, self.tmp[t].n, self.tmp[t].own) = (Tk_::Local, l, true); self.stats.spills += 1; }
+    }
+    fn done(&mut self, t: usize) {
+        if self.uses[t] == 255 { return; }
+        self.uses[t] = self.uses[t].saturating_sub(1);
+        if self.uses[t] == 0 { let x = self.tmp[t]; if x.k == Tk_::Local && x.own { self.dying.push((x.n, x.ty)); } self.tmp[t].k = Tk_::Dead; }
+    }
+    /// Pushes an operand that is not pending. If `lazy`, returns what must still be added to it.
+    fn push(&mut self, b: &Ir, o: Opd, lazy: bool) -> i32 {
+        let mut off = 0;
+        let l = match rk(o.r) { TMP => { let t = ri(o.r); if b.insts[t].x & CROSS != 0 { Some(cross(b, t)) } else { let x = self.tmp[t]; match x.k { Tk_::Local => self.get(x.n), Tk_::Frame => self.get(self.fp), _ => self.cons(x.ty, 0) } off = x.off; self.done(t); None } } LOC => Some(ri(o.r)), IMM | BIG => { self.cons(o.ty, b.cval(o.r).unwrap()); None } ADDR => { self.get(self.fp); off = !self.home[ri(o.r)]; None } _ => { self.op(0x41); self.rel(ROBJ | ri(o.r) as u32, 5); None } };
+        if let Some(l) = l { let h = self.home[l]; if h == i32::MAX { self.cons(wt(self.kinds[l]), 0); } else if h >= 0 { self.get(h as u32); } else { self.get(self.fp); self.mem(false, self.kinds[l], !h); } }
+        if o.load != 0 { self.mem(false, o.load, off + o.off); for _ in 0..o.more { self.mem(false, o.load, 0); } return 0; }
+        off += o.off;
+        if lazy && off >= 0 { return off; }
+        self.addi(off); 0
+    }
+    /// Gets all operands on the stack in order; those that are pending there already in this order stay. Returns what must still be added to the first.
+    fn take(&mut self, b: &Ir, ops: &[Opd]) -> i32 {
+        let n = ops.len();
+        let j = loop {
+            let mut j = n.min(self.st.len());
+            // Only the first can wait for its offset, and the last of those on the stack gets it now.
+            while j > 0 && !(0..j).all(|i| ops[i].load == 0 && ops[i].r == self.st[self.st.len() - j + i] && (i == 0 || i + 1 == j || self.tmp[ri(ops[i].r)].off + ops[i].off == 0)) { j -= 1; }
+            match ops[j..].iter().filter(|o| self.pending(b, o.r)).map(|o| self.st.iter().position(|t| *t == o.r).unwrap()).min() { Some(p) => self.spill(p), None => break j }
+        };
+        let mut off = 0;
+        for i in 0..j { let t = ri(ops[i].r); let o = self.tmp[t].off + ops[i].off; if i == 0 && o >= 0 { off = o; } else if i + 1 == j { self.addi(o); } else if o != 0 { fail(0, "negative offset"); } self.tmp[t].k = Tk_::Dead; self.uses[t] = 0; }
+        self.st.truncate(self.st.len() - j);
+        for (i, o) in ops.iter().enumerate().skip(j) { let r = self.push(b, *o, i == 0); if i == 0 { off = r; } }
+        off
+    }
+    /// Like `take` for one, with nothing left to add.
+    fn take1(&mut self, b: &Ir, r: Ref, ty: u8) { let o = self.take(b, &[od(r, ty)]); self.addi(o); }
+    fn take2(&mut self, b: &Ir, x: Ref, y: Ref, ty: u8) { if !Self::is_tmp(b, x) && rk(x) != ADDR || Self::is_tmp(b, x) && self.tmp[ri(x)].off == 0 { let o = self.take(b, &[od(x, ty), od(y, ty)]); debug_assert!(o == 0); } else { let l = self.dup(b, x, ty); self.take1(b, y, ty); let t = self.local(ty); self.set(t); self.get(l); self.get(t); self.dying.push((t, ty)); } }
+    /// The wasm local that has operand `r`; valid during this instruction.
+    fn dup(&mut self, b: &Ir, r: Ref, ty: u8) -> u32 {
+        if !self.pending(b, r) {
+            let l = match rk(r) { TMP if b.insts[ri(r)].x & CROSS != 0 => self.home[cross(b, ri(r))], TMP => { let x = self.tmp[ri(r)]; if x.k == Tk_::Local && x.off == 0 { self.done(ri(r)); x.n as i32 } else { -1 } } LOC => self.home[ri(r)], _ => -1 };
+            if l >= 0 && l != i32::MAX { return l as u32; }
+        }
+        self.take1(b, r, ty);
+        let l = self.local(ty); self.set(l); self.dying.push((l, ty)); l
+    }
+    /// The same for an address.
+    fn at(&mut self, b: &Ir, r: Ref) -> At {
+        if rk(r) == ADDR { return (self.fp, !self.home[ri(r)]); }
+        if Self::is_tmp(b, r) && self.tmp[ri(r)].off >= 0 {
+            let x = self.tmp[ri(r)];
+            match x.k { Tk_::Frame => { self.done(ri(r)); return (self.fp, x.off); } Tk_::Local => { self.done(ri(r)); return (x.n, x.off); } _ => {} }
+            let o = self.take(b, &[od(r, I32)]);
+            let l = self.local(I32); self.set(l); self.dying.push((l, I32));
+            return (l, o);
+        }
+        (self.dup(b, r, I32), 0)
+    }
+    /// The operand is not needed after all.
+    fn drop1(&mut self, b: &Ir, r: Ref) {
+        if !Self::is_tmp(b, r) || self.uses[ri(r)] == 0 { return; }
+        if self.pending(b, r) { let p = self.st.iter().position(|t| *t == r).unwrap(); self.spill(p + 1); self.st.pop(); self.op(DROP_); self.tmp[ri(r)].k = Tk_::Dead; self.uses[ri(r)] = 0; } else { self.done(ri(r)); }
+    }
+    /// The result of instruction `i` is on the stack, but for `off`.
+    fn out(&mut self, b: &Ir, i: usize, ty: u8, mut off: i32) {
+        let ins = b.insts[i];
+        if ins.x & CROSS != 0 && ins.uses != 0 { let h = self.home[cross(b, i)]; if h == i32::MAX { self.op(DROP_); } else { self.addi(off); if h >= 0 { self.set(h as u32); } else { let t = self.local(ty); self.set(t); self.get(self.fp); self.get(t); self.mem(true, 8 | 2 | ty, !h); self.free(t, ty); } } return; }
+        if self.uses[i] == 0 { return self.op(DROP_); }
+        if off < 0 { self.addi(off); off = 0; }
+        self.tmp[i] = Tmp { k: Tk_::Stack, ty, own: true, n: 0, off };
+        if self.uses[i] == 1 { self.st.push(i as u32); } else { let l = self.local(ty); self.set(l); (self.tmp[i].k, self.tmp[i].n) = (Tk_::Local, l); }
+    }
+    /// Result `i` = pointer `x` + `off`.
+    fn address(&mut self, b: &Ir, i: usize, x: Ref, off: i32) {
+        let ins = b.insts[i];
+        let fo = if rk(x) == ADDR { Some(!self.home[ri(x)]) } else if Self::is_tmp(b, x) && self.tmp[ri(x)].k == Tk_::Frame { Some(self.tmp[ri(x)].off) } else { None };
+        if let (Some(o), 0) = (fo, ins.x & CROSS) { self.drop1(b, x); self.tmp[i] = Tmp { k: Tk_::Frame, ty: I32, own: false, n: 0, off: o + off }; return; }
+        let o = self.take(b, &[od(x, I32)]);
+        self.out(b, i, I32, o + off);
+    }
+    fn cmp(&mut self, b: &Ir, k: u8, o: u8, x: Ref, y: Ref) {
+        let ty = wt(k);
+        // In the order that keeps what is pending on the stack.
+        let (x, y, o) = if self.pending(b, y) && !self.pending(b, x) { (y, x, match o { op::LT => op::GT, op::GT => op::LT, op::LE => op::GE, op::GE => op::LE, _ => o }) } else { (x, y, o) };
+        if b.cval(y) == Some(0) && matches!(o, op::EQ | op::NE) { self.take1(b, x, ty); self.num(EQZ, ty); if o == op::NE { self.op(EQZ); } return; }
+        self.take2(b, x, y, ty);
+        let u = (k & 4 == 0) as u8;
+        self.num(match o { op::EQ => EQ, op::NE => EQ + 1, op::LT => LT + u, op::GT => GT + u, op::LE => LE + u, _ => GE + u }, ty);
+    }
+    /// Copies `n` bytes.
+    fn copy(&mut self, d: At, s: At, n: u32) {
+        if n > 32 { self.get(d.0); self.addi(d.1); self.get(s.0); self.addi(s.1); self.i32(n as i32); self.op2(0xfc, 10); return self.op2(0, 0); }
+        let mut o = 0;
+        for k in [3u8, 2, 1, 0] { while n - o >= 1 << k { self.get(d.0); self.get(s.0); self.mem(false, k, s.1 + o as i32); self.mem(true, k, d.1 + o as i32); o += 1 << k; } }
+    }
+    fn store(&mut self, b: &Ir, k: u8, v: Opd, a: At) {
+        if self.pending(b, v.r) { let l = self.dup(b, v.r, v.ty); self.get(a.0); self.get(l); } else { self.get(a.0); self.push(b, v, false); }
+        self.mem(true, k, a.1);
+    }
+    /// Counts down from `n`, and does `f` as often.
+    fn each(&mut self, n: u32, f: impl FnOnce(&mut Self, u32)) {
+        if n == 0 { return; }
+        let c = self.local(I32);
+        self.i32(n as i32); self.set(c);
+        self.op2(LOOP, 0x40);
+        f(self, c);
+        self.get(c); self.i32(1); self.op(SUB); self.tee(c); self.op2(BR_IF, 0); self.op(END);
+        self.free(c, I32);
+    }
+    fn fill(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let e = ins.a as usize;
+        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], b.extra[e + 3]);
+        let l = g.layout(res(g, b.ltres, ins.ty));
+        if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
+        let scalar = l.kind != 0 && ins.x == 0;
+        let v = b.cval(val);
+        if scalar && (l.size == 1 || v == Some(0)) {
+            let (v, dying) = if v.is_none() { (self.dup(b, val, I32), true) } else { (0, false) };
+            let d = self.at(b, dp);
+            self.get(d.0); self.addi(d.1 + doff);
+            if dying { self.get(v); } else { self.i32(b.cval(val).unwrap() as u8 as i32); }
+            self.i32((cnt * l.size) as i32); self.op2(0xfc, 11); return self.op(0);
+        }
+        let ty = wt(l.kind);
+        let (v, s) = if scalar { (self.dup(b, val, ty), (0, 0)) } else { (0, self.at(b, val)) };
+        let d = self.at(b, dp);
+        let p = self.local(I32);
+        self.get(d.0); self.addi(d.1 + doff); self.set(p);
+        self.each(cnt, |c, _| { if scalar { c.get(p); c.get(v); c.mem(true, l.kind, 0); } else { c.copy((p, 0), s, l.size); } c.get(p); c.addi(l.size as i32); c.set(p); });
+        self.free(p, I32);
+    }
+    fn value(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let (x, y) = (ins.a, ins.b);
+        match ins.op {
+            op::PADD => return self.address(b, i, x, y as i32),
+            op::FIELD => return self.address(b, i, x, g.field_off(res(g, b.ltres, ins.ty), y) as i32),
+            op::ELEM => {
+                let sz = g.layout(res(g, b.ltres, ins.ty)).size;
+                if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
+                let off = if self.pending(b, y) && !self.pending(b, x) { self.take1(b, y, I32); self.scale(sz); let o = self.push(b, od(x, I32), true); self.op(ADD); o } else { let o = self.take(b, &[od(x, I32), od(y, I32)]); self.scale(sz); self.op(ADD); o };
+                return self.out(b, i, I32, off);
+            }
+            op::SIZEOF => { self.i32(g.layout(res(g, b.ltres, ins.ty)).size as i32); return self.out(b, i, I32, 0); }
+            op::ACONST | op::ACADDR => {
+                let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
+                let ty = if ins.op == op::ACONST { let ty = wt(self.k(g, b, ins.ty)); self.cons(ty, g.kinsts[v as usize].val); ty } else { let o = crate::ceval::obj(g, v); self.op(0x41); self.rel(ROBJ | o, 5); I32 };
+                return self.out(b, i, ty, 0);
+            }
+            op::FNADDR => { let t = RADDR | g.code_of(res(g, b.ltres, y), self.depth + 1); self.op(0x41); self.rel(t, 5); return self.out(b, i, I32, 0); }
+            _ => {}
+        }
+        let k = self.k(g, b, ins.ty);
+        let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
+        let u = !sg as u8;
+        let bits = 8i64 << (k & 3);
+        match ins.op {
+            op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }
+            op::CAST => {
+                let from = self.k(g, b, y);
+                self.take1(b, x, wt(from));
+                if b.cval(x).is_some() && y == ins.ty { return self.out(b, i, ty, 0); }
+                match (wt(from), ty) { (I32, I64) => self.op(if from & 4 != 0 { EXT_S } else { EXT_U }), (I64, I32) => self.op(WRAP), _ => {} }
+                if small && (k & 3 <= from & 3 || from & 4 != 0 && !sg) && (k & 7) != (from & 7) { self.ext(k); }
+            }
+            op::EQ..=op::GE => { self.cmp(b, k, ins.op, x, y); return self.out(b, i, I32, 0); }
+            op::NOT => {
+                if res(g, b.ltres, ins.ty) == t::BOOL { self.take1(b, x, ty); self.op(EQZ); } else { self.take1(b, x, ty); self.cons(ty, if small && !sg { (1 << bits) - 1 } else { -1 }); self.num(XOR, ty); }
+            }
+            op::NEG => {
+                let l = self.dup(b, x, ty);
+                self.get(l); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.trap();
+                self.cons(ty, 0); self.get(l); self.num(SUB, ty);
+            }
+            op::ADD | op::SUB | op::MUL => self.checked(b, ins.op, k, x, y),
+            op::WADD | op::WSUB | op::WMUL | op::AND | op::OR | op::XOR => {
+                let o = match ins.op { op::WADD => ADD, op::WSUB => SUB, op::WMUL => MUL, op::AND => AND, op::OR => OR, _ => XOR };
+                let (x, y) = if o != SUB && self.pending(b, y) && !self.pending(b, x) { (y, x) } else { (x, y) };
+                self.take2(b, x, y, ty); self.num(o, ty);
+                if small && o < AND { self.ext(k); }
+            }
+            op::DIV | op::REM => {
+                let o = if ins.op == op::DIV { DIV } else { REM } + u;
+                match b.cval(y) {
+                    Some(v) if v != 0 && !(sg && v == -1) => { self.take2(b, x, y, ty); self.num(o, ty); }
+                    c => {
+                        let n = self.pending(b, x).then(|| self.st.len());
+                        let _ = n;
+                        let m = self.dup(b, y, ty);
+                        let n = self.dup(b, x, ty);
+                        if c != Some(-1) { self.get(m); self.num(EQZ, ty); self.trap(); }
+                        if sg { self.get(n); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.get(m); self.cons(ty, -1); self.num(EQ, ty); self.op(AND); self.trap(); }
+                        self.get(n); self.get(m); self.num(o, ty);
+                    }
+                }
+            }
+            _ => {
+                let o = if ins.op == op::SHL { SHL } else { SHR + u };
+                match b.cval(y) {
+                    Some(v) if (0..bits).contains(&v) => { self.take1(b, x, ty); if v != 0 { self.cons(ty, v); self.num(o, ty); } }
+                    _ => {
+                        let yt = self.wty(b, y);
+                        let m = self.dup(b, y, yt);
+                        self.get(m); self.cons(yt, bits); self.num(GE + 1, yt); self.trap();
+                        self.take1(b, x, ty); self.get(m);
+                        match (yt, ty) { (I32, I64) => self.op(EXT_U), (I64, I32) => self.op(WRAP), _ => {} }
+                        self.num(o, ty);
+                    }
+                }
+                if small && o == SHL { self.ext(k); }
+            }
+        }
+        self.out(b, i, ty, 0);
+    }
+    fn wty(&self, b: &Ir, r: Ref) -> u8 { match rk(r) { TMP if b.insts[ri(r)].x & CROSS != 0 => wt(self.kinds[cross(b, ri(r))]), TMP => self.tmp[ri(r)].ty, LOC => wt(self.kinds[ri(r)]), _ => I32 } }
+    fn scale(&mut self, sz: u32) { if sz == 1 { return; } if sz.is_power_of_two() { self.i32(sz.trailing_zeros() as i32); self.op(SHL); } else { self.i32(sz as i32); self.op(MUL); } }
+    /// Sum, difference or product, or trap.
+    fn checked(&mut self, b: &Ir, o: u8, k: u8, x: Ref, y: Ref) {
+        let (ty, sg) = (wt(k), k & 4 != 0);
+        let w = match o { op::ADD => ADD, op::SUB => SUB, _ => MUL };
+        let (x, y) = if o != op::SUB && (b.cval(x).is_some() || self.pending(b, y) && !self.pending(b, x)) { (y, x) } else { (x, y) };
+        if k & 3 < 2 {
+            // Exact in 32 bits, but for u16 * u16, which is then too large as an unsigned number.
+            let r = self.local(I32);
+            self.take2(b, x, y, I32); self.op(w); self.tee(r);
+            if sg { self.ext(k); self.get(r); self.op(EQ + 1); } else { self.i32((1 << (8 << (k & 3))) - 1); self.op(GT + 1); }
+            self.trap(); self.get(r);
+            return self.dying.push((r, I32));
+        }
+        if o == op::MUL {
+            if ty == I64 { self.take2(b, x, y, I64); return self.bl(RPANIC | 1 + sg as u32); }
+            let e = if sg { EXT_S } else { EXT_U };
+            let r = self.local(I64);
+            if b.cval(y).is_none() && self.pending(b, y) && self.pending(b, x) { let l = self.dup(b, y, I32); self.take1(b, x, I32); self.op(e); self.get(l); self.op(e); }
+            else { self.take1(b, x, I32); self.op(e); if let Some(v) = b.cval(y) { self.cons(I64, v); } else { self.take1(b, y, I32); self.op(e); } }
+            self.num(MUL, I64); self.tee(r);
+            if sg { self.op(X32); self.get(r); self.num(EQ + 1, I64); } else { self.cons(I64, 32); self.num(SHR + 1, I64); self.op(WRAP); }
+            self.trap(); self.get(r); self.op(WRAP);
+            return self.dying.push((r, I64));
+        }
+        let c = b.cval(y);
+        let l = if c.is_none() { Some(self.dup(b, y, ty)) } else { None };
+        let n = self.dup(b, x, ty);
+        let val = |s: &mut Self| if let Some(l) = l { s.get(l) } else { s.cons(ty, c.unwrap()) };
+        if !sg && o == op::SUB { self.get(n); val(self); self.num(LT + 1, ty); self.trap(); self.get(n); val(self); return self.num(SUB, ty); }
+        let r = self.local(ty);
+        self.get(n); val(self); self.num(w, ty); self.tee(r);
+        if !sg { self.get(n); self.num(LT + 1, ty); }
+        else if let Some(c) = c { self.get(n); self.num(if (c < 0) == (o == op::ADD) { GT } else { LT }, ty); }
+        else {
+            // The sign is wrong: ((r ^ n) & (r ^ m)) < 0, for a difference ((n ^ m) & (n ^ r)) < 0.
+            self.get(n); self.num(XOR, ty); if o == op::ADD { self.get(r) } else { self.get(n) } val(self); self.num(XOR, ty); self.num(AND, ty); self.cons(ty, 0); self.num(LT, ty);
+        }
+        self.trap(); self.get(r);
+        self.dying.push((r, ty));
+    }
+    // ---- calls
+    /// Returns how many instructions after it are done too.
+    fn call(&mut self, g: &G, b: &Ir, i: usize) -> usize {
+        let ins = b.insts[i];
+        let x = ins.b as usize;
+        let n = (b.extra[x] & !GRET) as usize;
+        let sret = b.extra[x + 1];
+        let rt = res(g, b.ltres, ins.ty);
+        let mut ops = std::mem::take(&mut self.ops);
+        ops.clear();
+        let (mut code, mut ptr) = (NONE, (NOREF, 0));
+        if ins.op == op::CALLG {
+            self.fl.clear();
+            for j in 0..n {
+                let (a, t) = (b.extra[x + 2 + j], b.extra[x + 2 + n + j]);
+                if t == NONE { self.fl.push((a, 0, 0)); continue; }
+                let t = res(g, b.ltres, t);
+                if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, g.pk)); self.fl.push((a, g.pw as i32, g.pk)); } else { let k = self.kt(g, t); if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
+            }
+            let mut more = 0;
+            if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
+            for &(r, off, load) in &self.fl { ops.push(Opd { r, ty: I32, load, more: 0, off }); }
+            if more != 0 { ops[0].more = more as u8; }
+        } else { for j in 0..n { ops.push(od(b.extra[x + 2 + j], I32)); } }
+        let mut sig = result(g, rt);
+        for (j, o) in ops.iter().enumerate() { let ty = if o.load != 0 { wt(o.load) } else { self.wty(b, o.r) }; if j as u32 >= SMAX { fail(0, "unsupported: this many parameters"); } sig |= (ty as u64) << (8 + j); }
+        if agg(g, rt) { ops.push(od(sret, I32)); }
+        sig |= (ops.len() as u64) << 2;
+        if ptr.0 != NOREF { ops.push(Opd { r: ptr.0, ty: I32, load: if ptr.1 != 0 { g.pk } else { 0 }, more: (ptr.1 as u8).saturating_sub(1), off: 0 }); }
+        let o = self.take(b, &ops);
+        if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
+        self.ops = ops;
+        let target = if ins.a & GENF == 0 { RFN | ins.a } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        if target == NONE { let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); } else { self.bl(target); if target & RINST == 0 && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
+        let r = result(g, rt);
+        if b.extra[x] & GRET != 0 {
+            // The result's class was unknown to the body, which expects it in memory.
+            let h = !self.home[ri(sret)];
+            if r == 3 { let l = self.local(I32); self.set(l); self.get(self.fp); self.get(l); self.mem(true, g.pk, h + 4); self.free(l, I32); }
+            if r != 0 { let k = if r == 3 { g.pk } else { self.kt(g, rt) }; let l = self.local(wt(k)); self.set(l); self.get(self.fp); self.get(l); self.mem(true, k, h); self.free(l, wt(k)); }
+            return 0;
+        }
+        if r != 3 { if r != 0 { self.out(b, i, (r == 2) as u8, 0); } return 0; }
+        // Two results, of which the second is on top.
+        let single = |s: &Self, i: usize| b.insts[i].x & CROSS == 0 && s.uses[i] == 1;
+        if single(self, i + 1) && !single(self, i) { let l = self.local(I32); self.set(l); self.tmp[i + 1] = Tmp { k: Tk_::Local, ty: I32, own: true, n: l, off: 0 }; self.out(b, i, I32, 0); }
+        else if single(self, i + 1) { for t in [i, i + 1] { self.tmp[t] = Tmp { k: Tk_::Stack, ty: I32, own: true, n: 0, off: 0 }; self.st.push(t as u32); } }
+        else { self.out(b, i + 1, I32, 0); self.out(b, i, I32, 0); }
+        1
+    }
+    /// Adds `o` to the first of the operands, which are on the stack.
+    fn shift(&mut self, ops: &[Opd], b: &Ir, o: i32) {
+        let ls: Vec<(u32, u8)> = ops[1..].iter().rev().map(|x| { let ty = if x.load != 0 { wt(x.load) } else { self.wty(b, x.r) }; let l = self.local(ty); self.set(l); (l, ty) }).collect();
+        self.addi(o);
+        for &(l, ty) in ls.iter().rev() { self.get(l); self.free(l, ty); }
+    }
+    /// See `Cg::call_val`.
+    fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (u32, (Ref, u32), u32) {
+        let (f, s, n) = b.gcalls[(c & !GENF) as usize];
+        let mut t = if n == TUPLE { g.tuple_of(res(g, b.ltres, s))[0] } else { b.gargs[s as usize] };
+        let a = self.fl[0].0;
+        let mut d = 0;
+        while mods(t) != 0 { t = g.deref(t).1; d += 1; }
+        match g.tys[t as usize] {
+            Tk::FnPtr(_) => { self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
+            Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
+            Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { f } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
+        }
+    }
+    /// See `Cg::callee`.
+    fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
+        let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
+        let e = self.icache[c];
+        if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
+        let r = if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        self.icache[c] = (f, t, r + 1);
+        r
+    }
+    // ---- drop
+    /// Unless `v` is NONE: opens an `if` for the case that the enum at `a` is of that variant.
+    fn if_variant(&mut self, g: &G, t: Ty, v: u32, a: At) {
+        if v == NONE { return; }
+        let k = g.adt(t).unwrap().tag;
+        self.load(k, a); self.cons(wt(k), g.variants[v as usize].disc); self.num(EQ, wt(k)); self.op2(IF, 0x40);
+    }
+    fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let t = res(g, b.ltres, ins.ty);
+        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
+        let at = self.at(b, ins.a);
+        if ins.x & DF_OPEN != 0 {
+            let x = ins.b as usize;
+            let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
+            return self.rest(g, b, &st, 0, t, at);
+        }
+        self.drop_at(g, t, if ins.x & DF_FLAG != 0 { ins.b } else { ST_LIVE }, at);
+    }
+    /// Drops the value at `at`, if flag `f` is set or `ST_LIVE`.
+    fn drop_at(&mut self, g: &G, t: Ty, f: u32, at: At) {
+        if f != ST_LIVE { self.get(self.home[f as usize] as u32); self.op2(IF, 0x40); }
+        let (target, o) = g.drop_target(t, self.depth + 1);
+        self.get(at.0); self.addi(at.1 + o as i32); self.bl(target);
+        if f != ST_LIVE { self.op(END); }
+    }
+    /// See `Cg::open`.
+    fn rest(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: At) {
+        let (path, own) = st[q];
+        if !g.needs_drop(t) { return; }
+        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at); } return; }
+        for f in g.drop_fields(t).chunk_by(|x, y| x.0 == y.0) {
+            let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+            if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
+            self.if_variant(g, t, f[0].0, at);
+            for &(_, i, ty) in f {
+                let at = (at.0, at.1 + g.field_off(t, i) as i32);
+                match kid(i) { Some(k) => self.rest(g, b, st, k, ty, at), None => self.rest(g, b, &[(NONE, own)], 0, ty, at) }
+            }
+            if f[0].0 != NONE { self.op(END); }
+        }
+    }
+}

@@ -1,4 +1,4 @@
-mod arm64; mod ceval; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod x64;
+mod arm64; mod ceval; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use par::par;
@@ -21,7 +21,7 @@ fn main() {
     }
     let Some(input) = input else { eprintln!("usage: derust input.rs -o output [-j N] [--time]"); std::process::exit(2) };
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..reps { c = match target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(target, &input, &out, threads, time), _ => compile::<cg::Cg<x64::X64>>(target, &input, &out, threads, time) }; } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..reps { c = match target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(target, &input, &out, threads, time), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(target, &input, &out, threads, time), target::Arch::Wasm32 => compile::<wasm::Wasm>(target, &input, &out, threads, time) }; } c }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 
@@ -141,7 +141,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
     let mut last = t0;
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
-    let (src, len) = match util::map_file(input, 256, mac::TEXT) { Ok(v) => v, Err(e) => { eprintln!("error: {input}: {e}"); return 1; } };
+    let (src, len) = match util::map_file(input, wasmlink::runtime(target).as_bytes(), 256, mac::TEXT) { Ok(v) => v, Err(e) => { eprintln!("error: {input}: {e}"); return 1; } };
     let threads = if threads == 0 { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     par::start(threads); // they can start while the tables are set up
     mark!("read");
@@ -259,7 +259,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
     cgs.sort_by_key(|c| c.0);
     let cgs: Vec<C> = cgs.into_iter().map(|c| c.1).collect();
     mark!("bodies");
-    let (p, n) = match guard(|| (if target.arch == target::Arch::Arm64 { macho::link } else { elf::link })(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
+    let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if MAP.load(Relaxed) {
         let mut at = 0x1_0000_0400u64;
