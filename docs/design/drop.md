@@ -66,7 +66,7 @@ is *moved* again. Reading or borrowing after a move, values without drops, and m
 - An impl of `Clone` by hand is still not supported, so a type with `Drop` can only be cloned bitwise, by `derive`.
 
 ## Cost
-Instructions at `-j 1`, PGO, M1; time differences are within the noise of a shared machine.
+Instructions at `-j 1`, PGO, M1.
 
 | | r100 | r1m | k100 | m1 | r100c | closures k1 | gen k8 | traits l1-k1 |
 |---|---|---|---|---|---|---|---|---|
@@ -76,6 +76,8 @@ Instructions at `-j 1`, PGO, M1; time differences are within the noise of a shar
 
 The way from an expression to its operands (`expr1`, `binary_since`, `unary`, `postfix`, `block1`, `let_`) is compiled twice, with and without drops. That took a
 third off the overhead; doing it for all of `Fx` would leave about 0.5% (plain build), for twice the code.
+
+Time at `-j 1` on the quietest run, against main: r100 +1.5%, r1m +1.2%, k100 +1.7%, m1 +1.2%; against b2e0b12: k100 +4.6%, m1 +3.9%, close to the limit of 5%.
 
 Programs with drops, against the same program that calls clean-up fns by hand (`target/bench/drop`): 4-5% more instructions to compile and 6-10% more time, code 10%
 smaller, 0.5-1.3% fewer instructions when run.
