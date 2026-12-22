@@ -1,7 +1,7 @@
 //! The C calling conventions: Apple's for arm64 (AAPCS64 with packed stack arguments), System V for x86-64, clang's for wasm32.
 //!
 //! Only what our own convention does not do is here: aggregates, arguments on the stack, small integers from outside.
-use crate::{cg::*, glob::*, ir::*, target::Arch};
+use crate::{attr, cg::*, glob::*, ir::*, target::Arch};
 
 /// How a parameter travels. `reg`: in registers from this one on (wasm: as this parameter), or `NONE`: at `off` of the stack arguments.
 #[derive(Clone, Copy)]
@@ -30,11 +30,34 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         }
     }
 }
+/// Stops at types that travel in ways of their own. `on`: on the stack of arm64.
+#[cold]
+fn special(g: &G, t: Ty, on: bool) {
+    if mods(t) != 0 { return; }
+    let Some(a) = g.adt(t) else { return };
+    let no = || fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t)));
+    if g.inside(t, attr::ALIGNED | attr::PACKED) { no(); }
+    // Transparent: as the only field with a size. Small integers are extended, and packed on the stack; a struct of one is not.
+    let (mut t, mut any) = (t, false);
+    while let Some(a) = g.adt(t) {
+        let l = if let Tk::App(_, s, n) = g.tys[t as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
+        if a.repr & attr::TRANSPARENT == 0 { break; }
+        any = true;
+        let mut it = (a.f0..a.f0 + a.nf).map(|i| g.subst(g.fields[i as usize].ty, l)).filter(|f| !g.is_unit(*f) && g.layout(*f).size != 0);
+        let Some(f) = it.next() else { return };
+        if it.next().is_some() { fail(a.tok, "transparent struct needs at most one field with non-trivial size or alignment"); }
+        t = f;
+        if mods(t) != 0 { break; }
+    }
+    let l = g.layout(t);
+    if any && l.kind != 0 && l.size < if on { 8 } else { 4 } && g.target.arch != Arch::Wasm32 { no(); }
+}
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
     let arch = g.target.arch;
     let by = |t: Ty| -> (By, Layout) {
         if g.is_unit(t) { return (By::None, Layout { size: 0, align: 1, kind: 0 }); }
         let l = g.layout(t);
+        if l.kind == 0 { special(g, t, false); }
         if mods(t) != 0 && l.kind == 0 { fail(0, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(t))); }
         (if l.size == 0 { By::None } else if l.kind != 0 { By::Val } else if arch != Arch::Wasm32 { if l.size <= 16 { By::Bytes } else { By::Ref } } else {
             let mut one = None;
@@ -52,6 +75,7 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
         // x86-64: what is larger is itself among the stack arguments.
         let copy = arch == Arch::X64 && b == By::Ref;
         if copy { b = By::Bytes; } else if n <= nreg - reg { reg += n; return Pass { reg: reg - n, off: 0, by: b, lay }; }
+        if lay.kind == 0 { special(g, *t, arch == Arch::Arm64); }
         // arm64: nothing goes to a register after the first that did not fit. Apple packs scalars.
         if arch == Arch::Arm64 { reg = nreg; }
         let (al, size) = if arch == Arch::Arm64 && b == By::Val { (lay.size, lay.size) } else if b == By::Bytes { (8, (lay.size + 7) & !7) } else { (8, 8) };
