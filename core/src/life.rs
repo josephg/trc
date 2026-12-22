@@ -36,6 +36,8 @@ impl W<'_> {
         }
         b
     }
+    /// Where there is a `:` in `q..e`, not within brackets.
+    fn colon(&self, mut q: u32, e: u32) -> Option<u32> { while q < e { match self.t(q) & 63 { k::COLON => return Some(q), k::LT => { q = self.g.skip_angles(q); continue; } k::LP | k::LB | k::LC => q += self.t(q) >> 6, _ => {} } q += 1; } None }
     fn declare(&mut self, sym: u32, q: u32) {
         if sym == s::STATIC || sym == s::UNDERSCORE { fail(q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym))); }
         if self.names.contains(&sym) { fail(q, format!("lifetime name `'{}` shadows a lifetime name that is already in scope", self.g.name(sym))); }
@@ -177,11 +179,16 @@ impl W<'_> {
                 }
                 k::LC => q += t >> 6,
                 k::MACID => { q += 1; if matches!(self.t(q + 1) & 63, k::LP | k::LB | k::LC) { q += 1 + (self.t(q + 1) >> 6); } }
-                k::KW if t == kw(s::FOR) && self.t(q + 1) == k::LT && (self.t(q + 2) & 63 == k::LIFE || self.t(q + 2) == k::GT) => {
+                k::KW if t == kw(s::FOR) && self.t(q + 1) == k::LT && (self.t(q + 2) & 63 == k::LIFE || matches!(self.t(q + 2), k::GT | k::HASH)) => {
                     let n = self.names.len();
                     let p = self.list(q + 1);
-                    let e = self.ext(p, b, true);
-                    // The type in a `where`, then its bounds.
+                    // The type in a `where` with its bounds, or one bound.
+                    let mut e = self.ext(p, b, false);
+                    if let Some(c) = self.colon(p, e) {
+                        e = self.ext(p, b, true);
+                        let mut i = c;
+                        while i < e { match self.t(i) & 63 { k::LT => { i = g.skip_angles(i); continue; } k::LP | k::LB | k::LC => i += self.t(i) >> 6, k::KW if self.t(i) == kw(s::FOR) && n != self.names.len() && self.t(i + 1) == k::LT && self.t(i + 2) != k::GT => fail(i, "nested quantification of lifetimes"), _ => {} } i += 1; }
+                    }
                     self.scan(p, e, m);
                     self.names.truncate(n);
                     q = e; continue;
