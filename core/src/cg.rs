@@ -438,7 +438,7 @@ impl Cg {
         let h = self.home[l];
         if h == i32::MAX { return; }
         match p >> 30 {
-            PM_LO => { let k = if g.is_fat(b.locals[l].ty) { KPTR } else { g.layout(res(g, b, b.locals[l].ty)).kind }; self.mem(true, k, r, SP, !h); }
+            PM_LO => { let k = if g.is_fat(res(g, b, b.locals[l].ty)) { KPTR } else { g.layout(res(g, b, b.locals[l].ty)).kind }; self.mem(true, k, r, SP, !h); }
             PM_HI => self.mem(true, KPTR, r, SP, !h + 8),
             _ => { let n = g.layout(res(g, b, b.locals[l].ty)).size; if r == B { self.mov(A, B); self.copy(SP, !h, A, 0, n); } else { self.copy(SP, !h, r, 0, n); } }
         }
@@ -647,7 +647,7 @@ impl Cg {
             self.owner[j] = u32::MAX;
         }
         if sret != NOREF { let (n, off) = self.base(b, sret, X8); self.addi(X8, n, off as i64); }
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; RFN | RINST | self.instance(g, f, &b.gargs[s as usize..(s + n) as usize]) };
+        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | RINST | self.instance(g, f, t) };
         self.relocs.push(Reloc { at: self.code.n as u32, target });
         self.w(0x94000000);
         self.free |= 0xff;
@@ -662,8 +662,7 @@ impl Cg {
             else if ins.uses != 0 { self.free &= !1; self.owner[0] = i as u32; self.loc[i] = Loc { k: Lk::Reg, own: true, r: 0, off: 0 }; if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 { self.free &= !2; let r = self.alloc(i as u32); self.mov(r, 0); self.loc[i].r = r as u8; self.free |= 3; } }
         }
     }
-    fn instance(&mut self, g: &G, f: u32, args: &[Ty]) -> u32 {
-        let t = g.intern_tuple(args);
+    fn instance(&mut self, g: &G, f: u32, t: Ty) -> u32 {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 255;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
@@ -738,10 +737,3 @@ impl Cg {
 }
 #[inline]
 fn cross(b: &Body, i: usize) -> usize { let h = b.insts[i].x & HINT; if h != HINT { h as usize } else { b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1 as usize } }
-#[inline]
-fn res(g: &G, b: &Body, t: Ty) -> Ty {
-    if t & LOCAL == 0 { return t; }
-    let r = b.ltres[(t & (LOCAL - 1)) as usize];
-    let m = mods(t);
-    if m == 0 { r } else { let r = g.ptr_to(r, m & 7); if m >> 3 != 0 { g.ptr_to(r, m >> 3) } else { r } }
-}

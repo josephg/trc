@@ -197,7 +197,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
                 if g.fns[f as usize].body == 0 { continue; }
                 if g.fns[f as usize].np != 0 {
                     // Generic: check once, keep the IR; instances are generated later.
-                    match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(&g.arena)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } errs.lock().unwrap().push(e); fx = fx::Fx::new(g); } }
+                    match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } errs.lock().unwrap().push(e); fx = fx::Fx::new(g); } }
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth = 0; c.func(g, &mut fx.b, f == *g.main) });

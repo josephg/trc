@@ -687,3 +687,11 @@ fn alias_target(g: &G, a: Def) -> Def {
 }
 #[allow(dead_code)]
 pub fn next_import(g: &G) -> u32 { g.nimports.fetch_add(1, SeqCst) }
+/// Resolves inferred types and those that depend on generic parameters (see `Body::keep`).
+#[inline]
+pub fn res(g: &G, b: &crate::ir::Body, t: Ty) -> Ty {
+    if t & LOCAL == 0 { return t; }
+    let r = b.ltres[(t & (LOCAL - 1)) as usize];
+    let m = mods(t);
+    if m == 0 { r } else { let r = g.ptr_to(r, m & 7); if m >> 3 != 0 { g.ptr_to(r, m >> 3) } else { r } }
+}
