@@ -1203,10 +1203,9 @@ impl G {
     pub fn offset(&self, q: u32) -> usize {
         // Mostly the caller is a macro, and the start of the closest macro call before it is known (`lex::bang`).
         thread_local! { static LAST: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((NONE, vec![])) }; }
-        let t0 = self.base.tok as usize;
-        let i = self.chunks.iter().enumerate().rposition(|(i, c)| t0 + c.0 + i <= q as usize).unwrap_or(0);
+        let i = self.chunks.iter().enumerate().rposition(|(i, c)| c.0 + i <= q as usize).unwrap_or(0);
         let (s, e, _) = self.chunks[i];
-        let first = (t0 + s + i) as u32;
+        let first = (s + i) as u32;
         let start = |m: u32| if self.tok(m) & 63 == k::MACID { self.sidew(m) } else { 0 };
         let near = if self.side.is_null() { None } else { (first.max(q.saturating_sub(NEAR))..=q).rev().find(|m| start(*m) != 0) };
         if let Some(m) = near {
@@ -1243,7 +1242,7 @@ impl G {
         (1 + l[o / B] as usize + count(&self.src[o / B * B..o]), String::from_utf8_lossy(&self.src[a..o]).chars().count() + 1)
     }
     /// The text of a literal, and what follows it.
-    pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; unsafe { std::slice::from_raw_parts(self.src.as_ptr().add(o), text0(self.src.len()) + if o < crate::image::TEXT { TEXT } else { 4 * TEXT } - o) } }
+    pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; unsafe { std::slice::from_raw_parts(self.src.as_ptr().add(o), text0(self.src.len()) + TEXT - o) } }
     /// A symbol for the text of a new literal.
     pub fn new_text(&self, b: &[u8]) -> u32 {
         let o = self.mac.text.0.fetch_add(b.len() + 1, Relaxed);
@@ -1259,7 +1258,7 @@ impl G {
         self.new_text(&v)
     }
     fn module_path(&self, m: u32) -> String {
-        if self.modules[m as usize].parent != 0 { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        if m != 0 { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         std::path::Path::new(&self.path).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))
     }
     pub fn tok_text(&self, t: u32) -> String {

@@ -14,20 +14,6 @@ const GLOB: u32 = 1 << 30;
 #[derive(Default)]
 struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
 
-thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
-impl Drop for Held<'_> { fn drop(&mut self) { HELD.set(false); } }
-/// One thread at a time evaluates constants, and may do so while it does.
-fn hold(g: &G) -> Option<Held<'_>> { if HELD.replace(true) { None } else { Some(Held(g.klock.lock().unwrap_or_else(|e| e.into_inner()))) } }
-/// Makes sure that const `c` has its value or, with parameters, its IR. Any thread may ask, at any time.
-#[inline]
-pub fn need(g: &G, c: usize) {
-    let st = unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.raw().add(c)).state) };
-    if st.load(Acquire) == 2 { return; }
-    let _held = hold(g);
-    if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); }
-}
-fn done(g: &G, c: usize) { unsafe { std::sync::atomic::AtomicU8::from_ptr(&raw mut (*g.consts.raw().add(c)).state) }.store(2, Release); }
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
     if kc.state == 1 { fail(kc.tok, format!("cycle while evaluating constant `{}`", g.name(kc.name))); }
@@ -52,7 +38,7 @@ pub fn eval(g: &G, c: usize) {
         fx.store_init(ty);
         kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0);
     }
-    done(g, c);
+    kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 /// Enters the scope of a const and reads its type.
@@ -69,6 +55,7 @@ pub fn build(g: &G, c: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     kc.ty = head(g, &mut fx, kc);
+    kc.state = 2;
     if g.tok(fx.p) == k::EQ {
         fx.p += 1;
         fx.cmode = true;
@@ -78,7 +65,6 @@ pub fn build(g: &G, c: usize) {
         fx.store_init(kc.ty);
         g.kbodies.set(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `=`"); }
-    done(g, c);
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 
@@ -89,7 +75,7 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
     if let Some(i) = g.kmap.find(h, eq) { return i; }
     let depth = ACTIVE.with(|a| a.borrow().len());
-    let _held = hold(g);
+    let _held = (depth == 0).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
     if let Some(i) = g.kmap.find(h, eq) { return i; }
     if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { fail(g.consts[c as usize].tok, format!("cycle while evaluating constant `{}`", g.name(g.consts[c as usize].name))); }
     struct Pop;
@@ -121,7 +107,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
     // Made later than the rest of the entry, so other threads may be looking.
     let o = unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*g.kinsts.raw().add(i as usize)).obj) };
     if o.load(Acquire) == 0 {
-        let _held = hold(g);
+        let _held = ACTIVE.with(|a| a.borrow().is_empty()).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
         // Only a scalar has none.
         if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true }), Release); }
     }
