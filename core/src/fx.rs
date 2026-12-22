@@ -75,6 +75,8 @@ pub struct Fx<'g> {
     hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
     /// Bindings from here on may be bound again by the alternative that is read (`usize::MAX`: this is the first); those that were.
     alt_lo: usize, again: Vec<u32>,
+    /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how many it has.
+    choosing: bool, choice: Vec<(u32, u32)>, chosen: usize,
     pub cmode: bool,
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
     pub nolazy: bool,
@@ -161,7 +163,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -214,7 +216,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
         self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
+        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -2680,22 +2682,27 @@ impl<'g> Fx<'g> {
             self.tagc = tagc;
             self.div = false;
             let b0 = self.pends();
-            if let Some(guard) = self.guarded_alts() {
+            if let Some((guard, nested)) = self.guarded_alts() {
                 // A failed guard resumes with the next alternative, so the guard is compiled once per
                 // alternative; they all bind the same storage and share one body.
                 let ok = self.label();
                 self.eat(k::OR);
                 let mut n = usize::MAX;
+                let (mut at, mut choice) = (self.p, vec![]);
                 loop {
                     let next = self.label();
                     self.tagc = tagc;
-                    if n != usize::MAX { self.alt_lo = mark; }
+                    if n != usize::MAX { self.alt_lo = mark; self.bind_base = mark; }
+                    (self.choosing, self.choice, self.chosen) = (nested, choice, 0);
                     self.pat1(e, 0, next);
+                    self.choosing = false;
+                    choice = std::mem::take(&mut self.choice);
                     self.alt_lo = usize::MAX;
                     let (new, old) = (self.undo.len() - mark, std::mem::take(&mut self.again).len());
                     if n == usize::MAX { n = new; } else if old != n || new != n { self.err("a variable is not bound in all patterns"); }
                     self.tagc = (NOREF, 0, NOREF);
-                    let more = self.eat(k::OR);
+                    while choice.last().is_some_and(|c| c.0 + 1 == c.1) { choice.pop(); }
+                    let more = if let Some(c) = choice.last_mut() { c.0 += 1; self.p = at; true } else { let r = self.eat(k::OR); at = self.p; r };
                     let q = std::mem::replace(&mut self.p, guard + 1);
                     let g = self.guard(); self.alias(g, next);
                     if self.pends() > b0 { self.commit(b0); }
@@ -2742,10 +2749,11 @@ impl<'g> Fx<'g> {
     /// Compiles the condition of a guard; returns the label to go to if it fails.
     #[inline]
     fn guard(&mut self) -> u32 { let m = self.due(); self.d.tail = m as u32; let mut c = self.expr(t::BOOL, ND); if self.due() > m { c = self.rv(c); self.leave(m); } self.unless(c) }
-    /// Position of the guard if the arm at the cursor has both top-level alternatives and a guard.
-    fn guarded_alts(&self) -> Option<u32> {
+    /// Position of the guard if the arm at the cursor has a guard and alternatives, of which a value may match several; those not at the
+    /// top?
+    fn guarded_alts(&mut self) -> Option<(u32, bool)> {
         let (mut q, mut alts) = (self.p, false);
-        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => return alts.then_some(q), _ => {} } q += 1; }
+        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => { let inner = self.ambiguous(self.p, q, false); return (alts || inner).then_some((q, inner)); } _ => {} } q += 1; }
     }
     fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) }
     fn enter_loop(&mut self, label: u32, want: Ty, dst: Dst, is_loop: bool) -> u32 {
@@ -3052,6 +3060,7 @@ impl<'g> Fx<'g> {
         loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::OR => { alts = true; break; } k::COMMA | k::RP | k::RC | k::FATARROW | k::EQ | k::EOF | k::COLON | k::SEMI => break, k::KW if t == kw(s::IF) || t == kw(s::IN) => break, _ => {} } q += 1; }
         let top = std::mem::take(&mut self.d.top);
         if !alts { return self.pat1(e, mode, fail); }
+        if self.choosing { return self.pick_alt(e, mode, fail); }
         let ok = self.label();
         let tagc = self.tagc;
         let (mut sel, mut k) = (NONE, 0);
@@ -3071,6 +3080,70 @@ impl<'g> Fx<'g> {
         self.alt_lo = lo;
         if lo == usize::MAX { self.again.truncate(r0); }
         self.bind(ok);
+    }
+    /// Reads only the alternative that is due of the pattern at the cursor.
+    #[cold]
+    fn pick_alt(&mut self, e: E, mode: u32, fail: u32) {
+        let mut l = self.alts(self.p, u32::MAX);
+        let end = l.pop().unwrap();
+        let i = self.chosen;
+        self.chosen += 1;
+        if i == self.choice.len() { self.choice.push((0, l.len() as u32)); }
+        let c = self.choice[i].0 as usize;
+        self.p = l[c];
+        self.pat1(e, mode, fail);
+        if self.p != l.get(c + 1).map_or(end, |q| q - 1) { self.err("unexpected token in pattern"); }
+        self.p = end;
+    }
+    /// Where the alternatives of the pattern at `q` start, then where it ends, which is not after `to`.
+    fn alts(&self, mut q: u32, to: u32) -> Vec<u32> {
+        let mut l = vec![q];
+        while q < to { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::OR => l.push(q + 1), k::COMMA | k::RP | k::RB | k::RC | k::FATARROW | k::EQ | k::EOF => break, k::KW if t == kw(s::IF) || t == kw(s::IN) => break, _ => {} } q += 1; }
+        l.push(q);
+        l
+    }
+    /// Is there a pattern in one of the groups in `a..b` of which more than one alternative may match a value? Then a guard that fails
+    /// is asked again for the next. `inner`: the tokens are those in a group.
+    fn ambiguous(&mut self, a: u32, b: u32, inner: bool) -> bool {
+        if !(a..b).any(|q| self.g.tok(q) == k::OR) { return false; }
+        let mut q = a;
+        while q < b {
+            // Before the pattern of a field comes its name.
+            if inner && self.g.tok(q + 1) == k::COLON { q += 2; }
+            if self.g.tok(q) == k::OR { q += 1; }
+            let mut l = self.alts(q, b);
+            let end = l.pop().unwrap();
+            if inner && l.len() > 1 && !self.disjoint(&l) { return true; }
+            while q < end { let n = self.g.tok(q) >> 6; if matches!(self.g.tok(q) & 63, k::LP | k::LB | k::LC) { if self.ambiguous(q + 1, q + n, true) { return true; } q += n; } q += 1; }
+            q = end + 1;
+        }
+        false
+    }
+    /// Do the alternatives that start at these tokens begin with different variants or literals?
+    fn disjoint(&mut self, l: &[u32]) -> bool {
+        let mut seen = vec![];
+        for &q in l {
+            let t = self.g.tok(q);
+            let one = |s: &Self, q: u32| matches!(s.g.tok(q) & 63, k::OR | k::COMMA | k::RP | k::RB | k::RC);
+            let x = match t & 63 {
+                k::INT | k::INTBIG | k::CHAR | k::BYTE if one(self, q + 1) => (1, t),
+                k::MINUS if self.g.tok(q + 1) & 63 == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
+                k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
+                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) => {
+                    let p = std::mem::replace(&mut self.p, q);
+                    let v = self.scope[(t >> 6) as usize];
+                    self.scope[(t >> 6) as usize] = 0;
+                    let r = self.path();
+                    self.scope[(t >> 6) as usize] = v;
+                    self.p = p;
+                    match r { P::Def(_, x) if dk(x) == d::VARIANT => (3, x), _ => return false }
+                }
+                _ => return false,
+            };
+            if seen.contains(&x) { return false; }
+            seen.push(x);
+        }
+        true
     }
     fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) { let c = self.bin(o, ty, a, b); if fail_ != 0 { self.br(false, c, fail_); } }
     fn patlit(&mut self, ty: Ty) -> Ref {
