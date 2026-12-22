@@ -1,5 +1,5 @@
 mod arm64; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports;
-mod inline; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
+mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use par::par;
@@ -18,7 +18,7 @@ fn main() {
     let mut cfgs: Vec<String> = vec![];
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "--inline" => INLINE.store(true, Relaxed), "--core" => CORE.store(true, Relaxed), "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--cfg" => { i += 1; cfgs.push(args[i].clone()); } "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
+        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "--core" => CORE.store(true, Relaxed), "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--cfg" => { i += 1; cfgs.push(args[i].clone()); } "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
         i += 1;
     }
     let Some(input) = input else { eprintln!("usage: derust input.rs -o output [-j N] [--time]"); std::process::exit(2) };
@@ -110,8 +110,6 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); }
     }
 }
-/// Take small fns into those that call them (prototype)?
-static INLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
 /// Compile with our core (docs/design/core.md)?
 pub static CORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -126,8 +124,6 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
         let mut own = ir::Own::default();
         let fx: std::cell::RefCell<Option<fx::Fx>> = Default::default();
         let lazy = |f: u32| lazy_body(g, &mut fx.borrow_mut(), f);
-        let mut inl = inline::Inl::new(g, &lazy);
-        let inlines = INLINE.load(Relaxed);
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
             busy.fetch_add(1, SeqCst);
@@ -146,9 +142,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             let b = unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }.instance(g, ins.args, &mut own);
                             c.depth(ins.depth);
                             if *DUMP { b.dump(g, &format!("instance {}", if ins.f & CLOF != 0 { "closure" } else { g.name(g.fns[ins.f as usize].name) })); }
-                            let main = ins.f == *g.main;
-                            if inlines && inl.run(&b) { let b = inl.out.ir(); if *DUMP { b.dump(g, "inlined"); } c.func(g, &b, main); return; }
-                            c.func(g, &b, main);
+                            c.func(g, &b, false);
                         });
                         if let Err(mut e) = e { if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
                         (r.end, r.r1) = (c.code().n as u32, c.relocs().len() as u32);
@@ -311,7 +305,6 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
     let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     par(threads.min(batches.len()), |w| {
         let mut fx = fx::Fx::new(g);
-        let inlines = INLINE.load(Relaxed);
         let mut c = C::new(nt * 64 + (1 << 28), len / 5 / threads);
         loop {
             let i = next.fetch_add(1, Relaxed);
@@ -327,14 +320,8 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize);
-                    if inlines {
-                        // To be gone through again once all bodies are there, or to be taken in by others.
-                        let again = (if *inline::SMALL == 0 { !fx.b.gcalls.is_empty() } else { fx.b.ncalls != 0 }) && inline::Inl::fit(&fx.b.ir());
-                        if again || fx.b.insts.len() <= *inline::SMALL { g.gbodies.set(f as usize, fx.b.keep(g)); }
-                        if again { let i = g.instance(f, g.intern_tuple(&[]), 0); return (u32::MAX, i); }
-                    }
                     fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); c.func(g, &fx.b.ir(), f == *g.main) });
-                match r { Ok((u32::MAX, x)) => fnpos.set(f as usize, (u32::MAX, x)), Ok((s, _)) => fnpos.set(f as usize, (i as u32, s)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
+                match r { Ok((s, _)) => fnpos.set(f as usize, (i as u32, s)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
             (b.end, b.r1) = (c.code().n as u32, c.relocs().len() as u32);
             done.set(i, b);

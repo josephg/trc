@@ -24,7 +24,7 @@ pub fn imports(g: &G) -> (Vec<&str>, usize) {
 pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32> }
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
-pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, fnobjs: &[(u32, u32)], fnpos: Option<&VArr<(u32, u32)>>) -> Order {
+pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
     let mut all = batches.to_vec();
     let lit = *g.nstr1 as usize;
     let mut lits: Vec<usize> = vec![];
@@ -32,8 +32,6 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, f
     let mut seen = vec![false; g.objs.len()];
     // Code that the values of constants point to.
     let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } };
-    // Ordinary fns that were made as instances (`--inline`).
-    if let Some(p) = fnpos { for f in 0..g.fns.len() { if g.fns[f].body != 0 && p[f].0 == u32::MAX { add(RINST | p[f].1, &mut all); } } }
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let mut i = 0;
     while i < all.len() {
@@ -66,12 +64,12 @@ pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec
 pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>, stubs: usize, stub: usize, t: u32) -> usize {
     if t & RINST != 0 { return bases[ipos[(t & (RINST - 1)) as usize] as usize]; }
     let fi = &g.fns[t as usize];
-    if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; if q.0 == u32::MAX { return bases[ipos[q.1 as usize] as usize]; } bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
+    if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
 pub fn place<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, s: Shape) -> Place {
     let fnobjs = g.fnobjs.lock().unwrap();
     let lit = *g.nstr1 as usize;
-    let Order { all: batches, lits, ipos } = order(g, cgs, batches, insts, &fnobjs, Some(fnpos));
+    let Order { all: batches, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
     for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }

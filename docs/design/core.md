@@ -196,6 +196,6 @@ indexing through `Index` 61%. Until `Vec` exists, a local `Buf<T>` with `Deref` 
 |---|---|---|
 | `Name { .. }` with a variant of that name from a glob (`Fx::path`, test `run/28`) | **mergeable now** | a bug of main: valid code was rejected |
 | `ops.rs`, `core.rs`, lang items, derives, prelude; changes in `fx`, `glob`, `collect` | **basis for steps 1-4, not mergeable as it is** | behind `--core`; made before main had several files and privacy; no drops in `for` and `?`; `assert!` and the like are missing with `--core` |
-| `inline.rs`, `--inline` | **not mergeable** | right on all tests and 341 fuzzed programs, but slow and without drops. Its passes and the list of traps (EXPERIMENTS 34) are the input for step 6 |
+| `inline.rs`, `--inline` (branch `core-design`) | **not mergeable** | right on all tests and 341 fuzzed programs, but slow and without drops. Its passes and the list of traps (EXPERIMENTS 34) are the input for step 6 |
 | `wasm.rs`: loops that overlap | mergeable with the inliner | nothing else makes such loops; output for other programs unchanged |
-| `experiments/measure/{mirpaths,mircount,corenames,infer,derivecost}.py`, `experiments/infer/pat.py`, `experiments/inline/runs.py` | tools | |
+| `experiments/measure/{mirpaths,mircount,corenames,infer,derivecost}.py`, `experiments/infer/pat.py`, on `core-design` `experiments/inline/runs.py` | tools | |

@@ -87,7 +87,7 @@ impl Gen for Wasm {
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { let _ = fnpos; crate::wasmlink::link(g, cgs, batches, insts, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         assert!(self.code.n + b.insts.len() * 96 + 16384 < self.code.bytes(), "code buffer full");
         let n0 = self.begin();
@@ -341,17 +341,8 @@ impl Wasm {
             let (s, end) = if self.pos[li] == i { if self.first[li] == NONE { continue; } (self.first[li], 2 * i) } else if self.last[li] == i + 1 { (2 * self.pos[li] + 1, 2 * i + 2) } else { continue };
             let lp = self.pos[li] != i;
             let mut s = s;
-            let mut out = s;
-            while let Some(&(x, y, k)) = self.top.last() {
-                if y <= out { break; }
-                if x < s {
-                    // A loop that began earlier and is jumped back to for the last time from within this one: it ends where this one does.
-                    if lp && k >> 31 != 0 { let k = k & !(1 << 31); self.last[k as usize] = i + 1; self.start.iter_mut().rev().find(|t| t.2 == k | 1 << 31).unwrap().1 = !end; out = out.min(x); }
-                    else if lp { fail(0, "jump into a loop"); } else { s = x; out = x; }
-                }
-                self.top.pop();
-            }
-            self.top.push((out, end, l | (lp as u32) << 31));
+            while let Some(&(x, y, _)) = self.top.last() { if y <= s { break; } if x < s { if lp { fail(0, "jump into a loop"); } s = x; } self.top.pop(); }
+            self.top.push((s, end, l));
             self.start.push((s, !end, l | (lp as u32) << 31));
             if lp { self.ends.push(i); }
         }
