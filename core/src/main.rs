@@ -747,7 +747,6 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.enter_impl(im, NONE, 0);
     let ty = fx.ty_unsized();
     fx.self_ty = ty;
-    if mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Proj(..)) { fail(im.for_tok + 1, "unsupported: impl for an associated type"); }
     let q = fx.p;
     if g.tok(q) & 63 != k::LC && g.tok(q) != kw(s::WHERE) { fail(q, "expected `{`"); }
     fx.p = im.ty_tok;
@@ -758,7 +757,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
     if g.core.0 != 0 && tr == g.lang[La::DEBUG as usize] && g.core.0 != *g.root { fail(im.ty_tok, "unsupported: implementation of `Debug` by hand"); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
-    if !fx.deferred { orphan(g, tr, args, im.ty_tok); }
+    if !fx.deferred && !g.hasj(args) { orphan(g, tr, args, im.ty_tok); }
     fx.enter_impl(im, tr, args);
     fx.p = q;
     let mut l = vec![];
@@ -801,6 +800,24 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     for x in &mut items[(t.nf + t.nc) as usize..] { *x = 0; }
     let head = HEAD | g.head(g.trargs(tr, &args)[0]);
     g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok, neg: im.neg, konst: im.konst || g.in_core(im.module), rlx: fx.rlx });
+}
+/// Is trait impl `im` for an associated type? What that is has to be known before anything can find the impl.
+fn for_proj(g: &G, im: &Impl) -> bool { let x = &g.timpls[im.id as usize]; let t = g.trargs(x.tr, &x.args)[0]; mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(..)) }
+/// Puts in place of the associated types in the header of trait impl `im` what they are.
+fn plain_head(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
+    let x = g.timpls.at(im.id as usize);
+    if !g.hasj(x.args) { return; }
+    fx.reset(); fx.module = im.module;
+    if im.gt != 0 { fx.generics(im.gt, 0, false); }
+    fx.enter_impl(im, NONE, 0);
+    fx.p = im.for_tok + 1;
+    let new = for_proj(g, im);
+    if new && x.tr == DROP { fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums"); }
+    x.args = fx.nz(x.args);
+    orphan(g, x.tr, x.args, im.ty_tok);
+    let ty = g.trargs(x.tr, &x.args)[0];
+    for &(_, i, _) in g.items(im) { match dk(i) { d::FN => g.fns.at(di(i)).self_ty = ty, d::CONST => g.consts.at(di(i)).self_ty = ty, _ => {} } }
+    if new { x.next = HEAD | g.head(ty); link_impl(g, im); }
 }
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has left in `next`.
 fn link_impl(g: &'static G, im: &Impl) {
@@ -1197,14 +1214,17 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if fx.lf != 0 || impls[i].lt != 0 { g.note_life(0, i); }
     });
     cands(g, &mut fx, &clash);
-    for im in impls { if im.for_tok != 0 { link_impl(g, im); } }
+    for im in impls { if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
     if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr || *g.hc;
     *g.ready.get_mut() = 1;
-    if tr { for (i, im) in impls.iter().enumerate() { if im.for_tok != 0 { fx.lf = 0; impl_types(g, &mut fx, im, im.id as usize); if fx.lf != 0 { g.note_life(0, i); } } } }
+    if tr {
+        for (i, im) in impls.iter().enumerate() { if im.for_tok != 0 { fx.lf = 0; impl_types(g, &mut fx, im, im.id as usize); if fx.lf != 0 { g.note_life(0, i); } } }
+    }
     *g.ready.get_mut() = 2;
+    if tr { for im in impls { if im.for_tok != 0 { plain_head(g, &mut fx, im); } } }
     for i in g.base.adts as usize..g.adts.len() {
         let a = *g.adts.at(i);
         if a.np == 0 { continue; }

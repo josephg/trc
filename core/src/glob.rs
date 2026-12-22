@@ -708,12 +708,23 @@ impl G {
     pub fn tuple_of(&self, t: Ty) -> &[Ty] { let Tk::Tuple(a, n) = self.tys[t as usize] else { unreachable!() }; self.tylist.slice(a as usize, n as usize) }
     /// Of a fn pointer: parameters, result, and is it `extern "C"`?
     pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, bool) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m & 1 != 0) }
-    /// Skips the name of an ABI, which must be C's.
-    pub fn abi(&self, p: u32) -> u32 {
+    /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
+    /// Is there a `:` in the parameter at `q`?
+    pub fn colon(&self, mut q: u32, end: u32) -> bool { while q < end { let t = self.tok(q); match t & 63 { k::COLON => return true, k::COMMA => return false, k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::LT => { q = self.skip_angles(q); continue; } _ => {} } q += 1; } false }
+    pub fn abi(&self, p: u32) -> (u32, bool) {
         let t = self.tok(p);
-        if t & 63 != k::STR { return p; }
-        if !matches!(&str_bytes(self.lit(t >> 6), 0)[..], b"C" | b"system" | b"C-unwind") { fail(p, "invalid or unsupported ABI"); }
-        p + 1
+        if t & 63 != k::STR { return (p, true); }
+        let s = str_bytes(self.lit(t >> 6), 0);
+        let (s, un) = match s.strip_suffix(b"-unwind") { Some(s) => (s, true), _ => (&s[..], false) };
+        let x64 = self.target.arch == crate::target::Arch::X64;
+        match s {
+            b"C" | b"system" | b"cdecl" => {}
+            b"sysv64" if x64 => {}
+            b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
+            b"Rust" if !un => return (p + 1, false),
+            _ => fail(p, "invalid or unsupported ABI"),
+        }
+        (p + 1, true)
     }
     /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
@@ -1485,7 +1496,8 @@ impl G {
         }
         let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
         let ps: Vec<&[Part]> = vs.iter().map(|v| &p[(v.fields - ad.f0) as usize..][..v.nfields as usize]).collect();
-        let ds: Vec<i64> = (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect();
+        // The only one may ask for the size of its own type.
+        let ds: Vec<i64> = if ad.nvariants == 1 && ad.repr & !attr::ALIGNED & !7 == 0 { vec![0] } else { (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect() };
         let (l, x) = layout::variants(&ps, &ds, ad.repr, if ad.repr >> 8 != 0 { self.layout(ad.repr >> 8).kind } else { 0 }, of);
         let mut y = self.lay_ok(l.size, l.align);
         if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { y.kind = x.enc.kind; }
