@@ -5,7 +5,7 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool { *self.g.core != 0 }
-    fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
+    pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
@@ -220,7 +220,9 @@ impl<'g> Fx<'g> {
         self.bind_base = mark;
         let b0 = self.pends();
         self.d.top = true;
+        let k0 = self.pn.len();
         self.pattern(E { ty: ity, v: L(p, off) }, 0, 0);
+        self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
         let e = self.body(t::UNIT, ND);

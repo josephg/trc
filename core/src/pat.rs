@@ -1,0 +1,636 @@
+//! Patterns: reads one at the cursor, tests the value, binds names. What it is made of is noted for `exh`, which decides later whether
+//! something is missing.
+use super::*;
+
+/// What a pattern asks of a value. `len`: with its parts, which follow; `fi`: part of the node around it.
+#[derive(Clone, Copy)]
+pub struct Pn { pub k: u8, pub x: u8, pub len: u32, pub fi: u32, pub ty: Ty, pub a: i64, pub b: i64 }
+/// Alternatives | anything | variant `a` | the `a` fields of a struct or tuple | `a..=b` | `a` elements, then if `x` any number, then `b` | text | text with hash `a`, length `b`
+pub mod pn {
+    pub const OR: u8 = 0; pub const WILD: u8 = 1; pub const VAR: u8 = 2; pub const REC: u8 = 3; pub const NUM: u8 = 4; pub const SEQ: u8 = 5; pub const STR: u8 = 6;
+    /// `x` of `NUM`: without start, without end, without the end itself.
+    pub const NOLO: u8 = 1; pub const NOHI: u8 = 2; pub const EXCL: u8 = 4;
+}
+/// Value of a constant: a scalar, or what is in an object at an offset.
+#[derive(Clone, Copy)]
+enum Cv { Num(i64), At(u32, u32) }
+fn hash(b: &[u8]) -> i64 { b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100_0000_01b3)) as i64 }
+
+impl Fx<'_> {
+    pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
+        let e = if self.incl { self.leaf(e) } else { e };
+        if self.dr && mode == 0 && self.nd(e.ty) { self.bind_value(name, e); return; }
+        let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.g.ptr_to(self.sh(e.ty), mode), v) };
+        // A later alternative of an or-pattern re-binds the same storage.
+        if let Some(x) = self.bound(name) { self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; }
+        let pl = self.storage(ty);
+        self.assign(E { ty, v: pl }, E { ty, v });
+        self.push_var(name, ty, pl);
+    }
+    /// What the pattern has already bound `name` to. Only another alternative may do so.
+    #[inline]
+    pub(super) fn bound(&mut self, name: u32) -> Option<Var_> { for i in self.bind_base..self.undo.len() { if self.undo[i].0 == name { return Some(self.rebound(name, i)); } } None }
+    #[inline(never)]
+    fn rebound(&mut self, name: u32, i: usize) -> Var_ {
+        if i < self.alt_lo || self.again.contains(&name) { let m = format!("identifier `{}` is bound more than once in the same pattern", self.g.name(name)); self.err(m); }
+        self.again.push(name);
+        self.vars[self.scope[name as usize] as usize - 1]
+    }
+    /// Pattern with alternatives. `fail` 0 means irrefutable position.
+    pub(super) fn pattern(&mut self, e: E, mode: u32, fail: u32) {
+        self.eat(k::OR);
+        // Any `|` at this depth?
+        let mut q = self.p; let mut alts = false;
+        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::OR => { alts = true; break; } k::COMMA | k::RP | k::RB | k::RC | k::FATARROW | k::EQ | k::EOF | k::NTC | k::COLON | k::SEMI => break, k::KW if t == kw(s::IF) || t == kw(s::IN) => break, _ => {} } q += 1; }
+        let top = std::mem::take(&mut self.d.top);
+        if !alts { return self.pat1(e, mode, fail); }
+        if self.choosing { return self.pick_alt(e, mode, fail); }
+        let or = self.pnote(pn::OR, NONE, 0, 0);
+        let ok = self.label();
+        let tagc = self.tagc;
+        let (mut sel, mut k) = (NONE, 0);
+        // All alternatives must bind the same names: `n` of them, new ones from `a0` on or bound again in an alternative around this.
+        let (lo, a0, r0, mut n) = (self.alt_lo, self.undo.len(), self.again.len(), 0);
+        loop {
+            let next = self.label();
+            self.tagc = tagc;
+            let b0 = self.pends();
+            self.again.truncate(r0);
+            let k0 = self.pn.len();
+            self.pat1(e, mode, next);
+            if self.pn.len() == k0 { self.pnote(pn::WILD, NONE, 0, 0); }
+            if k == 0 { n = self.undo.len() - a0 + self.again.len() - r0; self.alt_lo = lo.min(a0); } else if self.again.len() - r0 != n || self.undo.len() - a0 > n { self.err("a variable is not bound in all patterns"); }
+            if self.pends() > b0 { if top { self.commit(b0); } else { self.select_alt(b0, &mut sel, k); } }
+            k += 1;
+            if self.eat(k::OR) { self.jmp(ok); self.bind(next); if self.b.labels[next as usize].refs == 0 { self.dead = true; } self.not_variant(next); } else { self.alias(next, fail); break; }
+        }
+        self.alt_lo = lo;
+        if lo == usize::MAX { self.again.truncate(r0); }
+        self.bind(ok);
+        self.noted(or);
+    }
+    /// Reads only the alternative that is due of the pattern at the cursor.
+    #[cold]
+    fn pick_alt(&mut self, e: E, mode: u32, fail: u32) {
+        let mut l = self.alts(self.p, u32::MAX);
+        let end = l.pop().unwrap();
+        let i = self.chosen;
+        self.chosen += 1;
+        if i == self.choice.len() { self.choice.push((0, l.len() as u32)); }
+        let c = self.choice[i].0 as usize;
+        self.p = l[c];
+        self.pat1(e, mode, fail);
+        if self.p != l.get(c + 1).map_or(end, |q| q - 1) { self.err("unexpected token in pattern"); }
+        self.p = end;
+    }
+    /// Where the alternatives of the pattern at `q` start, then where it ends, which is not after `to`.
+    pub(super) fn alts(&self, mut q: u32, to: u32) -> Vec<u32> {
+        let mut l = vec![q];
+        while q < to { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::OR => l.push(q + 1), k::COMMA | k::RP | k::RB | k::RC | k::NTC | k::FATARROW | k::EQ | k::EOF => break, k::KW if t == kw(s::IF) || t == kw(s::IN) => break, _ => {} } q += 1; }
+        l.push(q);
+        l
+    }
+    /// Is there a pattern in one of the groups in `a..b` of which more than one alternative may match a value? Then a guard that fails
+    /// is asked again for the next. `inner`: the tokens are those in a group.
+    pub(super) fn ambiguous(&mut self, a: u32, b: u32, inner: bool) -> bool {
+        // What a macro makes is not known yet.
+        if self.macs && (a..b).any(|q| self.g.tok(q) & 63 == k::MACID) { return true; }
+        if !(a..b).any(|q| self.g.tok(q) == k::OR) { return false; }
+        let mut q = a;
+        while q < b {
+            // Before the pattern of a field comes its name.
+            if inner && self.g.tok(q + 1) == k::COLON { q += 2; }
+            if self.g.tok(q) == k::OR { q += 1; }
+            let mut l = self.alts(q, b);
+            let end = l.pop().unwrap();
+            if inner && l.len() > 1 && !self.disjoint(&l) { return true; }
+            while q < end { let n = self.g.tok(q) >> 6; if matches!(self.g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) { if self.ambiguous(q + 1, q + n, true) { return true; } q += n; } q += 1; }
+            q = end + 1;
+        }
+        false
+    }
+    /// Do the alternatives that start at these tokens begin with different variants or literals?
+    fn disjoint(&mut self, l: &[u32]) -> bool {
+        let mut seen = vec![];
+        for &q in l {
+            let t = self.g.tok(q);
+            let one = |s: &Self, q: u32| matches!(s.g.tok(q) & 63, k::OR | k::COMMA | k::RP | k::RB | k::RC | k::NTC);
+            let x = match t & 63 {
+                k::INT | k::INTBIG | k::CHAR | k::BYTE if one(self, q + 1) => (1, t),
+                k::MINUS if self.g.tok(q + 1) & 63 == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
+                k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
+                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) => {
+                    let p = std::mem::replace(&mut self.p, q);
+                    let v = self.scope[(t >> 6) as usize];
+                    self.scope[(t >> 6) as usize] = 0;
+                    let r = self.path();
+                    self.scope[(t >> 6) as usize] = v;
+                    self.p = p;
+                    match r { P::Def(_, x) if dk(x) == d::VARIANT => (3, x), _ => return false }
+                }
+                _ => return false,
+            };
+            if seen.contains(&x) { return false; }
+            seen.push(x);
+        }
+        true
+    }
+    pub(super) fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) { let c = self.bin(o, ty, a, b); if fail_ != 0 { self.br(false, c, fail_); } }
+    /// A literal, or a constant by its path: its value.
+    fn patlit(&mut self, ty: Ty) -> i64 {
+        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) {
+            let q = self.p;
+            match self.path() {
+                P::Def(_, v) if dk(v) == d::CONST => {
+                    let own = self.pty;
+                    if self.g.consts[di(v)].kind != 0 { fail(q, "statics cannot be referenced in patterns"); }
+                    self.learn(ty);
+                    let (t, v) = self.const_val(di(v), own, self.p - 1, ty);
+                    self.must(ty, t);
+                    let Cv::Num(v) = v else { fail(q, "only `char` and numeric types are allowed in range patterns") };
+                    return v;
+                }
+                P::MinMax(..) => self.p -= 3,
+                _ => self.err("expected constant in pattern"),
+            }
+            let e = self.path_expr(NONE, ND);
+            self.must(ty, e.ty);
+            let v = self.s(e);
+            return self.b.cval(v).unwrap();
+        }
+        let e = self.unary_lit(ty);
+        self.must(ty, e.ty);
+        let v = self.s(e);
+        self.b.cval(v).unwrap()
+    }
+    fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if !matches!(self.t() & 63, k::INT | k::INTBIG | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
+    pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
+        loop { let t = self.sh(e.ty); e.ty = t; let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.g.deref(t).0; if kd > MUTREF { return (e, mode); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
+    }
+    /// Makes `ty`, unknown so far, a tuple of as many elements as the pattern from the cursor to `end` has.
+    #[cold]
+    fn tuple_shape(&mut self, ty: Ty, end: u32) {
+        let (mut q, mut n) = (self.p, 1);
+        while q < end { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::DOT2 => self.err("type annotations needed"), k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::COMMA if q + 1 < end => n += 1, _ => {} } q += 1; }
+        let s = self.fresh(n);
+        let t = self.newlt(Lt::Tuple(s, n));
+        self.unify(ty, t);
+        if !self.pending.is_empty() { self.poll(true); }
+    }
+    /// `&pat` or `&mut pat` for a value of unknown type; the cursor is after that.
+    #[cold]
+    fn ref_shape(&mut self, ty: Ty) -> Ty { let v = self.newvar(false); let r = self.g.ptr_to(v, if self.g.tok(self.p - 1) == kw(s::MUT) { MUTREF } else { REF }); self.unify(ty, r); r }
+    pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
+        let t = self.t();
+        match t & 63 {
+            k::KW if t == kw(s::UNDERSCORE) => { self.p += 1; }
+            k::KW if t == kw(s::REF) || t == kw(s::MUT) => {
+                let m;
+                if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
+                let q = self.p; let n = self.ident(); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
+            }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::AND | k::ANDAND => {
+                self.p += 1; self.eat(kw(s::MUT));
+                let q = self.p;
+                let mut e = e;
+                for _ in 0..if t == k::ANDAND { 2 } else { 1 } { let ty = self.sh(e.ty); let ty = if self.is_var(ty) { self.ref_shape(ty) } else { ty }; if mods(ty) == 0 { self.err("expected reference in pattern"); } e = self.deref(e); }
+                self.pat1(e, 0, fl);
+                if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ)) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
+            }
+            k::LB => self.slice_pat(e, mode, fl),
+            k::LP => {
+                let end = self.p + (t >> 6);
+                let q = self.p + 1; let mut tup = q == end || self.rest_at(q) != 0;
+                tup = tup || self.has_comma(q, end);
+                self.p += 1;
+                if !tup { self.pattern(e, mode, fl); } else {
+                    let (e, mode) = self.strip(e, mode);
+                    if self.p == end { self.must(t::UNIT, e.ty); self.p += 1; return; }
+                    let e = if e.ty & LOCAL != 0 && matches!(self.lk(e.ty), Lt::Var) { self.tuple_shape(e.ty, end); E { ty: self.sh(e.ty), v: e.v } } else { e };
+                    let Lt::Tuple(s0, n) = self.lk(e.ty) else { let m = format!("expected `{}`, found tuple pattern", self.tn(e.ty)); self.err(m) };
+                    let (p, o) = self.place(e);
+                    let (mut i, mut rest) = (0, false);
+                    let nd = self.pnote(pn::REC, e.ty, n as i64, 0);
+                    while self.p < end {
+                        let r = self.rest_at(self.p);
+                        if r != 0 { i = self.skip_rest(r, i, n, end, &mut rest); continue; }
+                        if i >= n { self.err("too many elements in tuple pattern"); }
+                        let et = self.telem(e.ty, s0, i);
+                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let x = self.sub(p, o, e.ty, i, et); self.part_of(i); self.pattern(x, mode, fl); }
+                        i += 1;
+                        if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
+                    }
+                    self.noted(nd);
+                    if i != n { self.err("tuple pattern has the wrong number of elements"); }
+                }
+                if self.p != end { self.err("expected `)`"); }
+                self.p += 1;
+            }
+            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
+                let start = self.p;
+                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), _ => { fail(start, "expected pattern") } };
+                let nx = self.t() & 63;
+                if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
+                if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
+                let (e, mode) = self.strip(e, mode);
+                let td = self.unalias(td);
+                let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
+                if !matches!(dk(x), d::VARIANT | d::CTOR) { fail(start, "expected pattern"); }
+                let own = self.pty;
+                let (ty, fields, n, kind) = self.ctor(x, own);
+                self.must(e.ty, ty);
+                let ty = self.sh(e.ty);
+                let scalar = self.is_cenum(ty);
+                let mut pl = (0, 0);
+                if !scalar { pl = self.place(e); }
+                let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i64, 0) } else { self.pnote(pn::REC, ty, n as i64, 0) };
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
+                    let v = self.g.variants[di(x)];
+                    let c = self.imm(self.g.disc(di(x)));
+                    if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+                    else { if self.incl { self.note_all(pl.0, pl.1, ty); } let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
+                }
+                if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
+                let end = self.p + (self.t() >> 6);
+                self.p += 1;
+                if nx == k::LP && kind != 1 || nx == k::LC && kind == 1 && self.t() & 63 != k::INT && self.t() != k::DOT2 { self.err("wrong kind of pattern for this constructor"); }
+                let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
+                while self.p < end {
+                    if self.t() == k::HASH { self.elem(); continue; }
+                    let r = self.rest_at(self.p);
+                    if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } self.p += r; cnt = n; break; }
+                    if nx == k::LP {
+                        if cnt >= n { self.err("too many fields in pattern"); }
+                        self.see_field(&self.g.fields[(fields + cnt) as usize], self.p);
+                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); self.pattern(E { ty: fty, v: L(p, o) }, mode, fl); }
+                    } else {
+                        let short = self.peek(1) != k::COLON;
+                        let q = self.p;
+                        if short { while matches!(self.t(), x if x == kw(s::REF) || x == kw(s::MUT)) { self.p += 1; } }
+                        let nt = self.t();
+                        let i = if nt & 63 == k::INT { (nt >> 6).min(n) } else { self.g.fields.slice(fields as usize, n as usize).iter().position(|f| f.name == nt >> 6 && nt & 63 == k::IDENT).map_or(n, |x| x as u32) };
+                        if i >= n { self.err("no such field in pattern"); }
+                        if i < 128 && seen >> i & 1 != 0 { self.err("field bound multiple times in the pattern"); }
+                        seen |= 1u128.checked_shl(i).unwrap_or(0);
+                        self.see_field(&self.g.fields[(fields + i) as usize], self.p);
+                        let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
+                        let fe = E { ty: fty, v: L(p, o) };
+                        if short { let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { self.p += 2; self.part_of(i); self.pattern(fe, mode, fl); }
+                    }
+                    cnt += 1;
+                    if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
+                }
+                if cnt != n { self.err("pattern does not mention all fields"); }
+                if self.p != end { self.err("unexpected token in pattern"); }
+                self.noted(nd);
+                self.p += 1;
+            }
+            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+            k::STR | k::BSTR => self.str_pat(e, self.p, fl),
+            k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
+            _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
+        }
+    }
+    /// The value of a scrutinee, in a register that all tests can use.
+    fn held(&mut self, e: E) -> Ref {
+        let e = if self.incl { self.leaf(e) } else { e };
+        let v = self.s(e);
+        if rk(v) == TMP { let l = self.newlocal(e.ty, 0); self.set(l, v); mk(LOC, l) } else { v }
+    }
+    /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
+    fn patval(&mut self, ty: Ty) -> i64 {
+        if self.t() & 63 == k::NTO { return self.inside(|s| s.patval(ty)); }
+        self.patlit(ty)
+    }
+    /// A literal but a string, or a range.
+    fn range_or_lit(&mut self, e: E, fl: u32) {
+        let start = self.p;
+        let from = !matches!(self.t(), k::DOT2 | k::DOT2EQ);
+        if self.is_var(e.ty) { let q = self.p; if !from { self.p += 1; } self.patval(e.ty); self.p = q; }
+        let v = self.held(e);
+        let lo = from.then(|| self.patval(e.ty));
+        let t = self.t();
+        let ty = self.sh(e.ty);
+        if !matches!(t, k::DOT2 | k::DOT2EQ) {
+            let lo = lo.unwrap();
+            let nd = self.pnote(pn::NUM, ty, lo, lo); self.noted(nd);
+            if ty == t::BOOL { let c = if lo == 1 { v } else { self.not(v) }; if fl != 0 { self.br(false, c, fl); } return; }
+            let lo = self.imm(lo); self.test(op::EQ, ty, v, lo, fl);
+            return;
+        }
+        self.p += 1;
+        let u = self.t();
+        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE);
+        if !ends && t == k::DOT2EQ { fail(self.p - 1, "inclusive range with no end"); }
+        let hi = ends.then(|| self.patval(e.ty));
+        if !(is_int(ty) || ty == t::CHAR || ty & LOCAL != 0) { fail(start, "only `char` and numeric types are allowed in range patterns"); }
+        // As numbers in the order of the type; one whose size is still open is read as if signed.
+        let kd = self.kind(ty);
+        let ord = |v: i64| if kd & 4 != 0 || kd == 0 { v as i128 } else { v as u64 as i128 };
+        if let Some(h) = hi {
+            if t == k::DOT2 && lo.map_or(kd != 0 && ord(h) == if kd & 4 != 0 { i64::MIN as i128 >> (64 - (8 << (kd & 3))) } else { 0 }, |l| ord(l) >= ord(h)) { fail(start, "lower range bound must be less than upper"); }
+            if t == k::DOT2EQ && lo.is_some_and(|l| ord(l) > ord(h)) { fail(start, "lower range bound must be less than or equal to upper"); }
+        }
+        let nd = self.pnote(pn::NUM, ty, lo.unwrap_or(0), hi.unwrap_or(0));
+        self.pn[nd].x = if lo.is_none() { pn::NOLO } else { 0 } | if hi.is_none() { pn::NOHI } else { 0 } | if t == k::DOT2 && hi.is_some() { pn::EXCL } else { 0 };
+        self.noted(nd);
+        if let Some(l) = lo { let l = self.imm(l); self.test(op::GE, ty, v, l, fl); }
+        if let Some(h) = hi { let h = self.imm(h); self.test(if t == k::DOT2 { op::LT } else { op::LE }, ty, v, h, fl); }
+    }
+    /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0.
+    #[inline]
+    fn rest_at(&self, q: u32) -> u32 {
+        match self.g.tok(q) & 63 {
+            k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
+            k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => 3,
+            _ => 0,
+        }
+    }
+    /// Behind a `..` of `r` tokens: how many of the `n` parts are before the next one that is written.
+    #[inline(never)]
+    fn skip_rest(&mut self, r: u32, i: u32, n: u32, end: u32, rest: &mut bool) -> u32 {
+        if std::mem::replace(rest, true) { self.err("`..` can only be used once per tuple pattern"); }
+        self.p += r;
+        if !self.eat(k::COMMA) || self.p == end { return n.max(i); }
+        let l = self.parts(end).into_iter().filter(|x| !(self.g.tok(x.0) == k::HASH)).count() as u32;
+        if i + l > n { self.err("too many elements in the pattern"); }
+        n - l
+    }
+    /// `[a, .., b @ ..]` for an array or a slice.
+    #[inline(never)]
+    fn slice_pat(&mut self, e: E, mode: u32, fl: u32) {
+        let (e, mode) = self.strip(e, mode);
+        let open = self.p;
+        let end = open + (self.t() >> 6);
+        self.p += 1;
+        let l = self.parts(end);
+        // `..`, `x @ ..`, maybe out of a macro.
+        let bare = |s: &Self, (mut a, mut b): (u32, u32)| { while s.g.tok(a) & 63 == k::NTO && a + (s.g.tok(a) >> 6) + 1 == b { (a, b) = (a + 1, b - 1); } (a, b) };
+        let mut rest = None;
+        for (i, &x) in l.iter().enumerate() {
+            let (a, b) = bare(self, x);
+            if self.g.tok(b - 1) != k::DOT2 || self.alts(a, b).len() > 2 { continue; }
+            if a + 1 != b && self.g.tok(b - 2) != k::AT { fail(a, "`X..` patterns in slices are experimental"); }
+            if rest.is_some() { fail(a, "`..` can only be used once per slice pattern"); }
+            rest = Some(i);
+        }
+        let k = l.len() as u32 - rest.is_some() as u32;
+        if self.is_var(e.ty) {
+            if fl != 0 || rest.is_some() { fail(open, "type annotations needed"); }
+            let v = self.newvar(false); let t = self.newlt(Lt::Array(v, k)); self.unify(e.ty, t);
+        }
+        let ty = self.sh(e.ty);
+        let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ => { let m = format!("expected an array or slice, found `{}`", self.tn(ty)); fail(open, m) } };
+        let nd = self.pnote(pn::SEQ, ty, rest.map_or(k, |r| r as u32) as i64, rest.map_or(0, |r| k - r as u32) as i64);
+        self.pn[nd].x = rest.is_some() as u8;
+        // Start, offset, and for a slice its length.
+        let (p, o, n) = if let Some(n) = len {
+            if rest.is_none() && k != n || k > n { fail(open, format!("pattern requires {}{k} element{} but array has {n}", if rest.is_some() { "at least " } else { "" }, if k == 1 { "" } else { "s" })); }
+            let (p, o) = self.place(e);
+            if self.incl && k != 0 { self.note_all(p, o, ty); }
+            (p, o, NOREF)
+        } else {
+            let F(p, n) = e.v else { self.err("unsupported: this slice as a scrutinee") };
+            let [p, n] = [p, n].map(|r| if rk(r) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, r); mk(LOC, l) } else { r });
+            if rest.is_none() || k != 0 { let k = self.imm(k as i64); self.test(if rest.is_some() { op::GE } else { op::EQ }, t::USIZE, n, k, fl); }
+            (p, 0, n)
+        };
+        let ne = self.norm(el, false);
+        let size = self.conc(ne).then(|| self.g.layout(ne).size as u64);
+        // The place of element `i`, counted from the start, or from the end if `back`.
+        let at = |s: &mut Self, i: u32, back: bool| -> (Ref, u32) {
+            let i = if back { match len { Some(n) => n - i, None => { let k = s.imm(i as i64); let j = s.e2(op::WSUB, t::USIZE, n, k); return (s.e2(op::ELEM, ne, p, j), 0); } } } else { i };
+            match size.map(|z| z * i as u64 + o as u64) { Some(x) if x < 1 << 30 => (p, x as u32), _ => { let i = s.imm(i as i64); (s.e2(op::ELEM, ne, p, i), o) } }
+        };
+        let own = self.dr && len.is_some() && self.nd(el);
+        for (i, &x) in l.iter().enumerate() {
+            let after = rest.is_some_and(|r| r < i);
+            if rest == Some(i) {
+                let (a, b) = bare(self, x);
+                if a + 1 != b {
+                    self.p = a;
+                    let mut m = mode;
+                    if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else if self.eat(kw(s::MUT)) { m = 0; }
+                    let q = self.p; let name = self.ident(); let name = self.bsym(q, name);
+                    if self.p + 2 != b { self.err("unexpected token in pattern"); }
+                    let (q, off) = at(self, i as u32, false);
+                    match len {
+                        Some(n) => {
+                            let t = self.array_of(el, n - k);
+                            let x = E { ty: t, v: L(q, off) };
+                            if own && m == 0 && n != k { self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k); } else { self.bindname(name, x, m); }
+                        }
+                        None => {
+                            if m == 0 { fail(a, format!("the size for values of type `[{}]` cannot be known at compilation time", self.tn(el))); }
+                            let q = self.addr(q, off);
+                            let kk = self.imm(k as i64);
+                            let c = if k == 0 { n } else { self.e2(op::WSUB, t::USIZE, n, kk) };
+                            let t = self.mkslice(el);
+                            self.bindname(name, E { ty: t, v: F(q, c) }, m);
+                        }
+                    }
+                }
+                self.p = x.1;
+            } else {
+                self.p = x.0;
+                if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else {
+                    let j = if after { l.len() - i } else { i } as u32;
+                    let (q, off) = at(self, j, after);
+                    if own { let i = if after { len.unwrap() - j } else { j }; self.note_field((p, o), ty, i, el, (q, off)); }
+                    if self.pk { self.in_packed((p, o), ty, (q, off), el); }
+                    self.part_of(if after { i - 1 } else { i } as u32);
+                    self.pattern(E { ty: el, v: L(q, off) }, mode, fl);
+                }
+            }
+            if self.p != x.1 { self.err("unexpected token in pattern"); }
+        }
+        self.noted(nd);
+        self.p = end + 1;
+    }
+    fn array_of(&mut self, el: Ty, n: u32) -> Ty { let e = self.norm(el, false); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { self.newlt(Lt::Array(e, n)) } }
+    /// Tests that the `n` bytes at `p`, a slice, are these.
+    fn test_bytes(&mut self, p: Ref, b: &[u8], fl: u32) {
+        let mut i = 0;
+        while i < b.len() {
+            let lg = (b.len() - i).min(8).ilog2();
+            let mut x = [0; 8];
+            x[..1 << lg].copy_from_slice(&b[i..i + (1 << lg)]);
+            let ty = t::U8 + lg;
+            let v = self.load(ty, p, i as u32);
+            let k = self.imm(i64::from_le_bytes(x));
+            self.test(op::EQ, ty, v, k, fl);
+            i += 1 << lg;
+        }
+    }
+    /// A string literal, whose token is at `q`: only for `&str`, `&[u8]` or `&[u8; N]`, not behind more references.
+    #[inline(never)]
+    fn str_pat(&mut self, e: E, q: u32, fl: u32) {
+        let t = self.g.tok(q);
+        let b = str_bytes(self.g.lit(t >> 6), 0);
+        self.learn(e.ty);
+        let want = if t & 63 == k::STR { t::STR } else {
+            let slice = mods(self.sh(e.ty)) != 0 && { let i = self.g.deref(self.sh(e.ty)).1; let i = self.sh(i); mods(i) == 0 && matches!(self.lk(i), Lt::Slice(_)) };
+            if slice { self.intern(Tk::Slice(t::U8)) } else { self.intern(Tk::Array(t::U8, b.len() as u32)) }
+        } | REF << 24;
+        let ty = self.sh(e.ty);
+        self.must(ty, want);
+        self.p = q;
+        self.p += 1;
+        if self.t() & 63 == k::NTC { self.p += 1; }
+        if matches!(self.t(), k::DOT2 | k::DOT2EQ) { fail(q, "only `char` and numeric types are allowed in range patterns"); }
+        let e = if self.incl { self.leaf(e) } else { e };
+        self.bytes_pat(E { ty: want, v: e.v }, &b, t & 63 == k::STR, fl);
+    }
+    /// Is what the reference `e` points to, a `str`, `[u8]` or array, `b`?
+    fn bytes_pat(&mut self, e: E, b: &[u8], text: bool, fl: u32) {
+        let e = self.deref(e);
+        let p = match e.v {
+            F(p, n) => { let [p, n] = [p, n].map(|r| if rk(r) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, r); mk(LOC, l) } else { r }); let k = self.imm(b.len() as i64); self.test(op::EQ, t::USIZE, n, k, fl); p }
+            _ => { let (p, o) = self.place(e); self.addr(p, o) }
+        };
+        self.test_bytes(p, b, fl);
+        if text { let nd = self.pnote(pn::STR, t::STR, hash(b), b.len() as i64); self.noted(nd); return; }
+        let nd = self.pnote(pn::SEQ, e.ty, b.len() as i64, 0);
+        for (i, &x) in b.iter().enumerate() { self.part_of(i as u32); let nd = self.pnote(pn::NUM, t::U8, x as i64, x as i64); self.noted(nd); }
+        self.noted(nd);
+    }
+    /// The path that has just been read is constant `c`.
+    #[inline(never)]
+    fn const_pat(&mut self, e: E, c: usize, fl: u32) {
+        let (own, tk) = (self.pty, self.p - 1);
+        if self.g.consts[c].kind != 0 { fail(tk, "match bindings cannot shadow statics"); }
+        self.learn(e.ty);
+        let (ty, v) = self.const_val(c, own, tk, e.ty);
+        self.must(e.ty, ty);
+        let ty = self.norm(ty, true);
+        if !self.matchable(ty) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", self.g.tyname(ty))); }
+        self.cpat(E { ty: self.sh(e.ty), v: e.v }, ty, v, fl, tk);
+    }
+    /// Its type and value.
+    fn const_val(&mut self, c: usize, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
+        let g = self.g;
+        if g.consts[c].np == 0 {
+            if g.consts[c].state != 2 { crate::ceval::eval(g, c); }
+            let c = &g.consts[c];
+            return (c.ty, if c.scalar { Cv::Num(c.val) } else { Cv::At(c.obj, 0) });
+        }
+        let (a, ty) = self.const_args(c, own, tk);
+        if self.norm(a, false) & LOCAL != 0 { self.must(want, ty); self.poll(true); }
+        let a = self.norm(a, false);
+        if a & LOCAL != 0 { fail(tk, "unsupported: a constant of a type that is not known yet in a pattern"); }
+        if !self.conc(a) {
+            // From an impl for all types it may still be the same for each.
+            let tr = g.consts[c].tr;
+            let open = tr != 0 && tr & IMPLF == 0 && { let me = g.tuple_of(a)[0]; !self.env.iter().any(|b| b.tr == tr - 1 && self.trself(b.tr, b.args) == me) };
+            fail(tk, if open { "unsupported: a constant from an impl for all types in a pattern" } else { "constant pattern cannot depend on generic parameters" });
+        }
+        let x = &g.kinsts[crate::ceval::inst(g, c as u32, a) as usize];
+        (ty, if x.scalar { Cv::Num(x.val) } else { Cv::At(x.obj, 0) })
+    }
+    /// Is `e`, of the concrete type `ty`, the value `c`?
+    fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
+        let g = self.g;
+        if ty <= t::NEVER { return; }
+        let obj = |o: u32| unsafe { &*g.objs[o as usize] };
+        let num = |c: Cv, k: u8| match c { Cv::Num(v) => v, Cv::At(o, off) => { let mut x = [0; 8]; let n = 1 << (k & 3); x[..n].copy_from_slice(&obj(o).bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), k) } };
+        if mods(ty) != 0 {
+            let (kd, to) = g.deref(ty);
+            let Cv::At(o, off) = c else { fail(tk, "function pointers and raw pointers not derived from integers in patterns") };
+            let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else { fail(tk, "unsupported: this pointer in a pattern") };
+            if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }
+            let e = if self.incl { self.leaf(e) } else { e };
+            if !g.is_fat(ty) { let e = self.deref(e);  return self.cpat(E { ty: to, v: e.v }, to, Cv::At(r.1, r.2), fl, tk); }
+            let n = num(Cv::At(o, off + g.pw), g.pk) as u32;
+            if to == t::STR { return self.bytes_pat(e, &obj(r.1).bytes[r.2 as usize..(r.2 + n) as usize], true, fl); }
+            let Tk::Slice(el) = g.tys[to as usize] else { unreachable!() };
+            let F(p, len) = self.deref(e).v else { unreachable!() };
+            let p = if rk(p) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, p); mk(LOC, l) } else { p };
+            let k = self.imm(n as i64); self.test(op::EQ, t::USIZE, len, k, fl);
+            let nd = self.pnote(pn::SEQ, to, n as i64, 0);
+            let z = g.layout(el).size;
+            for i in 0..n { self.part_of(i); self.cpat(E { ty: el, v: L(p, i * z) }, el, Cv::At(r.1, r.2 + i * z), fl, tk); }
+            return self.noted(nd);
+        }
+        let l = g.layout(ty);
+        if ty < t::NPRIM {
+            let v = num(c, l.kind);
+            let nd = self.pnote(pn::NUM, ty, v, v); self.noted(nd);
+            let r = self.held(e);
+            if ty == t::BOOL { let c = if v == 1 { r } else { self.not(r) }; if fl != 0 { self.br(false, c, fl); } return; }
+            let v = self.imm(v);
+            return self.test(op::EQ, ty, r, v, fl);
+        }
+        let part = |c: Cv, o: u32| if let Cv::At(q, off) = c { Cv::At(q, off + o) } else { c };
+        match g.tys[ty as usize] {
+            Tk::Tuple(a, n) => {
+                let (p, o) = self.place(e);
+                let nd = self.pnote(pn::REC, ty, n as i64, 0);
+                for i in 0..n { let t = g.tylist[(a + i) as usize]; let x = self.sub(p, o, ty, i, t); self.part_of(i); self.cpat(x, t, part(c, g.field_off(ty, i) as u32), fl, tk); }
+                self.noted(nd);
+            }
+            Tk::Array(el, n) => {
+                let (p, o) = self.place(e);
+                if self.incl && n != 0 { self.note_all(p, o, ty); }
+                let nd = self.pnote(pn::SEQ, ty, n as i64, 0);
+                let z = g.layout(el).size;
+                for i in 0..n { self.part_of(i); self.cpat(E { ty: el, v: L(p, o + i * z) }, el, part(c, i * z), fl, tk); }
+                self.noted(nd);
+            }
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
+                let ai = self.adt_of(ty).unwrap();
+                let a = g.adts[ai as usize];
+                // A `==` by hand may do anything.
+                if a.der & 1 == 0 { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
+                let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
+                if a.kind == 3 {
+                    let v = num(c, a.tag);
+                    let x = (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v).unwrap();
+                    self.pnote(pn::VAR, ty, x as i64, 0);
+                    pl = self.is_a(e, ty, x, fl);
+                    (f0, n) = (g.variants[x as usize].fields, g.variants[x as usize].nfields);
+                } else { self.pnote(pn::REC, ty, n as i64, 0); if n != 0 { pl = self.place(e); } }
+                for i in 0..n { let (ft, p, o) = self.fplace(ty, pl.0, pl.1, f0 + i); self.part_of(i); self.cpat(E { ty: ft, v: L(p, o) }, ft, part(c, g.field_off(ty, f0 + i) as u32), fl, tk); }
+                self.noted(nd);
+            }
+            _ => fail(tk, "function pointers and raw pointers not derived from integers in patterns"),
+        }
+    }
+    /// Can constants of the type stand for patterns, as far as one can tell from it?
+    fn matchable(&self, ty: Ty) -> bool {
+        let g = self.g;
+        if mods(ty) != 0 { let (k, to) = g.deref(ty); return k > MUTREF || self.matchable(to); }
+        if ty < t::NPRIM { return true; }
+        match g.tys[ty as usize] {
+            Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
+            Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => { let eq = self.lang(La::EQ); eq != 0 && g.holds(eq, self.intern_tuple(&[ty, ty]), 0) }
+            _ => true,
+        }
+    }
+    /// Tests that `e`, an enum of type `ty`, is of variant `x`; returns its place, unless it is held in a register.
+    fn is_a(&mut self, e: E, ty: Ty, x: u32, fl: u32) -> (Ref, u32) {
+        let scalar = self.is_cenum(ty);
+        let pl = if scalar { (NOREF, 0) } else { self.place(e) };
+        let v = self.g.variants[x as usize];
+        if self.g.adts[v.adt as usize].nvariants > 1 {
+            let c = self.imm(self.g.disc(x as usize));
+            if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+            else { if self.incl { self.note_all(pl.0, pl.1, ty); } let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); if self.dr { self.is_variant(pl.0, pl.1, ty, x, fl); } }
+        }
+        pl
+    }
+    // ---- what the pattern is made of
+    /// Notes the node of a pattern; its parts follow it, then `noted`. What matches everything has none.
+    #[inline]
+    pub(super) fn pnote(&mut self, k: u8, ty: Ty, a: i64, b: i64) -> usize { self.pn.push(Pn { k, x: 0, len: 1, fi: self.pfi, ty, a, b }); self.pn.len() - 1 }
+    #[inline]
+    fn noted(&mut self, i: usize) { self.pn[i].len = (self.pn.len() - i) as u32; }
+    /// The next pattern is for part `i`.
+    #[inline]
+    fn part_of(&mut self, i: u32) { self.pfi = i;  }
+    fn at_pat(&mut self, n: u32, e: E, m: u32, mode: u32, fl: u32) {
+        self.bindname(n, e, m);
+        if self.eat(k::AT) { self.pat1(e, mode, fl); }
+    }
+}
