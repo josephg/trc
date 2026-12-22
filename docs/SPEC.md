@@ -213,7 +213,7 @@ Assignee  = "_" | "(" Assignee,* ")" | "[" Assignee,* "]" | PathExpr "(" Assigne
 Postfix   = Primary ( "." ( IDENT | INT ) | "." IDENT "(" Expr,* ")" | "(" Expr,* ")" | "[" Index "]" )*
 Index     = Expr | Expr? ".." Expr? | Expr? "..=" Expr
 If        = "if" Cond Block ( "else" ( If | Block ) )?
-Cond      = ExprNS | "let" Pattern "=" ExprNS   (* no let chains: && and || need parentheses here *)
+Cond      = ExprNS | "let" Pattern "=" ExprNS ( "&&" Cond )* | ExprNS "&&" Cond   (* chains with `let`: edition 2024, in guards everywhere; what `let` looks at ends at && and || *)
 While     = "while" Cond Block
 Loop      = "loop" Block
 For       = "for" PatNoAlt "in" ( ExprNS ( ".." | "..=" ) ExprNS | "(" Range ")" ) Block
@@ -713,7 +713,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async` | Large and separable; after Tier 1. |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
-| Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
+| Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
 
 ## 13. Representativeness
