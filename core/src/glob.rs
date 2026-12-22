@@ -40,7 +40,7 @@ impl Layout {
     #[inline]
     pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, align: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
-pub const KPTR: u8 = 8 | 3;
+pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
 const ACTIVE: Layout = Layout { size: u32::MAX, align: 1, kind: 0 };
 
@@ -159,6 +159,9 @@ pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, ta
 pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pub vvis: u32 }
 
 pub struct G {
+    /// Of the target: size of a pointer, scalar kind of `usize` and thin pointers.
+    pub pw: u32,
+    pub pk: u8,
     pub src: &'static [u8],
     pub toks: *const u32,
     pub syms: Phase<Syms>,
@@ -403,7 +406,7 @@ impl G {
     /// The type of struct or enum `a`, whose number is `t`.
     pub fn new_adt(&self, t: Ty, a: u32, is_enum: bool) { let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) }; self.tys.set(t as usize, k); self.set_ty(t, k, 0); }
     fn set_ty(&self, t: Ty, k: Tk, gp: u8) {
-        self.lay.publish(t as usize, match k { Tk::FnPtr(_) => Layout { size: 8, align: 8, kind: KPTR }.pack(), _ => UNSET.pack() });
+        self.lay.publish(t as usize, match k { Tk::FnPtr(_) => Layout { size: self.pw, align: self.pw as u8, kind: self.pk }.pack(), _ => UNSET.pack() });
         self.set_gp(t, gp);
     }
     /// Patterns must look `sym` up from now on. Racing workers write the same.
@@ -510,7 +513,7 @@ impl G {
     pub fn fn_obj(&self, target: u32) -> u32 {
         let mut m = self.fnobjs.lock().unwrap();
         if let Some(x) = m.iter().find(|x| x.1 == target) { return x.0; }
-        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: 8, cst: false });
+        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false });
         m.push((o, target));
         o
     }
@@ -831,7 +834,7 @@ impl G {
         mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b == t::STR || b & LOCAL == 0 && b >= t::NPRIM && matches!(self.tys[b as usize], Tk::Slice(_)) }
     }
     pub fn layout(&self, t: Ty) -> Layout {
-        if is_ptr(t) { return if self.is_fat(t) { Layout { size: 16, align: 8, kind: 0 } } else { Layout { size: 8, align: 8, kind: KPTR } }; }
+        if is_ptr(t) { return if self.is_fat(t) { Layout { size: 2 * self.pw, align: self.pw as u8, kind: 0 } } else { Layout { size: self.pw, align: self.pw as u8, kind: self.pk } }; }
         let l = Layout::unpack(self.lay.read(t));
         if l.align > 1 || l.size != u32::MAX { return l; }
         self.compute_layout(t)

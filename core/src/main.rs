@@ -1,4 +1,5 @@
-mod ceval; mod cg; mod collect; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod mac; mod macho; mod par; mod sha; mod util;
+mod arm64; mod ceval; mod cg; mod collect; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util;
+use cg::Gen;
 use glob::*;
 use par::par;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -12,14 +13,15 @@ static MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(f
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (mut input, mut out, mut threads, mut time, mut reps) = (None, "a.out".to_string(), 0usize, false, 1);
+    let mut target = target::host();
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
+        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
         i += 1;
     }
     let Some(input) = input else { eprintln!("usage: derust input.rs -o output [-j N] [--time]"); std::process::exit(2) };
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..reps { c = compile(&input, &out, threads, time); } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..reps { c = compile::<cg::Cg<arm64::Arm64>>(target, &input, &out, threads, time); } c }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 
@@ -41,10 +43,10 @@ fn stitch(toks: *mut u32, chunks: &mut [(usize, usize, usize)], res: Vec<lex::Lo
 }
 
 /// Generates code for every requested instance, including those requested while doing so.
-fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho::Batch>, threads: usize, errs: &Mutex<Vec<CompileError>>) {
+fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<link::Batch>, threads: usize, errs: &Mutex<Vec<CompileError>>) {
     let (next, busy) = (Alone(AtomicUsize::new(0)), Alone(AtomicUsize::new(0)));
     let (next, busy) = (&next.0, &busy.0);
-    let done: Mutex<Vec<(usize, cg::Cg)>> = Mutex::new(vec![]);
+    let done: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
     par(threads.min(n), |_| {
         let Some((w, mut c)) = cgs.lock().unwrap().pop() else { return };
@@ -60,15 +62,15 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
                         let ins = g.inst_at(i);
-                        let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
+                        let mut r = link::Batch { worker: w as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            if ins.f <= FDROP { c.depth = ins.depth; return if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            if ins.f <= FDROP { c.depth(ins.depth); return if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }.instance(g, ins.args, &mut own);
-                            c.depth = ins.depth;
+                            c.depth(ins.depth);
                             c.func(g, &b, false);
                         });
                         if let Err(mut e) = e { if e.tok == 0 { e.tok = g.ftok(ins.f); } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
-                        (r.end, r.r1) = (c.code.n as u32, c.relocs.len() as u32);
+                        (r.end, r.r1) = (c.code().n as u32, c.relocs().len() as u32);
                         out.set(i, r);
                     }
                 }
@@ -133,7 +135,7 @@ fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, Com
     }
 }
 
-fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
+fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let t0 = Instant::now();
     let mut marks: Vec<(&str, f64)> = vec![];
     let mut last = t0;
@@ -151,8 +153,9 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let more = (2 * lex::XMAX - ptok) * 4;
     let toks = if threads > 1 && len < 4 << 20 { reserve(ptok * 4 + more) } else { reserve_more(ptok * 4, len / 2, more) } as *mut u32;
     let cap = len + (1 << 22); // a token has at least a byte; macros make more than there is in the source
+    let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        src, toks, syms: Phase::new(lex::Syms::new(len, 1, threads == 1)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
+        pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, 1, threads == 1)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
@@ -162,7 +165,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let r = guard(|| {
         g.names.get_mut().reserve(64); // these and the macros of `core`
         for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
-        for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (1, 12), (2, 13), (4, 14), (8, 15), (8, 15), (1, 8), (2, 9), (4, 10), (8, 11), (8, 11), (u32::MAX, 0)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
+        for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (u32::MAX, 0)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
         for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
         g.modules.push(Module::default());
         g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false })));
@@ -207,30 +210,30 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     mark!("sigs");
     // Bodies: parse, check, lower and generate code, one function at a time, batches in parallel.
     let nf = g.fns.len();
-    let mut batches: Vec<macho::Batch> = vec![];
+    let mut batches: Vec<link::Batch> = vec![];
     {
         let (mut f0, mut cost) = (0, 0);
         for f in 0..nf {
             let b = g.fns[f].body;
             if b != 0 { cost += 40 + (g.tok(b) >> 6); }
-            if cost > 6000 || f + 1 == nf { batches.push(macho::Batch { f0: f0 as u32, f1: f as u32 + 1, ..Default::default() }); f0 = f + 1; cost = 0; }
+            if cost > 6000 || f + 1 == nf { batches.push(link::Batch { f0: f0 as u32, f1: f as u32 + 1, ..Default::default() }); f0 = f + 1; cost = 0; }
         }
     }
     let fnpos: VArr<(u32, u32)> = VArr::new(nf + 1);
     fnpos.set_len(nf);
-    let done: VArr<macho::Batch> = VArr::new(batches.len() + 1);
+    let done: VArr<link::Batch> = VArr::new(batches.len() + 1);
     done.set_len(batches.len());
     let next = AtomicUsize::new(0);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
-    let cgs: Mutex<Vec<(usize, cg::Cg)>> = Mutex::new(vec![]);
+    let cgs: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     par(threads.min(batches.len()), |w| {
         let mut fx = fx::Fx::new(g);
-        let mut c = cg::Cg::new(nt * 16 + (1 << 26), len / 5 / threads);
+        let mut c = C::new(nt * 64 + (1 << 28), len / 5 / threads);
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= batches.len() { break; }
             let mut b = batches[i];
-            (b.worker, b.start, b.r0) = (w as u32, c.code.n as u32, c.relocs.len() as u32);
+            (b.worker, b.start, b.r0) = (w as u32, c.code().n as u32, c.relocs().len() as u32);
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 { continue; }
                 if g.fns[f as usize].np != 0 {
@@ -238,29 +241,29 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
                     match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
                     continue;
                 }
-                let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth = 0; c.func(g, &fx.b.ir(), f == *g.main) });
+                let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth(0); c.func(g, &fx.b.ir(), f == *g.main) });
                 match r { Ok((s, _)) => fnpos.set(f as usize, (i as u32, s)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } }
             }
-            (b.end, b.r1) = (c.code.n as u32, c.relocs.len() as u32);
+            (b.end, b.r1) = (c.code().n as u32, c.relocs().len() as u32);
             done.set(i, b);
         }
         cgs.lock().unwrap().push((w, c));
     });
     subt("batches");
-    let ibatch: VArr<macho::Batch> = VArr::new(if g.insts.len() == 0 { 1 } else { 1 << 26 });
+    let ibatch: VArr<link::Batch> = VArr::new(if g.insts.len() == 0 { 1 } else { 1 << 26 });
     if errs.lock().unwrap().is_empty() && g.insts.len() != 0 { instances(g, &cgs, &ibatch, threads, &errs); }
     subt("instances");
     let mut errs = errs.into_inner().unwrap();
     if !errs.is_empty() { errs.sort_by(|a, b| (a.tok, &a.msg).cmp(&(b.tok, &b.msg))); for e in errs.iter().take(20) { report(g, e); } return 1; }
     let mut cgs = cgs.into_inner().unwrap();
     cgs.sort_by_key(|c| c.0);
-    let cgs: Vec<cg::Cg> = cgs.into_iter().map(|c| c.1).collect();
+    let cgs: Vec<C> = cgs.into_iter().map(|c| c.1).collect();
     mark!("bodies");
     let (p, n) = match guard(|| macho::link(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if MAP.load(Relaxed) {
         let mut at = 0x1_0000_0400u64;
-        for b in done.slice(0, batches.len()) { for f in b.f0..b.f1 { if g.fns[f as usize].body != 0 { println!("{:x} {}", at + (fnpos[f as usize].1 - b.start) as u64 * 4, g.name(g.fns[f as usize].name)); } } at += (b.end - b.start) as u64 * 4; }
+        for b in done.slice(0, batches.len()) { for f in b.f0..b.f1 { if g.fns[f as usize].body != 0 { println!("{:x} {}", at + (fnpos[f as usize].1 - b.start) as u64, g.name(g.fns[f as usize].name)); } } at += (b.end - b.start) as u64; }
     }
     let img = unsafe { std::slice::from_raw_parts(p, n) };
     let r = { use std::{io::Write, os::unix::fs::OpenOptionsExt}; let _ = std::fs::remove_file(out); std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(out).and_then(|mut f| f.write_all(img)) };
@@ -270,8 +273,8 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         let _ = last;
         let total = t0.elapsed().as_secs_f64() * 1e3;
         let lines = g.src.iter().filter(|c| **c == b'\n').count();
-        let st = cgs.iter().fold((0, 0, 0, 0, 0), |a, c| (a.0 + c.stats.insts, a.1 + c.stats.words, a.2 + c.stats.spills, a.3 + c.stats.locals, a.4 + c.stats.reglocals));
-        eprintln!("{} | total {total:.2} ms | {:.2} Mlines/s, {lines} lines, {nt} tokens, {nf} fns, {} types | ir {} code {} B out {n} B | {threads} threads | spills {} reg {}/{}", marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  "), lines as f64 / total / 1e3, g.tys.len(), st.0, st.1 * 4, st.2, st.4, st.3);
+        let st = cgs.iter().fold((0, 0, 0, 0, 0), |a, c| (a.0 + c.stats().insts, a.1 + c.stats().bytes, a.2 + c.stats().spills, a.3 + c.stats().locals, a.4 + c.stats().reglocals));
+        eprintln!("{} | total {total:.2} ms | {:.2} Mlines/s, {lines} lines, {nt} tokens, {nf} fns, {} types | ir {} code {} B out {n} B | {threads} threads | spills {} reg {}/{}", marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  "), lines as f64 / total / 1e3, g.tys.len(), st.0, st.1, st.2, st.4, st.3);
     }
     0
 }

@@ -556,7 +556,7 @@ impl Fx<'_> {
     pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); }
 
     // ------------------------------------------------------------ captures
-    fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return if self.is_fat(t) { 16 } else { 8 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
+    fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// The rules are those of edition 2021.
     fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
@@ -595,7 +595,7 @@ impl Fx<'_> {
                     let ty = if mods(ins.ty) != 0 { ins.ty } else { self.sh(ins.ty) };
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
-                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + 8 == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
+                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
                     if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
@@ -655,7 +655,7 @@ impl Fx<'_> {
         for it in &mut items {
             let Node { par, off, step: Step::Deref(t) } = nodes[it.at.node as usize] else { continue };
             // A reference to all that one points to is a copy of that one.
-            if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }, val: true, reborrow: true, ..*it }; }
+            if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, ..*it }; }
         }
         let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_for(&im, &lm, it.at)).collect() } else { vec![] };
         let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| self.chain(*q)).collect();
@@ -735,7 +735,7 @@ impl Fx<'_> {
         // Arrays are captured whole, which a use of its own says.
         if elem != NONE { let x = nodes[elem as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; }
         if val {
-            if outer != NONE { let Node { par, off, step: Step::Deref(t) } = nodes[outer as usize] else { unreachable!() }; at = Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }; }
+            if outer != NONE { let Node { par, off, step: Step::Deref(t) } = nodes[outer as usize] else { unreachable!() }; at = Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }; }
         } else if inner != NONE {
             let n = inner;
             let Step::Deref(t) = nodes[n as usize].step else { unreachable!() };
