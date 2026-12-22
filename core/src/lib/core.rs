@@ -462,11 +462,11 @@ pub mod option {
     impl bool { #[inline] pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } } #[inline] pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } } }
     #[lang = "Option"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Option<T> { None, Some(T) }
     impl<T> Option<T> {
-        #[inline] pub fn is_some(&self) -> bool { matches!(*self, Some(_)) }
-        #[inline] pub fn is_none(&self) -> bool { !self.is_some() }
+        #[inline] pub const fn is_some(&self) -> bool { matches!(*self, Some(_)) }
+        #[inline] pub const fn is_none(&self) -> bool { !self.is_some() }
         #[inline] pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => false, Some(x) => f(x) } }
         #[inline] pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => true, Some(x) => f(x) } }
-        #[inline] pub fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
+        #[inline] pub const fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
         #[inline] pub fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
         #[inline] pub fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
         #[inline] pub fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
@@ -502,11 +502,11 @@ pub mod result {
     use self::Result::*;
     #[lang = "Result"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Result<T, E> { Ok(T), Err(E) }
     impl<T, E> Result<T, E> {
-        #[inline] pub fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
-        #[inline] pub fn is_err(&self) -> bool { !self.is_ok() }
+        #[inline] pub const fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
+        #[inline] pub const fn is_err(&self) -> bool { !self.is_ok() }
         #[inline] pub fn ok(self) -> Option<T> { match self { Ok(x) => Some(x), Err(_) => None } }
         #[inline] pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(x) => Some(x) } }
-        #[inline] pub fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
+        #[inline] pub const fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
         #[inline] pub fn as_mut(&mut self) -> Result<&mut T, &mut E> { match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x) } }
         #[inline] pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
         #[inline] pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Ok(x) => f(x), Err(_) => default } }

@@ -1194,7 +1194,7 @@ impl G {
             }
             _ => fail(0, "type has no size"),
         };
-        if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.push(x) + 1); }
+        if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x]) + 1); }
         // `align > 1 || size != MAX` marks completion.
         self.lay.publish(i, l.pack());
         l
