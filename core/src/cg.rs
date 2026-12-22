@@ -158,12 +158,13 @@ pub struct Cg<I> {
     pub busy: u64, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
     pub out: u32, // bytes of stack arguments that calls of C fns need
-    pub csig: Option<(Vec<Ty>, Ty)>, // of the C fn being called
+    pub csig: Option<crate::cabi::CFn>, // of the C fn being called
+    pub vregs: Option<u32>, // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
@@ -613,6 +614,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if ptr.0 != NOREF { if ptr.1 == 0 { let r = self.reg(b, ptr.0, Self::B); self.mov(Self::B, r); } else { let (n, off) = self.base(b, ptr.0, Self::B); self.mem(false, KPTR, Self::B, n, off); for _ in 1..ptr.1 { self.mem(false, KPTR, Self::B, Self::B, 0); } } }
         if sret != NOREF { let (n, off) = self.base(b, sret, Self::SRET); self.addi(Self::SRET, n, off as i64); }
         let target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        // System V wants to know, in `al`.
+        if let Some(n) = self.vregs.take() { if g.target.arch == crate::target::Arch::X64 { self.movi(Self::R0, n as i64); } }
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
@@ -642,7 +645,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut d = 0;
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r)); } self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
+            Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r, NONE)); } self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
@@ -657,7 +660,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].vari { g.plain_fn(f) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }

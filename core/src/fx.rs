@@ -576,6 +576,7 @@ impl<'g> Fx<'g> {
         let mut l = vec![];
         while self.p < end {
             if self.t() == k::HASH { self.elem(); continue; }
+            if self.t() == k::DOT2 { self.err("unsupported: pointer to a C-variadic function"); }
             // Names of parameters mean nothing.
             if self.peek(1) == k::COLON && (self.t() & 63 == k::IDENT || self.t() == kw(s::UNDERSCORE)) { self.p += 2; }
             l.push(self.ty_unsized());
@@ -2447,9 +2448,45 @@ impl<'g> Fx<'g> {
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
         if self.t() == k::HASH { self.elem(); }
+        let rest = if fun.vari { self.c_rest() } else { vec![] };
         if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
+        if fun.vari {
+            // Goes with the call like type arguments.
+            let a = self.b.gargs.len() as u32;
+            self.b.gargs.extend(&rest); self.b.gcalls.push((f as u32, a, rest.len() as u32));
+            if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
+            if self.kctx { self.non_const(&fun); }
+            self.c_open(&fun);
+            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), fun.ret, base, dst, CCALL | 1);
+        }
         self.call_fin(f, fun, obliged, base, dst, gv, want)
+    }
+    /// The arguments behind the parameters of a variadic fn; their types.
+    #[cold]
+    #[inline(never)]
+    fn c_rest(&mut self) -> Vec<Ty> {
+        let mut l = vec![];
+        while self.t() != k::RP {
+            if self.t() == k::HASH { self.elem(); if self.t() == k::RP { break; } }
+            let at = self.p;
+            let e = self.expr(NONE, ND);
+            let mut e = self.rv(e);
+            let t = self.sh(e.ty);
+            if t == t::NEVER { e = E { ty: t::I32, v: S(self.imm(0)) }; }
+            let to = |a: &str, b: &str| fail(at, format!("can't pass `{a}` to a variadic function: cast to `{b}`"));
+            let n = self.tn(t);
+            match n.as_str() { "f32" => to(&n, "c_double"), "bool" | "i8" | "i16" => to(&n, "c_int"), "u8" | "u16" => to(&n, "c_uint"), _ => {} }
+            if self.is_var(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) { fail(at, "type annotations needed"); }
+            if let Lt::FnDef(..) = self.lk_any(t) { fail(at, "can't pass a function item to a variadic function"); }
+            if t != t::NEVER && (self.is_open(t) && !matches!(self.lk(t), Lt::IntVar | Lt::FloatVar) || self.cls(t) != Cls::Scalar) { fail(at, format!("unsupported: `{}` as a variadic argument", n)); }
+            l.push(e.ty);
+            self.push_arg(e);
+            if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
+        }
+        // On wasm they are passed in memory.
+        if self.g.target.arch == crate::target::Arch::Wasm32 { let t = self.mkarr(t::I64, l.len().max(1) as u32); let d = self.memlocal(t); self.args.push((d.p, NONE)); }
+        l
     }
     /// Calls `f` with the arguments queued from `base` on.
     fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let mut fun = self.g.fns[f]; if fun.np != 0 || fun.opaques != 0 { fun.ret = self.inst(fun.ret, gv); } self.call_fin(f, fun, false, base, dst, gv, want) }
@@ -4377,7 +4414,10 @@ impl<'g> Fx<'g> {
                 if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.unsized_(fun.self_ty) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; self.eat(k::COMMA); continue; }
                 self.p = q;
             }
+            let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == k::DOT;
+            if dots(self) { self.variadic(fun, end); continue; }
             self.skip_to(k::COLON); self.p += 1;
+            if dots(self) { self.variadic(fun, end); continue; }
             // Without a body nothing is passed.
             let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() }; out.push(t); n += 1;
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
@@ -4402,6 +4442,16 @@ impl<'g> Fx<'g> {
         if hid(&fun.ret) || out[base..].iter().any(hid) { self.leak(fun, &out[base..]); }
         if fun.body != 0 && self.t() & 63 != k::LC && self.t() != kw(s::WHERE) { self.err("expected function body"); }
         if fun.gt != 0 || fun.anon || self.t() == kw(s::WHERE) { self.fn_bounds(f, &out[base..]); }
+    }
+    /// `...` at the cursor, which must be the last parameter.
+    #[cold]
+    fn variadic(&mut self, fun: &mut Func, end: u32) {
+        if fun.body != 0 && fun.cabi && fun.tr == 0 { self.err("unsupported: definition of a C-variadic function"); }
+        if fun.body != 0 || !fun.cabi { self.err("only foreign, `unsafe extern \"C\"`, or `unsafe extern \"C-unwind\"` functions may have a C-variadic arg"); }
+        let q = self.p;
+        self.p += 2; self.eat(k::COMMA);
+        if self.p != end { fail(q, "`...` must be the last argument of a C-variadic function"); }
+        fun.vari = true;
     }
     /// The type after `self:`.
     #[cold]

@@ -11,8 +11,10 @@ pub struct Pass { pub reg: u32, pub vreg: u32, pub sse: u8, pub off: u32, pub by
 /// Nothing, as it has no size | a scalar | the address of a copy | the bytes in units of 8 | the only scalar in it, of this kind | so many floats of this kind | a 128-bit integer as two i64
 #[derive(Clone, Copy, PartialEq)]
 pub enum By { None, Val, Ref, Bytes, One(u8), Hfa(u8, u32), Two }
-/// `stack`: bytes of arguments there. `ret`: `By::Ref` if the caller passes an address for the result.
-pub struct CSig { pub args: Vec<Pass>, pub stack: u32, pub ret: Pass }
+/// `stack`: bytes of arguments there. `ret`: `By::Ref` if the caller passes an address for the result. `vregs`: how many vector registers have arguments.
+pub struct CSig { pub args: Vec<Pass>, pub stack: u32, pub ret: Pass, pub vregs: u32 }
+/// Parameters, result, and how many of the parameters come before `...`, or `NONE`.
+pub type CFn = (Vec<Ty>, Ty, u32);
 
 /// The kind of the halves of a 128-bit integer among `leaves`.
 const HALF: u8 = KPTR | 0x40;
@@ -56,7 +58,9 @@ fn special(g: &G, t: Ty, on: bool) {
     let l = g.layout(t);
     if any && l.kind != 0 && l.size < if on { 8 } else { 4 } && g.target.arch != Arch::Wasm32 { no(); }
 }
-pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
+pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, ret, NONE) }
+/// With `fixed` parameters before `...`. For wasm only those may be given.
+pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
     let arch = g.target.arch;
     let by = |t: Ty| -> (By, Layout, u8) {
         if g.is_unit(t) { return (By::None, Layout { size: 0, align: 1, kind: 0 }, 0); }
@@ -83,7 +87,10 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
     let (rb, rl, rs) = by(ret);
     let nreg = match arch { Arch::Arm64 => 8, Arch::X64 => 6, _ => u32::MAX };
     let (mut reg, mut vreg, mut sp) = ((rb == By::Ref && arch != Arch::Arm64) as u32, 0, 0u32);
-    let args = params.iter().map(|t| {
+    let args = params.iter().enumerate().map(|(i, t)| {
+        // Apple's arm64: all on the stack, in units of 8.
+        let on = i as u32 >= fixed && arch == Arch::Arm64;
+        if on { (reg, vreg) = (nreg, 8); }
         let (mut b, lay, sse) = by(*t);
         if b == By::None { return Pass { reg: NONE, vreg: 0, sse, off: 0, by: b, lay }; }
         let v = match b { By::Hfa(_, n) => n, By::Val if lay.kind & FL != 0 && arch != Arch::Wasm32 => 1, _ => sse.count_ones() };
@@ -95,21 +102,25 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
         if lay.kind == 0 { special(g, *t, arch == Arch::Arm64); }
         // arm64: nothing goes to a register of the same sort after the first that did not fit. Apple packs scalars and floats.
         if arch == Arch::Arm64 { if v != 0 { vreg = 8; } else { reg = nreg; } }
-        let (al, size) = if arch == Arch::Arm64 && b == By::Val { (lay.size, lay.size) } else if let By::Hfa(..) = b { (lay.align as u32, lay.size) } else if b == By::Bytes { ((lay.align as u32).max(8), (lay.size + 7) & !7) } else { (8, 8) };
+        let (al, size) = if arch == Arch::Arm64 && b == By::Val && !on { (lay.size, lay.size) } else if let By::Hfa(..) = b { (lay.align as u32, lay.size) } else if b == By::Bytes { ((lay.align as u32).max(8), (lay.size + 7) & !7) } else { (8, 8) };
         let off = (sp + al - 1) & !(al - 1);
         sp = off + size;
         Pass { reg: NONE, vreg: 0, sse, off, by: b, lay }
     }).collect();
-    CSig { args, stack: (sp + 7) & !7, ret: Pass { reg: 0, vreg: 0, sse: rs, off: 0, by: rb, lay: rl } }
+    CSig { args, vregs: vreg, stack: (sp + 7) & !7, ret: Pass { reg: 0, vreg: 0, sse: rs, off: 0, by: rb, lay: rl } }
 }
 /// A signature as `classify` takes it: of fn `f` with type arguments `args`.
 pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) { let f = &g.fns[f as usize]; (g.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| g.subst(*t, args)).collect(), g.subst(f.ret, args)) }
 /// The same for the fn `c` of a call in `b`.
 #[inline(never)]
-pub fn callee(g: &G, b: &Ir, c: u32) -> (Vec<Ty>, Ty) {
-    if c & GENF == 0 { return sig_of(g, c, &[]); }
+pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
+    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); return (p, r, NONE); }
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
-    sig_of(g, f, if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] })
+    let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
+    // For a variadic fn they are the types of what is behind its parameters.
+    if g.fns[f as usize].vari { let (mut p, r) = sig_of(g, f, &[]); let n = p.len() as u32; p.extend(l); return (p, r, n); }
+    let (p, r) = sig_of(g, f, l);
+    (p, r, NONE)
 }
 /// Rejects C fns with parameters that C does not have.
 pub fn check(g: &G) {
@@ -157,8 +168,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
     }
     /// For a call of a C fn: puts stack arguments in place and leaves in `fl` what `place` is to do for the registers.
     #[inline(never)]
-    pub fn c_args(&mut self, g: &G, b: &Ir, (ps, rt): &(Vec<Ty>, Ty), sret: &mut Ref) -> CRet {
-        let s = classify(g, ps, *rt);
+    pub fn c_args(&mut self, g: &G, b: &Ir, (ps, rt, fixed): &CFn, sret: &mut Ref) -> CRet {
+        let s = classify_v(g, ps, *rt, *fixed);
+        if *fixed != NONE { self.vregs = Some(s.vregs); }
         // `go` starts again with more room.
         if s.stack > self.out { self.out = s.stack; self.overflow = true; }
         let fl = std::mem::take(&mut self.fl);
