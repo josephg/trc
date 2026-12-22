@@ -82,6 +82,8 @@ impl G {
                 k::EOF | k::RC => fail(q, "unexpected end of an item"),
                 k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
                 k::SEMI => return q + 1,
+                // A module that ends in another chunk: only a walk in one piece can skip it.
+                k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),
                 k::LC if !semi && d <= 0 => return q + (t >> 6) + 1,
                 k::LP | k::LB | k::LC => q += t >> 6,
                 k::KW if first => match t >> 6 {
