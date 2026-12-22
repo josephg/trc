@@ -39,7 +39,7 @@ From 3 on, every feature is done when it works on all three targets. The share o
 `core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
-It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Also for x86-64 FreeBSD (`x86_64-unknown-freebsd`, 12.0 or later, tested on 15.1; running the compiler there: `cargo check` passes, not tried). Design: docs/design/targets.md.
+It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Also for x86-64 FreeBSD (`x86_64-unknown-freebsd`, 12.0 or later, tested on 15.1), and it runs there too. Design: docs/design/targets.md.
 
 Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned (EXPERIMENTS 29). M1: the same code, shared machine.
 
@@ -76,6 +76,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/realcore.py COMPILER --out NEWDIR` compiles the real core with what derust cannot read rewritten and what is in error blanked, and counts why (1 min). The list of what is missing, in order: docs/research/real-core.md.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
+- The compiler itself on FreeBSD: `REMOTE=HOST tools/freebsd_host.sh` mirrors HEAD to `~/src/derust` there, builds, tests, compares outputs for all targets with those from here (8 min), sparing the machine; needs cargo there, nothing else of rustc's. Plain builds: no PGO there yet.
 - FreeBSD: `REMOTE=HOST tools/freebsd.sh COMPILER` makes the programs of the tests here and runs them on HOST by ssh (15 s); `tests/remote.sh` says how it spares that machine. `check.sh` never does this, it only compares hashes. `run_freebsd` is for this target alone, with its output in the file. `tools/fbsd.py` makes `core/src/fbsd.txt`.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
 - `difftest --fuzz N --numbers`: programs of floats, 128 bits, methods of numbers and atomics (`tools/gen/src/numbers.rs`). rustc fails on some itself (LLVM: "Unable to copy EFLAGS"): INVALID.
