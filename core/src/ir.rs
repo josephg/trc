@@ -78,6 +78,7 @@ pub struct Inst { pub op: u8, pub uses: u8, pub x: u16, pub ty: u32, pub a: u32,
 pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
+pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
 pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1
 #[derive(Clone, Copy)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }

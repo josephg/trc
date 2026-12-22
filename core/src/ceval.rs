@@ -10,10 +10,10 @@ thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::n
 fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
 
 #[derive(Clone, Copy, Default)]
-struct Cv { v: i64, obj: u32 } // obj: 0 none, else local object + 1; objects >= GLOB are global
+struct Cv { v: i64, obj: u32, un: u8 /* a bit for each byte that is not set */ } // obj: 0 none, else local object + 1; objects >= GLOB are global
 const GLOB: u32 = 1 << 30;
 #[derive(Default)]
-struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
+struct Mem { bytes: Vec<u8>, unset: Vec<bool> /* of each byte */, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
 
 thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
@@ -75,7 +75,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
         if mods(ty) == 0 && (ty == t::STR || matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
-        kc.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true });
+        kc.obj = g.obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true });
         g.cells.lock().unwrap().push((kc.obj, c as u32));
     }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
@@ -83,13 +83,15 @@ pub fn eval(g: &G, c: usize) {
     if kc.import != 0 { state(g, c).store(2, Release); POOL.with(|p| p.borrow_mut().push(fx)); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.
-    if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &fx.b.ir(), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
+    if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &fx.b.ir(), &fx.marks, kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); valid(g, ty, o, kc.tok); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
-        if kc.kind != 0 { let n = 1usize << (kd & 3); fill(g, kc.obj, Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: c as u32, var: true }); }
+        valid_num(g, ty, v, kc.tok);
+        if kc.kind != 0 { let n = 1usize << (kd & 3); fill(g, kc.obj, Obj { unset: vec![], bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: c as u32, var: true }); }
     } else {
         fx.store_init(ty);
         kc.obj = run(g, &fx.b.ir(), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
+        valid(g, ty, kc.obj, kc.tok);
         if fx.cmut { legit(g, kc.kind, ty, kc.obj, kc.tok); }
         // A number is one, no matter how it came about: constants with parameters count on it.
         if kc.kind == 0 { kc.holds = holds(g, ty, kc.obj, 0); (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
@@ -127,6 +129,77 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
         for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
 }
+/// The value of type `ty` in `o`, and what it refers to, must be one that its type allows (E0080).
+fn valid(g: &G, ty: Ty, o: u32, tk: u32) { valid_in(g, ty, unsafe { &*g.objs[o as usize] }, tk) }
+/// The same for a scalar that is known without running anything.
+#[inline]
+fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) { if ty >= t::NPRIM || ty == t::BOOL || ty == t::CHAR { valid_in(g, ty, &Obj { bytes: v.to_le_bytes().to_vec(), unset: vec![], relocs: vec![], align: 8, cst: true, own: NONE, var: false }, tk); } }
+#[inline(never)]
+fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
+    // What is behind an address without anything there: of size 0.
+    let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
+    let (mut todo, mut seen) = (vec![(ty, o, 0u32)], std::collections::HashSet::new());
+    while let Some((t, ob, off)) = todo.pop() {
+        let bad = |m: &str| -> ! { fail(tk, format!("constructing invalid value of type `{}`: encountered {m}", g.tyname(t))) };
+        let unset = |n: u32, what: &str| if !ob.unset.is_empty() && ob.unset.iter().any(|r| r.0 < off + n && off < r.1) { bad(&format!("uninitialized memory, but expected {what}")) };
+        let word = |off: u32, n: u32| { let mut x = [0; 8]; x[..n as usize].copy_from_slice(&ob.bytes[off as usize..(off + n) as usize]); u64::from_le_bytes(x) };
+        let rel = |off: u32| ob.relocs.iter().find(|r| r.0 == off);
+        if mods(t) != 0 {
+            let ((k, to), pw) = (g.deref(t), g.pw);
+            let fat = g.is_fat(t);
+            unset(if fat { 2 * pw } else { pw }, "a pointer");
+            if fat && rel(off + pw).is_some() { bad("a pointer, but expected a length"); }
+            if k != REF && k != MUTREF { continue; }
+            let slice = if let (0, Tk::Slice(el)) = (mods(to), g.tys[(to & BASE) as usize]) { Some(el) } else if to == t::STR { Some(t::U8) } else { None };
+            let n = if fat { word(off + pw, pw) } else { 1 };
+            let l = g.layout(slice.unwrap_or(to));
+            let size = n as u128 * l.size as u128;
+            if size >= 1 << (8 * pw - 1) { bad("invalid reference metadata: slice is bigger than largest supported object"); }
+            let Some(&(_, x, at)) = rel(off) else {
+                match word(off, pw) { 0 => bad("a null reference"), v if size != 0 => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % l.align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if n != 0 { todo.push((slice.unwrap_or(to), &none, 0)); } continue } }
+            };
+            let to_ob = unsafe { &*g.objs[x as usize] };
+            // A static may not have its value yet, and is checked for itself.
+            if to_ob.own != NONE { continue; }
+            if at as u128 + size > to_ob.bytes.len() as u128 { bad("a dangling reference (going beyond the bounds of its allocation)"); }
+            if at % l.align.max(1) as u32 != 0 { bad("an unaligned reference"); }
+            if size == 0 { if n != 0 && to != t::STR { todo.push((slice.unwrap_or(to), &none, 0)); } continue; }
+            if !seen.insert((x, at, to, n)) { continue; }
+            if to == t::STR {
+                if to_ob.unset.iter().any(|r| r.0 < at + n as u32 && at < r.1) { bad("uninitialized data in str"); }
+            } else if let Some(el) = slice { if !numbers(g, el, to_ob) { for i in 0..n as u32 { todo.push((el, to_ob, at + i * l.size)); } } } else { todo.push((to, to_ob, at)); }
+            continue;
+        }
+        match t {
+            t::UNIT | t::STR => continue,
+            t::NEVER => bad("a value of the never type `!`"),
+            t::BOOL => { unset(1, "a boolean"); let v = word(off, 1); if v > 1 { bad(&format!("{v:#04x}, but expected a boolean")); } continue; }
+            t::CHAR => { unset(4, "a unicode scalar value"); let v = word(off, 4); if char::from_u32(v as u32).is_none() { bad(&format!("{v:#010x}, but expected a valid unicode scalar value (in `0..=0x10FFFF` but not in `0xD800..=0xDFFF`)")); } continue; }
+            _ if t < t::NPRIM => { let n = g.layout(t).size; unset(n, "a number"); if ob.relocs.iter().any(|r| r.0 < off + n && off < r.0 + g.pw) { fail(tk, "unable to turn pointer into integer"); } continue; }
+            _ => {}
+        }
+        match g.tys[t as usize] {
+            Tk::Array(el, n) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n } { todo.push((el, ob, off + i * z)); } } }
+            Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
+            _ if g.is_union(t) => {}
+            Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
+            _ => {
+                if let Some(a) = g.adt(t).filter(|a| a.kind == 3) {
+                    if a.nvariants == 0 { bad("a value of an uninhabited type"); }
+                    if a.nvariants > 1 {
+                        let n = 1 << (a.tag & 3);
+                        unset(n, "a valid enum tag");
+                        let v = wrap(word(off, n) as i64, a.tag | 8);
+                        if rel(off).is_some() || (a.variants..a.variants + a.nvariants).all(|i| g.disc(i as usize) != v) { bad(&format!("{:#x}, but expected a valid enum tag", word(off, n))); }
+                    }
+                }
+                for (ft, at) in live(g, t, ob, off) { todo.push((ft, ob, at)); }
+            }
+        }
+    }
+}
+/// Is there nothing to say against any value of type `t` in `ob`: it is a number, all bytes are set, and none belongs to an address?
+fn numbers(g: &G, t: Ty, ob: &Obj) -> bool { ob.unset.is_empty() && ob.relocs.is_empty() && mods(t) == 0 && match t { t::NEVER | t::BOOL | t::CHAR | t::STR => false, _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)) } }
 /// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
 fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
     let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
@@ -151,7 +224,7 @@ fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 {
     r
 }
 /// The object of a static, for its address: it need not have a value yet.
-fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
+fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
 /// The place of the object is a new one: another thread may be looking at the old.
 fn fill(g: &G, o: u32, x: Obj) { unsafe { std::sync::atomic::AtomicPtr::from_ptr(g.objs.raw().add(o as usize) as *mut *mut Obj) }.store(Box::into_raw(Box::new(x)), Release); }
 /// Reads the type of static `c`, whose address another constant takes, and makes it an object. It gets a value when that is read, or later, see `outer`.
@@ -180,7 +253,9 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
-        let o = unsafe { &*g.objs[outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE)) as usize] };
+        let o = outer(g, || run(g, &fx.b.ir(), &fx.marks, p, false, NONE));
+        valid(g, ty, o, p);
+        let o = unsafe { &*g.objs[o as usize] };
         if wide::is_wide(ty) { return i128::from_le_bytes(o.bytes[..16].try_into().unwrap()); }
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
         let n = 1 << (kd & 3);
@@ -292,7 +367,9 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
     fx.enter_const(kc);
     if g.tok(fx.p) != k::COLON { fail(fx.p, "expected `:`"); }
     fx.p += 1;
-    fx.ty()
+    let ty = fx.ty();
+    fx.no_code();
+    ty
 }
 /// Checks a const that has parameters, and keeps its IR for the instances. Serial.
 pub fn build(g: &G, c: usize) {
@@ -358,6 +435,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
         r.obj = run(g, &b, &[], k2.tok, true, NONE);
         let ty = g.subst(g.consts[c as usize].ty, l);
+        valid(g, ty, r.obj, k2.tok);
         (r.scalar, r.val) = scalar(g, r.obj, ty);
         r.holds = holds(g, ty, r.obj, 0);
     }
@@ -367,6 +445,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
 pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
     let k = g.consts.at(c);
     let obj = outer(g, || run(g, &b.ir(), &[], k.tok, true, NONE));
+    valid(g, k.ty, obj, k.tok);
     if cmut { legit(g, 0, k.ty, obj, k.tok); }
     (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj, 0));
 }
@@ -387,7 +466,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
     if o.load(Acquire) == 0 {
         let _held = hold(g);
         // Only a scalar has none.
-        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }), Release); }
+        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { unset: vec![], bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }), Release); }
     }
     o.load(Acquire)
 }
@@ -404,7 +483,8 @@ fn object(g: &G, o: u32, tk: impl Fn() -> u32, stat: bool) -> &Obj {
 }
 /// Runs a constant's initialiser, `marks` as `Fx::marks`; local 0 holds the result. Returns the global object: `into`, of a static, unless that is NONE.
 fn run(g: &G, b: &Ir, marks: &[(u32, u32)], tk: u32, cst: bool, into: u32) -> u32 {
-    let mut m = Vm { g, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, depth: 0, codes: Default::default() };
+    let gone = b.locals.iter().map(|l| l.flags & NAMED != 0).collect();
+    let mut m = Vm { g, gone, tk, marks, at: 0, stat: into != NONE, mem: vec![], steps: 0, depth: 0, codes: Default::default() };
     let c = Code::new(g, *b);
     m.exec(&c, &[], Cv::default());
     m.publish(0, cst, into)
@@ -429,34 +509,62 @@ impl<'a> Code<'a> {
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
 /// `at`: the instruction of the initialiser itself that is running, for errors.
-struct Vm<'g> { g: &'g G, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, depth: u32, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
+struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, depth: u32, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! { fail(self.tok(), m.into()) }
     /// Where the statement is that is running.
     #[cold]
     fn tok(&self) -> u32 { self.marks.iter().rev().find(|m| m.0 <= self.at).map_or(self.tk, |m| m.1) }
     fn get(&self, p: Cv, off: usize, n: usize, signed: bool) -> Cv {
-        let at = p.v as usize + off;
-        let (bytes, rel) = if p.obj >= GLOB {
+        if p.un != 0 { self.unset(); }
+        let at = (p.v as usize).wrapping_add(off);
+        let pw = self.g.pw as usize;
+        let (mut un, rel, part);
+        let bytes = if p.obj >= GLOB {
             let o = object(self.g, p.obj - GLOB, || self.tok(), self.stat);
-            (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 }))
-        } else if p.obj != 0 { let Some(m) = self.mem.get(p.obj as usize - 1) else { self.bad("a dangling pointer is used in a constant") }; (&m.bytes, m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1)) } else { self.bad("invalid constant expression") };
-        if n == self.g.pw as usize { if let Some(r) = rel { return r; } }
+            un = 0;
+            for &(a, e) in &o.unset[o.unset.partition_point(|r| r.1 as usize <= at)..] { if a as usize >= at + n { break; } for i in (a as usize).max(at)..(e as usize).min(at + n) { un |= 1 << (i - at); } }
+            rel = o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64, un: 0 });
+            part = !o.relocs.is_empty() && o.relocs.iter().any(|r| (r.0 as usize) < at + n && at < r.0 as usize + pw);
+            &o.bytes
+        } else if p.obj != 0 {
+            let Some(m) = self.mem.get(p.obj as usize - 1) else { self.bad("a dangling pointer is used in a constant") };
+            un = 0;
+            for (i, u) in m.unset.iter().skip(at).take(n).enumerate() { un |= (*u as u8) << i; }
+            rel = m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1);
+            part = !m.relocs.is_empty() && m.relocs.iter().any(|r| (r.0 as usize) < at + n && at < r.0 as usize + pw);
+            &m.bytes
+        } else { self.bad("invalid constant expression") };
+        if n == pw { if let Some(r) = rel { return r; } }
+        if at.checked_add(n).is_none_or(|e| e > bytes.len()) { self.bad("memory access is out of bounds in a constant"); }
+        if part { self.bad("unsupported: a part of a pointer is read in a constant"); }
         let mut x = [0u8; 8];
-        for (i, x) in x.iter_mut().enumerate().take(n) { *x = *bytes.get(at + i).unwrap_or(&0); }
-        Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
+        x[..n].copy_from_slice(&bytes[at..at + n]);
+        Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0, un }
     }
-    fn put(&mut self, p: Cv, off: usize, n: usize, v: Cv) {
+    /// The memory at `p` to write `n` bytes to, and where in it; what is there is no address any more.
+    fn room(&mut self, p: Cv, off: usize, n: usize) -> (&mut Mem, usize) {
+        if p.un != 0 { self.unset(); }
         if p.obj == 0 { self.bad("invalid constant expression"); }
         if p.obj >= GLOB { self.bad("modifying a static's initial value from another static's initializer"); }
         if p.obj as usize > self.mem.len() { self.bad("a dangling pointer is used in a constant"); }
-        let at = p.v as usize + off;
+        let at = (p.v as usize).wrapping_add(off);
+        if at.checked_add(n).is_none_or(|e| e > self.mem[p.obj as usize - 1].bytes.len()) { self.bad("memory access is out of bounds in a constant"); }
+        let pw = self.g.pw as usize;
         let m = &mut self.mem[p.obj as usize - 1];
-        if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
+        // What is left of a pointer is worth nothing.
+        if !m.relocs.is_empty() { let unset = &mut m.unset; m.relocs.retain(|r| { let r = r.0 as usize; let hit = r < at + n && at < r + pw; if hit { unset[r..r + pw].fill(true); } !hit }); }
+        (m, at)
+    }
+    fn put(&mut self, p: Cv, off: usize, n: usize, v: Cv) {
+        let (m, at) = self.room(p, off, n);
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
-        m.relocs.retain(|r| r.0 as usize != at);
+        for i in 0..n { m.unset[at + i] = v.un >> i & 1 != 0; }
         if v.obj != 0 { m.relocs.push((at as u32, v)); }
     }
+    fn zero(&mut self, p: Cv, n: usize) { let (m, at) = self.room(p, 0, n); m.bytes[at..at + n].fill(0); m.unset[at..at + n].fill(false); }
+    #[cold]
+    fn unset(&self) -> ! { self.bad("using uninitialized data, but this operation requires initialized memory") }
     /// Is there an address at `off`? Of a type with less alignment than that.
     fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.relocs.iter().any(|r| r.0 as usize == at)) } }
     /// Copies a value of type `ty` to `n` places, one after the other.
@@ -500,13 +608,16 @@ impl Vm<'_> {
         let b = &c.ir;
         let base = self.mem.len();
         let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { res(g, b.ltres, t) } else { t };
-        for l in b.locals { let m = if l.flags & MEM == 0 { Mem::default() } else { let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }; self.mem.push(m); }
+        for l in b.locals { let m = if l.flags & MEM == 0 { Mem::default() } else { let y = g.layout(rt(l.ty)); let n = if l.flags & PAIR != 0 { 2 * g.pw } else { y.size } as usize; Mem { bytes: vec![0; n], unset: vec![true; n], relocs: vec![], align: y.align as u32, id: 0 } }; self.mem.push(m); }
         let mut loc = vec![Cv::default(); b.locals.len()];
         let mut tmp = vec![Cv::default(); b.insts.len()];
-        let mem = |l: usize| Cv { v: 0, obj: (base + l) as u32 + 1 };
+        let mem = |l: usize| Cv { v: 0, obj: (base + l) as u32 + 1, un: 0 };
         let kd = |t: Ty| g.layout(t).kind;
-        macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = c.home[ri(r)]; if o == 0 { loc[ri(r)] } else { self.get(Cv { v: 0, obj: base as u32 + o }, at as usize, n as usize, s) } } ADDR => mem(ri(r)), OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
-        macro_rules! set { ($l:expr, $v:expr) => {{ let (l, v) = ($l as usize, $v); let (o, at, n, _) = c.home[l]; if o == 0 { loc[l] = v; } else { self.put(Cv { v: 0, obj: base as u32 + o }, at as usize, n as usize, v); } }}; }
+        macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = c.home[ri(r)]; if o == 0 { loc[ri(r)] } else { self.get(Cv { v: 0, obj: base as u32 + o, un: 0 }, at as usize, n as usize, s) } } ADDR => mem(ri(r)), OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32, un: 0 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0, un: 0 } } }}; }
+        // For what computes.
+        macro_rules! num { ($r:expr) => {{ let c = val!($r); if c.un != 0 { self.unset(); } c }}; }
+        macro_rules! cond { ($r:expr) => {{ let c = num!($r); if c.v & !1 != 0 { self.bad(format!("interpreting an invalid 8-bit value as a bool: {:#04x}", c.v)); } c.v }}; }
+        macro_rules! set { ($l:expr, $v:expr) => {{ let (l, v) = ($l as usize, $v); let (o, at, n, _) = c.home[l]; if o == 0 { loc[l] = v; } else { self.put(Cv { v: 0, obj: base as u32 + o, un: 0 }, at as usize, n as usize, v); } }}; }
         if b.ndrops != 0 { for (l, x) in b.locals.iter().zip(&mut loc) { if l.flags & DFLAG != 0 { x.v = (l.depth == 2) as i64; } } }
         if b.sret != NOREF { set!(ri(b.sret), sret); }
         for (&p, &a) in b.params.iter().zip(args) {
@@ -530,6 +641,7 @@ impl Vm<'_> {
             match i.op {
                 op::MUL..=op::GE => {
                     let (x, y) = (val!(i.a), val!(i.b));
+                    if x.un | y.un != 0 { if (y.v, y.obj, y.un) == (0, 0, 0) && matches!(i.op, op::OR | op::WADD) { tmp[pc] = x; pc += 1; continue; } self.unset(); }
                     // `x | 0` and `x + 0` copy a local, see `Fx::safe`.
                     if x.obj | y.obj != 0 {
                         // Only core compares or subtracts pointers here. Those into different objects have some order.
@@ -539,29 +651,29 @@ impl Vm<'_> {
                             op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
                             _ => None,
                         };
-                        if let Some(v) = r { tmp[pc] = Cv { v, obj: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
-                    tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0 } }
-                op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: val!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0 },
+                        if let Some(v) = r { tmp[pc] = Cv { v, obj: 0, un: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
+                    tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0, un: 0 } }
+                op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
-                op::UN => tmp[pc] = Cv { v: fold_un(i.b, val!(i.a).v, kd(ty)), obj: 0 },
-                op::ROR => tmp[pc] = Cv { v: fold_ror(val!(i.a).v, val!(i.b).v, kd(ty)), obj: 0 },
-                op::BITS => { let k = kd(ty); let v = val!(i.a).v; tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0 } }
-                op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[val!(i.a).v as u64 as u128, val!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0 },
-                op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0 },
-                op::WNEG => tmp[pc] = Cv { v: wrap(val!(i.a).v.wrapping_neg(), kd(ty)), obj: 0 },
-                op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
-                op::CAST => tmp[pc] = if val!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: fcast(val!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0 } },
+                op::UN => tmp[pc] = Cv { v: fold_un(i.b, num!(i.a).v, kd(ty)), obj: 0, un: 0 },
+                op::ROR => tmp[pc] = Cv { v: fold_ror(num!(i.a).v, num!(i.b).v, kd(ty)), obj: 0, un: 0 },
+                op::BITS => { let k = kd(ty); let Cv { v, un, .. } = val!(i.a); if un != 0 { tmp[pc] = Cv { v, obj: 0, un: un & (u8::MAX >> (8 - (1 << (k & 3)))) }; pc += 1; continue; } tmp[pc] = Cv { v: if k & FL != 0 { v & (u64::MAX >> (64 - (8 << (k & 3)))) as i64 } else { wrap(v, k) }, obj: 0, un: 0 } }
+                op::UMULH => tmp[pc] = Cv { v: native(UMULH, &[num!(i.a).v as u64 as u128, num!(i.b).v as u64 as u128]).unwrap() as i64, obj: 0, un: 0 },
+                op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, num!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0, un: 0 },
+                op::WNEG => tmp[pc] = Cv { v: wrap(num!(i.a).v.wrapping_neg(), kd(ty)), obj: 0, un: 0 },
+                op::NOT => tmp[pc] = Cv { v: wrap(!num!(i.a).v, kd(ty)), obj: 0, un: 0 },
+                op::CAST => tmp[pc] = if num!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: fcast(num!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0, un: 0 } },
                 op::SET => { let v = val!(i.b); set!(i.a, v); }
                 op::LOAD => { let k = kd(ty); let p = val!(i.a); tmp[pc] = self.get(p, i.b as usize, 1 << (k & 3), k & 4 != 0); }
                 op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); self.put(p, i.x as usize, 1 << (kd(ty) & 3), v); }
                 op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
-                op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0 },
-                op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0 }; }
+                op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0, un: 0 },
+                op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
-                op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))) },
-                op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)) },
-                op::ELEM => { let mut p = val!(i.a); let n = val!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
+                op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))), un: 0 },
+                op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)), un: 0 },
+                op::ELEM => { let mut p = val!(i.a); let n = num!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
                 op::COPY | op::FILL => {
                     let x = &b.extra[i.a as usize..i.a as usize + 4];
                     let l = g.layout(ty);
@@ -569,11 +681,11 @@ impl Vm<'_> {
                     d.v += x[1] as i64;
                     let mut src = val!(x[2]);
                     if i.op == op::COPY { src.v += x[3] as i64; self.copy(d, src, ty, 1); }
-                    else if l.kind != 0 && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..g.flen(b.ltres, x[3]) { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } }
+                    else if l.kind != 0 && i.x == 0 { let n = g.flen(b.ltres, x[3]); if src.v != 0 || src.obj != 0 || src.un != 0 { for _ in 0..n { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } else if n != 0 { self.zero(d, n as usize * l.size as usize); } }
                     else { self.copy(d, src, ty, g.flen(b.ltres, x[3])); }
                 }
-                op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
-                op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { self.bad("slice out of bounds, or overflow, in constant"); },
+                op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
+                op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { self.bad("slice out of bounds, or overflow, in constant"); },
                 op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
                 op::DROP => {
@@ -603,7 +715,7 @@ impl Vm<'_> {
                     }
                 }
                 op::JMP => { let to = c.labels[i.a as usize] as usize; if to <= pc { self.step(); } pc = to; continue; }
-                op::BRT | op::BRF => if (val!(i.a).v != 0) == (i.op == op::BRT) { let to = c.labels[i.b as usize] as usize; if to <= pc { self.step(); } pc = to; continue; },
+                op::BRT | op::BRF => if (cond!(i.a) != 0) == (i.op == op::BRT) { let to = c.labels[i.b as usize] as usize; if to <= pc { self.step(); } pc = to; continue; },
                 op::RET => break [if i.a != NOREF { val!(i.a) } else { Cv::default() }, if i.b != NOREF { val!(i.b) } else { Cv::default() }],
                 op::RETG => {
                     let p = val!(i.a);
@@ -617,9 +729,9 @@ impl Vm<'_> {
                     // A routine of the runtime.
                     let r = b.gcalls[(i.a & !GENF) as usize].0 - FRT;
                     let (x, (wide, big)) = (i.b as usize, shape(r));
-                    let l: Vec<u128> = (0..(b.extra[x] & NARGS) as usize).map(|j| { let v = val!(b.extra[x + 2 + j]); if wide >> j & 1 != 0 { let word = |o| self.get(v, o, 8, false).v as u64 as u128; word(0) | word(8) << 64 } else { v.v as u64 as u128 } }).collect();
+                    let l: Vec<u128> = (0..(b.extra[x] & NARGS) as usize).map(|j| { let v = num!(b.extra[x + 2 + j]); if wide >> j & 1 != 0 { let word = |o| self.get(v, o, 8, false).v as u64 as u128; word(0) | word(8) << 64 } else { v.v as u64 as u128 } }).collect();
                     let Some(v) = native(r, &l) else { self.bad("constant evaluation overflows or panics") };
-                    if big { let p = val!(b.extra[x + 1]); for (o, v) in [(0, v), (8, v >> 64)] { self.put(p, o, 8, Cv { v: v as i64, obj: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0 }; }
+                    if big { let p = val!(b.extra[x + 1]); for (o, v) in [(0, v), (8, v >> 64)] { self.put(p, o, 8, Cv { v: v as i64, obj: 0, un: 0 }); } } else { tmp[pc] = Cv { v: v as i64, obj: 0, un: 0 }; }
                 }
                 op::CALL | op::CALLG => {
                     let x = i.b as usize;
@@ -660,7 +772,8 @@ impl Vm<'_> {
     }
     /// Moves object `i`, and everything it points to, into the global object list.
     fn publish(&mut self, i: usize, cst: bool, into: u32) -> u32 {
-        if i >= self.mem.len() { self.bad("encountered a dangling reference in a constant"); }
+        // The names of the initialiser itself are gone too, unless the value was built in place.
+        if i >= self.mem.len() || i != 0 && self.gone[i] { self.bad("encountered a dangling reference in a constant"); }
         if self.mem[i].id != 0 { return self.mem[i].id; }
         let rel = std::mem::take(&mut self.mem[i].relocs);
         let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { self.publish(c.obj as usize - 1, false, NONE) }, c.v as u32)).collect();
@@ -671,8 +784,10 @@ impl Vm<'_> {
         relocs.sort_unstable();
         if relocs.iter().any(|r| r.0 % self.g.pw != 0) { fail(0, "unsupported: address in a packed field of a constant or static"); }
         let bytes = std::mem::take(&mut self.mem[i].bytes);
+        let (mut unset, m) = (vec![], &self.mem[i].unset);
+        if m.contains(&true) { let mut a = 0; while a < m.len() { if !m[a] { a += 1; continue; } let s = a; while a < m.len() && m[a] { a += 1; } unset.push((s as u32, a as u32)); } }
         let own = if into != NONE { unsafe { &*self.g.objs[into as usize] }.own } else { NONE };
-        let x = Obj { bytes, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat };
+        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat };
         self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else { self.g.obj(x) };
         self.mem[i].id
     }

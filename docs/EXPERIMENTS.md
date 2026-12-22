@@ -1026,6 +1026,10 @@ now also calls variadic fns with up to 14 of them: 200 programs on wasm and 100 
 **Specialization.** Which impl specializes which is found where overlaps are looked for, and only in a crate with the feature: each impl then has the number of the nearest one above it. Selecting an impl costs the same as before
 unless two fit; an item that is missing is looked up along that chain. The parameters of the impl above that only its bounds settle (`I: Iterator<Item = &'a T>`) need the bounds on associated types looked at before the others.
 
+**Undefined behaviour in constants.** The interpreter's memory has a bit per byte for "not set", and a value in a register one for each of its bytes, as unions are moved in registers although only a part is set. An object that is
+finished has a list of ranges, empty for most. Values are looked at once, when a constant is done, not at every move. Two old bugs came to light since accesses outside of an object are no longer let pass: a block with `let` in the
+type of a constant (`[u8; { let n = 3; n }]`) left its variables behind, so that the value went to the wrong one, and variables of fat type had room for one half only.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

@@ -1012,6 +1012,8 @@ impl<'g> Fx<'g> {
     pub fn enter_impl(&mut self, im: &Impl, tr: u32, args: Ty) { self.used = true; (self.own, self.owna, self.pl, self.wh) = (tr, args, im.gt, self.g.find_where(im.for_tok.max(im.ty_tok))); }
     pub fn enter_adt(&mut self, a: &Adt) { self.reset(); self.used = true; let me = if a.np == 0 { a.ty } else { self.g.intern_app(self.adt_of(a.ty).unwrap(), &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()) }; (self.module, self.self_ty, self.pl, self.wh) = (a.module, me, a.gt, a.wh); self.generics(a.gt, 0, false); }
     /// Enters the scope of a const, with the cursor after its name.
+    /// Forgets the code that blocks in a constant's type left: local 0 is to be its value.
+    pub fn no_code(&mut self) { if !self.b.locals.is_empty() || !self.b.insts.is_empty() { self.b.clear(); self.marks.clear(); if self.dr { self.reset_drops(); } } }
     pub fn enter_const(&mut self, c: &Konst) {
         self.reset(); self.inbody = true;
         (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
@@ -4103,7 +4105,9 @@ impl<'g> Fx<'g> {
     }
     fn need_int_or_char(&mut self, t: Ty) { if self.sh(t) != t::CHAR { self.need_num(t, false); } }
     pub fn pop_scope(&mut self, mark: usize) { while self.undo.len() > mark { let (s, o) = self.undo.pop().unwrap(); self.scope[s as usize] = o; } }
-    fn push_var(&mut self, sym: u32, ty: Ty, v: V) { self.vars.push(E::new(ty, v)); self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
+    #[cold]
+    fn name_local(&mut self, v: V) { if let Var(l) = v { self.b.locals[l as usize].flags |= NAMED; } else if let L(r, _) | M(r, _) = v { if rk(r) == ADDR { self.b.locals[ri(r)].flags |= NAMED; } } }
+    fn push_var(&mut self, sym: u32, ty: Ty, v: V) { if self.cmode { self.name_local(v); } self.vars.push(E::new(ty, v)); self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
 
     // ---- blocks and statements
     #[inline]

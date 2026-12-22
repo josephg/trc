@@ -354,7 +354,7 @@ One forward pass over the body in source order with unification suffices:
   arrays of these. Exactly one field in an expression or pattern, no `..`. Reading a field is unsafe, also by a pattern other than `_`, but not `u.a = x`, `u.a.b = x` or
   `&raw const u.a`. What is in a union is never dropped; it may implement `Drop` itself. Only `Copy`, `Clone` (if it is `Copy`) and `Eq` can be derived. For exhaustiveness
   every field counts on its own, and none is known to hold a valid value. A closure captures all of a union. By value in C fns: as clang does it.
-  Not checked: `u.a.b = x` through the `DerefMut` of a `ManuallyDrop` in `unsafe` (rustc wants it written out); reading what was not written in a constant.
+  Not checked: `u.a.b = x` through the `DerefMut` of a `ManuallyDrop` in `unsafe` (rustc wants it written out).
 - `'a: { .. }`: the type of its tail and of the values of `break 'a x`, which must name the label. A `break` or `continue` without a label whose nearest loop or labelled block is such a block is an error (E0695), even if there is a loop around it; `continue 'a` as well (E0696).
 - `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block in which an expression of type
   `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
@@ -474,6 +474,9 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
 - A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
+- Undefined behaviour in constants is an error where a program could see it (E0080): computing with bytes that are not set, a condition that is neither `true` nor `false`, reading or writing outside of an object. Moving such values is fine.
+  The final value, and what it refers to, must be one of its type: numbers are set, `bool`, `char` and the variant of an enum exist, a reference is not null, aligned, and to as many bytes as it says, a fn pointer is to a fn, and no pointer is to a
+  variable of the initialiser. In unions and `MaybeUninit` anything goes. Reading a part of an address is unsupported. Not checked: `add` and `offset` out of bounds, `match` on an enum without such a variant, writes through `&`, `NonZero` and `NonNull` of 0.
 - Not checked: `Sync` of statics.
 
 ### 7.1 Numbers and atomics in core

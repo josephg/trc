@@ -205,7 +205,7 @@ pub const XCRATE: u8 = 4;
 pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, pub uns: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
 
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
+pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -698,7 +698,7 @@ impl G {
     pub fn fn_obj(&self, target: u32) -> u32 {
         let mut m = self.fnobjs.lock().unwrap();
         if let Some(x) = m.iter().find(|x| x.1 == target) { return x.0; }
-        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
         m.push((o, target));
         o
     }
@@ -1594,7 +1594,7 @@ impl G {
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
         (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
     }
 }

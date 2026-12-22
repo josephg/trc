@@ -12,9 +12,9 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         let e = if matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
-        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         // Eight bytes do for any size it may turn out to have.
-        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         e
     }
     /// The same for `&&expr`, the cursor at the `&&`.
