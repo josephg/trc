@@ -2699,7 +2699,7 @@ impl<'g> Fx<'g> {
         let out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
         while self.p < end {
-            if self.t() == k::HASH { self.p = self.g.present(self.p, end, |q| self.skip_arm(q, end)); continue; }
+            if self.t() == k::HASH { self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end)); continue; }
             let f = self.label();
             let mark = self.undo.len();
             self.bind_base = mark;
@@ -2979,28 +2979,13 @@ impl<'g> Fx<'g> {
     fn attr_stmt(&mut self, end: u32) -> u32 {
         let (g, off) = (self.g, |r: u8| r & crate::collect::OFF != 0);
         let (q, r) = crate::collect::attrs(g, self.p);
-        if off(r) { self.p = self.skip_stmt(q, end); return end; }
+        if q >= end { fail(q - 1, "expected a statement after this attribute"); }
+        if off(r) { self.p = g.skip_stmt(q, end); return end; }
         self.p = q;
-        let e = self.skip_stmt(q, end);
+        let e = g.skip_stmt(q, end);
         let mut z = e;
-        while z < end && g.tok(z) == k::HASH { let (q, r) = crate::collect::attrs(g, z); if !off(r) { return end; } z = self.skip_stmt(q, end); }
+        while z < end && g.tok(z) == k::HASH { let (q, r) = crate::collect::attrs(g, z); if !off(r) { return end; } z = g.skip_stmt(q, end); }
         if z >= end { e } else { end }
-    }
-    /// The end of the statement at `q`.
-    fn skip_stmt(&self, mut q: u32, end: u32) -> u32 {
-        let t = self.g.tok(q);
-        if self.is_blocklike(q) && !matches!(self.g.tok(q + 1), x if x & 63 == k::KW && matches!(x >> 6, s::FN | s::IMPL | s::TRAIT | s::EXTERN)) { q = self.stmt_end(q); if self.g.tok(q) != k::DOT { return q; } }
-        else if t & 63 == k::KW && matches!(t >> 6, s::FN | s::USE | s::STRUCT | s::ENUM | s::CONST | s::STATIC | s::TYPE | s::IMPL | s::TRAIT | s::MOD | s::EXTERN | s::PUB | s::UNSAFE) { return self.g.skip_item(q); }
-        else if t & 63 == k::MACID && self.g.tok(q + 1) == k::BANG && self.g.tok(q + 2) & 63 == k::LC { return q + 2 + (self.g.tok(q + 2) >> 6) + 1; }
-        while q < end { match self.g.tok(q) & 63 { k::SEMI => return q + 1, k::LP | k::LB | k::LC | k::NTO => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
-        end
-    }
-    /// The end of the match arm at `q`, with the comma.
-    fn skip_arm(&self, mut q: u32, end: u32) -> u32 {
-        while q < end && self.g.tok(q) != k::FATARROW { if opens(self.g.tok(q)) { q += self.g.tok(q) >> 6; } q += 1; }
-        q += 1;
-        if q < end && self.is_blocklike(q) { let e = self.stmt_end(q); if self.g.tok(e) != k::DOT { return e + (self.g.tok(e) == k::COMMA) as u32; } }
-        self.g.skip_elem(q, end, false)
     }
     /// Force side effects of a pending bool.
     fn discard<const DR: bool>(&mut self, e: E) { if DR { return self.drop_unused(e); } if let J(..) = e.v { self.rv(e); } }
