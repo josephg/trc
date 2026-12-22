@@ -306,7 +306,8 @@ RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overf
 def build(cc, f, out, more=[]):
     c = run((RUSTC if os.path.basename(cc) == 'rustc' else [cc]) + [f, '-o', out] + FLAGS + more, 60 if cc == 'rustc' else 10)
     if c[0] != 0: return ('no', c[0], c[2])
-    r = run([out], 10); return ('runs', 101 if r[0] == -6 else r[0], r[1])
+    # On Linux abort() loses what is still in the buffer of stdout.
+    r = run((['stdbuf', '-o0'] if sys.platform == 'linux' and os.path.basename(cc) == 'rustc' else []) + [out], 10); return ('runs', 101 if r[0] == -6 else r[0], r[1])
 def why(c): return next((l for l in c[2].splitlines() if 'error' in l or 'panicked' in l), str(c[1])) if c[0] == 'no' else f'ends with {c[1]}, prints {c[2][:60]}'
 BASE, LOCK = {}, threading.Lock()
 def base(a, f):
@@ -341,6 +342,8 @@ def one(a, seed):
         if c[0] == 'no' and c[1] != 1: return done('FAIL', f'status {c[1]} {why(c)}')
         if r[0] == 'no' and not re.search(r'^error\[E0(603|616|624|451|364|365|423|532|425|433|432|412|599|659|446)\]|^error: .*(private|inaccessible|macro)', r[2], re.M): return done('invalid', why(r))
         if c[0] == r[0] and (c[0] == 'no' or c[1:] == r[1:]): return done('both reject' if c[0] == 'no' else 'both accept')
+        # rustc finds the imports in `pub(in crate::a)` only if a macro made the item (SPEC 4.5); we always do.
+        if c[0] == 'runs' and re.search(r'^error\[E0433\].*\n *--> .*\n *\|\n.*pub\(in', r[2], re.M): return done('rustc cannot tell')
         return done('FAIL', f'rustc: {why(r)}; compiler: {why(c)}')
     if c[0] == 'runs' and c[1:] == want and not (a.rustc and seed % a.rustc == 0 and a.cc != 'rustc'): return done('ok')
     if a.cc != 'rustc':

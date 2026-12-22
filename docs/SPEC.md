@@ -253,7 +253,7 @@ crate::b::*; }` and vice versa).
 
 ### 4.5 Visibility and attributes
 Every item, field, inherent method, associated fn and const is visible in one module and all below it: that of its definition, or with `pub` everywhere, `pub(crate)` the
-root, `pub(super)` the parent, `pub(in path)` the module named, which must be an ancestor; `pub(self)` says nothing new. Using what is not visible is an error, as in rustc:
+root, `pub(super)` the parent, `pub(in path)` the module named, which must be an ancestor (its path may go through imports, where rustc wants that the item comes out of a macro; not through one that renames it); `pub(self)` says nothing new. Using what is not visible is an error, as in rustc:
 - each segment of a path, `use` included; a glob import brings in only names visible from the importing module;
 - fields in `x.f`, struct literals, patterns; all fields with `..base`. A private field is passed over in autoderef if a further type has a visible one;
 - methods and associated items; a private method is passed over if a trait or a further type has a visible one of that name;
