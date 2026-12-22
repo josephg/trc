@@ -194,14 +194,23 @@ pub mod hash {
 pub mod intrinsics {
     /// Integers. Up to 64 bits the calls in here are instructions.
     pub trait Bits: Copy { fn ctpop(self) -> u32; fn ctlz(self) -> u32; fn cttz(self) -> u32; fn bswap(self) -> Self; fn bitreverse(self) -> Self; fn rol(self, n: u32) -> Self; fn ror(self, n: u32) -> Self;
-        fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool); }
+        fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool);
+        fn wadd(self, y: Self) -> Self; fn wsub(self, y: Self) -> Self; fn wmul(self, y: Self) -> Self; fn sadd(self, y: Self) -> Self; fn ssub(self, y: Self) -> Self; fn div(self, y: Self) -> Self; fn rem(self, y: Self) -> Self;
+        fn or(self, y: Self) -> Self; fn shl(self, n: u32) -> Self; fn shr(self, n: u32) -> Self; fn u32(self) -> u32; fn three_way(self, y: Self) -> super::cmp::Ordering; }
+    macro_rules! plain { ($t:ident) => {
+        #[inline] fn wadd(self, y: $t) -> $t { self.wrapping_add(y) } #[inline] fn wsub(self, y: $t) -> $t { self.wrapping_sub(y) } #[inline] fn wmul(self, y: $t) -> $t { self.wrapping_mul(y) } #[inline] fn sadd(self, y: $t) -> $t { self.saturating_add(y) } #[inline] fn ssub(self, y: $t) -> $t { self.saturating_sub(y) }
+        #[inline] fn div(self, y: $t) -> $t { self / y } #[inline] fn rem(self, y: $t) -> $t { self % y } #[inline] fn or(self, y: $t) -> $t { self | y } #[inline] fn shl(self, n: u32) -> $t { self << n } #[inline] fn shr(self, n: u32) -> $t { self >> n } #[inline] fn u32(self) -> u32 { self as u32 }
+        #[inline] fn three_way(self, y: $t) -> super::cmp::Ordering { if self < y { super::cmp::Ordering::Less } else if self == y { super::cmp::Ordering::Equal } else { super::cmp::Ordering::Greater } }
+    } }
     macro_rules! bits { ($($t:ident)*) => { $( impl Bits for $t {
+        plain! { $t }
         #[inline] fn ctpop(self) -> u32 { ctpop(self) } #[inline] fn ctlz(self) -> u32 { ctlz(self) } #[inline] fn cttz(self) -> u32 { cttz(self) }
         #[inline] fn bswap(self) -> $t { bswap(self) } #[inline] fn bitreverse(self) -> $t { bitreverse(self) } #[inline] fn rol(self, n: u32) -> $t { rotate_left(self, n) } #[inline] fn ror(self, n: u32) -> $t { rotate_right(self, n) }
         #[inline] fn add_with_overflow(self, y: $t) -> ($t, bool) { add_with_overflow(self, y) } #[inline] fn sub_with_overflow(self, y: $t) -> ($t, bool) { sub_with_overflow(self, y) } #[inline] fn mul_with_overflow(self, y: $t) -> ($t, bool) { mul_with_overflow(self, y) }
     } )* } }
     bits! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
     macro_rules! wide { ($t:ident $($m:tt)*) => { impl Bits for $t {
+        plain! { $t }
         fn ctpop(self) -> u32 { ctpop(self as u64) + ctpop((self as u128 >> 64) as u64) }
         fn ctlz(self) -> u32 { let h = (self as u128 >> 64) as u64; if h != 0 { ctlz(h) } else { 64 + ctlz(self as u64) } }
         fn cttz(self) -> u32 { let l = self as u64; if l != 0 { cttz(l) } else { 64 + cttz((self as u128 >> 64) as u64) } }
@@ -219,10 +228,12 @@ pub mod intrinsics {
         fn add_with_overflow(self, y: i128) -> (i128, bool) { let r = self.wrapping_add(y); (r, (self ^ r) & (y ^ r) < 0) }
         fn sub_with_overflow(self, y: i128) -> (i128, bool) { let r = self.wrapping_sub(y); (r, (self ^ y) & (self ^ r) < 0) }
         fn mul_with_overflow(self, y: i128) -> (i128, bool) { let r = self.wrapping_mul(y); (r, if self == -1 { y == i128::MIN } else { self != 0 && r / self != y }) } }
-    pub trait Float: Copy { fn sqrt(self) -> Self; fn fabs(self) -> Self; fn floor(self) -> Self; fn ceil(self) -> Self; fn trunc(self) -> Self; fn rint(self) -> Self; fn round(self) -> Self; fn fma(self, b: Self, c: Self) -> Self; }
+    pub trait Float: Copy { fn sqrt(self) -> Self; fn fabs(self) -> Self; fn floor(self) -> Self; fn ceil(self) -> Self; fn trunc(self) -> Self; fn rint(self) -> Self; fn round(self) -> Self; fn fma(self, b: Self, c: Self) -> Self; fn muladd(self, b: Self, c: Self) -> Self; fn copysign(self, y: Self) -> Self; fn min_number(self, y: Self) -> Self; fn max_number(self, y: Self) -> Self; }
     macro_rules! floats { ($($t:ident $f:ident)*) => { $( impl Float for $t {
         #[inline] fn sqrt(self) -> $t { sqrt(self) } #[inline] fn fabs(self) -> $t { fabs(self) } #[inline] fn floor(self) -> $t { floor(self) } #[inline] fn ceil(self) -> $t { ceil(self) } #[inline] fn trunc(self) -> $t { trunc(self) }
         #[inline] fn rint(self) -> $t { round_ties_even(self) } #[inline] fn round(self) -> $t { round(self) } fn fma(self, b: $t, c: $t) -> $t { $f(self, b, c) }
+        #[inline] fn muladd(self, b: $t, c: $t) -> $t { self * b + c } #[inline] fn copysign(self, y: $t) -> $t { self.copysign(y) }
+        #[inline] fn min_number(self, y: $t) -> $t { if self < y || y != y { self } else { y } } #[inline] fn max_number(self, y: $t) -> $t { if self > y || y != y { self } else { y } }
     } )* } }
     floats! { f32 fmaf f64 fma64 }
     #[rustc_intrinsic] #[inline] pub const fn ctpop<T: Bits>(x: T) -> u32 { x.ctpop() }
@@ -237,6 +248,34 @@ pub mod intrinsics {
     #[rustc_intrinsic] #[inline] pub const fn add_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.add_with_overflow(y) }
     #[rustc_intrinsic] #[inline] pub const fn sub_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.sub_with_overflow(y) }
     #[rustc_intrinsic] #[inline] pub const fn mul_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.mul_with_overflow(y) }
+    #[inline] pub const fn wrapping_add<T: Bits>(x: T, y: T) -> T { x.wadd(y) }
+    #[inline] pub const fn wrapping_sub<T: Bits>(x: T, y: T) -> T { x.wsub(y) }
+    #[inline] pub const fn wrapping_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
+    #[inline] pub const fn saturating_add<T: Bits>(x: T, y: T) -> T { x.sadd(y) }
+    #[inline] pub const fn saturating_sub<T: Bits>(x: T, y: T) -> T { x.ssub(y) }
+    #[inline] pub const unsafe fn unchecked_add<T: Bits>(x: T, y: T) -> T { x.wadd(y) }
+    #[inline] pub const unsafe fn unchecked_sub<T: Bits>(x: T, y: T) -> T { x.wsub(y) }
+    #[inline] pub const unsafe fn unchecked_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
+    #[inline] pub const unsafe fn unchecked_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
+    #[inline] pub const unsafe fn unchecked_rem<T: Bits>(x: T, y: T) -> T { x.rem(y) }
+    #[inline] pub const unsafe fn exact_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
+    #[inline] pub const unsafe fn disjoint_bitor<T: Bits>(x: T, y: T) -> T { x.or(y) }
+    #[inline] pub const unsafe fn unchecked_shl<T: Bits, U: Bits>(x: T, y: U) -> T { x.shl(y.u32()) }
+    #[inline] pub const unsafe fn unchecked_shr<T: Bits, U: Bits>(x: T, y: U) -> T { x.shr(y.u32()) }
+    #[inline] pub const fn three_way_compare<T: Bits>(lhs: T, rhs: T) -> super::cmp::Ordering { lhs.three_way(rhs) }
+    #[inline] pub const unsafe fn assume(b: bool) {}
+    #[inline] pub const fn cold_path() {}
+    #[inline] pub const fn likely(b: bool) -> bool { b }
+    #[inline] pub const fn unlikely(b: bool) -> bool { b }
+    #[inline] pub const fn select_unpredictable<T>(b: bool, true_val: T, false_val: T) -> T { if b { true_val } else { false_val } }
+    #[inline] pub unsafe fn volatile_load<T>(src: *const T) -> T { super::ptr::read_volatile(src) }
+    #[inline] pub unsafe fn volatile_store<T>(dst: *mut T, val: T) { super::ptr::write_volatile(dst, val) }
+    #[inline] pub const fn fma<T: Float>(a: T, b: T, c: T) -> T { a.fma(b, c) }
+    /// May round twice.
+    #[inline] pub const fn fmuladd<T: Float>(a: T, b: T, c: T) -> T { a.muladd(b, c) }
+    #[inline] pub const fn copysign<T: Float>(x: T, y: T) -> T { x.copysign(y) }
+    #[inline] pub const fn minimum_number_nsz<T: Float>(x: T, y: T) -> T { x.min_number(y) }
+    #[inline] pub const fn maximum_number_nsz<T: Float>(x: T, y: T) -> T { x.max_number(y) }
     #[rustc_intrinsic] #[inline] pub const fn sqrt<T: Float>(x: T) -> T { x.sqrt() }
     #[rustc_intrinsic] #[inline] pub const fn fabs<T: Float>(x: T) -> T { x.fabs() }
     #[rustc_intrinsic] #[inline] pub const fn floor<T: Float>(x: T) -> T { x.floor() }
@@ -244,7 +283,6 @@ pub mod intrinsics {
     #[rustc_intrinsic] #[inline] pub const fn trunc<T: Float>(x: T) -> T { x.trunc() }
     #[rustc_intrinsic] #[inline] pub const fn round_ties_even<T: Float>(x: T) -> T { x.rint() }
     #[rustc_intrinsic] #[inline] pub const fn round<T: Float>(x: T) -> T { x.round() }
-    #[inline] pub const fn fma<T: Float>(a: T, b: T, c: T) -> T { a.fma(b, c) }
     /// The product is exact as `f64`; the sum gets an odd last bit if it is not, so that rounding it again is right.
     const fn fmaf(a: f32, b: f32, c: f32) -> f32 {
         let (p, z) = (a as f64 * b as f64, c as f64);
