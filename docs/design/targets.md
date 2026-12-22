@@ -1,7 +1,7 @@
 # Targets: arm64 macOS, x86-64 Linux, wasm32
 
 Scope: SPEC 0. One compiler contains all targets, `--target` picks one at run time, the output has the same bytes from every host. Numbers: EXPERIMENTS 30.
-[M] measured, [I] inferred, not tried. Both new targets exist as prototypes on branch `targets-design` and pass the tests; "State" says what is missing.
+[M] measured, [I] inferred, not tried. All three are finished for Mini; "State" says what is not proven.
 
 ## Decisions
 | Question | Decision | Why |
@@ -95,39 +95,51 @@ loader (`call [rip+..]`). A panic aligns the stack and calls `exit(101)`.
 - Static would start 100-170 us sooner but needs a libc inside the compiler or a runtime of our own, and the real std wants glibc's threads, resolver and `dlsym`. A static variant for small programs stays possible later [I].
 - **Versions are needed.** A reference without one does not get the default, as the Zig study assumed, but the *oldest*, when the file has no version table at all: `realpath`, `memcpy` and `pthread_cond_signal` came out as the 2.2.5
   ones, and that `pthread_cond_t` is a different type [M]. With our version entries the right ones are bound [M].
-  Now 8 names are listed in `elf.rs`. To do: the full table (name, file, version for glibc 2.17), made by a script from glibc's lists; `libpthread.so.0` and `libdl.so.2` for what lived there; weak names without version.
-- An unknown `extern` name fails at start ("undefined symbol"), as on macOS.
+- **The table** `core/src/glibc.txt` (2,744 names, 39 KB, found by binary search) has file and version of every name in the x86-64 lists of glibc 2.17: libc, libm, libpthread, libdl, librt, libutil, libresolv, libanl, ld. `tools/glibc.py` makes it from
+  the `.abilist` files in glibc's own source (tag `glibc-2.17`), taking names and version numbers only. Of several versions the newest up to 2.17 counts. The program names the files it needs, libc last. Newer glibc keeps empty files for those that
+  moved into libc.
+- glibc has `stat`, `lstat`, `fstat`, `fstatat`, their `64` forms, `atexit`, `at_quick_exit` and `pthread_atfork` in a static part (`stat` only since 2.33 in the library too). `PARTS` in `elf.rs` has code for them that calls the exported `__xstat`,
+  `__cxa_atexit` etc., which all versions have. Missing: `mknod`, `mknodat`.
+- A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. It works where some library has it, else the program fails at start ("undefined symbol"), as on macOS. There is no
+  weak linkage in Mini yet; std's weak names will be references without version and with weak binding.
 
 ### Wasm
 Memory: stack 1 MiB first, so that an overflow traps instead of writing over data; then data, zeros, heap. Index 0 of the table is no fn, so a null fn pointer traps.
 
-`wasmrt.rs` is appended to the program's source and compiled with it: `putchar`, `puts`, `write`, `exit`, `malloc`, `free`, `calloc`, `realloc`, `abs`, `strlen` on `fd_write` and `proc_exit`. Only what is called is kept. It costs a small program under 0.1 ms
-[M]. Names we do not have become imports from `env`, and the module does not start under wasmtime. With the real std (which calls WASI itself) only the allocator is needed.
+`wasmrt.rs` is appended to the program's source and compiled with it: `putchar`, `puts`, `write`, `exit`, `malloc`, `free`, `calloc`, `realloc`, `abs`, `labs`, `llabs`, `strlen`, `memcpy`, `memmove`, `memset`, `memcmp` on `fd_write` and `proc_exit`. It costs
+1.1 M instructions per program [M]. The heap: boundary tags (4 bytes per block), lists by size, neighbours joined at once, the end given back to the unused rest; `realloc` grows in place where it can. As fast as macOS's on `run_c/02_heap` [M].
+What is not C's begins with `__`, so an extern fn of the program called `flush` or `panic` is not taken for the runtime's. A declaration whose wasm signature differs from another one or from the runtime's (`labs` with `i64`) is an error if it is used. Names we do not have become imports from `env`, and the module does not start under wasmtime. With the real std (which calls WASI itself) only the allocator is needed.
 
 wasm32-unknown-unknown: exports `main` and `memory`; every `extern` is an import from `env`; a panic is `unreachable`.
 
 rustc differs: a panic in its wasm ends in a trap, exit code 134, and what stdout still held is lost. We flush and exit with 101.
 
-### C ABI: wrong on all targets, also on main
-Aggregates by value to or from `extern "C"` fns go by our convention. `ldiv` returns garbage on arm64 with today's main, without an error [M]. Scalars and pointers are right. The rules differ per target (>16 bytes: by reference on arm64, on the stack on
-x86-64; wasm: always by reference, except structs of one scalar). Until each target classifies them, **reject** aggregates in `extern` signatures. Variadic calls, once there: arm64 macOS passes them on the stack, x86-64 wants `al` set.
-
-## 5. State of the prototypes
-| | x86_64-unknown-linux-gnu | wasm32-wasip1 | wasm32-unknown-unknown |
+### C ABI
+`cabi.rs`: `classify` says for a signature where each parameter and the result goes; `c_args`, `c_result`, `c_params` and `c_give` are for the two register machines, `wasm.rs` asks `classify` itself.
+| | arm64 (Apple) | x86-64 (System V) | wasm32 (clang) |
 |---|---|---|---|
-| `tests/run*`, `tests/panic` (178) | all | 175; the others are invalid for 32 bits | 168 with a `putchar` from the test, the rest need more of libc |
-| minigen fuzz | 2,100 ok, 1 bug found and fixed | 1,400 ok | not run |
-| dropfuzz, macrofuzz | 609 + 621 ok | 609 + 621 ok | not run |
-| `reject*`, `spec*` | same messages as arm64 | same | not run |
-| Same bytes from both hosts, `-j` 1, 2, 5, 8 | yes | yes | yes |
-| race, 40 s | 0 of 2,563 | 0 of 2,315 | not run |
+| aggregate up to 16 bytes | 1 or 2 registers, or all of it on the stack, and then nothing later in registers | 1 or 2 registers, or the stack; later ones may still get registers | address of a copy |
+| larger | address of a copy | itself on the stack | address of a copy |
+| aggregate of one scalar | as others | as others | the scalar |
+| scalars on the stack | at their own size and alignment | 8 bytes each | |
+| result over 16 bytes | address in `x8` | address as first argument, comes back in `rax` | address as first argument (over one scalar) |
+| small integers | caller and callee extend | who receives extends | who receives extends, for results |
 
-The three invalid ones: `08_mul_usize` and `02_supervisor` are rejected by rustc for wasm; `13_calls_abi` declares `labs` with `i64`, but C's `long` has 32 bits there.
+- What has no size is not passed. Without floats an aggregate of up to 16 bytes is INTEGER; `leaves` walks its scalars, which is where SSE classes and HFAs will come from.
+- `extern "C" fn` can be defined (also generic, with any types of the subset), named as a type, and used as a value; extern fns too. The type is a `FnPtr` with a marker after the result. As in rustc, C fns do not have the `Fn` traits.
+- Calls whose parameters are at most 6 scalars and whose result is one stay ordinary calls, so output for existing programs is the same.
+- Rejected ("unsupported"): fat pointers in such signatures (rustc warns), ABIs other than "C", "system" and "C-unwind", variadic fns (Mini has no syntax for them).
+- Fields stay in declared order for every struct, so `repr(C)` changes nothing yet.
+
+## 5. State
+Numbers of runs: EXPERIMENTS 33. Not proven or missing:
+- No old glibc was at hand: that a program starts on 2.17 follows from the tables only.
+- C ABI on wasm: checked against clang 18 and Apple's, and rustc. On arm64 only Apple's rules exist here (Linux's differ on the stack).
+- wasm32-unknown-unknown: modules are validated, but tests run only for wasip1.
+- Limits of engines are compile errors: 50,000 locals, 7.6 MB per fn.
 
 Quality of the code against `rustc -C opt-level=0`, same checks on: x86-64 1.2 to 6 times as fast on three programs, 5-15% slower on the fourth (`list`); wasm 1.1 to 6 times as fast. rustc's machine code is 2.5 to 3.4 times ours in size.
 `list` was 40% slower at first: structs copied 16 bytes at a time right after being written in smaller pieces, which the store buffer cannot forward. Up to 32 bytes now go 8 at a time (+4-7% output).
-
-Fit to merge after a review: `target.rs`, `cg.rs`/`arm64.rs`, `link.rs`, `x64.rs`, `cfg`, the tools. Prototype: the version list and `NOPIE` in `elf.rs`; the heap in `wasmrt.rs` (a simple free list); `wasm.rs` works but is written in one go and wants a second reading.
 
 ## 6. Testing
 One script per question; all take a target:
@@ -141,7 +153,8 @@ One script per question; all take a target:
 | x86-64 | bytes only | runs |
 | wasm | runs (wasmtime) | runs |
 
-So: `check.sh` on either machine runs its own target and wasm (2 s on the Mac for 178 programs once rustc's results are cached [M]), and prints one hash per target over all outputs for all `-j`. `leaf.sh` runs the other half and compares the hashes. There is no emulation on either machine.
+So: `check.sh` on either machine runs its own target and wasm, and prints one hash per target over all outputs for `-j` 1, 2, 5, 8 (`tools/hashes.py`). `check.sh --leaf` does the same on leaf at the same time and compares the hashes (45 s [M]). A list of tests shorter than it was fails. There is no emulation on either machine.
+`tools/abifuzz.py`: random signatures against C compiled by clang, both directions.
 Oracle traps: rustc's programs abort on a panic, and glibc and wasi-libc then lose buffered output (macOS does not). On Linux run them under `stdbuf -o0`; on wasm compare only up to there.
 CI rule: a feature is done when `target.sh` passes for all three.
 
@@ -150,14 +163,14 @@ Each step can be merged alone. Always: arm64 output identical to before (`same`:
 
 | # | Step | From | Check | Cost for arm64 |
 |---|---|---|---|---|
-| 1 | Target description, `pw`/`pk` in the front end, split into `cg.rs` + `arm64.rs`, `link.rs`; cfgs from the target | branch, as it is | identical output, `check.sh` | 0.0-0.2% instructions |
-| 2 | x86-64 and ELF | `x64.rs`, `elf.rs`; remove `NOPIE` | `target.sh`, fuzzers on leaf | text +20% with 5 and 6 |
-| 3 | Tools: `target.sh`, `--ptr32`, `--target`, `pgo.sh --targets`; both hosts in `check.sh` and `leaf.sh` | the tools are there, the two scripts are not changed yet | itself | 0 |
-| 4 | Aggregates in `extern "C"`: reject, later classify per target | new | `ldiv`, `div`, a C file with structs of 1-40 bytes on leaf | 0 |
-| 5 | wasm generator and module writer | `wasm.rs`, `wasmlink.rs`, after a second reading | as 2, and `wasm-tools validate` on `m1` | see 2 |
-| 6 | wasm runtime | `wasmrt.rs` with a better heap | tests that allocate a lot | 0 |
-| 7 | glibc's version table | script and generated table | bound addresses as in EXPERIMENTS 30 | 0 |
-| 8 | HRET, `max_args` in the IR | new | identical output | 0 |
+| 1, done | Target description, `pw`/`pk` in the front end, split into `cg.rs` + `arm64.rs`, `link.rs`; cfgs from the target | branch, as it is | identical output, `check.sh` | 0.0-0.2% instructions |
+| 2, done | x86-64 and ELF | `x64.rs`, `elf.rs`; remove `NOPIE` | `target.sh`, fuzzers on leaf | text +20% with 5 and 6 |
+| 3, done | Tools: `target.sh`, `--ptr32`, `--target`, `pgo.sh --targets`; both hosts in `check.sh` and `leaf.sh` | the tools are there, the two scripts are not changed yet | itself | 0 |
+| 4, done | Aggregates in `extern "C"`: reject, later classify per target | new | `ldiv`, `div`, a C file with structs of 1-40 bytes on leaf | 0 |
+| 5, done | wasm generator and module writer | `wasm.rs`, `wasmlink.rs`, after a second reading | as 2, and `wasm-tools validate` on `m1` | see 2 |
+| 6, done | wasm runtime | `wasmrt.rs` with a better heap | tests that allocate a lot | 0 |
+| 7, done | glibc's version table | script and generated table | bound addresses as in EXPERIMENTS 30 | 0 |
+| 8, not done: the two hints would save few lines and touch every call | HRET, `max_args` in the IR | new | identical output | 0 |
 
 1 first and soon: it touches `cg.rs`, `fx.rs` and `glob.rs`, where others work too. The front end's part is small: 48 lines added and 38 removed in `fx.rs`, `glob.rs` and `main.rs`, plus `cfg.rs` and `clo.rs`. Later, by need: short forward jumps, minimal LEBs, panic messages.
 
@@ -168,4 +181,4 @@ Each step can be merged alone. Always: arm64 output identical to before (`same`:
 - Unwinding: none on any target. `panic=unwind` on Linux needs `.eh_frame` and libgcc_s.
 - wasmtime needs 1.35 s of CPU time (84 ms on all cores of leaf) for k100, 50 times what we need to make it [M]. Edit-and-run speed on wasm depends on the engine more than on us.
 - Only glibc 2.39 was tried. The 2.17 floor is a claim until a run on an old system.
-- Compiling for wasm takes 16-21% longer than for arm64 (14-17% at `-j 8`), more than SPEC's 5% for features; that limit is about arm64. The rest is in the generator's main loop.
+- Compiling for wasm takes 16-18% longer than for arm64 (14-16% at `-j 8`), more than SPEC's 5% for features; that limit is about arm64. The profile of the generator is flat: no line has more than 1.1%. Less would need the nesting of blocks from the front end instead of a pass of its own (3%).

@@ -22,7 +22,7 @@ all=(tests/run*/*.rs tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for 
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); cuts=(tests/*_chunks/*.rs tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
 for f in "${all[@]}" "${big[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need tests 183 "${here[@]}"; need wasm 180 "${wasm[@]}"; need cuts 118 "${cuts[@]}"
+need tests 185 "${here[@]}"; need wasm 182 "${wasm[@]}"; need cuts 119 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad

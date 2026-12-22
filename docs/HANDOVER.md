@@ -25,7 +25,7 @@ From 3 on, every feature is done when it works on all three targets.
 `core/` (crate `derust`, ~12,000 lines) compiles "Mini", a growing strict subset of Rust 2021, to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
-It runs on macOS/arm64 and on Linux/x86-64 (there as a cross-compiler: same bytes, but the programs cannot run on `leaf`). There is no x86-64 or wasm backend yet.
+It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Design: docs/design/targets.md.
 
 Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned (EXPERIMENTS 29). M1: the same code, shared machine.
 
@@ -50,9 +50,11 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (see "In flight"). `experiments/` one-off measurements.
 - `tests/run*`, `panic`, `spec_*` must behave as with rustc; `reject*`, `spec_*_err` must be rejected (`tests/reject.sh`); `tests/chunks.sh`: the place of the cuts between chunks does not matter.
-- `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
+- `tools/check.sh` build + tests for the host's target and wasm32-wasip1 + one hash per target over all outputs (~30 s); `--leaf` runs it on both machines and compares the hashes (~45 s); `--pgo` takes the PGO binary. New tests: raise the numbers after `need`. `tests/quick.sh COMPILER files..` differential
   run against rustc.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
+- `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
+- `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
 - `tools/race.py COMPILER files..` compiles again and again with several threads and compares the outputs.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. On Linux give `-c 0-7,16-23` for `-j 16`: above 8 threads it does not pin. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
@@ -102,6 +104,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 
 ## Known gaps and bugs
 - Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
+- `unsafe` of fn pointers is not checked: an extern fn becomes a safe `extern "C" fn` pointer, and calling an `unsafe` pointer needs no `unsafe` block. `putchar as extern "C" fn(..)` etc. are fine otherwise.
 - `?Sized`, and provided methods on `str` and `[T]`: not supported, see traits.md for what they would take.
 - Types that only `!` was given to become `!`, as in rustc 1.100.1 in every edition. Older versions, and older notes here, say `()`.
 - Accepted, though rustc rejects it: `-return 2`, `a[return 2]` and `&{ return 2 }` where a slice is expected; `fn f<'a>` called as `f::<'static>`;
