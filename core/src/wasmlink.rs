@@ -13,7 +13,7 @@ pub fn runtime(t: &crate::target::Target) -> &'static str {
 }
 const OWN: [&str; 7] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill"];
 
-const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 2, 1, 1, 3 << 2, 3 << 2];
+const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3];
 
 fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
 /// A constant expression or operand: `i32.const v`.
@@ -95,7 +95,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     // Everything in front of the code.
     let mut o = b"\0asm\x01\0\0\0".to_vec();
     let mut s = vec![];
-    for t in &types { s.push(0x60); let (r, p) = parts(*t); leb(&mut s, p.len()); s.extend(p.iter().map(|t| 0x7f - t)); s.extend(match r { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], _ => &[2, 0x7f, 0x7f] }); }
+    for t in &types { s.push(0x60); let (r, p) = parts(*t); leb(&mut s, p.len()); s.extend(p.iter().map(|t| 0x7f - t)); s.extend(match r { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], 3 => &[1, 0x7d], 4 => &[1, 0x7c], _ => &[2, 0x7f, 0x7f] }); }
     section(&mut o, 1, types.len(), &s);
     s.clear();
     for (i, t) in imports.iter().zip(&imp_ty) { str(&mut s, if module(i.1) == "__derust_c" { "wasi_snapshot_preview1" } else { "env" }); str(&mut s, i.0); s.push(0); leb(&mut s, *t as usize); }

@@ -14,8 +14,9 @@ const W: u32 = 1; // 64 bits
 const P16: u32 = 2; // 16 bits
 const P8: u32 = 4; // names byte registers
 const F3: u32 = 8;
+const F2: u32 = 16;
 // Conditions; an odd one is the opposite of the even one before.
-const O: u32 = 0; const LO: u32 = 2; const HS: u32 = 3; const EQ: u32 = 4; const NE: u32 = 5; const LS: u32 = 6; const HI: u32 = 7; const LT: u32 = 12; const GE: u32 = 13; const LE: u32 = 14; const GT: u32 = 15;
+const O: u32 = 0; const LO: u32 = 2; const HS: u32 = 3; const EQ: u32 = 4; const NE: u32 = 5; const LS: u32 = 6; const HI: u32 = 7; const LT: u32 = 12; const GE: u32 = 13; const LE: u32 = 14; const GT: u32 = 15; const P: u32 = 10; const NP: u32 = 11; const S: u32 = 8; const NS: u32 = 9;
 // Opcodes; of two bytes, the first is the low one.
 const LEA: u32 = 0x8d; const MOVUPS: u32 = 0x100f; const MOVZX: u32 = 0xb60f; const MOVSX: u32 = 0xbe0f; const IMUL: u32 = 0xaf0f;
 /// Second operand of an ALU instruction.
@@ -27,6 +28,10 @@ enum Src { R(u32), M(i32), I(i32) }
 fn wd(k: u8) -> u32 { (k & 3 == 3) as u32 }
 #[inline]
 fn fits8(v: i32) -> bool { v as i8 as i32 == v }
+
+/// Prefix of an instruction for one float of kind `k`.
+fn fp(k: u8) -> u32 { if k & 3 == 3 { F2 } else { F3 } }
+const XA: u32 = 32; const XB: u32 = 33;
 
 impl Cg<X64> {
     /// Appends the low `n` bytes of `x`.
@@ -40,7 +45,7 @@ impl Cg<X64> {
         n += 1;
         let rex = 0x40 | (f & W) << 3 | (r >> 3) << 2 | (x >> 3) << 1 | b >> 3;
         if rex != 0x40 || f & P8 != 0 { v = v << 8 | rex as u64; n += 1; }
-        if f & (P16 | F3) != 0 { v = v << 8 | if f & F3 != 0 { 0xf3 } else { 0x66 }; n += 1; }
+        if f & (P16 | F3 | F2) != 0 { v = v << 8 | if f & F3 != 0 { 0xf3 } else if f & F2 != 0 { 0xf2 } else { 0x66 }; n += 1; }
         self.e(v, n);
     }
     #[inline]
@@ -85,6 +90,107 @@ impl Cg<X64> {
     fn cmp(&mut self, b: &Ir, k: u8, x: Ref, y: Ref) {
         let n = self.reg(b, x, A);
         match self.src(b, y, k, B) { Src::I(0) => self.rr(wd(k), 0x85, n, n), s => self.alu(7, k, false, n, s) }
+    }
+    /// Between or into vector registers.
+    #[cold]
+    fn vmov(&mut self, d: u32, s: u32) { match (d > 31, s > 31) { (true, true) => self.vv(0, 0x280f, d, s), (true, _) => self.rr(P16 | W, 0x6e0f, d & 31, s), _ => self.rr(P16 | W, 0x7e0f, s & 31, d) } }
+    fn vv(&mut self, f: u32, op: u32, d: u32, s: u32) { self.rr(f, op, d & 31, s & 31); }
+    fn fcmp(&mut self, b: &Ir, k: u8, c: Inst) -> u32 {
+        // `<` as `>` the other way round: only those are false for NaN by one flag.
+        let sw = matches!(c.op, op::LT | op::LE);
+        let n = self.freg(b, c.a, XA); let m = self.freg(b, c.b, XB);
+        let (n, m) = if sw { (m, n) } else { (n, m) };
+        self.vv(if k & 3 == 3 { P16 } else { 0 }, 0x2e0f, n, m);
+        match c.op { op::EQ => EQ, op::NE => NE, op::LT | op::GT => HI, _ => HS }
+    }
+    /// A short jump whose distance `land` fills in.
+    fn hop(&mut self, cc: u32) -> usize { self.e(if cc == 16 { 0xeb } else { 0x70 | cc as u64 }, 2); self.code.n }
+    fn land(&mut self, at: usize) { let l = self.code.n - at; debug_assert!(l < 128); unsafe { *self.code.p.add(at - 1) = l as u8; } }
+    /// Steps whose operands or result are floats of kind `k`.
+    #[inline(never)]
+    fn fvalue(&mut self, b: &Ir, i: usize, k: u8) {
+        let ins = b.insts[i];
+        let f = fp(k);
+        if ins.op == op::FCONST { let v = b.cval(if k == KF32 { ins.b } else { ins.a }).unwrap(); let d = self.fdst(b, i); self.movi(d, v); return self.ffin(b, i, d); }
+        let n = self.freg(b, ins.a, XA);
+        if ins.op == op::NEG { self.movi(XB, 1 << ((8 << (k & 3)) - 1)); let d = self.fdst(b, i); self.mov(d, n); self.vv(0, 0x570f, d, XB); return self.ffin(b, i, d); }
+        let m = self.freg(b, ins.b, XB);
+        if (op::EQ..=op::GE).contains(&ins.op) {
+            let (n, m) = if matches!(ins.op, op::GT | op::GE) { (m, n) } else { (n, m) };
+            let t = if m == XA { self.mov(XB, n); XB } else { self.mov(XA, n); XA };
+            self.vv(f, 0xc20f, t, m); self.e(match ins.op { op::EQ => 0, op::NE => 4, op::LT | op::GT => 1, _ => 2 }, 1);
+            let d = self.dst(b, i); self.rr(P16, 0x7e0f, t & 31, d); self.alu(4, 10, false, d, Src::I(1));
+            return self.fin(b, i, d);
+        }
+        let o = match ins.op { op::ADD => 0x580f, op::MUL => 0x590f, op::SUB => 0x5c0f, op::DIV => 0x5e0f, o => unreachable!("op {o} of floats") };
+        let d = self.fdst(b, i);
+        if d == m && d != n { if o < 0x5a00 { self.vv(f, o, d, n); } else { self.mov(XA, n); self.vv(f, o, XA, m); self.mov(d, XA); } } else { self.mov(d, n); self.vv(f, o, d, m); }
+        self.ffin(b, i, d);
+    }
+    #[inline(never)]
+    fn fcast(&mut self, b: &Ir, i: usize, from: u8, to: u8) {
+        let x = b.insts[i].a;
+        if from & FL == 0 {
+            let n = self.ireg(b, x, A); let d = self.fdst(b, i);
+            let f = fp(to) | (from & 3 == 3 || from & 7 == 2) as u32;
+            self.vv(0, 0x570f, d, d); // it keeps the upper bits, so it would wait for them
+            if from & 7 == 3 {
+                // Halved, with the lost bit kept for rounding.
+                self.mov(A, n); self.rr(W, 0x85, A, A);
+                let big = self.hop(S);
+                self.rr(f, 0x2a0f, d & 31, A);
+                let end = self.hop(16);
+                self.land(big);
+                self.mov(B, A); self.shr(A, 1); self.alu(4, 10, false, B, Src::I(1)); self.alu(1, KPTR, false, A, Src::R(B));
+                self.rr(f, 0x2a0f, d & 31, A); self.vv(fp(to), 0x580f, d, d);
+                self.land(end);
+            } else { self.rr(f, 0x2a0f, d & 31, n); }
+            return self.ffin(b, i, d);
+        }
+        let n = self.freg(b, x, XA);
+        if to & FL != 0 { let d = self.fdst(b, i); if from == to { self.mov(d, n); } else { self.vv(fp(from), 0x5a0f, d, n); } return self.ffin(b, i, d); }
+        // What is out of range becomes the nearest value that is not, NaN 0.
+        if from == KF32 { self.vv(F3, 0x5a0f, XA, n); } else { self.mov(XA, n); }
+        match to & 7 {
+            3 => {
+                self.movi(XB, 0x43e0_0000_0000_0000);
+                self.vv(P16, 0x2e0f, XA, XB);
+                let big = self.hop(HS);
+                self.rr(F2 | W, 0x2c0f, A, XA & 31); self.rr(W, 0x85, A, A);
+                let e1 = self.hop(NS);
+                self.movi(A, 0);
+                let e2 = self.hop(16);
+                self.land(big);
+                self.vv(F2, 0x5c0f, XA, XB); self.rr(F2 | W, 0x2c0f, A, XA & 31);
+                self.rr(W, 0xba0f, 7, A); self.e(63, 1); // btc: the bit was set if it was too large
+                let e3 = self.hop(HS);
+                self.movi(A, -1);
+                for e in [e1, e2, e3] { self.land(e); }
+            }
+            7 => {
+                self.rr(F2 | W, 0x2c0f, A, XA & 31);
+                self.alu(7, KPTR, false, A, Src::I(1));
+                let e1 = self.hop(1); // no overflow: not the smallest
+                self.vv(0, 0x570f, XB, XB); self.vv(P16, 0x2e0f, XA, XB);
+                self.e(0xb8, 5); // mov eax, 0 with the flags kept
+                let e2 = self.hop(P);
+                self.movi(A, i64::MIN);
+                let e3 = self.hop(LO);
+                self.movi(A, i64::MAX);
+                for e in [e1, e2, e3] { self.land(e); }
+            }
+            t => {
+                let bits = 8 << (t & 3);
+                let (lo, hi) = if t & 4 != 0 { (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1) } else { (0, (1i64 << bits) - 1) };
+                self.mov(XB, XA); self.vv(F2, 0xc20f, XB, XB); self.e(7, 1); self.vv(0, 0x540f, XA, XB); // not NaN
+                self.movi(XB, (lo as f64).to_bits() as i64); self.vv(F2, 0x5f0f, XA, XB);
+                self.movi(XB, (hi as f64).to_bits() as i64); self.vv(F2, 0x5d0f, XA, XB);
+                self.rr(F2 | W, 0x2c0f, A, XA & 31);
+            }
+        }
+        let d = self.dst(b, i);
+        if to & 3 != 3 { self.rr(0, 0x89, A, d); } else { self.mov(d, A); }
+        self.fin(b, i, d);
     }
     fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
     fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
@@ -155,18 +261,20 @@ impl Cg<X64> {
 }
 impl Emit for Cg<X64> {
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, insts, threads) }
-    const TEMPS: u32 = 0b111 << 8;
-    const ARGS: u32 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u32 = 0xff;
-    const LOCALS: u32 = 0;
-    const CALLEE: u32 = 1 << 3 | 1 << 5 | 0xf << 12; // rbx, rbp, r12-r15
+    const TEMPS: u64 = 0b111 << 8;
+    const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
+    const LOCALS: u64 = 0;
+    const CALLEE: u64 = 1 << 3 | 1 << 5 | 0xf << 12; // rbx, rbp, r12-r15
+    const FA: u32 = XA; const FB: u32 = XB; const FTEMPS: u64 = 0x3f << 34; const FLOCALS: u64 = 0xff << 40; const FCALLEE: u64 = 0;
     const HAS_ZR: bool = false; const ZR: u32 = 99; const SP: u32 = RSP;
     const A: u32 = A; const B: u32 = B; const SRET: u32 = RAX; const R0: u32 = RAX; const R1: u32 = RDX; const KEEP: [u32; 3] = [3, 5, 12];
     #[inline(always)]
     fn arg(i: usize) -> u32 { const L: [u8; 8] = [7, 6, 2, 1, 8, 9, 4, 4]; L[i] as u32 } // rsp is never free
     #[inline(always)]
-    fn temps(&self) -> u32 { if self.leaf { Self::TEMPS & !self.busy } else { Self::TEMPS } }
+    fn temps(&self) -> u64 { if self.leaf { Self::TEMPS & !self.busy } else { Self::TEMPS } }
     /// Changes the flags if `v` is 0.
     fn movi(&mut self, r: u32, v: i64) {
+        if r > 31 { return if v == 0 { self.vv(0, 0x570f, r, r) } else { self.movi(A, v); self.vmov(r, A) }; }
         if v == 0 { return self.rr(0, 0x31, r, r); }
         if v as u32 as i64 == v { let x = (0xb8 | r as u64 & 7) | (v as u64) << 8; return if r > 7 { self.e(x << 8 | 0x41, 6) } else { self.e(x, 5) }; }
         if v as i32 as i64 == v { self.rr(W, 0xc7, 0, r); return self.e(v as u32 as u64, 4); }
@@ -174,10 +282,11 @@ impl Emit for Cg<X64> {
         self.e(v as u64, 8);
     }
     #[inline]
-    fn mov(&mut self, d: u32, s: u32) { if d != s { self.rr(W, 0x89, s, d); } }
+    fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.rr(W, 0x89, s, d); } }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
+        if r > 31 { return self.rm(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, off); }
         let (f, op) = match (store, k & 3) { (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88), (true, 1) => (P16, 0x89), (true, l) => (l as u32 & 1, 0x89), (_, 3) => (W, 0x8b), (_, 2) => (0, 0x8b), (_, l) => (0, if k & 4 != 0 { MOVSX } else { MOVZX } | (l as u32) << 8) };
         self.rm(f, op, r, n, off);
     }
@@ -214,6 +323,12 @@ impl Emit for Cg<X64> {
         if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
             let c = b.insts[ri(ins.a)];
             let k = self.k(g, b, c.ty);
+            if k & FL != 0 {
+                let cc = self.fcmp(b, k, c) ^ f;
+                // Equal is what is also not unordered.
+                if cc == EQ { let at = self.hop(P); self.to_label(b, ins.b, cc); self.land(at); } else { self.to_label(b, ins.b, cc); if cc == NE { self.to_label(b, ins.b, P); } }
+                return;
+            }
             self.cmp(b, k, c.a, c.b);
             self.to_label(b, ins.b, Self::cc(c.op, k) ^ f);
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
@@ -231,7 +346,7 @@ impl Emit for Cg<X64> {
     fn leave(&mut self) {
         let f = self.adj();
         if f != 0 { self.alu(0, KPTR, false, RSP, Src::I(f as i32)); }
-        let mut m = self.saved; while m != 0 { let r = 31 - m.leading_zeros(); m &= !(1 << r); self.pop(r); }
+        let mut m = self.saved; while m != 0 { let r = 63 - m.leading_zeros(); m &= !(1 << r); self.pop(r); }
         self.e(0xc3, 1);
     }
     fn stack_param(&self, i: usize) -> i32 { (self.adj() + self.saved.count_ones() * 8 + 8) as i32 + (i as i32 - 6) * 8 }
@@ -260,6 +375,11 @@ impl Emit for Cg<X64> {
             }
             _ => self.k(g, b, ins.ty),
         };
+        if k & FL != 0 || ins.op == op::CAST && self.k(g, b, y) & FL != 0 {
+            if ins.op == op::CAST { let from = self.k(g, b, y); return self.fcast(b, i, from, k); }
+            if ins.op == op::LOAD { let (n, off) = self.base(b, x, A); let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); }
+            return self.fvalue(b, i, k);
+        }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
         match ins.op {
@@ -432,7 +552,7 @@ impl Emit for Cg<X64> {
         if l.kind != 0 && ins.x == 0 {
             let bytes = (cnt as u64 * l.size as u64) as u32;
             if b.cval(val) == Some(0) { self.rr(P16, 0xef0f, 0, 0); } else {
-                let v = self.reg(b, val, A);
+                let v = self.ireg(b, val, A);
                 self.rr(P16 | wd(l.kind), 0x6e0f, 0, v); // movd, movq
                 if l.kind & 3 == 0 { self.rr(P16, 0x600f, 0, 0); } // punpcklbw
                 if l.kind & 3 < 2 { self.e(0x00c0_700f_f2, 5); } // pshuflw 0

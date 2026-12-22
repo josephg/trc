@@ -11,21 +11,22 @@ use std::sync::Mutex;
 pub const RSIG: u32 = RPANIC | 1 << 29;
 /// Fns of the runtime that generated code calls.
 pub const HELP: [&str; 3] = ["__panic", "__umul", "__smul"];
-const I32: u8 = 0; const I64: u8 = 1;
-/// Parameters and results of a function: result (0 none, 1 i32, 2 i64, 3 two i32), number of parameters, then a bit for each: i64.
+const I32: u8 = 0; const I64: u8 = 1; const F32: u8 = 2;
+/// Parameters and results of a function: result (0 none, 1 + type, 5 two i32) in 3 bits, number of parameters in 5, then 2 bits for each: its type.
 /// With more than `SMAX` parameters: `1 << 63` and a place in `MANY`, where that is for the first of them, and the types of the others.
 pub type Sig = u64;
-const SMAX: usize = 55;
+const SMAX: usize = 27;
+pub const TWO: u64 = 5;
 static MANY: Mutex<Vec<(Sig, Vec<u8>)>> = Mutex::new(vec![]);
 /// Appends a parameter to `s`.
 #[inline]
-fn add(s: &mut (Sig, Vec<u8>), i: usize, ty: u8) { if i < SMAX { s.0 = s.0 + 4 | (ty as u64) << (8 + i); } else { s.1.push(ty); } }
+fn add(s: &mut (Sig, Vec<u8>), i: usize, ty: u8) { if i < SMAX { s.0 = s.0 + 8 | (ty as u64) << (8 + 2 * i); } else { s.1.push(ty); } }
 #[inline]
 fn sig(s: (Sig, Vec<u8>)) -> Sig { if s.1.is_empty() { return s.0; } if s.1.len() > 1000 - SMAX { fail(0, "unsupported: more than 1000 parameters on wasm"); } let mut m = MANY.lock().unwrap(); 1 << 63 | m.iter().position(|x| *x == s).unwrap_or_else(|| { m.push(s); m.len() - 1 }) as u64 }
 /// Result, as in `Sig`, and types of the parameters.
 pub fn parts(s: Sig) -> (u64, Vec<u8>) {
     let (s, more) = if s >> 63 != 0 { MANY.lock().unwrap()[(s & !(1 << 63)) as usize].clone() } else { (s, vec![]) };
-    (s & 3, (0..s >> 2 & 63).map(|i| (s >> (8 + i) & 1) as u8).chain(more).collect())
+    (s & 7, (0..s >> 3 & 31).map(|i| (s >> (8 + 2 * i) & 3) as u8).chain(more).collect())
 }
 /// The signature of an imported fn.
 pub fn imported(g: &G, f: u32) -> Sig {
@@ -62,7 +63,7 @@ pub struct Wasm {
     tmp: Vec<Tmp>, st: Vec<u32>, uses: Vec<u8>,
     home: Vec<i32>, // per local: wasm local, or !frame offset; i32::MAX if unused
     kinds: Vec<u8>,
-    groups: Vec<(u32, u8)>, nloc: u32, idle: [Vec<u32>; 2], dying: Vec<(u32, u8)>,
+    groups: Vec<(u32, u8)>, nloc: u32, idle: [Vec<u32>; 4], dying: Vec<(u32, u8)>,
     fp: u32, frame: u32, leaf: bool, cold: bool,
     ctrl: Vec<u32>, // what is open: label, or NONE
     start: Vec<(u32, u32, u32)>, // (position, !end, label) of blocks and loops
@@ -73,14 +74,14 @@ pub struct Wasm {
     seq: Vec<u32>, // the instructions in the order they execute, if that is not theirs
 }
 #[inline]
-fn wt(k: u8) -> u8 { (k & 3 == 3) as u8 }
+fn wt(k: u8) -> u8 { (k & 3 == 3) as u8 | (k & FL) >> 3 }
 /// Is a result of this type written to where the caller says?
 fn agg(g: &G, t: Ty) -> bool { t != t::NEVER && !g.is_unit(t) && !(mods(t) != 0) && g.layout(t).kind == 0 }
-fn result(g: &G, t: Ty) -> u64 { if t == t::NEVER || g.is_unit(t) { 0 } else if mods(t) != 0 && g.is_fat(t) { 3 } else { let k = if mods(t) != 0 { KPTR } else { g.layout(t).kind }; if k == 0 { 0 } else { 1 + wt(if mods(t) != 0 { 10 } else { k }) as u64 } } }
+fn result(g: &G, t: Ty) -> u64 { if t == t::NEVER || g.is_unit(t) { 0 } else if mods(t) != 0 && g.is_fat(t) { TWO } else { let k = if mods(t) != 0 { KPTR } else { g.layout(t).kind }; if k == 0 { 0 } else { 1 + wt(if mods(t) != 0 { 10 } else { k }) as u64 } } }
 
 impl Gen for Wasm {
     fn new(cap: usize, sure: usize) -> Self {
-        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [vec![], vec![]], dying: vec![], fp: 0, frame: 0, leaf: false, cold: false,
+        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
     fn code(&self) -> &Code { &self.code }
@@ -120,7 +121,7 @@ impl Gen for Wasm {
                 op::JMP => { let l = root(b, ins.a); if !self.falls(b, p, l) { self.br(BR, l); } p = self.skip(b, p, &mut next); continue; }
                 op::BRT | op::BRF => {
                     let l = root(b, ins.b);
-                    if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; let k = self.k(g, b, c.ty); self.cmp(b, k, if ins.op == op::BRF { not(c.op) } else { c.op }, c.a, c.b); }
+                    if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED { let c = b.insts[ri(ins.a)]; let k = self.k(g, b, c.ty); let no = ins.op == op::BRF; let nan = k & FL != 0 && c.op > op::NE; self.cmp(b, k, if no && !nan { not(c.op) } else { c.op }, c.a, c.b); if no && nan { self.op(EQZ); } }
                     else { self.take(b, &[od(ins.a, I32)]); if ins.op == op::BRF { self.op(EQZ); } }
                     self.br(BR_IF, l);
                     self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
@@ -133,8 +134,8 @@ impl Gen for Wasm {
                         if let By::One(k) = c { let s = self.at(b, ins.a); self.load(k, s); }
                         else if c == By::None {}
                         else if agg(g, rt) { let s = self.at(b, ins.a); let d = self.at(b, ins.b); self.copy(d, s, g.layout(rt).size); }
-                        else if r != 0 { let s = self.at(b, ins.a); let k = if r == 3 { g.pk } else { self.kt(g, rt) }; self.load(k, s); if r == 3 { self.load(k, (s.0, s.1 + 4)); } }
-                    } else if ins.a != NOREF && !is_main { let y = (result(g, rt) == 2) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
+                        else if r != 0 { let s = self.at(b, ins.a); let k = if r == TWO { g.pk } else { self.kt(g, rt) }; self.load(k, s); if r == TWO { self.load(k, (s.0, s.1 + 4)); } }
+                    } else if ins.a != NOREF && !is_main { let y = result(g, rt).saturating_sub(1) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
                     self.leave();
                     self.op(RETURN);
                     p = self.skip(b, p, &mut next);
@@ -160,7 +161,7 @@ impl Gen for Wasm {
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR) { self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR) { self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -185,13 +186,13 @@ impl Gen for Wasm {
                 if f[0].0 != NONE { self.op(END); }
             }
         }
-        self.end(n0, r0, 1 << 2, 0);
+        self.end(n0, r0, 1 << 3, 0);
     }
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let n0 = self.begin(); let r0 = self.relocs.len();
         let (r, a) = (result(g, t), agg(g, t));
         (self.nloc, self.frame, self.cold) = (1 + a as u32, 0, false);
-        if r != 0 { let k = if r == 3 { g.pk } else { self.kt(g, t) }; self.load(k, (0, 0)); if r == 3 { self.load(k, (0, 4)); } }
+        if r != 0 { let k = if r == TWO { g.pk } else { self.kt(g, t) }; self.load(k, (0, 0)); if r == TWO { self.load(k, (0, 4)); } }
         else if g.flat(t) { if a { self.copy((1, 0), (0, 0), g.layout(t).size); } }
         else {
             let one = |s: &mut Self, t: Ty, o: i32| {
@@ -202,7 +203,7 @@ impl Gen for Wasm {
                 s.get(0); s.addi(o);
                 if agg(g, t) { s.get(1); s.addi(o); }
                 s.bl(target);
-                if r == 3 { let (x, y) = (s.local(I32), s.local(I32)); s.set(x); s.set(y); s.get(y); s.mem(true, g.pk, o); s.get(1); s.get(x); s.mem(true, g.pk, o + 4); s.free(x, I32); s.free(y, I32); }
+                if r == TWO { let (x, y) = (s.local(I32), s.local(I32)); s.set(x); s.set(y); s.get(y); s.mem(true, g.pk, o); s.get(1); s.get(x); s.mem(true, g.pk, o + 4); s.free(x, I32); s.free(y, I32); }
                 else if r != 0 { let k = s.kt(g, t); s.mem(true, k, o); }
             };
             if let Tk::Array(e, n) = g.tys[t as usize] { let z = g.layout(e).size as i32; self.each(n, |s, _| { one(s, e, 0); for r in [0, 1] { s.get(r); s.addi(z); s.set(r); } }); }
@@ -215,7 +216,7 @@ impl Gen for Wasm {
                 }
             }
         }
-        self.end(n0, r0, r | (1 + a as u64) << 2, 0);
+        self.end(n0, r0, r | (1 + a as u64) << 3, 0);
     }
 }
 fn root(b: &Ir, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
@@ -235,7 +236,7 @@ impl Wasm {
     fn sleb(&mut self, mut v: i64) { while !(-64..64).contains(&v) { self.op(v as u8 | 128); v >>= 7; } self.op(v as u8 & 127); }
     fn opl(&mut self, x: u8, v: u32) { if v < 128 { self.op2(x, v as u8) } else { self.op(x); self.leb(v) } }
     fn i32(&mut self, v: i32) { self.op(0x41); self.sleb(v as i64); }
-    fn cons(&mut self, ty: u8, v: i64) { self.op(0x41 + ty); self.sleb(if ty == I32 { v as i32 as i64 } else { v }); }
+    fn cons(&mut self, ty: u8, v: i64) { self.op(0x41 + ty); if ty >= F32 { unsafe { (self.code.p.add(self.code.n) as *mut i64).write_unaligned(v); } self.code.n += if ty == F32 { 4 } else { 8 }; return; } self.sleb(if ty == I32 { v as i32 as i64 } else { v }); }
     /// Operation `o` of i32, or that of i64.
     #[inline]
     fn num(&mut self, o: u8, ty: u8) { self.op(if ty == I32 { o } else if o == EQZ { 0x50 } else if o < 0x50 { o + 11 } else { o + 18 }); }
@@ -248,9 +249,9 @@ impl Wasm {
     fn addi(&mut self, v: i32) { if v != 0 { self.i32(v); self.op(ADD); } }
     /// Load or store of a value of kind `k`; the address is on the stack, before the value.
     fn mem(&mut self, store: bool, k: u8, off: i32) {
-        const L: [u8; 8] = [0x2d, 0x2f, 0x28, 0x29, 0x2c, 0x2e, 0x28, 0x29]; const S: [u8; 4] = [0x3a, 0x3b, 0x36, 0x37];
+        const L: [u8; 16] = [0x2d, 0x2f, 0x28, 0x29, 0x2c, 0x2e, 0x28, 0x29, 0, 0, 0x2a, 0x2b, 0, 0, 0, 0]; const S: [u8; 8] = [0x3a, 0x3b, 0x36, 0x37, 0, 0, 0x38, 0x39];
         if off < 0 { fail(0, "negative offset"); }
-        self.op2(if store { S[k as usize & 3] } else { L[k as usize & 7] }, k & 3); self.leb(off as u32);
+        self.op2(if store { S[(k & 3 | (k & FL) >> 2) as usize] } else { L[(k & 7 | (k & FL) >> 1) as usize] }, k & 3); self.leb(off as u32);
     }
     fn load(&mut self, k: u8, a: At) { self.get(a.0); self.mem(false, k, a.1); }
     fn ext(&mut self, k: u8) { match k & 7 { 0 | 1 => { self.i32(if k & 3 == 0 { 0xff } else { 0xffff }); self.op(AND); } 4 => self.op(0xc0), 5 => self.op(0xc1), _ => {} } }
@@ -366,7 +367,7 @@ impl Wasm {
         j
     }
     /// The kind of what an instruction makes.
-    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE => 8, _ => g.pk } }
+    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE => 8, _ => g.pk } }
     fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
         let n = b.locals.len();
         self.leaf = b.ncalls == 0;
@@ -392,7 +393,7 @@ impl Wasm {
         self.cpar = c;
         self.nloc = np as u32;
         // The others: those of i32, the frame's address, those of i64.
-        let (mut mem, mut framed, mut pair, mut long, mut short) = (0u32, 0, false, 0, 0);
+        let (mut mem, mut framed, mut pair, mut long, mut short, mut fls) = (0u32, 0, false, 0, 0, vec![]);
         for (i, l) in b.locals.iter().enumerate() {
             if l.end == 0 && l.weight == 0 && !pair { self.home[i] = i32::MAX; continue; }
             let k = &mut self.kinds[i];
@@ -407,13 +408,14 @@ impl Wasm {
                 continue;
             }
             let h = &mut self.home[i];
-            if *h & P != 0 { *h &= !P; } else if wt(*k) == I32 { *h = (np + short) as i32; short += 1; } else { *h = P | long; long += 1; }
+            if *h & P != 0 { *h &= !P; } else if wt(*k) == I32 { *h = (np + short) as i32; short += 1; } else if *k & FL != 0 { fls.push((wt(*k), i)); } else { *h = P | long; long += 1; }
         }
         self.frame = (mem.max(framed) + 15) & !15; // what has no size needs an address too
         if self.frame != 0 { self.fp = (np + short) as u32; short += 1; }
         if short != 0 { self.groups.push((short as u32, I32)); }
         if long != 0 { self.groups.push((long as u32, I64)); let d = (np + short) as i32 - P; for h in &mut self.home { if *h & P != 0 && *h > 0 && *h != i32::MAX { *h += d; } } }
         self.nloc += short as u32 + long as u32;
+        for (t, i) in fls { self.home[i] = self.new_local(t) as i32; }
         sig(s)
     }
     fn enter(&mut self, g: &G, b: &Ir) {
@@ -511,7 +513,7 @@ impl Wasm {
     /// The result of instruction `i` is on the stack, but for `off`.
     fn out(&mut self, b: &Ir, i: usize, ty: u8, mut off: i32) {
         let ins = b.insts[i];
-        if ins.x & CROSS != 0 && ins.uses != 0 { let h = self.home[cross(b, i)]; if h == i32::MAX { self.op(DROP_); } else { self.addi(off); if h >= 0 { self.set(h as u32); } else { let t = self.local(ty); self.set(t); self.get(self.fp); self.get(t); self.mem(true, 8 | 2 | ty, !h); self.free(t, ty); } } return; }
+        if ins.x & CROSS != 0 && ins.uses != 0 { let h = self.home[cross(b, i)]; if h == i32::MAX { self.op(DROP_); } else { self.addi(off); if h >= 0 { self.set(h as u32); } else { let t = self.local(ty); self.set(t); self.get(self.fp); self.get(t); self.mem(true, [10, 11, KF32, KF64][ty as usize], !h); self.free(t, ty); } } return; }
         if self.uses[i] == 0 { return self.op(DROP_); }
         if off < 0 { self.addi(off); off = 0; }
         self.tmp[i] = Tmp { k: Tk_::Stack, ty, own: true, n: 0, off };
@@ -529,8 +531,9 @@ impl Wasm {
         let ty = wt(k);
         // In the order that keeps what is pending on the stack.
         let (x, y, o) = if self.pending(b, y) && !self.pending(b, x) { (y, x, match o { op::LT => op::GT, op::GT => op::LT, op::LE => op::GE, op::GE => op::LE, _ => o }) } else { (x, y, o) };
-        if b.cval(y) == Some(0) && matches!(o, op::EQ | op::NE) { self.take1(b, x, ty); self.num(EQZ, ty); if o == op::NE { self.op(EQZ); } return; }
+        if ty < F32 && b.cval(y) == Some(0) && matches!(o, op::EQ | op::NE) { self.take1(b, x, ty); self.num(EQZ, ty); if o == op::NE { self.op(EQZ); } return; }
         self.take2(b, x, y, ty);
+        if ty >= F32 { return self.op(0x5b + (ty - F32) * 6 + match o { op::EQ => 0, op::NE => 1, op::LT => 2, op::GT => 3, op::LE => 4, _ => 5 }); }
         let u = (k & 4 == 0) as u8;
         self.num(match o { op::EQ => EQ, op::NE => EQ + 1, op::LT => LT + u, op::GT => GT + u, op::LE => LE + u, _ => GE + u }, ty);
     }
@@ -599,6 +602,7 @@ impl Wasm {
             _ => {}
         }
         let k = self.k(g, b, ins.ty);
+        if k & FL != 0 && !matches!(ins.op, op::LOAD | op::EQ..=op::GE) || ins.op == op::CAST && self.k(g, b, y) & FL != 0 { return self.fvalue(g, b, i, k); }
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
@@ -654,6 +658,43 @@ impl Wasm {
                     }
                 }
                 if small && o == SHL { self.ext(k); }
+            }
+        }
+        self.out(b, i, ty, 0);
+    }
+    /// A value whose operands or result are floats.
+    #[inline(never)]
+    fn fvalue(&mut self, g: &G, b: &Ir, i: usize, k: u8) {
+        let ins = b.insts[i];
+        let (x, y, ty) = (ins.a, ins.b, wt(k));
+        let o = (ty & 1) * 14; // from an operation of f32 to that of f64
+        match ins.op {
+            op::FCONST => self.cons(ty, b.cval(if k == KF32 { y } else { x }).unwrap()),
+            op::NEG => { self.take1(b, x, ty); self.op(0x8c + o); }
+            op::CAST => {
+                let from = self.k(g, b, y);
+                let tf = wt(from);
+                self.take1(b, x, tf);
+                let sg = k & 4 != 0;
+                if tf == ty {}
+                else if tf < F32 { self.op(0xb2 + (ty & 1) * 5 + tf * 2 + (from & 4 == 0) as u8); }
+                else if ty >= F32 { self.op(if ty == F32 { 0xb6 } else { 0xbb }); }
+                else {
+                    self.op2(0xfc, ty * 4 + (tf & 1) * 2 + !sg as u8); // trunc_sat
+                    if k & 3 < 2 {
+                        let bits = 8 << (k & 3);
+                        let r = self.local(I32);
+                        let hi = if sg { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 };
+                        self.set(r); self.i32(hi); self.get(r); self.get(r); self.i32(hi); self.op(GT + !sg as u8); self.op(0x1b);
+                        if sg { self.set(r); self.i32(!hi); self.get(r); self.get(r); self.i32(!hi); self.op(LT); self.op(0x1b); }
+                        self.dying.push((r, I32));
+                    }
+                }
+            }
+            _ => {
+                let (x, y) = if matches!(ins.op, op::ADD | op::MUL) && self.pending(b, y) && !self.pending(b, x) { (y, x) } else { (x, y) };
+                self.take2(b, x, y, ty);
+                self.op(o + match ins.op { op::ADD => 0x92, op::SUB => 0x93, op::MUL => 0x94, op::DIV => 0x95, o => unreachable!("op {o} of floats") });
             }
         }
         self.out(b, i, ty, 0);
@@ -748,11 +789,11 @@ impl Wasm {
         if b.extra[x] & GRET != 0 {
             // The result's class was unknown to the body, which expects it in memory.
             let h = !self.home[ri(sret)];
-            if r == 3 { let l = self.local(I32); self.set(l); self.get(self.fp); self.get(l); self.mem(true, g.pk, h + 4); self.free(l, I32); }
-            if r != 0 { let k = if r == 3 { g.pk } else { self.kt(g, rt) }; let l = self.local(wt(k)); self.set(l); self.get(self.fp); self.get(l); self.mem(true, k, h); self.free(l, wt(k)); }
+            if r == TWO { let l = self.local(I32); self.set(l); self.get(self.fp); self.get(l); self.mem(true, g.pk, h + 4); self.free(l, I32); }
+            if r != 0 { let k = if r == TWO { g.pk } else { self.kt(g, rt) }; let l = self.local(wt(k)); self.set(l); self.get(self.fp); self.get(l); self.mem(true, k, h); self.free(l, wt(k)); }
             return 0;
         }
-        if r != 3 { if r != 0 { self.out(b, i, (r == 2) as u8, 0); } return 0; }
+        if r != TWO { if r != 0 { self.out(b, i, r as u8 - 1, 0); } return 0; }
         // Two results, of which the second is on top.
         let single = |s: &Self, i: usize| b.insts[i].x & CROSS == 0 && s.uses[i] == 1;
         if single(self, i + 1) && !single(self, i) { let l = self.local(I32); self.set(l); self.tmp[i + 1] = Tmp { k: Tk_::Local, ty: I32, own: true, n: l, off: 0 }; self.out(b, i, I32, 0); }

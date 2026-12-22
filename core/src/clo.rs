@@ -218,14 +218,14 @@ impl Fx<'_> {
         let shift = o == op::SHL || o == op::SHR;
         if self.is_var(x) { return false; }
 
-        if x & LOCAL != 0 && matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) { return false; }
+        if x & LOCAL != 0 && (matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) || matches!(self.lk_any(x), Lt::FloatVar) && !is_float(y)) { return false; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
         let ptr = mods(x) != 0 && self.g.deref(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
-        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if !(is_int(x) || is_float(x) && (cmp || o <= op::SUB) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
         true
     }
@@ -839,12 +839,13 @@ impl Fx<'_> {
     pub(super) fn check_later(&mut self) {
         for (ty, tk) in std::mem::take(&mut self.later) {
             let t = self.norm(ty, true);
+            let (tk, fl) = (tk & !(1 << 31), tk >> 31 != 0);
             if self.is_var(t) { fail(tk, "type annotations needed"); }
             if t == t::NEVER { continue; }
             let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
             let thin = mods(t) != 0 && self.g.deref(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
-            let ok = is_int(t) || t == t::BOOL || t == t::CHAR || ptr || en;
+            let ok = is_int(t) || is_float(t) || !fl && (t == t::BOOL || t == t::CHAR || ptr || en);
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
         }
     }

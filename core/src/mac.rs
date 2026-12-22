@@ -170,7 +170,7 @@ impl Skim<'_> {
             q = self.operand(q, ns);
             loop {
                 match self.t(q) & 63 {
-                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG) && !self.is(q, s::AWAIT) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
+                    k::DOT => { q += 1; if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG | k::FLOAT) && !self.is(q, s::AWAIT) { fail(q, "expected field or method name"); } q += 1; if self.t(q) == k::PATH { q = self.args(q + 1); } }
                     k::LP | k::LB => q = self.group(q),
                     k::ODD if self.t(q) == odd::QUEST => q += 1,
                     k::KW if self.is(q, s::AS) => q = self.ty(q + 1, false),
@@ -1178,6 +1178,7 @@ impl X<'_> {
         match t & 63 {
             k::INT => out.extend((t >> 6).to_string().as_bytes()),
             k::INTBIG => { let Some((v, _)) = int_lit(g.lit(t >> 6), 0) else { fail(q, "invalid integer literal") }; out.extend(v.to_string().as_bytes()); }
+            k::FLOAT => { let Some((v, _)) = float_lit(g.lit(t >> 6), 0) else { fail(q, "invalid suffix for float literal") }; out.extend(v.as_bytes()); }
             k::CHAR if !neg => out.extend(char::from_u32(t >> 6).unwrap_or('?').to_string().as_bytes()),
             k::KW if !neg && (t == kw(s::TRUE) || t == kw(s::FALSE)) => out.extend(g.name(t >> 6).as_bytes()),
             _ => fail(q, "expected a literal"),
@@ -1300,7 +1301,7 @@ impl G {
             k::IDENT | k::MACID | k::KW => self.name(t >> 6).into(),
             k::LIFE => format!("'{}", self.name(t >> 6)),
             k::INT => (t >> 6).to_string(),
-            k::INTBIG => { let l = self.lit(t >> 6); let n = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap(); String::from_utf8_lossy(&l[..n]).into() }
+            k::INTBIG | k::FLOAT => { let l = self.lit(t >> 6); String::from_utf8_lossy(&l[..num_end(l)]).into() }
             k::STR | k::BSTR => { let l = self.lit(t >> 6); let mut e = 1 + (l[0] == b'b') as usize; while l[e] != b'"' { e += 1 + (l[e] == b'\\') as usize; } String::from_utf8_lossy(&l[..=e]).into() }
             k::CHAR => format!("{:?}", char::from_u32(t >> 6).unwrap_or('?')),
             k::BYTE => format!("b'{}'", std::ascii::escape_default((t >> 6) as u8)),

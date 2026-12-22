@@ -4,7 +4,7 @@ use crate::util::*;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 macro_rules! kinds { ($($n:ident)*) => { #[allow(non_camel_case_types, clippy::upper_case_acronyms)] #[repr(u32)] enum K_ {$($n),*} pub mod k { use super::K_; $(pub const $n: u32 = K_::$n as u32;)* } } }
-kinds! { EOF IDENT KW INT INTBIG CHAR BYTE STR BSTR LIFE
+kinds! { EOF IDENT KW INT INTBIG FLOAT CHAR BYTE STR BSTR LIFE
   LP LB LC RP RB RC
   COMMA SEMI COLON PATH DOT DOT2 DOT2EQ ARROW FATARROW HASH AT
   EQ // compound assignments: same order as the binary operators below
@@ -28,7 +28,7 @@ syms! { NPRE:
   WHERE "where" WHILE "while" ABSTRACT "abstract" BECOME "become" BOX "box" DO "do" FINAL "final" MACRO "macro"
   OVERRIDE "override" PRIV "priv" TRY "try" TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_"
-  BOOL "bool" TCHAR "char" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" TSTR "str"
+  BOOL "bool" TCHAR "char" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
@@ -307,7 +307,10 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                push!(if p == e && len < 8 { tok(k::INT, v as u32) } else { tok(k::INTBIG, syms.intern(key_of(src, st, len), st as u32)) }, st);
+                if p == e && len < 8 && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
+                let (f, kind) = number(src, st)?;
+                push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
+                if f != e { tail = f; seek!(f); }
             }
             continue;
         }
@@ -458,6 +461,37 @@ pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
         } else { v.push(src[p]); p += 1; }
     }
     v
+}
+/// Does a `.` between a number and `c` belong to the number? Not in `1..2` and `1.max(2)`.
+#[inline]
+fn fraction(c: u8) -> bool { c != b'.' && CLASS[c as usize] & 2 == 0 }
+/// End and kind of the number at `st`.
+#[inline(never)]
+fn number(src: &[u8], st: usize) -> Result<(usize, u32), LexErr> {
+    let run = |mut p: usize, m: u8| { while CLASS[src[p] as usize] & m != 0 || src[p] == b'_' { p += 1; } p };
+    let dot = |p: usize| src[p] == b'.' && fraction(src[p + 1]);
+    if src[st] == b'0' && matches!(src[st + 1], b'x' | b'o' | b'b') { let e = run(st, 1); return if dot(e) { Err(LexErr(st, "only decimal float literals are supported")) } else { Ok((e, k::INTBIG)) }; }
+    let mut p = run(st, 4);
+    let mut kind = k::INTBIG;
+    if dot(p) { kind = k::FLOAT; p += 1; if CLASS[src[p] as usize] & 4 == 0 { return Ok((p, kind)); } p = run(p, 4); }
+    if src[p] | 32 == b'e' {
+        kind = k::FLOAT;
+        let q = p + 1 + matches!(src[p + 1], b'+' | b'-') as usize;
+        p = run(q, 4);
+        if !src[q..p].iter().any(|c| *c != b'_') { return Err(LexErr(st, "expected at least one digit in exponent")); }
+    }
+    let e = run(p, 1);
+    Ok((e, if e == p + 3 && matches!(&src[p..e], b"f32" | b"f64" | b"f16") || &src[p..e] == b"f128" { k::FLOAT } else { kind }))
+}
+/// Length of the number that `l` begins with.
+pub fn num_end(l: &[u8]) -> usize { number(l, 0).map_or(1, |x| x.0) }
+/// The digits of the FLOAT literal at `off` as `f64::from_str` takes them, and its suffix symbol.
+pub fn float_lit(src: &[u8], off: usize) -> Option<(String, u32)> {
+    let e = number(src, off).ok()?.0;
+    let t: String = src[off..e].iter().filter(|c| **c != b'_').map(|c| *c as char).collect();
+    let n = t.bytes().position(|c| !(c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'))).unwrap_or(t.len());
+    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, _ => return None };
+    Some((t[..n].into(), suf))
 }
 /// Value and suffix symbol of an INTBIG literal at `off`.
 pub fn int_lit(src: &[u8], off: usize) -> Option<(u64, u32)> {

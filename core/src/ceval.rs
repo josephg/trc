@@ -150,9 +150,11 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         if steps > 50_000_000 { fail(tk, "constant evaluation takes too long"); }
         match i.op {
             op::MUL..=op::GE => { let (x, y) = (val!(i.a), val!(i.b)); tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows or panics")), obj: 0 } }
+            op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: val!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0 },
+            op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
             op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows")), obj: 0 },
             op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
-            op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
+            op::CAST => tmp[pc] = Cv { v: fcast(val!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0 },
             op::SET => loc[i.a as usize] = val!(i.b),
             op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
             op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }

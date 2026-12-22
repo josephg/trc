@@ -31,7 +31,7 @@ const ND: Dst = Dst { p: NOREF, off: 0 };
 #[derive(Clone, Copy, PartialEq)]
 enum Cls { Unit, Scalar, Fat, Agg }
 #[derive(Clone, Copy)]
-enum Lt { IntVar, Var, Link(Ty), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), App(u32, u32, u32), FnDef(u32, Ty), FnPtr(Ty) }
+enum Lt { IntVar, FloatVar, Var, Link(Ty), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), App(u32, u32, u32), FnDef(u32, Ty), FnPtr(Ty) }
 #[derive(Clone, Copy)]
 struct Var_ { ty: Ty, v: V }
 /// A bound not decided yet. `watch`: the inference variable to wait for.
@@ -264,7 +264,7 @@ impl<'g> Fx<'g> {
         let t = self.sh(t);
         if t & LOCAL == 0 || t == NONE { return t; }
         let r = match self.lt[(t & (LOCAL - 1)) as usize] {
-            Lt::IntVar if dflt => t::I32,
+            Lt::IntVar if dflt => t::I32, Lt::FloatVar if dflt => t::F64,
             Lt::Array(e, n) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::Array(e, n)) }
             Lt::Slice(e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::Slice(e)) }
             Lt::FnDef(f, e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::FnDef(f, e)) }
@@ -281,10 +281,10 @@ impl<'g> Fx<'g> {
         if a == b { return true; }
         if (a | b) & LOCAL == 0 { return false; }
         if mods(a) != 0 && mods(b) != 0 { let (ka, ia) = self.g.deref(a); let (kb, ib) = self.g.deref(b); return ka == kb && self.unify(ia, ib); }
-        let var = |s: &Self, x: Ty| if x & LOCAL != 0 && mods(x) == 0 { match s.lt[(x & (LOCAL - 1)) as usize] { Lt::IntVar => 1, Lt::Var => 2, _ => 0 } } else { 0 };
+        let var = |s: &Self, x: Ty| if x & LOCAL != 0 && mods(x) == 0 { match s.lt[(x & (LOCAL - 1)) as usize] { Lt::IntVar => 1, Lt::Var => 2, Lt::FloatVar => 3, _ => 0 } } else { 0 };
         let (va, vb) = (var(self, a), var(self, b));
-        if va == 2 || (va == 1 && (vb == 1 || is_int(b))) { self.lt[(a & (LOCAL - 1)) as usize] = Lt::Link(b); return true; }
-        if vb == 2 || (vb == 1 && is_int(a)) { self.lt[(b & (LOCAL - 1)) as usize] = Lt::Link(a); return true; }
+        if va == 2 || (va == 1 && (vb == 1 || is_int(b))) || (va == 3 && (vb == 3 || is_float(b))) { self.lt[(a & (LOCAL - 1)) as usize] = Lt::Link(b); return true; }
+        if vb == 2 || (vb == 1 && is_int(a)) || (vb == 3 && is_float(a)) { self.lt[(b & (LOCAL - 1)) as usize] = Lt::Link(a); return true; }
         if va | vb != 0 || mods(a) != 0 || mods(b) != 0 { return false; }
         match (self.lk(a), self.lk(b)) {
             (Lt::Array(x, n), Lt::Array(y, m)) => n == m && self.unify(x, y),
@@ -703,7 +703,7 @@ impl<'g> Fx<'g> {
         if mods(a) | mods(b) != 0 { return false; }
         let mut list = |s: u32, u: u32, n: u32| (0..n).all(|i| self.alike(self.telem(a, s, i), self.telem(b, u, i), m));
         match (self.lk(a), self.lk(b)) {
-            (Lt::Var, Lt::Var) | (Lt::IntVar, Lt::IntVar) => { for x in m.iter() { if x.0 == a || x.1 == b { return *x == (a, b); } } m.push((a, b)); true }
+            (Lt::Var, Lt::Var) | (Lt::IntVar, Lt::IntVar) | (Lt::FloatVar, Lt::FloatVar) => { for x in m.iter() { if x.0 == a || x.1 == b { return *x == (a, b); } } m.push((a, b)); true }
             (Lt::Array(x, n), Lt::Array(y, k)) => n == k && self.alike(x, y, m),
             (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x), Lt::FnPtr(y)) => self.alike(x, y, m),
             (Lt::FnDef(f, x), Lt::FnDef(h, y)) => f == h && self.alike(x, y, m),
@@ -715,10 +715,10 @@ impl<'g> Fx<'g> {
     fn select_impl(&mut self, tr: u32, args: Ty, me: Ty, depth: u32) -> Pick {
         let g = self.g;
         let (mut n, mut hit) = (0, Pick::No);
-        // An integer variable may be any integer type.
-        let int = me & LOCAL != 0 && mods(me) == 0 && matches!(self.lk(me), Lt::IntVar);
-        let h = if mods(me) != 0 { g.head(me & !BASE) } else if me & LOCAL == 0 { g.head(me) } else { match self.lk(me) { Lt::App(a, ..) => g.adts[a as usize].ty, Lt::Tuple(_, n) => 1 << 24 | n, Lt::Array(..) => 1 << 25, Lt::Slice(_) => 1 << 25 | 1, Lt::FnPtr(_) => 1 << 25 | 9, Lt::FnDef(..) => 1 << 25 | 10, _ => t::I8 } };
-        let last = if int { t::USIZE } else { h };
+        // An integer variable may be any integer type, one of floats either.
+        let num = if me & LOCAL != 0 && mods(me) == 0 { match self.lk(me) { Lt::IntVar => t::USIZE, Lt::FloatVar => t::F64, _ => 0 } } else { 0 };
+        let h = if mods(me) != 0 { g.head(me & !BASE) } else if me & LOCAL == 0 { g.head(me) } else { match self.lk(me) { Lt::App(a, ..) => g.adts[a as usize].ty, Lt::Tuple(_, n) => 1 << 24 | n, Lt::Array(..) => 1 << 25, Lt::Slice(_) => 1 << 25 | 1, Lt::FnPtr(_) => 1 << 25 | 9, Lt::FnDef(..) => 1 << 25 | 10, Lt::FloatVar => t::F32, _ => t::I8 } };
+        let last = if num != 0 { num } else { h };
         for h in (h..=last).chain((h != ANY).then_some(ANY)) {
             let mut c = g.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {
@@ -745,7 +745,7 @@ impl<'g> Fx<'g> {
         if *self.g.hc && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].derive >> (HAND + tr) & 1 != 0) { let t = self.norm(t, false); return if t & LOCAL != 0 { 1 } else { self.g.follows(tr, t, &self.env, 0) as u8 * 2 }; }
         let list = |s: u32, n: u32| (0..n).map(|i| self.builtin(tr, self.telem(t, s, i))).min().unwrap_or(2);
         match self.lk(t) {
-            Lt::Var => 1, Lt::IntVar => 2, Lt::Slice(_) => 0,
+            Lt::Var => 1, Lt::IntVar | Lt::FloatVar => 2, Lt::Slice(_) => 0,
             Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
             Lt::App(d, s, n) => if self.g.adts[d as usize].derive >> tr & 1 != 0 { list(s, n) } else { 0 },
             Lt::FnDef(..) | Lt::FnPtr(_) => 2,
@@ -792,7 +792,7 @@ impl<'g> Fx<'g> {
         let t = if mods(t) != 0 { self.sh(t & BASE) } else { t };
         if mods(t) != 0 { return self.open_var(t); }
         match self.lk(t) {
-            Lt::Var | Lt::IntVar => t & (LOCAL - 1),
+            Lt::Var | Lt::IntVar | Lt::FloatVar => t & (LOCAL - 1),
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) => self.open_var(e),
             Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).map(|i| self.open_var(self.telem(t, s, i))).find(|v| *v != NONE).unwrap_or(NONE),
             _ => NONE,
@@ -824,7 +824,7 @@ impl<'g> Fx<'g> {
     fn drain(&mut self) {
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
-        for i in 0..self.lt.len() { if let Lt::IntVar = self.lt[i] { self.lt[i] = Lt::Link(t::I32); } }
+        for x in &mut self.lt { match x { Lt::IntVar => *x = Lt::Link(t::I32), Lt::FloatVar => *x = Lt::Link(t::F64), _ => {} } }
         for t in std::mem::take(&mut self.divs) { if self.is_var(t) { self.unify(t, t::NEVER); } }
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
@@ -964,6 +964,7 @@ impl<'g> Fx<'g> {
         let (a, b, n) = match (self.lk(p), self.lk(t)) {
             (_, Lt::Var) => return 1,
             (_, Lt::IntVar) => return is_int(p) as u8,
+            (_, Lt::FloatVar) => return is_float(p) as u8,
             (Lt::Array(e, n), Lt::Array(f, m)) => return if n == m { self.mat(e, f, gv) } else { 0 },
             (Lt::Slice(e), Lt::Slice(f)) | (Lt::FnPtr(e), Lt::FnPtr(f)) => return self.mat(e, f, gv),
             (Lt::App(d, a, n), Lt::App(e, b, _)) if d == e => (a, b, n),
@@ -983,9 +984,11 @@ impl<'g> Fx<'g> {
         if self.is_var(a) || self.is_var(b) { return 1; }
         if mods(a) | mods(b) != 0 { return 0; }
         let (s, u, n) = match (self.lk(a), self.lk(b)) {
-            (Lt::IntVar, Lt::IntVar) => return 1,
+            (Lt::IntVar, Lt::IntVar) | (Lt::FloatVar, Lt::FloatVar) => return 1,
             (Lt::IntVar, _) => return is_int(b) as u8,
             (_, Lt::IntVar) => return is_int(a) as u8,
+            (Lt::FloatVar, _) => return is_float(b) as u8,
+            (_, Lt::FloatVar) => return is_float(a) as u8,
             (Lt::Array(x, n), Lt::Array(y, m)) => return if n == m { self.same(x, y) } else { 0 },
             (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x), Lt::FnPtr(y)) => return self.same(x, y),
             (Lt::FnDef(f, x), Lt::FnDef(h, y)) => return if f == h { self.same(x, y) } else { 0 },
@@ -1089,12 +1092,12 @@ impl<'g> Fx<'g> {
         (nig, self.psc.len() as u32)
     }
     fn lk_any(&self, t: Ty) -> Lt { let t = self.sh(t); if mods(t) != 0 { Lt::Link(t) } else { self.lk(t) } }
-    fn tn(&self, t: Ty) -> String { let n = self.norm(t, false); if n & LOCAL != 0 && n != NONE && mods(n) == 0 { if let Lt::IntVar = self.lt[(n & (LOCAL - 1)) as usize] { return "{integer}".into(); } } self.g.tyname(n) }
+    fn tn(&self, t: Ty) -> String { let n = self.norm(t, false); if n & LOCAL != 0 && n != NONE && mods(n) == 0 { match self.lt[(n & (LOCAL - 1)) as usize] { Lt::IntVar => return "{integer}".into(), Lt::FloatVar => return "{float}".into(), _ => {} } } self.g.tyname(n) }
     fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
     fn cls(&self, t: Ty) -> Cls {
         let t = self.sh(t);
         if mods(t) != 0 { return if self.is_fat(t) { Cls::Fat } else { Cls::Scalar }; }
-        if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::IntVar => Cls::Scalar, Lt::Var => { if self.opent.get() == 0 { self.opent.set(self.p); } Cls::Agg } Lt::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }; }
+        if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::IntVar | Lt::FloatVar => Cls::Scalar, Lt::Var => { if self.opent.get() == 0 { self.opent.set(self.p); } Cls::Agg } Lt::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }; }
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else { Cls::Scalar }; }
         match self.g.tys[t as usize] { Tk::Enum(_) if self.g.layout(t).kind != 0 => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
     }
@@ -1142,7 +1145,8 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn make_cross(&mut self, i: u32) {
-        let l = self.newlocal(NONE, 0);
+        let n = self.b.insts[i as usize];
+        let l = self.newlocal(if n.ty != NONE && (n.op <= op::SUB || matches!(n.op, op::NEG | op::CAST | op::LOAD | op::FCONST)) && self.is_flo(n.ty) { n.ty } else { NONE }, 0);
         let depth = self.loopstack.iter().take_while(|&&x| self.b.loops[x as usize].start <= i).count();
         let x = &mut self.b.locals[l as usize];
         x.start = i; x.call_s = u32::MAX; x.depth = depth as u8; x.weight = 1 << (3 * depth.min(5));
@@ -1208,7 +1212,7 @@ impl<'g> Fx<'g> {
     fn alias(&mut self, from: u32, to: u32) { let r = self.b.labels[from as usize].refs; self.b.labels[from as usize].alias = to; self.b.labels[to as usize].refs += r; }
     fn not(&mut self, c: Ref) -> Ref {
         if let Some(v) = self.b.cval(c) { return self.imm(1 - v); }
-        if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() { let i = &mut self.b.insts[ri(c)]; if i.uses == 0 { const N: [u8; 6] = [op::NE, op::EQ, op::GE, op::LE, op::GT, op::LT]; if (op::EQ..=op::GE).contains(&i.op) { i.op = N[(i.op - op::EQ) as usize]; return c; } } }
+        if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() { let i = self.b.insts[ri(c)]; let nan = i.op > op::NE && i.op <= op::GE && (self.is_flo(i.ty) || self.is_var(i.ty)); let i = &mut self.b.insts[ri(c)]; if i.uses == 0 && !nan { const N: [u8; 6] = [op::NE, op::EQ, op::GE, op::LE, op::GT, op::LT]; if (op::EQ..=op::GE).contains(&i.op) { i.op = N[(i.op - op::EQ) as usize]; return c; } } }
         let one = self.imm(1);
         self.e2(op::XOR, t::BOOL, c, one)
     }
@@ -1351,10 +1355,10 @@ impl<'g> Fx<'g> {
         let o = (tk - k::STAR) as u8;
         self.hzv(l.v, t0);
         if l.ty & LOCAL != 0 && self.is_var(l.ty) { return self.open_op(o, l, r); }
-        if o == op::SHL || o == op::SHR { if r.ty & LOCAL != 0 && self.is_var(r.ty) { let v = self.newvar(true); self.unify(r.ty, v); } self.need_int(l.ty); self.need_int(r.ty); } else {
+        if o == op::SHL || o == op::SHR { if r.ty & LOCAL != 0 && self.is_var(r.ty) { let v = self.newvar(true); self.unify(r.ty, v); } self.need_num(l.ty, false); self.need_num(r.ty, false); } else {
             if self.strict && self.is_var(r.ty) { self.opens.push((r.ty, l.ty, self.p - 1)); let v = self.poison(l.ty); return E { ty: l.ty, v }; }
             self.must(l.ty, r.ty);
-            if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty) == t::BOOL) { self.need_int(l.ty); }
+            if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty) == t::BOOL) { self.need_num(l.ty, o <= op::SUB); }
         }
         let (a, b) = (self.s(l), self.s(r));
         if o == op::SHL || o == op::SHR {
@@ -1363,16 +1367,43 @@ impl<'g> Fx<'g> {
         }
         E { ty: l.ty, v: S(self.bin(o, l.ty, a, b)) }
     }
-    fn need_int(&mut self, t: Ty) {
+    /// `fl`: a float will do too.
+    fn need_num(&mut self, t: Ty, fl: bool) {
         let t = self.sh(t);
-        if is_int(t) || t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::IntVar) { return; }
-        let m = format!("expected integer, found `{}`", self.tn(t)); self.err(m)
+        if is_int(t) || t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::IntVar) || fl && self.is_flo(t) { return; }
+        let m = format!("expected {}, found `{}`", if fl { "number" } else { "integer" }, self.tn(t)); self.err(m)
+    }
+    fn is_flo(&self, t: Ty) -> bool { let t = self.sh(t); is_float(t) || t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::FloatVar) }
+    /// A cast from or to a float.
+    #[inline(never)]
+    fn fcast(&mut self, e: E, from: Ty, to: Ty) -> E {
+        let (int, var) = (matches!(self.lk_any(from), Lt::IntVar), self.is_var(from));
+        if !(int || var || is_int(from) || self.is_flo(from)) || !(is_int(to) || self.is_flo(to)) { return self.bad_cast(from, to); }
+        if var { self.later.push((from, self.p - 1 | 1 << 31)); }
+        let r = self.s(e);
+        // As with integers, a literal takes the target type.
+        let mut l = r;
+        while rk(l) == TMP && self.b.insts[ri(l)].op == op::NEG { l = self.b.insts[ri(l)].a; }
+        if rk(l) == TMP && self.b.insts[ri(l)].op == op::FCONST && self.is_flo(to) { self.must(to, from); }
+        if self.sh(from) == to { return E { ty: to, v: S(r) }; }
+        let (kf, kt) = (if int { KPTR | 4 } else { self.kind(from) }, self.kind(to));
+        if let Some(v) = self.b.cval(r) { if kf != 0 && kt != 0 { return E { ty: to, v: S(self.imm(fcast(v, kf, kt))) }; } }
+        E { ty: to, v: S(self.e1(op::CAST, to, r, from)) }
+    }
+    fn float(&mut self, want: Ty, tk: u32, sym: u32) -> E {
+        let Some((s, suf)) = float_lit(self.g.lit(sym), 0) else { fail(tk, "invalid suffix for float literal") };
+        let ty = if suf != 0 { suf - s::F32 + t::F32 } else if want != NONE && self.is_flo(want) { self.sh(want) } else { self.newlt(Lt::FloatVar) };
+        let (a, b) = (s.parse::<f64>().unwrap().to_bits() as i64, s.parse::<f32>().unwrap().to_bits() as i64);
+        if ty & LOCAL == 0 { return E { ty, v: S(self.imm(if ty == t::F32 { b } else { a })) }; }
+        let (a, b) = (self.imm(a), self.imm(b));
+        E { ty, v: S(self.raw(op::FCONST, 0, ty, a, b)) }
     }
     fn cast(&mut self, e: E, to: Ty) -> E {
         let e = self.rv(e);
         let from = self.sh(e.ty);
         let to = self.sh(to);
         if from == t::NEVER { return E { ty: to, v: self.poison(to) }; }
+        if self.is_flo(to) || self.is_flo(from) { return self.fcast(e, from, to); }
         if from & LOCAL != 0 && mods(from) == 0 { if let Lt::IntVar = self.lk(from) { // A constant takes the target type; a variable keeps its own, which is still open.
             if let S(r) = e.v { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E { ty: to, v: S(self.imm(wrap(v, kd))) }; } } }
             if to == t::CHAR { self.must(t::U8, from); }
@@ -1533,10 +1564,11 @@ impl<'g> Fx<'g> {
                 let tk = self.p;
                 let e = self.unary::<DR>(want, ND);
                 let e = if self.sh(e.ty) == t::NEVER { self.coerce(e, want) } else { e };
-                self.need_int(e.ty);
+                self.need_num(e.ty, true);
                 self.negs.push((e.ty, tk));
                 let a = self.s(e);
                 if let Some(v) = self.b.cval(a) {
+                    if is_float(self.sh(e.ty)) { let v = self.fneg(e.ty, v); return E { ty: e.ty, v: S(self.imm(v)) }; }
                     // The literal 2^(n-1) is only legal under a minus sign, so fold without a range check there.
                     let kd = self.kind(e.ty);
                     if self.g.tok(tk) & 63 == k::INT || self.g.tok(tk) & 63 == k::INTBIG || kd != 0 && v != wrap(1 << 63 >> (64 - (8 << (kd & 3))), kd) { return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; }
@@ -1551,7 +1583,7 @@ impl<'g> Fx<'g> {
                 let e = self.pre(e);
                 if self.sh(e.ty) == t::NEVER { return e; }
                 if self.sh(e.ty) == t::BOOL { let J(c, t, f) = self.boolv(e) else { unreachable!() }; let c = self.not(c); return E { ty: t::BOOL, v: if t | f == 0 { S(c) } else { J(c, f, t) } }; }
-                self.need_int(e.ty);
+                self.need_num(e.ty, false);
                 let a = self.s(e);
                 let kd = self.kind(e.ty);
                 if let Some(v) = self.b.cval(a) { if kd != 0 || self.cmode { return E { ty: e.ty, v: S(self.imm(if kd != 0 { wrap(!v, kd) } else { !v })) }; } }
@@ -1622,7 +1654,7 @@ impl<'g> Fx<'g> {
         let t = self.t();
         let mut q = self.p;
         match t & 63 {
-            k::INT | k::INTBIG => return matches!(self.g.tok(q + 1), x if x == kw(s::AS) || x == k::DOT),
+            k::INT | k::INTBIG | k::FLOAT => return matches!(self.g.tok(q + 1), x if x == kw(s::AS) || x == k::DOT),
             k::LP | k::LB | k::LC | k::NTO => q += (t >> 6) + 1,
             k::MACID => q += (self.peek(2) >> 6) + 3,
             k::LIFE => q = self.stmt_end(q + 2),
@@ -1649,6 +1681,7 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     if t & 63 == k::INT { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
                     else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); } if self.t() & 63 == k::LP { e = self.method(e, t >> 6); } else { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::FLOAT { if DR { self.d.extm = ext; } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else { self.p -= 1; self.err("expected field or method name"); }
                 }
                 k::LB => { if DR { self.d.extm = ext; } e = self.index(e); }
@@ -1673,6 +1706,13 @@ impl<'g> Fx<'g> {
         E { ty, v: L(self.e1(op::FIELD, agg, q, i), 0) }
     }
     fn place(&mut self, e: E) -> (Ref, u32) { match e.v { M(..) if self.dr && self.nd(e.ty) => { let e = self.own_temp(e, true); self.place(e) } L(p, o) | M(p, o) => (p, o), _ => match self.addr_of(e) { S(p) => (p, 0), _ => self.err("not a sized place") } } }
+    /// `e.0.1`, where `0.1` is one token.
+    #[cold]
+    fn two_fields(&mut self, mut e: E, sym: u32) -> E {
+        let l = self.g.tok_text(tok(k::FLOAT, sym));
+        for i in l.split('.') { let Ok(n) = i.parse() else { self.p -= 1; self.err("unexpected token after `.`") }; if i != format!("{n}") { self.p -= 1; self.err("no such field"); } e = self.field(e, n, true); }
+        e
+    }
     fn field(&mut self, e: E, name: u32, idx: bool) -> E {
         let e = self.autoderef(e);
         let ty = e.ty;
@@ -2185,6 +2225,7 @@ impl<'g> Fx<'g> {
                 let Some((v, suf)) = int_lit(self.g.lit(t >> 6), 0) else { fail(tk, "invalid integer literal") };
                 E { ty: if suf != 0 { suf - s::I8 + t::I8 } else { self.intty(want) }, v: S(self.imm(v as i64)) }
             }
+            k::FLOAT => { self.p += 1; self.float(want, tk, t >> 6) }
             k::CHAR => { self.p += 1; E { ty: t::CHAR, v: S(self.imm((t >> 6) as i64)) } }
             k::BYTE => { self.p += 1; E { ty: t::U8, v: S(self.imm((t >> 6) as i64)) } }
             k::STR => { self.p += 1; let (o, n) = self.g.str_obj(t >> 6); E { ty: t::STR | REF << 24, v: F(mk(OBJ, o), self.imm(n as i64)) } }
@@ -2235,6 +2276,7 @@ impl<'g> Fx<'g> {
             _ => self.mac_expr(want, dst),
         }
     }
+    fn fneg(&self, ty: Ty, v: i64) -> i64 { v ^ 1 << ((8 << (self.kind(ty) & 3)) - 1) }
     fn at_end(&self) -> bool { matches!(self.t() & 63, k::EOF | k::NTC | k::SEMI | k::RC | k::RP | k::RB | k::COMMA | k::FATARROW) || self.nostruct && self.t() & 63 == k::LC }
     fn intty(&mut self, want: Ty) -> Ty {
         if want != NONE { let w = self.sh(want); if is_int(w) { return w; } if w & LOCAL != 0 && mods(w) == 0 && matches!(self.lt[(w & (LOCAL - 1)) as usize], Lt::IntVar) { return w; } }
@@ -2898,7 +2940,7 @@ impl<'g> Fx<'g> {
         self.div = div;
         Self::unit()
     }
-    fn need_int_or_char(&mut self, t: Ty) { if self.sh(t) != t::CHAR { self.need_int(t); } }
+    fn need_int_or_char(&mut self, t: Ty) { if self.sh(t) != t::CHAR { self.need_num(t, false); } }
     pub fn pop_scope(&mut self, mark: usize) { while self.undo.len() > mark { let (s, o) = self.undo.pop().unwrap(); self.scope[s as usize] = o; } }
     fn push_var(&mut self, sym: u32, ty: Ty, v: V) { self.vars.push(Var_ { ty, v }); self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = self.vars.len() as u32; }
 
@@ -3251,10 +3293,12 @@ impl<'g> Fx<'g> {
     fn patlit(&mut self, ty: Ty) -> Ref {
         let e = if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL) || matches!(self.t(), x if x == kw(s::SELFTY) || x == kw(s::SELF) || x == kw(s::CRATE) || x == kw(s::SUPER)) { self.path_pat_const() } else { self.unary_lit(ty) };
         self.must(ty, e.ty);
-        self.s(e)
+        let r = self.s(e);
+        if is_float(self.sh(ty)) { if let Some(v) = self.b.cval(r) { if fold(op::EQ, v, v, self.kind(ty)) == Some(0) { self.err("cannot use NaN in patterns"); } } }
+        r
     }
     fn path_pat_const(&mut self) -> E { match self.path() { P::Def(_, v) if dk(v) == d::CONST => { let own = self.pty; self.const_ref(di(v), own, self.p - 1) } P::MinMax(..) => { self.p -= 3; self.path_expr(NONE, ND) } _ => self.err("expected constant in pattern") } }
-    fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if !matches!(self.t() & 63, k::INT | k::INTBIG | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
+    fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg && self.is_flo(e.ty) { let r = self.s(e); return E { ty: e.ty, v: S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty, v); self.imm(v) } _ => self.e1(op::NEG, e.ty, r, 0) }) }; } if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
     fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
         loop { let t = self.sh(e.ty); e.ty = t; let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.g.deref(t).0; if kd > MUTREF { return (e, mode); } mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
     }
@@ -3617,7 +3661,7 @@ impl<'g> Fx<'g> {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
             if un & LOCAL != 0 { self.unsolved(); }
-            for &(ty, tk) in &self.negs { let t = self.norm(ty, true); if !is_signed(t) && t != t::NEVER { fail(tk, format!("cannot apply unary operator `-` to type `{}`", self.g.tyname(t))); } }
+            for &(ty, tk) in &self.negs { let t = self.norm(ty, true); if !is_signed(t) && !is_float(t) && t != t::NEVER { fail(tk, format!("cannot apply unary operator `-` to type `{}`", self.g.tyname(t))); } }
             self.settle_calls();
             for &(v, _) in &self.late { if self.norm(self.vars[v as usize].ty, true) & LOCAL != 0 { fail(self.p - 1, "type annotations needed"); } }
         }
