@@ -685,7 +685,10 @@ impl<'g> Fx<'g> {
         }
         true
     }
-    fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { if !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
+    /// Most bounds are about a known type, or are literally one of those in scope.
+    #[inline]
+    fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) } else { self.g.holds(tr, a, 0) } }
+    fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
     fn open_var(&self, t: Ty) -> u32 {
         let t = self.sh(t);
@@ -705,7 +708,7 @@ impl<'g> Fx<'g> {
         let (g, tk) = (self.g, self.p - 1);
         let f = &g.fns[f];
         if let Some(tr) = f.of_trait() { let a = self.trref(tr, gv); self.oblige(tr, a, tk); }
-        for b in g.bounds.slice(f.b0 as usize, f.nb as usize) { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); }
+        for b in g.bounds.slice(f.b0 as usize, f.nb as usize) { let i = b.args.wrapping_sub(t::PARAM0); let a = if i < t::NPARAM { self.ltl[(gv + i) as usize] } else { self.inst(b.args, gv) }; self.oblige(b.tr, a, tk); }
     }
     /// Retries the waiting bounds whose variable was solved, or `all`, until nothing changes.
     fn poll(&mut self, all: bool) {
