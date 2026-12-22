@@ -561,6 +561,14 @@ impl<'w> Gen<'w> {
             1 => {
                 let near = &self.w.mods[self.m as usize].adts_near;
                 let t = match self.rng.below(10) {
+                    0..=1 if !self.w.func(self.cur).x.near.is_empty() && self.level < 100 => {
+                        let v = &self.w.func(self.cur).x.near;
+                        let t = v[self.rng.below(v.len())];
+                        if !self.can(t) {
+                            return None;
+                        }
+                        t
+                    }
                     0..=3 if !near.is_empty() => Ty::Adt(near[self.rng.zipf(near.len())]),
                     4 => Ty::Tup(Box::leak(Box::new([Ty::P(self.prim()), Ty::P(self.prim())]))),
                     _ => Ty::P(self.prim()),
@@ -1070,13 +1078,19 @@ impl<'w> Gen<'w> {
         self.start(fu.level, fu.ctor, fu.of, fu.ret, cap);
         let nested = fu.of.is_some_and(|a| self.w.adt(a).lifetime);
         let mut sig = format!("{}{}fn {}{}(", fu.vis, if fu.unsafe_ { "unsafe " } else { "" }, fu.name, if !fu.tick_a { "" } else if nested { "<'b>" } else { "<'a>" });
+        let (gens, wher) = self.generics(&fu.x.own, fu.x.where_, if fu.of.is_some() { "    " } else { "" });
+        if fu.x.tr.is_some() || fu.x.abs || fu.of.is_some_and(|a| self.w.adt(a).g.kind == Kind::Stand) {
+            sig = format!("fn {}(", fu.name);
+        } else if !gens.is_empty() {
+            sig.insert_str(sig.len() - 1, &gens);
+        }
         let mut ps: Vec<String> = vec![];
         if fu.recv != Recv::None {
             let t = Ty::Adt(fu.of.unwrap());
             let (s, ty) = match fu.recv {
                 Recv::Ref => ("&self", Ty::Ref(lt(t))),
                 Recv::Mut => ("&mut self", Ty::Mut(lt(t))),
-                _ if self.rng.pct(20) => ("mut self", t),
+                _ if !fu.x.abs && self.rng.pct(20) => ("mut self", t),
                 _ => ("self", t),
             };
             ps.push(s.into());
@@ -1087,7 +1101,7 @@ impl<'w> Gen<'w> {
         let lt_a = if !fu.tick_a { "" } else if nested { "'b " } else { "'a " };
         for p in &fu.params {
             let t = self.ty(p.ty, lt_a);
-            let m = !p.ty.is_ref() && !self.w.has_lt(p.ty) && !fu.ctor && self.rng.pct(6);
+            let m = !p.ty.is_ref() && !self.w.has_lt(p.ty) && !fu.ctor && self.rng.pct(6) && !self.w.open(p.ty) && !fu.x.abs;
             ps.push(format!("{}{}: {t}", if m { "mut " } else { "" }, p.name));
             let i = self.push(p.name, p.ty, m);
             self.locals[i].param = true;
@@ -1095,12 +1109,14 @@ impl<'w> Gen<'w> {
                 self.locals[i].org = vec![i as u16];
             }
         }
+        self.proj = fu.x.item;
         let ret = if fu.ret == Ty::Unit {
             String::new()
         } else if fu.ctor && self.w.has_lt(fu.ret) {
             // Naming the type would need the lifetime.
             " -> Self".into()
         } else { format!(" -> {}", self.ty(fu.ret, lt_a)) };
+        self.proj = None;
         let ind = if fu.of.is_some() { 4 } else { 0 };
         let one = ps.join(", ");
         if sig.len() + one.len() + ret.len() + ind + 3 <= 100 {
@@ -1111,7 +1127,11 @@ impl<'w> Gen<'w> {
             }
             sig += &format!("\n{:1$}", "", ind);
         }
-        sig += &format!("){ret} ");
+        if fu.x.abs {
+            self.code_lines += lines_of(&sig) + 1;
+            return format!("{sig}){ret};\n");
+        }
+        sig += &format!("){ret}{}", if wher.is_empty() { " " } else { &wher });
         let mut out = sig;
         if fu.lines <= 1 && fu.ret == Ty::Unit {
             out.push_str("{}\n");
@@ -1181,6 +1201,7 @@ impl<'w> Gen<'w> {
     fn ctor_body(&mut self, fu: &Func, out: &mut String, ind: usize) {
         let a = fu.of.unwrap();
         let ad = self.w.adt(a);
+        self.known = true;
         self.allow = Some(vec![]);
         let e = if ad.is_enum && ad.variants.len() > 1 {
             // Choose the variant from the first argument.
@@ -1193,6 +1214,7 @@ impl<'w> Gen<'w> {
             let first = self.rng.below(ad.variants.len() - k + 1);
             let arms = (0..k)
                 .map(|i| {
+                    self.known = true;
                     let x = self.build_variant(a, first + i, 1);
                     Arm { pat: if i + 1 == k { "_" } else { leak(i.to_string()) }, guard: None, body: x.e }
                 })
@@ -1335,7 +1357,11 @@ impl<'w> Gen<'w> {
         for i in &md.impls {
             own.extend(i.fns.iter().copied());
         }
-        let cost = |g: &Self, f: FnId| g.sh.cost[f as usize].load(Relaxed);
+        if self.w.real() {
+            own.extend(self.w.extra(self.m as usize));
+            own = own.into_iter().flat_map(|f| self.w.targets(f)).collect();
+        }
+        let cost = |g: &Self, f: FnId| g.sh.cost[g.w.slot(f)].load(Relaxed);
         for i in (1..own.len()).rev() {
             own.swap(i, self.rng.below(i + 1));
         }

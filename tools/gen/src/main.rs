@@ -8,7 +8,8 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --fuzz [--panics] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
-  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits
+  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits real
+             (real: the mix of normal plus traits and generics at the rates of real code)
  traits only (--lines counts the generated modules, without drivers, vocabulary and extras; --instances, --uses and
  --handwritten as for generics; the hand-written form has neither traits nor type parameters):
   --level         1: required, provided and static methods, supertraits, bounds, where-clauses, generic impls (default)
@@ -64,7 +65,7 @@ fn main() {
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "real"].contains(&profile.as_str()) {
         die("unknown profile");
     }
     let generics = profile == "generics" && !fuzz;
