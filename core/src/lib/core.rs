@@ -33,6 +33,12 @@ pub mod ops {
 
     #[lang = "index"] pub trait Index<Idx> { type Output; fn index(&self, index: Idx) -> &Self::Output; }
     #[lang = "index_mut"] pub trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
+    // The compiler knows `a[i]` and `a[i..j]`. These are for ranges that are values.
+    macro_rules! index { ($($t:ty, $r:ident => $i:expr;)*) => { $(
+        impl<T> Index<$t> for [T] { type Output = [T]; #[inline] fn index(&self, $r: $t) -> &[T] { &self[$i] } }
+        impl<T> IndexMut<$t> for [T] { #[inline] fn index_mut(&mut self, $r: $t) -> &mut [T] { &mut self[$i] } }
+    )* } }
+    index! { Range<usize>, r => r.start..r.end; RangeTo<usize>, r => ..r.end; RangeFrom<usize>, r => r.start..; RangeInclusive<usize>, r => r.start + r.exhausted as usize..=r.end; RangeToInclusive<usize>, r => ..=r.end; RangeFull, _r => ..; }
     #[lang = "deref"] pub trait Deref { type Target; fn deref(&self) -> &Self::Target; }
     #[lang = "deref_mut"] pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
 

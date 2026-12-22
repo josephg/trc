@@ -8,7 +8,7 @@ impl<'g> Fx<'g> {
     fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
-    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
+    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
         if self.cmode { self.err("calls are not allowed in constants"); }
@@ -21,7 +21,7 @@ impl<'g> Fx<'g> {
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty) == Cls::Agg { let e = if let M(..) | L(..) = e.v { self.temp(e) } else { e }; if let L(p, _) = e.v { self.push_mem(p, e.ty); } } else { self.push_arg(e); } }
-    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.g.ptr_to(self.sh(e.ty), REF); self.push_arg(E { ty, v }); }
+    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.ptr_to(self.sh(e.ty), REF); self.push_arg(E { ty, v }); }
     /// A left operand must stay what it is while the right one is evaluated.
     #[cold]
     #[inline(never)]
@@ -48,7 +48,7 @@ impl<'g> Fx<'g> {
         self.hzv(v, t0);
         let base = self.args.len();
         let (a, b) = (self.sh(pl.ty), self.sh(r.ty));
-        let ty = self.g.ptr_to(a, REF);
+        let ty = self.ptr_to(a, REF);
         self.push_arg(E { ty, v }); self.push_val(r);
         self.call_tr(self.lang(o[(tk - k::MULEQ) as usize]), 0, &[a, b], base, ND, NONE);
         Self::unit()
@@ -77,7 +77,7 @@ impl<'g> Fx<'g> {
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
         loop {
             let (a, b) = (self.sh(l.ty), self.sh(r.ty));
-            if mods(a) == 0 || mods(b) == 0 || self.g.deref(a).0 > MUTREF || self.g.deref(b).0 > MUTREF { break; }
+            if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF { break; }
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty), self.sh(r.ty));
@@ -111,6 +111,55 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         Some(self.deref(r))
     }
+    /// Coerces the reference `e` to `w`, another reference: to what `e` leads to by `*`, any number of times, builtin or not.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn coerce_ref(&mut self, e: E, w: Ty) -> Option<E> {
+        let (kd, to) = self.deref_ty(w);
+        let (n, x) = (self.pos(), self.b.extra.len());
+        let mut e = self.deref(e);
+        loop {
+            let t = self.sh(e.ty);
+            let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
+            // What was tried in vain leaves no calls.
+            let Some(y) = next else { self.b.insts.truncate(n as usize); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
+            e = y;
+            self.learn(e.ty);
+            if self.same(e.ty, to) != 0 && self.unify(e.ty, to) { break; }
+        }
+        if kd == MUTREF { e = self.own(e); }
+        Some(E { ty: w, v: self.addr_of(e) })
+    }
+    /// The pointer `e` as another one of the values in `m`, all pointers. If it cannot become what they are, they must become what it is: that happens
+    /// on their way out, so their jumps go somewhere else from now on.
+    #[inline(never)]
+    pub(super) fn lub(&mut self, m: &mut Merge, e: E) -> E {
+        let (w, f) = (self.sh(m.ty), self.sh(e.ty));
+        if w == f { return e; }
+        let e = self.rv(e);
+        // As rustc: once an arm has been converted, those before stay as they are. An `if` in an `else` is a merge of its own there.
+        let back = std::mem::replace(&mut m.back, false);
+        if let Some(e) = self.coerce_refs(e, w, f) { return e; }
+        if !back { self.must(w, f); }
+        let ty = |s: &Self, t: Ty, v: V| if let F(..) = v { t::USIZE } else { s.sh(t) };
+        let keep = |s: &mut Self, e: E| -> (u32, V) {
+            let t = ty(s, e.ty, e.v);
+            let (a, b) = (s.newlocal(t, 0), s.newlocal(t::USIZE, 0));
+            match e.v { S(r) => { s.set(a, r); (a, S(mk(LOC, a))) } F(p, n) => { s.set(a, p); s.set(b, n); (a, F(mk(LOC, a), mk(LOC, b))) } v => (a, v) }
+        };
+        let (_, v) = keep(self, e);
+        let (over, out) = (self.label(), self.label());
+        if !self.dead { self.jmp(over); }
+        self.bind(m.out);
+        let old = E { ty: w, v: if self.cls(w) == Cls::Fat { F(mk(LOC, m.slot), mk(LOC, m.slot + 1)) } else { S(mk(LOC, m.slot)) } };
+        let Some(x) = self.coerce_refs(old, f, w) else { self.must(w, f); return e };
+        let x = self.rv(x);
+        m.slot = keep(self, x).0;
+        if !self.dead { self.jmp(out); }
+        self.bind(over);
+        (m.out, m.ty) = (out, f);
+        E { ty: f, v }
+    }
     /// `e[..]` for a type without builtin indexing; the cursor is at `[`.
     #[cold]
     #[inline(never)]
@@ -126,10 +175,13 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `]`"); }
         self.p += 1;
         self.hz(p, t0);
+        self.index_by(E { ty: e.ty, v: L(p, 0) }, i)
+    }
+    /// `e[i]` by `Index`.
+    pub(super) fn index_by(&mut self, e: E, i: E) -> E {
         let t = self.sh(e.ty);
         let base = self.args.len();
-        let ty = self.g.ptr_to(t, REF);
-        self.push_arg(E { ty, v: S(p) }); self.push_val(i);
+        self.push_ref(e); self.push_val(i);
         let it = self.sh(i.ty);
         let r = self.call_tr(self.lang(La::INDEX), 0, &[t, it], base, ND, NONE);
         self.deref(r)
@@ -186,7 +238,7 @@ impl<'g> Fx<'g> {
         let div = self.div;
         let mut a = a;
         let t = self.sh(a.ty);
-        if mods(t) != 0 { let (kd, i) = self.g.deref(t); let i = self.sh(i); if mods(i) == 0 { if let (Lt::Array(el, _), true) = (self.lk(i), kd <= MUTREF) { let s = self.mkslice(el); let w = self.g.ptr_to(s, kd); a = self.coerce(a, w); } } }
+        if mods(t) != 0 { let (kd, i) = self.der(t); let i = self.sh(i); if mods(i) == 0 { if let (Lt::Array(el, _), true) = (self.lk(i), kd <= MUTREF) { let s = self.mkslice(el); let w = self.ptr_to(s, kd); a = self.coerce(a, w); } } }
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty);
@@ -204,7 +256,7 @@ impl<'g> Fx<'g> {
         let m = self.due();
         let base = self.args.len();
         let v = S(it);
-        self.push_arg(E { ty: self.g.ptr_to(ty, MUTREF), v });
+        self.push_arg(E { ty: self.ptr_to(ty, MUTREF), v });
         let o = self.call_tr(self.lang(La::ITERATOR), 0, &[ty], base, ND, NONE);
         let opt = self.g.adts[self.lang(La::OPTION) as usize];
         self.learn(o.ty);
@@ -316,7 +368,7 @@ impl<'g> Fx<'g> {
             let a = one(self, 0);
             let st = self.rv(E { ty: ptys[1], v: pls[1] });
             let h = g.deref(ptys[1]).1;
-            let hash = |s: &mut Self, t: Ty, r: Ref| { let base = s.args.len(); s.push_arg(E { ty: s.g.ptr_to(t, REF), v: S(r) }); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
+            let hash = |s: &mut Self, t: Ty, r: Ref| { let base = s.args.len(); s.push_arg(E { ty: s.ptr_to(t, REF), v: S(r) }); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, a, &mut |s, fi| {
                 if fi == NONE { let tt = s.tagty(ai); let x = s.load(tt, a.0, a.1); let c = s.e1(op::CAST, t::ISIZE, x, tt); let e = s.temp(E { ty: t::ISIZE, v: S(c) }); let L(p, _) = e.v else { unreachable!() }; hash(s, t::ISIZE, p); return; }
                 let (ft, p, o) = s.fplace(ty, a.0, a.1, fi);
