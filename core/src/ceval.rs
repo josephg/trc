@@ -56,8 +56,8 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
+    fx.finish();
     let v = v.unwrap_or_else(|| {
-        fx.finish();
         fx.store_init(ty);
         let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, false) as usize] };
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
