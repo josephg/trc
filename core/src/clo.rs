@@ -22,11 +22,13 @@ pub struct Notes {
     peeks: Vec<u32>,
     /// With drops, whose order this decides: all accesses to variables, as in `roots`, also those that were not kept.
     order: Vec<(u32, u32)>,
+    /// Loads of the pointer of a box, whose type this is.
+    boxes: Vec<(u32, Ty)>,
 }
-impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); } }
+impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); self.boxes.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
-enum Step { Var(u32), Field(u32, Ty), Deref(Ty), Elem }
+enum Step { Var(u32), Field(u32, Ty), Deref(Ty, Ty) /* type of the pointer; of the box, or `NONE` */, Elem }
 #[derive(Clone, Copy, PartialEq)]
 struct Node { par: u32, off: u32, step: Step }
 /// `size` bytes at `off` from node `node`.
@@ -626,7 +628,10 @@ impl Fx<'_> {
     pub(super) fn peek_at(&mut self, r: Option<Ref>) { let i = match r { Some(r) if rk(r) == TMP => ri(r) as u32, _ => self.pos().wrapping_sub(1) }; self.notes.peeks.push(i); }
     /// Forgets notes on instructions that were dropped.
     #[cold]
-    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); }
+    pub(super) fn trim(&mut self, n: u32) { let x = &mut self.notes; x.roots.retain(|r| r.0 < n); x.uses.retain(|r| rk(r.0) != TMP || (ri(r.0) as u32) < n); x.taken.retain(|r| *r < n); x.peeks.retain(|r| *r < n); x.boxes.retain(|r| r.0 < n); }
+    /// The last instruction loads the pointer of a box of type `t`.
+    #[cold]
+    pub(super) fn note_box(&mut self, r: Ref, t: Ty) { if rk(r) == TMP { self.notes.boxes.push((ri(r) as u32, t)); } }
 
     // ------------------------------------------------------------ captures
     fn size_of(&self, ty: Ty) -> u64 { if ty == NONE { return INF; } let t = self.norm(ty, true); if mods(t) != 0 { return self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }; } if self.conc(t) && !self.unsized_(t) { self.g.layout(t).size as u64 } else { INF } }
@@ -660,7 +665,7 @@ impl Fx<'_> {
             let ins = b.insts[i];
             macro_rules! known { ($r:expr) => { match rk($r) { TMP => taken[ri($r)], LOC => ltaken[ri($r)], _ => false } }; }
             // A reference used as a value: borrows its target again.
-            macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !known!(r) { let md = if let Step::Deref(t) = nodes[m.0 as usize - 1].step { if self.der(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
+            macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !known!(r) { let md = if let Step::Deref(t, _) = nodes[m.0 as usize - 1].step { if self.der(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
             match ins.op {
                 op::LOAD => {
                     let m = at!(ins.a);
@@ -671,7 +676,7 @@ impl Fx<'_> {
                     if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
                     // The second reading of the body copies such a pointer, and must capture the same.
                     if ins.uses != 0 && mods(ty) != 0 && mods(ty) >> 3 == 0 && ty & BASE >= t::PARAM0 && self.may_open(ty & BASE) { used!(m, ty, READ); }
-                    if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); }
+                    if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty, notes.boxes.iter().find(|x| x.0 == i as u32).map_or(NONE, |x| self.sh(x.1))) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
                 op::PADD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (m.0, m.1.wrapping_add(ins.b), m.2); } }
@@ -731,12 +736,12 @@ impl Fx<'_> {
             }
         }
         for it in &mut items {
-            let Node { par, off, step: Step::Deref(t) } = nodes[it.at.node as usize] else { continue };
+            let Node { par, off, step: Step::Deref(t, NONE) } = nodes[it.at.node as usize] else { continue };
             // A reference to all that one points to is a copy of that one.
             if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, ..*it }; }
         }
         let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_for(&im, &lm, it.at)).collect() } else { vec![] };
-        let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| self.chain(*q)).collect();
+        let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| { let mut l = self.chain(*q); if let Some(i) = l.iter().position(|x| x.0 == drops::CONTENT) { l.truncate(i); } l }).collect();
         for (q, it) in own.iter_mut().zip(&items) { if !it.val { *q = NONE; } }
         if own.iter().filter(|q| **q != NONE).count() > 1 {
             // The parts of one variable are dropped in the order of their fields.
@@ -802,7 +807,7 @@ impl Fx<'_> {
         let (mut var, mut elem, mut inner, mut outer) = (node, NONE, NONE, NONE);
         loop {
             let x = nodes[var as usize];
-            match x.step { Step::Elem => (elem, inner, outer) = (var, NONE, NONE), Step::Deref(_) => { if inner == NONE { inner = var; } outer = var; } _ => {} }
+            match x.step { Step::Elem => (elem, inner, outer) = (var, NONE, NONE), Step::Deref(..) => { if inner == NONE { inner = var; } outer = var; } _ => {} }
             if x.par == NONE { break; }
             var = x.par;
         }
@@ -815,10 +820,10 @@ impl Fx<'_> {
         // Arrays are captured whole, which a use of its own says.
         if elem != NONE { let x = nodes[elem as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; }
         if val {
-            if outer != NONE { let Node { par, off, step: Step::Deref(t) } = nodes[outer as usize] else { unreachable!() }; at = Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }; }
+            if outer != NONE { let Node { par, off, step: Step::Deref(t, x) } = nodes[outer as usize] else { unreachable!() }; at = if x != NONE { Place { node: par, off, size: self.size_of(x), ty: x } } else { Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t } }; }
         } else if inner != NONE {
             let n = inner;
-            let Step::Deref(t) = nodes[n as usize].step else { unreachable!() };
+            let Step::Deref(t, _) = nodes[n as usize].step else { unreachable!() };
             let (k, inner) = self.der(t);
             if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
         }
@@ -876,7 +881,7 @@ impl Fx<'_> {
             v = shift(v, n.off);
             let r = match n.step {
                 Step::Field(i, ty) => { let (r, o) = self.place(E::new(e.ty(), v)); let q = self.addr(r, o); self.e1(op::FIELD, ty, q, i) }
-                Step::Deref(ty) => { let (S(r) | F(r, _)) = self.rv(E::new(ty, v)).v() else { self.err("unsupported capture") }; r }
+                Step::Deref(ty, _) => { let (S(r) | F(r, _)) = self.rv(E::new(ty, v)).v() else { self.err("unsupported capture") }; r }
                 _ => unreachable!(),
             };
             v = L(r, 0);

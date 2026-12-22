@@ -56,6 +56,8 @@ pub struct Drops {
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
 const COND: u32 = 2; // may never come to be
+/// `Path::fld` of what is in a box, whose path is the parent.
+pub const CONTENT: u32 = NONE - 1;
 
 impl Fx<'_> {
     #[inline]
@@ -131,9 +133,11 @@ impl Fx<'_> {
         let q = self.path_of(p, off, ty);
         if q != NONE && self.builtin(COPY, ty) != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
     }
+    /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
+    fn solid(&self, t: Ty) -> bool { self.adt_of(t).is_some_and(|d| self.g.adts[d as usize].drop != 0 && d != self.g.lang[La::BOX as usize]) }
     fn movable(&self, q: u32) {
         let mut a = self.b.paths[q as usize].par;
-        while a != NONE { let x = self.b.paths[a as usize]; if self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0) { self.err(format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty))); } a = x.par; }
+        while a != NONE { let x = self.b.paths[a as usize]; if self.solid(self.sh(x.ty)) { self.err(format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty))); } a = x.par; }
     }
     /// The pattern has tested the place for a variant; label `fl` is where to go if it is another one.
     #[inline(never)]
@@ -411,7 +415,7 @@ impl Fx<'_> {
         let np = self.b.paths.len();
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they are no parts.
         // Whoever assigns to one finds it there.
-        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0)).collect();
+        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.solid(self.sh(x.ty))).collect();
         let elem: Vec<bool> = self.b.paths.iter().map(|x| x.par != NONE && { let t = self.sh(self.b.paths[x.par as usize].ty); t != NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..)) }).collect();
         let b = &mut self.b;
         let mut inner = vec![false; np];

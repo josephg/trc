@@ -1201,6 +1201,8 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for im in impls { if im.for_tok != 0 { link_impl(g, im); } }
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
+    // What core has to drop only matters to those who use it.
+    if g.core.0 != 0 && g.core.0 != *g.root && g.syms.occurs("Box") { *g.dr.get_mut() = true; }
     if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr || *g.hc;
     *g.ready.get_mut() = 1;

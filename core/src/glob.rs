@@ -124,7 +124,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" }
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" BOX "owned_box" BOXDROP "box_drop" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -871,6 +871,15 @@ impl G {
         let Some(s) = self.select(DROP, t, 0) else { fail(a.tok, "`Drop` is not implemented for all types of this kind") };
         RINST | self.instance(f, s.iargs, depth)
     }
+    #[inline]
+    pub fn is_box(&self, t: Ty) -> bool { mods(t) == 0 && self.lang[La::BOX as usize] != 0 && matches!(self.tys[t as usize], Tk::App(a, ..) if a == self.lang[La::BOX as usize]) }
+    /// What is in a box of type `t`.
+    pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
+    /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
+    fn box_drop(&self, t: Ty, depth: u32) -> u32 {
+        let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
+        RINST | self.instance(di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32, s.iargs, depth)
+    }
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop` that is
     /// concerned if there is only one, else the drop glue of the type.
     pub fn drop_target(&self, t: Ty, depth: u32) -> (u32, u32) {
@@ -879,6 +888,7 @@ impl G {
         if self.no_size(t) { fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t))); }
         let (mut u, mut off) = (t, 0);
         let r = loop {
+            if self.is_box(u) { break self.box_drop(u, depth); }
             if let Tk::Array(e, n) = self.tys[u as usize] { if n == 1 { u = e; continue; } break NONE; }
             let l = self.drop_fields(u);
             if let Some(a) = self.adt(u).filter(|a| a.drop != 0) { break if l.is_empty() { self.own_drop(a, u, depth) } else { NONE }; }
@@ -1223,7 +1233,7 @@ impl G {
     pub fn holds_self(&self, t: Ty, top: bool) -> bool {
         if t == NONE || t & LOCAL != 0 || !self.hasp(t) { return false; }
         if t & BASE == t::PARAM0 { return top && mods(t) == 0; }
-        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(_, a, n) | Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
+        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(d, a, n) => (0..n).any(|i| { let x = self.tylist[(a + i) as usize]; self.holds_self(x, true) && !(x == t::PARAM0 && crate::fx::relaxed(self, d, i)) }), Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
     }
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
         let (m, l) = self.resolved(f, args);

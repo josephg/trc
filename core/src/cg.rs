@@ -770,6 +770,23 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
         }
+        if g.is_box(t) {
+            // What is left in it, then the memory.
+            if own == ST_DEAD { return; }
+            let n = self.at(at, Self::A);
+            self.mem(false, KPTR, Self::A, n, at.1);
+            let s = self.slot();
+            self.mem(true, KPTR, Self::A, Self::SP, s);
+            self.open(g, b, st, q + 1, g.boxed(t), (Some(s), 0), u8::MAX);
+            self.slots_free.push((s as u32 - self.spill_base) / 8);
+            let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
+            let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
+            let n = self.at(at, Self::arg(0));
+            self.addi(Self::arg(0), n, at.1 as i64);
+            self.bl(g, target);
+            if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+            return;
+        }
         let al = al.min(g.packed_to(t));
         let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
         let l = g.open_fields(t, |i| kid(i).is_some());

@@ -967,6 +967,18 @@ impl Wasm {
         let (path, own) = st[q];
         if !g.needs_drop(t) { return; }
         if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
+        if g.is_box(t) {
+            if own == ST_DEAD { return; }
+            let l = self.local(I32);
+            self.get(at.0); self.mem(false, g.pk, at.1); self.set(l);
+            self.rest(g, b, st, q + 1, g.boxed(t), (l, 0), u8::MAX);
+            self.free(l, I32);
+            if own != ST_LIVE { self.get(self.home[own as usize] as u32); self.op2(IF, 0x40); }
+            let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
+            self.get(at.0); self.addi(at.1); self.bl(target);
+            if own != ST_LIVE { self.op(END); }
+            return;
+        }
         let al = al.min(g.packed_to(t));
         let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
         for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {

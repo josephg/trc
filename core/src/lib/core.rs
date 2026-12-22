@@ -743,6 +743,70 @@ pub mod pin {
     impl<Ptr: DispatchFromDyn<U>, U> DispatchFromDyn<Pin<U>> for Pin<Ptr> {}
     pub use crate::__pin as pin;
 }
+/// From alloc. A box is dropped by the compiler: what is in it, by `BoxDrop`, or after a move out of `*b` the memory alone, by `Drop`.
+pub mod boxed {
+    use super::{cmp::Ordering, hash::{Hash, Hasher}, marker::{PhantomData, Unpin, Unsize}, mem::{self, ManuallyDrop}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver}, pin::Pin, ptr::{self, NonNull}};
+    extern "C" { fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); }
+    // What `malloc` gives everywhere: 16, and 8 where pointers have 32 bits.
+    const PLAIN: usize = 2 * mem::size_of::<usize>();
+    /// Memory for a value of that size and alignment, freed by `release`.
+    unsafe fn obtain(size: usize, align: usize) -> *mut u8 {
+        if size == 0 { return align as *mut u8; }
+        // One that is aligned to more has before it where the memory begins.
+        let p = malloc(if align <= PLAIN { size } else { size + align });
+        if p as usize == 0 { panic!("out of memory"); }
+        if align <= PLAIN { return p; }
+        let q = (p as usize + align & !(align - 1)) as *mut u8;
+        *(q as *mut *mut u8).sub(1) = p;
+        q
+    }
+    unsafe fn release(p: *mut u8, size: usize, align: usize) { if size != 0 { free(if align <= PLAIN { p } else { *(p as *mut *mut u8).sub(1) }); } }
+    #[lang = "owned_box"] pub struct Box<T: ?Sized>(NonNull<T>, PhantomData<T>);
+    unsafe impl<T: ?Sized + Send> Send for Box<T> {} unsafe impl<T: ?Sized + Sync> Sync for Box<T> {}
+    impl<T: ?Sized> Unpin for Box<T> {}
+    #[rustc_drops_only_contents] impl<T: ?Sized> Drop for Box<T> { fn drop(&mut self) { unsafe { let p = self.0.as_ptr(); release(p as *mut u8, mem::size_of_val(&*p), mem::align_of_val(&*p)); } } }
+    #[lang = "box_drop"] pub trait BoxDrop { fn whole(&mut self); }
+    impl<T: ?Sized> BoxDrop for Box<T> { fn whole(&mut self) { unsafe { let p = self.0.as_ptr(); let (size, align) = (mem::size_of_val(&*p), mem::align_of_val(&*p)); ptr::drop_in_place(p); release(p as *mut u8, size, align); } } }
+    impl<T> Box<T> {
+        #[inline] pub fn new(x: T) -> Self { unsafe { let p = obtain(mem::size_of::<T>(), mem::align_of::<T>()) as *mut T; p.write(x); Box::from_raw(p) } }
+        #[inline] pub fn pin(x: T) -> Pin<Box<T>> { Box::into_pin(Box::new(x)) }
+        #[inline] pub fn into_inner(boxed: Self) -> T { *boxed }
+        pub fn into_boxed_slice(boxed: Self) -> Box<[T]> { let p = Box::into_raw(boxed); unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(p, 1)) } }
+    }
+    impl<T: ?Sized> Box<T> {
+        #[inline] pub unsafe fn from_raw(raw: *mut T) -> Self { Box(NonNull::new_unchecked(raw), PhantomData) }
+        #[inline] pub fn into_raw(b: Self) -> *mut T { let b = ManuallyDrop::new(b); b.0.as_ptr() }
+        #[inline] pub fn as_ptr(b: &Self) -> *const T { b.0.as_ptr() as *const T }
+        #[inline] pub fn as_mut_ptr(b: &mut Self) -> *mut T { b.0.as_ptr() }
+        #[inline] pub fn leak<'a>(b: Self) -> &'a mut T where T: 'a { unsafe { &mut *Box::into_raw(b) } }
+        #[inline] pub fn into_pin(boxed: Self) -> Pin<Self> where { unsafe { Pin::new_unchecked(boxed) } }
+    }
+    impl<T: ?Sized> Deref for Box<T> { type Target = T; #[inline] fn deref(&self) -> &T { unsafe { &*(self.0.as_ptr() as *const T) } } }
+    impl<T: ?Sized> DerefMut for Box<T> { #[inline] fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.as_ptr() } } }
+    impl<T: ?Sized> LegacyReceiver for Box<T> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<Box<U>> for Box<T> {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Box<U>> for Box<T> {}
+    impl<T: Default> Default for Box<T> { fn default() -> Self { Box::new(T::default()) } }
+    impl<T: Clone> Clone for Box<T> { fn clone(&self) -> Self { Box::new((**self).clone()) } fn clone_from(&mut self, source: &Self) { (**self).clone_from(&**source); } }
+    impl<T: ?Sized + PartialEq> PartialEq for Box<T> { #[inline] fn eq(&self, other: &Self) -> bool { PartialEq::eq(&**self, &**other) } #[inline] fn ne(&self, other: &Self) -> bool { PartialEq::ne(&**self, &**other) } }
+    impl<T: ?Sized + PartialOrd> PartialOrd for Box<T> { #[inline] fn partial_cmp(&self, other: &Self) -> Option<Ordering> { PartialOrd::partial_cmp(&**self, &**other) } }
+    impl<T: ?Sized + Ord> Ord for Box<T> { #[inline] fn cmp(&self, other: &Self) -> Ordering { Ord::cmp(&**self, &**other) } }
+    impl<T: ?Sized + Eq> Eq for Box<T> {}
+    impl<T: ?Sized + Hash> Hash for Box<T> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state); } }
+    impl<T: ?Sized + Hasher> Hasher for Box<T> { fn finish(&self) -> u64 { (**self).finish() } fn write(&mut self, bytes: &[u8]) { (**self).write(bytes) } }
+    impl<T: ?Sized> super::fmt::Debug for Box<T> {}
+    impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
+    impl<T: ?Sized> From<Box<T>> for Pin<Box<T>> { fn from(boxed: Box<T>) -> Self { Box::into_pin(boxed) } }
+    impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { unsafe { let p = obtain(mem::size_of_val(s), mem::align_of::<T>()) as *mut T; for i in 0..s.len() { p.add(i).write(s[i].clone()); } Box::from_raw(ptr::slice_from_raw_parts_mut(p, s.len())) } } }
+    impl From<&str> for Box<str> { fn from(s: &str) -> Self { let b: Box<[u8]> = Box::from(s.as_bytes()); unsafe { Box::from_raw(Box::into_raw(b) as *mut str) } } }
+    impl<T, const N: usize> From<[T; N]> for Box<[T]> { fn from(a: [T; N]) -> Self { Box::new(a) } }
+    impl<T: Clone> Clone for Box<[T]> { fn clone(&self) -> Self { Box::from(&**self) } }
+    impl Clone for Box<str> { fn clone(&self) -> Self { Box::from(&**self) } }
+    impl<T> Default for Box<[T]> { fn default() -> Self { Box::new([]) } }
+    impl<T: ?Sized> AsRef<T> for Box<T> { fn as_ref(&self) -> &T { &**self } }
+    impl<T: ?Sized> AsMut<T> for Box<T> { fn as_mut(&mut self) -> &mut T { &mut **self } }
+    impl<I: Iterator + ?Sized> Iterator for Box<I> { type Item = I::Item; fn next(&mut self) -> Option<I::Item> { (**self).next() } fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } }
+}
 pub mod option {
     use self::Option::*;
     impl bool { #[inline] pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } } #[inline] pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } } }
@@ -1339,6 +1403,7 @@ mod tuple {
 // The one of a crate is that of its edition.
 pub mod prelude {
     pub mod v1 {
+        pub use crate::boxed::Box;
         pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
         pub use crate::convert::{AsMut, AsRef, From, Into};
         pub use crate::default::Default;
