@@ -14,7 +14,7 @@ cc, rust = os.path.abspath(a[0]), os.path.expanduser((a[1:] + ['~/3rdparty/rust'
 assert out and not os.path.exists(out), '--out must name a new directory'
 LEX = re.compile(r'''(?P<c>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)|(?P<s>\b(?:b|c)?r(?P<h>#*)"(?s:.*?)"(?P=h)|(?:\b[bc])?"(?:[^"\\]|\\(?s:.))*"|(?:\bb)?'(?:[^'\\\n]|\\x..|\\u\{[^}]*\}|\\.)')|(?P<b>[()\[\]{}])|'(?=[a-zA-Z_])''')
 class File:
-    def __init__(s, path): s.path = path; s.text = open(path, encoding='utf8').read(); s.look()
+    def __init__(s, path): s.path = path; s.text = re.sub(r'(?m)^(\s*)//[/!]', r'\1// ', open(path, encoding='utf8').read()); s.look()
     def look(s):
         """`mask`: the text with comments and strings blank. `pair`: brackets."""
         t = s.text; m = list(t); s.pair, st = {}, []
@@ -28,7 +28,14 @@ class File:
                     if t[i] != '\n': m[i] = ' ' if x.group('c') else '~'
         s.mask = ''.join(m); s.lines = [0] + [i + 1 for i, c in enumerate(t) if c == '\n']; s.opens = sorted(i for i in s.pair if t[i] in '([{')
     def save(s): open(s.path, 'w', encoding='utf8').write(s.text)
+    def docs(s, i):
+        """`i`, or where the comments above an item there start."""
+        while True:
+            a = s.text.rfind('\n', 0, i); b = s.text.rfind('\n', 0, max(a, 0)) + 1
+            if a < 0 or s.text[a:i].strip() or not s.text[b:a].strip().startswith('//'): return i
+            i = b
     def blank(s, i, j):
+        i = s.docs(i)
         f = lambda t: t[:i] + re.sub(r'[^\n]', ' ', t[i:j]) + t[j:]
         s.text, s.mask = f(s.text), f(s.mask)
         for o in [o for o in s.pair if i <= o < j]: del s.pair[o]
@@ -105,7 +112,7 @@ def whole(m, f):
     """The item with this is blanked."""
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
-    return p, q, ''
+    return f.docs(p), q, ''
 # Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
 IGN = r"rustc_(?!intrinsic\b|builtin_macro|clean|const_stable\b|const_unstable\b|deprecated_safe_2024|diagnostic_item|dummy|no_mir_inline|on_unimplemented|promotable)\w+|marker|unstable_feature_bound|register_tool|lint::\w+|link_section"
 BUILTIN = r'(?:Copy|Clone|Drop|Fn|FnMut|FnOnce|Sized)'
@@ -146,7 +153,6 @@ RULES = [
     ('intrinsics', attr('rustc_intrinsic'), intrinsic),
     ('const traits: `const trait`, `impl const`, `const impl`', r'\bconst(?=\s+(?:unsafe\s+)?(?:auto\s+)?(?:trait|impl)\b)|(?<=\bimpl)\s+const\b|(?<=>)\s*const(?=\s+[\w:!&(\[*]+[^;{}=()]*\bfor\b)', ' '),
     ('const traits: `[const] Trait`', r'\[const\]', ''),
-    ('const fn', r'\bconst(?=\s+(?:unsafe\s+)?(?:extern\s*~*\s*)?fn\b)', ''),
     ('safe fn, safe static', r'\bsafe(?=\s+(?:fn|static)\b)', ''),
     ('macros 2.0: `macro`', r'\b(?:pub(?:\([^)]*\))?\s+)?macro\s+(?P<n>\w+)\s*[({]', macro2),
     ('traits that derust knows by name: definition', r'\btrait\s+(?=' + BUILTIN + r'\b)', whole),
@@ -189,12 +195,13 @@ os.makedirs(out); shutil.copytree(f'{rust}/library', src, ignore=shutil.ignore_p
 for d, _, l in os.walk(f'{src}/{crate}/src'):
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
-if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny(u8);\n'; f.look(); f.save()
+if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--no-core'] if crate == 'core' else ['--image', f'{out}/libcore']
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []
     return r.returncode, re.findall(r'error: (.*)\n --> (.*?):(\d+):(\d+)', r.stderr) or r.stderr[:500]
+impls = {}
 log, tops = [], collections.defaultdict(lambda: [0, 0])
 NAME = re.compile(r'`[^`]*`')
 def kind(msg): return msg if re.search(r'attribute|feature|derive|ABI|repr|^expected|^unexpected|^unsupported', msg) else NAME.sub('`_`', msg)
@@ -223,13 +230,15 @@ while steps < most and time.time() - start < limit:
         seen.add((path, p)); progress = True
         why, names = kind(msg), [n for x in re.findall(r'`([^`]*)`', msg) for n in (re.findall(r'\w+', x) if 'trait bound' in msg else [x.split('::')[-1]])]
         root_ = next((dropped[n] for n in names if n in dropped), None) if re.search(r'cannot find|no (method|associated|field|function|variant)|unresolved|not found|not a member|missing: |trait bound', msg) else None
+        if m := re.match(r'the trait bound `(?:&(?:mut )?|\*(?:const|mut) )?(\[?\w*).*: (\w+)[^:]*` is not', msg): root_ = impls.get((m[2], m[1])) or root_
         why, top = root_ or (why, f'{what} {name}'[:70] + ' ' + os.path.relpath(path, src))
         lines = f.text.count('\n', p, q) + 1; items = max(1, len(re.findall(r'\bfn\s+\w', f.mask[p:q])))
-        log.append((why, what, name, f'{os.path.relpath(path, src)}:{line}:{col}', items, lines, msg, bool(root_))); tops[(top, why)][0] += 1; tops[(top, why)][1] += items
+        log.append((why, what, name, f'{os.path.relpath(path, src)}:{line}:{col}', items, lines, msg, bool(root_), top)); tops[(top, why)][0] += 1; tops[(top, why)][1] += items
         if verbose: print(f'{steps} {time.time() - start:.0f}s {why[:70]!r} {"(follows) " if root_ else ""}{what} {name} {os.path.relpath(path, src)}:{line} fns {items} lines {lines}' + (f' [{msg}]' if root_ or '`_`' in why else ''), flush=True)
         if what == 'use':
             for n in re.findall(r'(\w+)\s*(?=$|[,}])', name): dropped.setdefault(n, (why, top))
         for n in re.findall(r'\b(?:fn|struct|enum|union|trait|type|(?<![*<(])(?<!, )const|static|mod|macro_rules!|macro)\s+(?!dyn|impl|T\b)(\w+)', f.mask[p:q]): dropped.setdefault(n, (why, top))
+        if what == 'impl' and (m := re.search(r'(\w+)\s*(?:<[^{;]*?>)?\s+for\s+(?:&\s*(?:\'\w+\s+)?(?:mut\s+)?|\*(?:const|mut)\s+)?(?:\w+::)*(\[?\w*)', f.mask[p:q])): impls.setdefault((m[1], m[2]), (why, top))
         f.blank(p, q); f.save()
     if not progress: print('no progress:', errs[:3]); break
 print(f'\n{steps} runs, {time.time() - start:.0f} s')
@@ -237,9 +246,10 @@ print('\nRewritten (times, files):')
 for n, (k, fs) in sorted(used.items(), key=lambda x: -x[1][0]): print(f'{k:6} {len(fs):4}  {n}')
 print('\nlang items:', ' '.join(f'{k}' for k in sorted(langs)), '\n\nintrinsics:', ' '.join(sorted(intrinsics)))
 t = collections.defaultdict(lambda: [0, 0, 0, 0, set(), ''])
-for why, what, name, at, items, lines, msg, follows in log:
+for why, what, name, at, items, lines, msg, follows, top in log:
     x = t[why]; x[0] += 1; x[1] += follows; x[2] += items; x[3] += lines; x[4].add(at.split(':')[0]); x[5] = x[5] or f'{what} {name} {at}'
 print('\nBlanked: items, of these because of others, fns in them, lines, files, reason, first:')
 for w, x in sorted(t.items(), key=lambda x: -x[1][2]): print(f'{x[0]:5} {x[1]:5} {x[2]:6} {x[3]:7} {len(x[4]):4}  {w[:110]}  | {x[5][:120]}')
 print('\nWhat pulls the most down: items, fns, what, reason:')
 for (n, w), x in sorted(tops.items(), key=lambda x: -x[1][1])[:40]: print(f'{x[0]:5} {x[1]:5}  {n}  | {w[:70]}')
+import json; json.dump([list(x) for x in log], open(f'{out}/log.json', 'w'), indent=0) # reason, kind, name, place, fns, lines, message, follows?, root

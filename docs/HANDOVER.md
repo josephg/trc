@@ -65,6 +65,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `--reproducible`: a library whose bytes do not depend on `-j` (docs/design/crates.md). Programs never do.
 - About 2% of the time at `-j 1` that core as an image costs small programs is real work, still to be won: names that are new are looked for in the image, methods whose name a trait of core also has take the slow way (`Fx::probe`), macro paths are always on (EXPERIMENTS 36).
 - `tools/upstream.py`, on leaf `tools/upstream_leaf.sh COMMIT --shim`: tests of rustc and others, 15 s; baselines in `tests/upstream/`, `--bugs` for the known bugs. Results and what to do next: docs/research/upstream-tests.md.
+- `tools/realcore.py COMPILER --out NEWDIR` compiles the real core with what derust cannot read rewritten and what is in error blanked, and counts why (1 min). The list of what is missing, in order: docs/research/real-core.md.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
