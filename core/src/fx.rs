@@ -2624,7 +2624,7 @@ impl<'g> Fx<'g> {
             }
             self.want(k::FATARROW, "`=>`");
             let (w, d) = self.mw(&m);
-            let blk = self.t() & 63 == k::LC;
+            let blk = self.t() & 63 == k::LC && self.g.tok(self.p + (self.t() >> 6) + 1) != k::DOT;
             let start = self.p;
             self.d.ext = ext;
             self.d.tail = self.due() as u32;
