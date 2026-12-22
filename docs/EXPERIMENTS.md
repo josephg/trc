@@ -909,6 +909,10 @@ Time (5abe8c6, PGO, leaf, median ms, `-j 1` / `-j 8`): r100n 67.9 / 16.6, r100m 
 **Constants shared by value.** `&CONST` is one object if the value holds no `UnsafeCell` and nothing that needs drop (`ceval::holds`, once per constant), else a copy. e5f2d64 against 5abe8c6, PGO, leaf, `-j 1`, median ms:
 k100 26.52 / 26.57, m1 275.8 / 273.1, r100 33.76 / 33.98, r1m 385.1 / 386.8, r100m 67.35 / 67.18.
 
+**libm.** 1,150 results of the functions of `f64` and 1,056 of `f32`, bit for bit against rustc: on macOS all equal; on Linux all but `cbrt`, which rustc takes from compiler_builtins and not from glibc (it is in core now); on wasm 11 differ by one unit in the last place,
+since wasi-libc has newer algorithms than rust-lang/libm, and `acosh` of a negative number is NaN here and -1.6 there. Text of core for this: 246 KB; the image for wasm grows by 0.2 MB, others by nothing to speak of.
+`%` in a closure whose operands only turn out to be floats later: the body is read again (`Fx::rems`), as for pointers that turn out fat.
+
 ## 36. Several crates, images, core as an image
 Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
 
