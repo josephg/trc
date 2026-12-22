@@ -399,9 +399,9 @@ impl<'g> Fx<'g> {
             i = 0;
         }
     }
-    /// `t`, whose head is needed now: if it is unknown, bounds may tell.
+    /// The head of type `t` is needed but unknown: can bounds tell?
     #[inline]
-    fn known(&mut self, t: Ty) -> Ty { let t = self.sh(t); if t & LOCAL != 0 && !self.pending.is_empty() && self.is_var(t) { self.poll(true); return self.sh(t); } t }
+    fn learn(&mut self, t: Ty) -> bool { !self.pending.is_empty() && self.is_var(t) && { self.poll(true); !self.is_var(t) } }
     /// End of the body: decides all remaining bounds.
     #[inline(never)]
     fn drain(&mut self) {
@@ -1038,8 +1038,9 @@ impl<'g> Fx<'g> {
             k::STAR => {
                 self.p += 1;
                 let e = self.unary(NONE, ND);
-                let ty = self.known(e.ty);
+                let mut ty = self.sh(e.ty);
                 if ty == t::NEVER { return e; }
+                if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
                 if mods(ty) == 0 { let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
                 self.deref(e)
             }
@@ -1114,7 +1115,6 @@ impl<'g> Fx<'g> {
     }
     fn place(&mut self, e: E) -> (Ref, u32) { match e.v { L(p, o) | M(p, o) => (p, o), _ => match self.addr_of(e) { S(p) => (p, 0), _ => self.err("not a sized place") } } }
     fn field(&mut self, e: E, name: u32, idx: bool) -> E {
-        let e = E { ty: self.known(e.ty), v: e.v };
         let e = self.autoderef(e);
         let ty = e.ty;
         if ty == t::NEVER { return e; }
@@ -1128,12 +1128,13 @@ impl<'g> Fx<'g> {
             }
             if idx { if let Lt::Tuple(s, n) = self.lk(ty) { if name < n { let et = self.telem(ty, s, name); let (p, o) = self.place(e); return self.sub(p, o, ty, name, et); } } }
         }
+        if self.learn(ty) { return self.field(e, name, idx); }
         self.p -= 1;
         let m = format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty)); self.err(m)
     }
     fn index(&mut self, e: E) -> E {
-        let e = E { ty: self.known(e.ty), v: e.v };
         let mut e = self.autoderef(e);
+        if self.learn(e.ty) { e = self.autoderef(e); }
         let ty = e.ty;
         if ty == t::NEVER { let _ = self.group_skip(); return e; }
         let end = self.p + (self.t() >> 6);
@@ -1226,7 +1227,7 @@ impl<'g> Fx<'g> {
         if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
         // The expected type is only a hint, so it comes last, for results nothing else determines.
-        if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { self.oblige_call(f, gv); } fun.ret = self.known(fun.ret); }
+        if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { self.oblige_call(f, gv); self.learn(fun.ret); } fun.ret = self.sh(fun.ret); }
         if f as u32 == FCLONE { return self.clone_(base, fun.ret); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let c = self.cls(fun.ret);
@@ -1267,7 +1268,7 @@ impl<'g> Fx<'g> {
     }
     fn method(&mut self, e: E, name: u32) -> E {
         let nt = self.p - 1;
-        let mut e = E { ty: self.known(e.ty), v: e.v };
+        let mut e = E { ty: self.sh(e.ty), v: e.v };
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
         loop {
             let ty = e.ty;
@@ -1341,6 +1342,7 @@ impl<'g> Fx<'g> {
             }
             e = self.deref(e);
         }
+        if self.learn(e.ty) { return self.method(e0, name); }
         if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
         fail(nt, format!("no method named `{}` found for type `{}`", self.g.name(name), self.tn(e.ty)))
     }
@@ -1349,7 +1351,8 @@ impl<'g> Fx<'g> {
     fn probe(&mut self, e0: E, name: u32, nt: u32) -> E {
         let mut e = e0;
         loop {
-            let c = self.known(e.ty);
+            self.learn(e.ty);
+            let c = self.sh(e.ty);
             e.ty = c;
             if self.is_var(c) { fail(nt, "type annotations needed"); }
             for adj in [0, REF, MUTREF] {
