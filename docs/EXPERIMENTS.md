@@ -250,3 +250,58 @@ The closure form has 60% (k1) and 39% (k8) of the lines, so it saves lexing and 
 
 Difference from the output of main: two of 11,167 functions of traits l2-k8-s1 (and similar in r100), because expected types now reach struct literals, so
 a struct is built in place instead of copied. All other functions only move. Programs print the same.
+
+## 22. Why programs with traits compiled slowly
+Question: l1-k1 (every fn a trait's or bounded by one, one use per instance) took 28% longer than the same program written out by hand. Numbers marked *leaf* and *M1* must not be compared
+with each other. Everything PGO unless it says plain; minimum of interleaved runs.
+
+**Where the time went** (leaf, plain, cycle counters around each step, l1-k1-s1; body phase 72 M cycles, by hand 49 M; the other phases are equal).
+
+| M cycles | traits | by hand |
+|---|---|---|
+| check + IR, non-generic fns | 29.4 (131 per token) | 34.2 (91 per token) |
+| check + IR, generic fns | 14.4 (174 per token) | - |
+| keep IR | 4.0, half of it page faults | - |
+| codegen, non-generic | 9.0 | 14.2 |
+| instantiate, codegen of instances | 3.5 + 10.2 | - |
+
+Causes, largest first: bounds proved up to three times (method probe, call, codegen) and each time from scratch; type lists built on the heap and compared with `memcmp`; IR copied per instance;
+every inference variable of a generic body substituted again per instance; one unsolved variable per method call that made `finish` scan the whole body.
+
+**The control flatters hand-written code** (inferred). It holds 3-4 near copies of each fn, which the branch predictor learns: 0.49 misses per token (0.32 with 8 copies), against 1.08 in k100, 91 cycles per token against 115.
+So equal time is not the target. My estimate of the least for l1-k1 is about 7% above the hand-written form.
+
+**Tried.** Instructions, M1, plain, l1-k1-s1 unless stated.
+
+| Idea | Effect | |
+|---|---|---|
+| Read kept IR in place, no copy per instance | k1 -0.4% time, k8 -1%, generics k8 -1.4% (leaf) | kept |
+| Type lists of up to 8 on the stack, compared by hand | -4% | kept |
+| Method probes use the shared selection cache; no variable for a known `Self` | -5% | kept |
+| Bounds that are literally in scope, or on known types: no general selection | -1.5% | kept |
+| Trait call on a known type goes straight to the impl's fn | -1.5% | kept |
+| Kept IR holds each dependent type once, inferred ones resolved | k1 -0.3%, k8 more | kept |
+| One block per kept body, larger callee cache, fast path for equal signatures | -0.5% each or less | kept |
+| Huge pages for memory filled front to back (Linux) | not measured alone; hurts `-j 8` for tokens, off there | kept |
+| Several threads: spin lock, counters on their own cache lines, instances claimed up to 32 at a time | instances 1.90 -> 1.03 ms at `-j 8` (M1) | kept |
+| Type table in 16 parts | r1m, `-j 8`: signatures in parallel 10.5 -> 4.3 ms; `-j 1` unchanged | kept |
+| Copy the code of an earlier instance with types of the same shape | cycles: traits k8 -1 to -3%, k1 0, generics **+1.5 to +3.5%** | dropped |
+| Read impl headers in parallel | r1m, `-j 8`: 1-2 of 125 ms; 35 lines | dropped |
+| Force `path_expr` inline | a third of the extra instructions of code without traits, no time | dropped |
+
+**Result** on the M1 (load 3-7; under 3% is noise), against main at 21a80bf (with closures), equal training. Cycles at `-j 1`, ms at `-j 8`.
+
+| | r30 | r100 | r1m | k100 | m1 | l1-k1 | l1-k8 | l2-k1 | l2-k8 | gen k1 | gen k8 | closures k1 | k8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `-j 1` | -5.3% | -4.0% | -4.5% | +0.9% | +1.1% | -6.8% | -9.4% | -8.2% | -8.1% | -4.0% | -5.6% | -4.2% | -6.2% |
+| `-j 8` | | 16.3 -> 11.8 | 154 -> 109 | 8.2 -> 8.0 | 66.9 -> 67.8 | 10.1 -> 7.1 | 16.6 -> 9.9 | | | | 20.9 -> 15.1 | 15.8 -> 7.2 | |
+
+Closures at K=1 need 7% more instructions than by hand, before 15% (plain). Against b2e0b12, before traits, code without traits takes 1.1-1.6% more cycles, closures included.
+On leaf, only up to 235700f, against main without closures: l1-k1 14.57 -> 12.97 ms (by hand 11.38 -> 10.79), l1-k8 18.58 -> 16.32, l2-k8 20.64 -> 18.30, gen k1 15.51 -> 13.86, gen k8 31.07 -> 27.62, k100 22.38 -> 22.13, m1 228.9 -> 227.9.
+**To be confirmed on leaf:** everything after that commit, above all r100 and r1m at `-j 1` and 8, and the 1% on k100 and m1.
+
+**A race that produced wrong code.** Looking for output that depends on threads, 4 of 4500 parallel compilations of gen-s1-k1 were wrong, also with older compilers: a layout was stored in two parts (see traits.md, "What several workers share").
+Two runs per file and thread count, as in `tools/check.sh`, miss that nearly always. ThreadSanitizer reports it in a single run, and found a second, harmless one.
+
+**Left, by expected gain.** Collecting items and imports is serial, 24-28 ms of r1m at any `-j`: a fifth of the time at `-j 8`. Entering impls in the names table: 7-10 ms, serial; it includes one rehash of 2.7 ms. Instance arguments without a tuple when there is only one:
+1-2 M cycles of l1-k1 (estimate). A closed list of bounds per impl, kept for all its methods; prefetching the next instances: not estimated.

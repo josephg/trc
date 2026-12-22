@@ -26,8 +26,9 @@ may apply. Two traits left at one step: ambiguous. The full probe is out of line
 `select(trait, args)` answers no / which impl or where-clause / not yet. Where-clauses in scope (closed over supertraits once per body) win over impls. Impl headers
 are matched one way: impl parameters bind, inference variables of the body only make the answer "maybe", so nothing needs undoing. An impl
 counts only if its own bounds may hold, recursively, to a depth of 128 and with a step budget: overflow is an error, not a hang.
-There are two entry points. Fully concrete types (all of codegen, most calls) go through `G::select`, which reads only frozen tables and is cached per worker.
-Types with variables or parameters go through the version in `fx`. `Copy` and `Clone` on concrete types are bits per type, like the "contains a parameter" bit.
+There are two entry points. Fully concrete types (all of codegen, most calls) go through `G::select`, which reads only frozen tables; its results are shared by all workers.
+Types with variables or parameters go through the version in `fx`. That one is slow and most bounds do not need it: `Fx::plainly` first
+looks for the bound among those in scope, or asks the cached selection if the type is known. Method probes do the same. `Copy` and `Clone` on concrete types are bits per type, like the "contains a parameter" bit.
 
 ## Obligations
 Calling a generic fn queues its bounds after the arguments are checked. Each is tried at once; nearly all are decided. The rest wait in a list of
@@ -36,8 +37,12 @@ before integer variables default to `i32`, once after. While the watched variabl
 obligation is unified with it, which is how impls drive inference. Still undecided at the end: "type annotations needed".
 
 ## IR and instances
-- No new call instruction. A call of a trait method is the existing `GENF` call: `gcalls` holds (trait's fn, `Self` + trait + method arguments). This is so
-  even if the body pass knows the impl: callees are resolved in one place.
+- No new call instruction. A call of a trait method is the existing `GENF` call: `gcalls` holds (trait's fn, `Self` + trait + method arguments), resolved
+  by codegen. One exception, `Fx::direct`: if `Self` is known and the only parameter, and the impl's fn is not generic, the body pass
+  calls that fn like any other. That is the most common trait call outside generic code, and it then costs little more than a plain one.
+- **Kept IR** (`Kept`) is one block in the arena. Instances read it in place through a view (`Ir`); only the type table `ltres` and the parameter list are their own.
+  `ltres` holds each type that depends on parameters once, without its outer pointers; inferred types that do not depend on any are written into the IR when it is kept.
+  An instance therefore substitutes only what it needs. Generated code is not shared between instances: tried, see EXPERIMENTS 21.
 - Codegen turns (fn, concrete arguments) into a target through its per-worker cache. On a miss for a trait's fn it selects the impl, then yields the
   impl's plain fn, an instance of its generic fn, or an instance of the provided method. So each instance resolves each distinct callee once.
 - Arguments and results whose class depends on the instance already use `CALLG`. The impl's signature must equal the trait's after substitution (checked
@@ -61,6 +66,33 @@ another crate could add one for its own types, also behind references, and the s
 a body applies or builds the type, and in one pass over signatures, fields and impls; both only if any struct has bounds.
 A goal with variables that comes up while it is being selected, up to names of variables, answers "maybe". `Self` may be unsized in a trait unless
 `Sized` or `Clone` is among its supertraits, so provided bodies without that may not hold it by value.
+
+## What several workers share
+Everything else belongs to one worker (`Fx`, `Cg` with its cache of resolved callees, thread-locals). Rules: an element is immutable once another worker can find its index,
+or it is one atomic word. An index that travels through memory without a lock is stored with `Release` and read with `Acquire`, after what it points to was written.
+
+| Data | Written by | How others get to see it |
+|---|---|---|
+| `Ids` tables (`tymap`, `instmap`, `selmap`, `kmap`) | whoever adds, holding the lock of the part | A slot is one 64-bit word (hash, id + 1), 0 until stored with `Release`; readers load it with `Acquire`. So who finds an id sees the element. A table that grows is filled before its address is stored with `Release`; the old one stays readable but gets no new entries, so a reader may miss one and then looks again under the lock |
+| `tys`, `tylist`, and the first value of `lay` and `gp` | who adds the type | Claimed with an atomic add (16 parts of `tymap` add at once), written, then published by the slot in `tymap`. The length of `tys` may run ahead of its contents: nobody may walk it while workers run |
+| `lay` | any worker, on demand | One word (`Layout::pack`), `publish` and `read`. Workers that race store the same. Before, size and alignment were stored apart: a reader could see the new size with alignment 0, and locals overlapped |
+| `appoff`, `offs` | who computes a layout, or an associated type | Offsets are written first, then their start is `publish`ed in `appoff`, then the layout. Racing workers may store different starts, of equal contents. For a projection `appoff` is the result, a type id, published likewise |
+| `gp` bits 2-4 (`Copy`, `Clone`) | any worker, on demand | One atomic byte. The other bits never change, racing workers store the same, and nothing else is read because of it: `Relaxed` |
+| `sels` | who selects | Whole before the slot in `selmap`; never changed. Two workers may select the same; the second finds the first's |
+| `insts` | codegen | Pushed under the lock of `instmap` (one part, so in order); the length is stored with `Release` after the element, and `instances` reads it with `Acquire`. Each is claimed by one worker, by compare-and-swap on `next` |
+| end of `instances` | | A worker counts itself busy before it looks for work, and adds instances only while busy. So "nobody busy and nothing left" is final |
+| `kinsts` | one worker at a time, holding `klock` | Published by `kmap`. Only `obj` of a scalar comes later: one atomic word; outside `klock` it is used as a number only |
+| `objs`, `strs` | holding their locks | The index is handed on by one of the above or stays with the worker |
+| `clos` | the worker that checks the fn around the closure | Until that fn is done only this worker knows the closure's type; others meet it as instances, after the pass. For the same reason nothing about types with closures may be memoised in shared tables before that: `G::plain`, `Fx::conc` |
+| `fnobjs` | holding its lock | Read by the linker, after all workers |
+| `gbodies`, `kbodies`, the bodies in `arena` | the body pass, or serial code | Read only after the workers of that pass have ended, or in the same serial phase |
+| `names`, `traits`, `timpls`, `iitems`, `adts`, `fields`, `consts`, layouts of types without parameters | serial code | Complete before the first body. `fns`: each written by the one worker that reads its signature |
+| code, relocations, batch results | their worker | Read after all workers have ended |
+
+Shortcuts for bounds and calls (`plainly`, `direct`) follow the rule for closures too.
+
+Checks: `tools/race.py` compares many parallel runs with `-j 1`; run it on arm64, whose memory order is weaker than that of x86. ThreadSanitizer (nightly, `-Zsanitizer=thread
+-Cunsafe-allow-abi-mismatch=sanitizer`) finds such races in one run; without an instrumented standard library `par` must join its threads by handle, or everything after it is reported.
 
 ## What code without traits pays
 About 0.5% more instructions (m1, k100), spread as one to a few per call over all of the body pass, and 0.13M per run for creating empty tables. No new

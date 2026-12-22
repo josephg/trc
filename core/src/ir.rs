@@ -73,34 +73,48 @@ pub struct Lab { pub refs: u32, pub alias: u32 }
 pub struct Body {
     pub insts: Vec<Inst>, pub extra: Vec<u32>, pub locals: Vec<Local>, pub labels: Vec<Lab>, pub loops: Vec<LoopRange>,
     pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ncalls: u32, pub unsorted: bool, pub max_stack_args: u32,
-    pub ltres: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
+    pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
 }
-/// The IR of a generic fn, kept for its instances: an exact copy in the shared arena, so that the buffers it was built
-/// in stay with the body pass, already grown and mapped.
+/// A finished body as codegen reads it. That of a generic fn is an exact copy in the shared arena, so that the buffers it was
+/// built in stay with the body pass, already grown and mapped; its instances read it in place, with their own `ltres` and `params`.
 #[derive(Clone, Copy)]
-pub struct Kept {
-    insts: &'static [Inst], extra: &'static [u32], locals: &'static [Local], labels: &'static [Lab], loops: &'static [LoopRange], bigs: &'static [i64], params: &'static [u32],
-    ltres: &'static [u32], bigcross: &'static [(u32, u32)], gcalls: &'static [(u32, u32, u32)],
-    sret: u32, ncalls: u32, max_stack_args: u32, unsorted: bool,
+pub struct Ir<'a> {
+    pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
+    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32],
+    pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub unsorted: bool,
 }
-fn keep<T: Copy>(a: &crate::util::VArr<u64>, v: &[T]) -> &'static [T] {
+pub type Kept = Ir<'static>;
+/// Copies a list to `*p`, which has room for it, and moves `*p` past it.
+#[inline]
+fn keep<T: Copy>(p: &mut *mut u64, v: &[T]) -> &'static [T] {
     const { assert!(std::mem::align_of::<T>() <= 8) };
-    if v.is_empty() { return &[]; }
-    unsafe { let p = a.alloc(std::mem::size_of_val(v).div_ceil(8)) as *mut T; std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len()); std::slice::from_raw_parts(p, v.len()) }
+    unsafe { let q = *p as *mut T; std::ptr::copy_nonoverlapping(v.as_ptr(), q, v.len()); *p = p.add(words(v)); std::slice::from_raw_parts(q, v.len()) }
 }
 #[inline]
-fn refill<T: Copy>(d: &mut Vec<T>, s: &[T]) { d.clear(); d.extend_from_slice(s); }
+fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
+/// What an instance has of its own (see `Kept`); reused between instances.
+#[derive(Default)]
+pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
-    /// Moves every type that depends on generic parameters to `ltres`, one entry per distinct type.
+    /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
+    /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{LOCAL, NONE};
-        let base = self.ltres.len();
-        let (ltres, mut last) = (&mut self.ltres, (NONE, 0));
-        let mut slot = |t: &mut u32| if *t & LOCAL == 0 && *t != 0 && g.hasp(*t) {
-            if last.0 != *t { let i = ltres[base..].iter().position(|x| x == t).unwrap_or_else(|| { ltres.push(*t); ltres.len() - 1 - base }); last = (*t, LOCAL | (base + i) as u32); }
-            *t = last.1;
+        use crate::glob::{mods, res, Ty, BASE, LOCAL, NONE};
+        let old = std::mem::take(&mut self.ltres);
+        let mut new = std::mem::take(&mut self.slots);
+        new.clear();
+        let mut memo = [(0u32, 0u32); 32]; // direct-mapped: type -> its entry
+        let mut slot = |t: &mut Ty| {
+            if *t == NONE { return; }
+            if *t & LOCAL != 0 { *t = res(g, &old, *t); }
+            // Unresolved is fine where it does not matter.
+            if *t & LOCAL == 0 && !g.hasp(*t) { return; }
+            let b = *t & BASE;
+            let m = &mut memo[(b & 31) as usize];
+            if m.0 != b { *m = (b, new.iter().position(|x| *x == b).unwrap_or_else(|| { new.push(b); new.len() - 1 }) as u32); }
+            *t = LOCAL | m.1 | mods(*t) << 24;
         };
         for i in &mut self.insts {
             slot(&mut i.ty);
@@ -109,6 +123,7 @@ impl Body {
         }
         for l in &mut self.locals { slot(&mut l.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
+        (self.ltres, self.slots) = (new, old);
     }
     /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
     pub fn settle(&mut self, g: &crate::glob::G) {
@@ -125,36 +140,53 @@ impl Body {
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
-        let a = &g.arena;
-        let k = Kept { insts: keep(a, &self.insts), extra: keep(a, &self.extra), locals: keep(a, &self.locals), labels: keep(a, &self.labels), loops: keep(a, &self.loops), bigs: keep(a, &self.bigs), params: keep(a, &self.params),
-            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
-        &keep(a, &[k])[0]
+        let head = std::mem::size_of::<Kept>() / 8;
+        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls);
+        let k = g.arena.alloc(n);
+        let mut q = unsafe { k.add(head) };
+        let p = &mut q;
+        let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+        unsafe { (k as *mut Kept).write(r); }
+        k as *const Kept
     }
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear();
         self.sret = NOREF; self.ncalls = 0; self.unsorted = false; self.max_stack_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
-    /// Makes `self` the instance of generic body `s` for `args`. All types that depend on parameters sit in
-    /// `ltres` (see `keep`), so nothing else needs a look: codegen resolves them as it does inferred types.
-    pub fn instantiate(&mut self, g: &crate::glob::G, s: &Kept, args: &[u32]) {
-        use crate::glob::{mods, res};
-        refill(&mut self.insts, s.insts); refill(&mut self.extra, s.extra); refill(&mut self.locals, s.locals); refill(&mut self.labels, s.labels); refill(&mut self.loops, s.loops); refill(&mut self.bigs, s.bigs);
-        refill(&mut self.bigcross, s.bigcross); refill(&mut self.gcalls, s.gcalls);
-        (self.sret, self.ncalls, self.unsorted, self.max_stack_args) = (s.sret, s.ncalls, s.unsorted, s.max_stack_args);
-        self.ltres.clear();
-        for &t in s.ltres { self.ltres.push(if t & crate::glob::LOCAL == 0 { g.subst(t, args) } else { t }); }
-        self.params.clear();
-        for &p in s.params {
-            if p & PARAMT == 0 { self.params.push(p); continue; }
-            let l = p & !PARAMT;
-            let t = res(g, &self.ltres, self.locals[l as usize].ty);
-            let y = g.layout(t);
-            if mods(t) != 0 && g.is_fat(t) { self.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { self.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { self.params.push(l | PM_PTR << 30); }
-        }
+    pub fn ir(&self) -> Ir<'_> {
+        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs,
+            sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted }
     }
     #[inline]
-    pub fn cval(&self, r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(self.bigs[ri(r)]), _ => None } }
+    pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
+}
+#[inline]
+fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(bigs[ri(r)]), _ => None } }
+impl<'a> Ir<'a> {
+    #[inline]
+    pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
+    /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
+    /// so nothing else needs a look: codegen resolves them as it does inferred types.
+    pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
+        use crate::glob::{mods, res, Tk, LOCAL};
+        let Tk::Tuple(a, n) = g.tys[targs as usize] else { unreachable!() };
+        let args = g.tylist.slice(a as usize, n as usize);
+        // Passing on all of one's own arguments is common: the other methods of an impl.
+        let own_args = |t| g.canon(t) && matches!(g.tys[t as usize], Tk::Tuple(_, k) if k == n);
+        own.ltres.clear(); own.params.clear();
+        for &t in self.ltres { own.ltres.push(if t & LOCAL != 0 { t } else if own_args(t) { targs } else { g.subst(t, args) }); }
+        let b = Ir { ltres: &own.ltres, ..*self };
+        for &p in self.params {
+            if p & PARAMT == 0 { own.params.push(p); continue; }
+            let l = p & !PARAMT;
+            let t = res(g, b.ltres, b.locals[l as usize].ty);
+            let y = g.layout(t);
+            if mods(t) != 0 && g.is_fat(t) { own.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { own.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { own.params.push(l | PM_PTR << 30); }
+        }
+        Ir { params: &own.params, ..b }
+    }
 }
 /// Truncates `v` to scalar kind `k` and re-extends: the canonical constant form.
 #[inline]
