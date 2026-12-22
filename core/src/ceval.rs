@@ -13,7 +13,8 @@ fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().p
 struct Cv { v: i64, obj: u32 } // obj: 0 none, else local object + 1; objects >= GLOB are global
 const GLOB: u32 = 1 << 30;
 #[derive(Default)]
-struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
+struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)> /* in the order of places */, align: u32, id: u32 }
+impl Mem { fn reloc(&self, at: usize) -> Result<usize, usize> { if self.relocs.last().is_none_or(|r| (r.0 as usize) < at) { Err(self.relocs.len()) } else { self.relocs.binary_search_by_key(&at, |r| r.0 as usize) } } }
 
 thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
@@ -108,7 +109,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
         if lent && holds(g, t, o, off) & 1 != 0 { fail(tk, "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
         if mods(t) != 0 {
             let (k, to) = g.deref(t);
-            let Some(r) = ob.relocs.iter().find(|r| r.0 == off) else { continue };
+            let Some(r) = ob.reloc(off as usize) else { continue };
             let x = unsafe { &*g.objs[r.1 as usize] };
             if x.own != NONE { continue; }
             if kind != 2 && (k == MUTREF || k == MPTR) { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
@@ -134,21 +135,18 @@ fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
 }
 /// What is in the value of type `ty` at `off` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
 /// also of an `Option<Cell<_>>`. rustc looks at the expressions instead and knows less, but where it differs nobody can tell.
-fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 {
-    let may = |t| g.cells(t) as u8 | (g.has_glue(t) as u8) << 1;
-    let ob = unsafe { &*g.objs[o as usize] };
-    let (mut r, mut todo) = (0, vec![(ty, off)]);
-    while let Some((t, off)) = todo.pop() {
-        let m = may(t);
-        if m & !r == 0 { continue; }
-        match g.tys[t as usize] {
-            Tk::Array(el, n) => { let z = g.layout(el).size; todo.extend((0..n as u32).map(|i| (el, off + i * z))); }
-            Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => r |= m,
-            Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => { r |= 1; todo.extend(live(g, t, ob, off)); }
-            _ => { if g.adt(t).is_some_and(|a| a.drop != 0) { r |= 2; } todo.extend(live(g, t, ob, off)); }
-        }
+fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 { let mut r = 0; seek(g, ty, unsafe { &*g.objs[o as usize] }, off, &mut r); r }
+fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
+    let m = g.cells(t) as u8 | (g.has_glue(t) as u8) << 1;
+    if m & !*r == 0 { return; }
+    match g.tys[t as usize] {
+        // What an element holds is decided by its bytes, so one like that before it is not looked at.
+        Tk::Array(el, n) => { let z = g.layout(el).size as usize; let at = |i: usize| off as usize + i * z; for i in 0..(if z == 0 { n.min(1) } else { n }) as usize { if i == 0 || ob.bytes[at(i)..at(i + 1)] != ob.bytes[at(i - 1)..at(i)] { seek(g, el, ob, at(i) as u32, r); if m & !*r == 0 { return; } } } return; }
+        Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => { *r |= m; return; }
+        Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => *r |= 1,
+        _ => if g.adt(t).is_some_and(|a| a.drop != 0) { *r |= 2; }
     }
-    r
+    for (ft, at) in live(g, t, ob, off) { seek(g, ft, ob, at, r); }
 }
 /// The object of a static, for its address: it need not have a value yet.
 fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
@@ -439,8 +437,8 @@ impl Vm<'_> {
         let at = p.v as usize + off;
         let (bytes, rel) = if p.obj >= GLOB {
             let o = object(self.g, p.obj - GLOB, || self.tok(), self.stat);
-            (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 }))
-        } else if p.obj != 0 { let Some(m) = self.mem.get(p.obj as usize - 1) else { self.bad("a dangling pointer is used in a constant") }; (&m.bytes, m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1)) } else { self.bad("invalid constant expression") };
+            (&o.bytes, o.reloc(at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 }))
+        } else if p.obj != 0 { let Some(m) = self.mem.get(p.obj as usize - 1) else { self.bad("a dangling pointer is used in a constant") }; (&m.bytes, m.reloc(at).ok().map(|i| m.relocs[i].1)) } else { self.bad("invalid constant expression") };
         if n == self.g.pw as usize { if let Some(r) = rel { return r; } }
         let mut x = [0u8; 8];
         for (i, x) in x.iter_mut().enumerate().take(n) { *x = *bytes.get(at + i).unwrap_or(&0); }
@@ -454,11 +452,11 @@ impl Vm<'_> {
         let m = &mut self.mem[p.obj as usize - 1];
         if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
-        m.relocs.retain(|r| r.0 as usize != at);
-        if v.obj != 0 { m.relocs.push((at as u32, v)); }
+        let new = (at as u32, v);
+        match m.reloc(at) { Ok(i) => if v.obj != 0 { m.relocs[i] = new; } else { m.relocs.remove(i); }, Err(i) => if v.obj != 0 { m.relocs.insert(i, new); } }
     }
     /// Is there an address at `off`? Of a type with less alignment than that.
-    fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.relocs.iter().any(|r| r.0 as usize == at)) } }
+    fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).reloc(at).is_some() } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.reloc(at).is_ok()) } }
     /// Copies a value of type `ty` to `n` places, one after the other.
     fn copy(&mut self, mut d: Cv, src: Cv, ty: Ty, n: u32) {
         let l = self.g.layout(ty);
