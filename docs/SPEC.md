@@ -316,7 +316,7 @@ name may occur once in a pattern, and once in a parameter list.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
 - `!` occurs only as a fn return type; it is also the type of diverging expressions.
 - Layout of `repr(Rust)` types (docs/design/layout.md): field order and padding are the implementation's choice, but what Rust guarantees must hold:
-  `Option<T>` (and any enum of the same shape) of `&T`, `&mut T`, fn pointers, and later `Box`, `NonNull` and `NonZero*` has the size,
+  `Option<T>` (and any enum of the same shape) of `&T`, `&mut T`, fn pointers, `Box`, `NonNull` and `NonZero*` has the size,
   alignment and C ABI of `T`, with `None` all zero. Beyond that sizes and offsets are those of rustc 1.100 (fields ordered by alignment, invalid values
   of `bool`, `char`, references and enums hold the tag, also through several levels), because programs and upstream tests assert them.
 - A type containing itself without indirection is an error and must be detected, not looped on. Same for cycles among
@@ -652,6 +652,8 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   An object has its trait only if its associated types satisfy the bounds that the trait has for them.
 - **Casts between raw pointers of two words**: if the one does not coerce to the other, both must end in the same kind of type: `str` or a slice, the same parameter, or objects of the same trait
   with the same arguments, where the target has no auto trait that the source lacks (E0606, E0607, E0804). To a pointer of one word always.
+- **`Box<T>`**, `T` with or without a size, is in the prelude. `*b` is a place that `b` owns: it can be moved out of, whole or in parts, and be given a value again; only what is still there is dropped, the memory is freed always.
+  `Box<T>` to `Box<dyn A>` and `Box<[T; N]>` to `Box<[T]>` coerce. `self: Box<Self>`; a `Box` of something callable can be called, `Box<dyn FnOnce(A) -> B>` once.
 - **Coercion of structs**: `S<T>` to `S<U>` with an impl of `CoerceUnsized`: the one field that differs is coerced, the others are copied.
 - No higher-ranked bounds except in `dyn` and `Fn`, no specialisation.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
