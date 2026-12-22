@@ -1241,11 +1241,12 @@ impl<'g> Fx<'g> {
         self.p += 1;
         if self.p == end { self.p += 1; return Self::unit(); }
         let ns = std::mem::replace(&mut self.nostruct, false);
-        // Tuple or parenthesised? Only known at the comma, so scan for one at this depth.
-        let mut q = self.p; let mut tup = false;
-        while q < end { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::COMMA => { tup = true; break; } _ => {} } q += 1; }
-        let r = if !tup { self.expr(want, dst) } else {
-            let w = if want == NONE { NONE } else { self.norm(want, false) };
+        // Tuple or parenthesised? The comma after the first element tells. Only if a tuple is expected,
+        // which either could be, must that be known before parsing it.
+        let w = if want == NONE { NONE } else { self.norm(want, false) };
+        let mut first = None;
+        let tup = if w == NONE || self.is_var(w) { let e = self.expr(NONE, dst); let more = self.p != end; first = Some(e); more } else { matches!(self.lk_any(w), Lt::Tuple(..)) && self.has_comma(self.p, end) };
+        let r = if !tup { match first { Some(e) => e, None => self.expr(want, dst) } } else {
             let known = w != NONE && w & LOCAL == 0 && self.conc(w) && mods(w) == 0 && matches!(self.g.tys[w as usize], Tk::Tuple(..));
             // Without a layout yet (parameters, inference variables) elements still coerce.
             let part = if known || w == NONE || mods(w) != 0 { None } else if let Lt::Tuple(a, n) = self.lk(w) { Some((a, n)) } else { None };
@@ -1260,7 +1261,7 @@ impl<'g> Fx<'g> {
                 if known { let l = self.g.layout(et); off = up(off, l.align); self.init(et, Dst { p: ds.p, off: ds.off + off as u32 }); off += l.size as u64; tys.push(et); }
                 else {
                     if let Some((a, n)) = part { if i < n { et = self.telem(w, a, i); if self.is_var(et) { et = NONE; } } }
-                    let e = self.expr(et, ND);
+                    let e = match first.take() { Some(e) => e, None => self.expr(et, ND) };
                     let e = self.coerce(e, et);
                     let e = self.rv(e);
                     if self.sh(e.ty) == t::NEVER { self.p = end; self.nostruct = ns; self.p += 1; return e; }
@@ -1281,6 +1282,28 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `)`"); }
         self.p += 1;
         r
+    }
+    /// Is there a comma in `q..end` outside brackets and generic argument lists? Those follow `::`, or
+    /// a type name after `as`; any other `<` compares.
+    fn has_comma(&self, mut q: u32, end: u32) -> bool {
+        while q < end {
+            let t = self.g.tok(q);
+            match t & 63 {
+                k::COMMA => return true,
+                k::LP | k::LB | k::LC => q += t >> 6,
+                k::PATH if self.g.tok(q + 1) == k::LT => { q = self.g.skip_angles(q + 1); continue; }
+                k::KW if t == kw(s::AS) => {
+                    q += 1;
+                    while matches!(self.g.tok(q) & 63, k::STAR | k::AND | k::ANDAND | k::LIFE) || matches!(self.g.tok(q), x if x == kw(s::CONST) || x == kw(s::MUT)) { q += 1; }
+                    while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) != k::LT { q += 2; }
+                    if self.g.tok(q + 1) == k::LT { q = self.g.skip_angles(q + 1); continue; }
+                    continue;
+                }
+                _ => {}
+            }
+            q += 1;
+        }
+        false
     }
     fn array(&mut self, want: Ty, dst: Dst) -> E {
         let end = self.p + (self.t() >> 6);
@@ -1760,7 +1783,7 @@ impl<'g> Fx<'g> {
         self.eat(k::OR);
         // Any `|` at this depth?
         let mut q = self.p; let mut alts = false;
-        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::OR => { alts = true; break; } k::COMMA | k::RP | k::RC | k::FATARROW | k::EQ | k::EOF | k::COLON | k::SEMI => break, k::KW if t == kw(s::IF) || t == kw(s::IN) => break, _ => {} } q += 1; }
+        loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::PATH if self.g.tok(q + 1) == k::LT => { q = self.g.skip_angles(q + 1); continue; } k::OR => { alts = true; break; } k::COMMA | k::RP | k::RC | k::FATARROW | k::EQ | k::EOF | k::COLON | k::SEMI => break, k::KW if t == kw(s::IF) || t == kw(s::IN) => break, _ => {} } q += 1; }
         if !alts { return self.pat1(e, mode, fail); }
         let ok = self.label();
         let tagc = self.tagc;
@@ -1801,8 +1824,8 @@ impl<'g> Fx<'g> {
             }
             k::LP => {
                 let end = self.p + (t >> 6);
-                let mut q = self.p + 1; let mut tup = q == end || self.g.tok(q) == k::DOT2;
-                while q < end { let x = self.g.tok(q); match x & 63 { k::LP | k::LB | k::LC => q += x >> 6, k::COMMA => { tup = true; break; } _ => {} } q += 1; }
+                let q = self.p + 1; let mut tup = q == end || self.g.tok(q) == k::DOT2;
+                tup = tup || self.has_comma(q, end);
                 self.p += 1;
                 if !tup { self.pattern(e, mode, fl); } else {
                     let (e, mode) = self.strip(e, mode);
