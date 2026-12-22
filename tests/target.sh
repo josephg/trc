@@ -3,21 +3,30 @@
 # Runs on a machine that can run the programs: wasm needs wasmtime. Expected results are kept in ORACLE (default target/oracle/TARGET).
 # A test may be a directory with a main.rs. Fails unless every file is ok.
 # WITH_BIN=DIR: do not compile, take DIR/<file with _ for /> (made on another machine).
-ulimit -t 20; cc=$1 T=$2; shift 2; cd "$(dirname "$0")/.."; O=${ORACLE:-$PWD/target/oracle}/$T; W=$(mktemp -d); mkdir -p "$O"; export cc T O W
+# REMOTE=HOST: run the programs there by ssh (tests/remote.sh, which is careful with it); the only way for x86_64-unknown-freebsd. ORACLE_TARGET: the target
+# whose results count, for FreeBSD that of this host, since rustc has no standard library for it here. Tests that ask for the target need one that is close.
+ulimit -t 20; cc=$1 T=$2; shift 2; cd "$(dirname "$0")/.."; W=$(mktemp -d); OT=${ORACLE_TARGET:-$T}
+case $T in *freebsd) [ -n "$REMOTE" ] || { echo "$T: needs REMOTE=HOST"; exit 1; }; OT=${ORACLE_TARGET:-$(rustc -vV | sed -n 's/^host: //p')};; esac
+O=${ORACLE:-$PWD/target/oracle}/$OT; mkdir -p "$O"; export cc T OT O W GOT=
 # abort() loses what stdout still holds (not on macOS); our programs end with exit(101), which does not. So the oracle runs without a
 # buffer, or where that is not possible (wasm), its output need only be the beginning of ours if it panics.
-run= ora=; case $T in wasm32-wasip1) run="wasmtime run" ora=$run;; *linux-gnu) ora="stdbuf -o0";; esac; export run ora V=$(rustc -V | cut -d' ' -f2)
+run= ora=; case $OT in wasm32-wasip1) run="wasmtime run" ora=$run;; *linux-gnu) ora="stdbuf -o0";; esac; export run ora V=$(rustc -V | cut -d' ' -f2)
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
-one() { f=${1%/} k=${1//\//_} all=$1; [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V; cat $all) | git hash-object --stdin); e=$O/$k.$h
+one() { f=${1%/} k=${1//\//_} all=$1; [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V; cat $all) | git hash-object --stdin); e=$O/$k.$h; case $f in tests/run_freebsd/*) e=$W/$k.said; sed -n 's|^//= ||p' "$f" > "$e";; esac
   if [ ! -s "$e" ]; then # oracle: 134 and 101 are both a panic
-    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort --target $T "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
+    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
+  if [ -n "$GOT" ]; then [ -f "$GOT/$k" ] || { echo "COMPILE-FAIL $f: $(head -2 "$W/bin.$k.err" 2>/dev/null | tr '\n' ' ')"; return; }; cmp -s "$e" "$GOT/$k" || { [ $k = tests_run_libc_21_libm.rs ] && close "$e" "$GOT/$k"; } && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$GOT/$k" | head -${LINES_:-4} | cut -c1-200; }; return; fi
   if [ -n "$WITH_BIN" ]; then b=$WITH_BIN/$k; [ -f "$b" ] || { echo "MISSING $f"; return; }
   else b=$W/$k.out; limit 10 "$cc" --target $T "$f" -o "$b" 2>"$W/$k.err" || { echo "COMPILE-FAIL $f: $(head -2 "$W/$k.err" | tr '\n' ' ')"; return; }; fi
   limit 20 $run "$b" > "$W/$k.got" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.got"
   # The part of the oracle's output that got out before a panic.
   if [ -n "$ora" ] && [ "$ora" = "$run" ] && [ $r = 101 ] && [ "$(tail -c 9 "$e")" = "exit 101" ]; then n=$(($(wc -c < "$e") - 9)); { [ $n = 0 ] || cmp -s <(head -c $n "$e") <(head -c $n "$W/$k.got"); } && { echo "ok $f"; rm -f "$b" "$W/$k".*; return; }; fi
   cmp -s "$e" "$W/$k.got" && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$W/$k.got" | head -${LINES_:-4} | cut -c1-200; }; rm -f "$W/$k".*; }
-export -f one limit
+# The same but for the last digit: another libm.
+close() { paste "$1" "$2" | perl -ne '($a, $b) = /^(\w{16})\t(\w{16})$/ or (($a, $b) = split /\t|\n/ and $a eq $b) ? next : exit 1; exit 1 if abs(hex($a) - hex($b)) > 2'; }
+make() { f=${1%/} k=${1//\//_}; [ -d "$1" ] && f=$f/main.rs; if [ -n "$WITH_BIN" ]; then cp "$WITH_BIN/$k" "$W/bin/"; else limit 10 "$cc" --target $T "$f" -o "$W/bin/$k" 2> "$W/bin.$k.err"; fi; }
+export -f one limit make close
+if [ -n "$REMOTE" ]; then mkdir "$W/bin"; printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'make {}'; tests/remote.sh "$REMOTE" "$W/bin" "$W/remote" || { rm -rf "$W"; exit 1; }; GOT=$W/remote; fi
 printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null > "$W/log"; grep -v '^ok' "$W/log"; echo "$T: $(grep -c '^ok' "$W/log") ok, $(grep -cE '^(FAIL|ORACLE|MISS|COMPILE)' "$W/log") bad"; [ $# -ge 1 ] && [ $(grep -c '^ok' "$W/log") = $# ]; r=$?; rm -rf "$W"; exit $r

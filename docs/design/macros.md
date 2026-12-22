@@ -31,6 +31,27 @@ from arguments, keep theirs. All other code goes on working with symbols. A macr
 in its own context looks in the context around it, among the variables that existed then (`scope_x`).
 `$crate` is written as `crate`: there is one crate.
 
+## `macro`
+A `macro` is compiled like a `macro_rules!`; `define` tells them apart by the keyword before the name. It is an item of its piece (`Piece::macros`) and entered in the names table under
+`MACSYM | name` in its module with its visibility: those written in the source before the marks are walked (`scopes`), so their order does not matter, those made by macros when their piece is.
+The contexts of its expansions do not say `GLOBAL` but `HYGIENIC` + module. From a token, `G::site` goes along the calls to the first such context: that is the module from which the name is seen. What a
+`macro_rules!` writes counts as written where it is called, as in rustc. `G::near` decides for the first name of a path: the module of the `macro` if it has the name; else the place of the call, but only for names that
+a `macro` wrote there (`Shared::own`, noted when expansions are entered); else that is an error. While `Fx` reads such a path, `module` is that of the `macro` and `home` the real one (`at_site`), so the rest of the path
+and its privacy need nothing else; arguments in it (`Vec::<$t>`) go by their own tokens. Imports ask the same two questions. Programs without a `macro` pay one comparison per path (`sited`).
+
+Not done: names of items that a `macro` writes are entered under their plain name, so code outside can see them and two calls clash. That needs a symbol per name and context as for locals.
+
+A macro with `#[rustc_builtin_macro]` is only its name (`Native::Item`); its rules are not read. When it is called, the prelude of macros is asked for that name.
+
+## Metavariable expressions
+`$$` is a run that starts at the second `$`. The others are steps of their own (`Out::Count`, `Index`, `Len`, `Concat`); `count`, `ignore` and `concat` count as uses of their variables, which decides how often a repetition
+repeats. The transcriber keeps a stack of the repetitions around it (`reps`: which one, of how many). `concat` can make names that nobody has seen, also in bodies, where the tables per symbol have their
+size (`G::nsym`). Such a name always comes with a context, and variables with a context have slots of their own, so `Fx::scope` need not grow.
+
+## Unstable features
+Chunks are read in parallel and `#![feature]` may be in another one, so uses are noted (`G::needs`) and looked at when all items are collected (`check_features`); from then on the answer is known at once. Our core is exempt.
+Other features are not checked.
+
 ## Scopes
 Textual scope is a linked list of definitions; a log says from which position on which entry holds. Path-based names (`#[macro_export]`, `use m as n`) are in the names table, in a
 namespace of their own. Local macros are linked the same way and end with their block. In a fn, what a name means is remembered per textual scope.

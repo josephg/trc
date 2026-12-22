@@ -6,7 +6,8 @@ is not a crate of its own. The last crate is main.rs. The part `//@ expected` is
 `io` is there if a crate asks for it: `io::n(i64)` prints a number, `io::s(&str)` text.
 derust makes each program twice, with -j 1 and with -j 8, which must be the same; the libraries as well in both ways.
 In DIR_err the last crate that has `//~` in it must be rejected in that line (`//~file`: anywhere in that file), those before it accepted. Its first line is `// E0603: why`, or
-`// -: why` if rustc has no code for it; for rustc the code is compared. --hash: the programs are not run, and one hash over all of them is printed, which must not depend on the host. Several marks: any of these lines. `//~+` is a place that counts for a later crate."""
+`// -: why` if rustc has no code for it; for rustc the code is compared. --hash: the programs are not run, and one hash over all of them is printed, which must not depend on the host. Several marks: any of these lines. `//~+` is a place that counts for a later crate.
+With REMOTE=HOST in the environment the programs run there (tests/remote.sh)."""
 import hashlib, os, re, resource, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
@@ -17,6 +18,7 @@ if hashes is not None: a.remove('--hash')
 if '--target' in a: i = a.index('--target'); target = a[i:i + 2]; del a[i:i + 2]
 if '-j' in a: i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]
 D, cc, cases = a[0].rstrip('/'), a[1], a[2:] or sorted(f for f in os.listdir(a[0]) if f.endswith('.rs'))
+remote, wants = os.environ.get('REMOTE'), {}
 rustc, err, wasm = os.path.basename(cc) == 'rustc', D.endswith('_err'), bool(target) and 'wasm' in target[1]
 if not rustc: cc = os.path.abspath(cc)
 IO = """extern "C" { fn putchar(c: i32) -> i32; }
@@ -66,6 +68,10 @@ def one(name):
         else:
             if err: return 'nothing is marked'
             if hashes is not None: programs.append(open(f'{d}/main', 'rb').read()); hashes[name] = hashlib.sha256(programs[0]).hexdigest(); continue
+            if remote:
+                programs.append(open(f'{d}/main', 'rb').read()); wants[name] = want
+                if mode == '1': os.link(f'{d}/main', f'{T}/bin/{name}')
+                continue
             r, o, e = run((['wasmtime', 'run'] if wasm else []) + ['./main'], d)
             if r: return f'the program ends with {r}: {e[:200]}'
             if bless: open(f'{D}/{name}', 'w').write(re.sub(r'(?ms)^//@ expected\n.*', '', text) + '//@ expected\n' + o); continue
@@ -73,7 +79,12 @@ def one(name):
             programs.append(open(f'{d}/main', 'rb').read())
     if len(programs) == 2 and programs[0] != programs[1]: return '-j changes the program'
 with tempfile.TemporaryDirectory() as T:
+    os.mkdir(f'{T}/bin')
     with ThreadPoolExecutor(jobs) as ex: res = list(zip(cases, ex.map(one, cases)))
+    if wants:
+        subprocess.run([os.path.dirname(os.path.abspath(__file__)) + '/remote.sh', remote, f'{T}/bin', f'{T}/out'], check=True)
+        def got(c): o = open(f'{T}/out/{c}', encoding='utf8', errors='replace').read(); return None if o == (wants[c] or '') + 'exit 0\n' else f'prints {o[:200]!r}, not {(wants[c] or "")[:200]!r}'
+        res = [(c, b or c in wants and got(c)) for c, b in res]
 bad = [(c, b) for c, b in res if b]
 for c, b in bad: print('BAD', c, b.replace('\n', ' '))
 if hashes is not None: print('hash', D, target[1], hashlib.sha256(repr(sorted(hashes.items())).encode()).hexdigest()[:16])

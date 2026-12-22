@@ -10,7 +10,7 @@ extern "C" {
 }
 
 pub fn reserve(bytes: usize) -> *mut u8 {
-    let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE
+    let flags = if cfg!(target_os = "macos") { 0x1002 | 0x40 } else if cfg!(target_os = "freebsd") { 0x1002 | 0x20000 } else { 0x22 | 0x4000 }; // PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE
     let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags, -1, 0) };
     assert!(p as isize != -1, "mmap of {bytes} bytes failed");
     // A crash should not write all of this to a core file.

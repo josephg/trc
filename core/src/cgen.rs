@@ -61,10 +61,13 @@ impl Fx<'_> {
         self.want(k::COLON, "`:`");
         let at = self.p;
         let ty = self.ty();
-        if !self.deferred && !(t::BOOL..t::STR).contains(&ty) { fail(at, format!("`{}` is forbidden as the type of a const generic parameter", self.tn(ty))); }
+        if !self.deferred && !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty) { fail(at, format!("`{}` is forbidden as the type of a const generic parameter", self.tn(ty))); }
         self.p = p;
         ty
     }
+    /// An enum without fields, which may be the type of a constant with a feature that core uses. (That it derives `ConstParamTy` is not checked.)
+    #[cold]
+    fn adt_const(&self, ty: Ty) -> bool { ty & LOCAL == 0 && mods(ty) == 0 && self.g.is_cenum(ty) && (self.g.in_core(self.module) || self.g.syms.find("adt_const_params").is_some()) }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
     pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
         let mut l = vec![];
@@ -107,7 +110,7 @@ impl Fx<'_> {
         let (p, want) = (self.p, self.carg_ty(of, i));
         let (ty, v) = self.const_num(want, true);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
-        if !(t::BOOL..t::STR).contains(&ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
+        if !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.

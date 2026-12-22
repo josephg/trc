@@ -29,7 +29,7 @@ impl Fx<'_> {
         let g = self.g;
         // Most have a variable in them. What is behind them is far away.
         let t = g.tok(q + 1);
-        if t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return None; }
+        if t & 63 == k::IDENT && self.scope.get((t >> 6) as usize).is_some_and(|v| *v != 0) && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return None; }
         let e = q + (g.tok(q) >> 6) + 1;
         // What is written to is no constant.
         if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ { return None; }
@@ -66,7 +66,7 @@ impl Fx<'_> {
     }
     /// A scrutinee that is constant and ends at the token `t`, if the patterns have a `ref`.
     pub(super) fn held_all(&mut self, t: u32) -> Option<E> {
-        if self.cmode || !matches!(self.t() & 63, k::INT..=k::BSTR | k::LP | k::LB | k::IDENT | k::LT | k::NTO | k::MACID | k::LC | k::MINUS | k::BANG | k::KW) || self.t() & 63 == k::IDENT && self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH { return None; }
+        if self.cmode || !matches!(self.t() & 63, k::INT..=k::BSTR | k::LP | k::LB | k::IDENT | k::LT | k::NTO | k::MACID | k::LC | k::MINUS | k::BANG | k::KW) || self.t() & 63 == k::IDENT && self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH { return None; }
         let p = self.p;
         let ends = |s: &Self, q: &u32| s.g.tok(*q) & 63 == t || t == k::SEMI && s.g.tok(*q) == kw(s::ELSE);
         self.unsure = false;
@@ -105,7 +105,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
         match self.t() & 63 {
-            k::IDENT | k::KW if self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH => false,
+            k::IDENT | k::KW if self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH => false,
             k::INT..=k::BSTR | k::MACID | k::LP | k::LB | k::LC | k::MINUS | k::BANG | k::AND | k::ANDAND | k::IDENT | k::KW | k::LT | k::NTO => { let p = self.p; self.unsure = false; let r = self.prom_unary(p, false).is_some(); self.p = p; r && !(self.unsure && self.g.tok(p - 1) == k::ANDAND) }
             _ => false,
         }

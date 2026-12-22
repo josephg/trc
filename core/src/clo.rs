@@ -193,7 +193,11 @@ impl Fx<'_> {
     fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) { let f = &self.g.fns[f as usize]; let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI); }
+        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) {
+            let f = &self.g.fns[f as usize];
+            if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
+            let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI);
+        }
         let l = self.tuple(&l);
         E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
     }
@@ -297,7 +301,7 @@ impl Fx<'_> {
         let ty = self.sh(e.ty());
 
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
-        if self.kctx && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
+        if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         if let Lt::FnPtr(l) = self.lk_any(ty) { if marks(&self.elems(l)).1 & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }

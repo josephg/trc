@@ -370,6 +370,7 @@ impl Wasm {
             }
             p += 1;
         }
+        self.widen();
         for e in 0..self.evs.len() {
             let (i, l) = self.evs[e];
             let li = l as usize;
@@ -383,6 +384,22 @@ impl Wasm {
             self.start.push((s, !end, l | (lp as u32) << 31));
             if lp { self.ends.push(i); }
         }
+    }
+    /// `'a: loop { for .. { continue 'a } .. }`: the last jump to `'a` can be before the last one of the loop in it. Then the outer loop ends with the inner one.
+    fn widen(&mut self) {
+        let mut l: Vec<(u32, u32, u32, u32)> = (0..self.last.len()).filter(|&i| self.last[i] != 0).map(|i| (self.pos[i], self.last[i], i as u32, 0)).collect();
+        if l.len() < 2 { return; }
+        l.sort_unstable();
+        let mut wider = false;
+        for i in (0..l.len()).rev() {
+            let mut k = i + 1;
+            while k < l.len() && l[k].0 < l[i].1 { l[i].1 = l[i].1.max(l[k].1); k = l[k].3 as usize; }
+            l[i].3 = k as u32;
+            let x = l[i];
+            if self.last[x.2 as usize] != x.1 { self.last[x.2 as usize] = x.1; self.evs.push((x.1 - 1, x.2)); wider = true; }
+        }
+        // Of those that end at the same place the inner ones come first.
+        if wider { let pos = &self.pos; self.evs.sort_by_key(|x| (x.0, !pos[x.1 as usize])); }
     }
     /// Opens what begins at positions up to `p`.
     fn open(&mut self, next: &mut usize, p: u32) {
