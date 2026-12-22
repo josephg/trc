@@ -217,6 +217,19 @@ impl G {
         go(self, b, &mut vec![], &mut out);
         out
     }
+    /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
+    pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
+        let Some(want) = self.dyn_ref(to, from) else { return 0 };
+        let begins = |mut b: Bound| loop {
+            if b == want { return true; }
+            let x = self.traits[b.tr as usize];
+            let Some(s) = self.bounds.slice(x.b0 as usize, x.ns as usize).iter().find(|s| s.tr & BIND == 0 && !self.is_auto(s.tr)) else { return false };
+            b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) };
+        };
+        let b = self.dyn_ref(from, from).unwrap();
+        if begins(b) { return 0; }
+        self.slots(b).iter().position(|s| matches!(s, Slot::Up(b) if begins(*b))).unwrap() as u32 + 3
+    }
     /// The slot of fn `f` in the vtable of the object that is `Self` in `args`, those of the trait of `f`.
     pub fn slot_of(&self, f: u32, args: Ty) -> u32 {
         let me = self.tuple_of(args)[0];
@@ -352,6 +365,18 @@ impl Fx<'_> {
         self.ltl.extend(l);
         g.bounds.slice(x.b0 as usize, x.ns as usize).iter().find_map(|s| if s.tr & BIND != 0 { None } else { let args = self.inst(s.args, gv); self.sup_args(Bound { tr: s.tr, args }, tr) })
     }
+    /// The arguments of all supertraits `tr` of `b`, and its own.
+    fn all_sup(&mut self, b: Bound, tr: u32, out: &mut Vec<Ty>) {
+        let g = self.g;
+        if b.tr == tr { if !out.iter().any(|x| self.same(*x, b.args) == 2) { out.push(b.args); } return; }
+        if b.tr & BIND != 0 { return; }
+        if g.traits[b.tr as usize].state == 0 { crate::trait_bounds(g, b.tr as usize); }
+        let x = g.traits[b.tr as usize];
+        let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        for s in g.bounds.slice(x.b0 as usize, x.ns as usize) { if s.tr & BIND == 0 { let args = self.inst(s.args, gv); self.all_sup(Bound { tr: s.tr, args }, tr, out); } }
+    }
     /// From here on it is known what holds for `dyn` type `t`.
     #[cold]
     #[inline(never)]
@@ -374,12 +399,35 @@ impl Fx<'_> {
         if let Lt::Dyn(d2, l2) = if mods(f) == 0 { self.lk(f) } else { Lt::Var } {
             let Lt::Dyn(d1, l1) = self.lk(o) else { unreachable!() };
             if d1 == d2 { return self.unify(l1, l2).then(|| e.typed(w)); }
-            let ((t1, i1, a1), (t2, i2, a2)) = (g.shape(d1), g.shape(d2));
-            if t1 != NONE && t1 != t2 { self.err("unsupported: a trait object as one of a supertrait"); }
+            let ((t1, ..), (_, _, a2)) = (g.shape(d1), g.shape(d2));
             self.know_dyn(f);
-            for a in a1 { if !a2.contains(a) { self.oblige(*a, f, tk); } }
-            if t1 == NONE { return Some(e.typed(w)); }
-            return (i1 == i2 && self.unify(l1, l2)).then(|| e.typed(w));
+            let parts = self.dyn_parts(o, f);
+            let me = self.dyn_parts(f, f)[0];
+            let up = if t1 == NONE { false } else {
+                let mut l = vec![];
+                if me.tr & BIND == 0 { self.all_sup(me, t1, &mut l); }
+                let mine = parts[0].args;
+                let i = if l.len() == 1 { 0 } else { l.iter().position(|x| self.same(*x, mine) != 0)? };
+                if !self.unify(l[i], mine) { return None; }
+                me.tr != t1 || self.same(me.args, mine) != 2
+            };
+            for b in &parts { if g.is_auto(b.tr) && !a2.contains(&b.tr) && self.sup_args(me, b.tr).is_none() { return None; } self.oblige(b.tr, b.args, tk); }
+            if !up { return Some(e.typed(w)); }
+            let F(p, m) = self.unpack(e).v() else { unreachable!() };
+            // Equal supertraits are found only once the types are known.
+            let ty = self.tuple(&[f, o]);
+            let k = self.raw(op::SIZEOF, 0, ty, intr::UPCAST as u32, 0);
+            let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
+            self.set(r, m);
+            let z = self.imm(0);
+            let c = self.bin(op::NE, t::USIZE, k, z);
+            self.br(false, c, end);
+            let k = self.raw(op::SIZEOF, 0, ty, intr::UPCAST as u32, 0);
+            let at = self.e2(op::WADD, t::USIZE, m, k);
+            let v = self.load(t::USIZE, at, 0);
+            self.set(r, v);
+            self.bind(end);
+            return Some(E::new(w, F(p, mk(LOC, r))));
         }
         if self.unsized_(f) { return None; }
         if self.may_open(f) && !g.asks_size(f, &self.env) { self.no_size(f, tk); }

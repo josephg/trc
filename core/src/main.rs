@@ -709,6 +709,7 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
         if mods(t) != 0 { continue; }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
+            Tk::Dyn(d, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
             Tk::Param(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
             _ => {}
         }
