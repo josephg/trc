@@ -327,14 +327,15 @@ def one(a, seed):
     R = random.Random(seed * 7919); f = R.choice(a.mods if a.mods and R.random() < .4 else a.files); b = base(a, f)
     if not b: return 'not usable', ''
     name, src, want = b
-    d = f'{a.tmp}/f{seed}'; shutil.rmtree(d, ignore_errors=True)
+    top = f'{a.tmp}/f{seed}'; shutil.rmtree(top, ignore_errors=True)
+    d = top + '/1/2/3/4/5/6/7/8'   # `../` may lead out of the tree, but not to that of another seed
     F = tree(src, seed, a.flat)
     if a.vis and not narrow(F, R): return 'nothing to narrow', ''
     for x in F.dirs: os.makedirs(os.path.join(d, x), exist_ok=True)
     for f, b in F.files.items(): p = os.path.join(d, f); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
     f, j = d + '/main.rs', [] if a.cc == 'rustc' else ['-j', str(1 + seed % 8)]
     def done(k, m=''):
-        if not a.keep and k != 'FAIL': shutil.rmtree(d, ignore_errors=True)
+        if not a.keep and k != 'FAIL': shutil.rmtree(top, ignore_errors=True)
         return k, (f'{d}/main.rs -s {seed} (from {name}): {m}' if k == 'FAIL' else m)
     c = build(a.cc, f, d + '/a.out', j)
     if a.vis:
@@ -343,7 +344,7 @@ def one(a, seed):
         if r[0] == 'no' and not re.search(r'^error\[E0(603|616|624|451|364|365|423|532|425|433|432|412|599|659|446)\]|^error: .*(private|inaccessible|macro)', r[2], re.M): return done('invalid', why(r))
         if c[0] == r[0] and (c[0] == 'no' or c[1:] == r[1:]): return done('both reject' if c[0] == 'no' else 'both accept')
         # rustc finds the imports in `pub(in crate::a)` only if a macro made the item (SPEC 4.5); we always do.
-        if c[0] == 'runs' and re.search(r'^error\[E0433\].*\n *--> .*\n *\|\n.*pub\(in', r[2], re.M): return done('rustc cannot tell')
+        if c[0] == 'runs' and re.search(r'^error\[E0(433|578)\].*\n *--> .*\n *\|\n.*pub\(in', r[2], re.M): return done('rustc cannot tell')
         return done('FAIL', f'rustc: {why(r)}; compiler: {why(c)}')
     if c[0] == 'runs' and c[1:] == want and not (a.rustc and seed % a.rustc == 0 and a.cc != 'rustc'): return done('ok')
     if a.cc != 'rustc':
