@@ -1,4 +1,4 @@
-mod arm64; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod load; mod mac; mod macho; mod par; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod load; mod mac; mod macho; mod par; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use load::X0;
@@ -13,6 +13,8 @@ static HEAP: heap::Global = heap::Global;
 /// Where `--dep-info` writes the list of files.
 static DEPS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Print the routines instead of writing a program, see tools/routines.sh.
+static ROUTINES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (mut input, mut out, mut threads, mut time, mut reps) = (None, "a.out".to_string(), 0usize, false, 1);
@@ -20,7 +22,7 @@ fn main() {
     let mut cfgs: Vec<String> = vec![];
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--cfg" => { i += 1; cfgs.push(args[i].clone()); } "--dep-info" => { i += 1; let _ = DEPS.set(args[i].clone()); } "--map" => MAP.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
+        match args[i].as_str() { "-o" => { i += 1; out = args[i].clone(); } "--target" => { i += 1; target = target::find(&args[i]).unwrap_or_else(|| { eprintln!("error: unknown target `{}`; known: {}", args[i], target::TARGETS.map(|t| t.name).join(", ")); std::process::exit(2) }); } "-j" => { i += 1; threads = args[i].parse().expect("-j N"); } "--time" => time = true, "--cfg" => { i += 1; cfgs.push(args[i].clone()); } "--dep-info" => { i += 1; let _ = DEPS.set(args[i].clone()); } "--map" => MAP.store(true, Relaxed), "--routines" => ROUTINES.store(true, Relaxed), "--reps" => { i += 1; reps = args[i].parse().expect("--reps N"); } a => input = Some(a.to_string()) }
         i += 1;
     }
     let Some(input) = input else { eprintln!("usage: derust input.rs -o output [-j N] [--time] [--target T] [--cfg X] [--dep-info FILE]"); std::process::exit(2) };
@@ -29,6 +31,20 @@ fn main() {
     std::process::exit(code);
 }
 
+/// For each fn `rt_..`: its name, code, signature on wasm, and relocations, whose targets are such fns too, or the panic routine.
+fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VArr<(u32, u32)>) {
+    let l: Vec<usize> = (NBF as usize..g.fns.len()).filter(|f| g.fns[*f].body != 0 && g.name(g.fns[*f].name).starts_with("rt_")).collect();
+    println!("{} {}", g.target.arch as u32, l.len());
+    for &f in &l {
+        let (i, s) = fnpos[f];
+        let b = batches[i as usize];
+        let c = &cgs[b.worker as usize];
+        let e = (b.f0..b.f1).filter(|x| g.fns[*x as usize].body != 0).map(|x| fnpos[x as usize].1).filter(|x| *x > s).min().unwrap_or(b.end);
+        let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }.iter().map(|x| format!("{x:02x}")).collect();
+        let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize].iter().filter(|r| (s..e).contains(&r.at)).map(|r| format!("{}:{}", r.at - s, if r.target == cg::RPANIC { NONE } else { l.iter().position(|x| *x == r.target as usize).expect("a routine may only call others") as u32 })).collect();
+        println!("{} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","));
+    }
+}
 /// Generates code for every requested instance, including those requested while doing so.
 fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<link::Batch>, threads: usize, errs: &Mutex<Vec<CompileError>>) {
     let (next, busy) = (Alone(AtomicUsize::new(0)), Alone(AtomicUsize::new(0)));
@@ -51,7 +67,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                         let ins = g.inst_at(i);
                         let mut r = link::Batch { worker: w as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            if ins.f <= FDROP { c.depth(ins.depth); return if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            if ins.f < NBF { c.depth(ins.depth); return if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }.instance(g, ins.args, &mut own);
                             c.depth(ins.depth);
                             c.func(g, &b, false);
@@ -127,6 +143,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
         for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
         g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
         g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
+        for _ in FRT..NBF { g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] }); }
         g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
     });
     if let Err(e) = r { report(g, &e); return 1; }
@@ -205,6 +222,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
     cgs.sort_by_key(|c| c.0);
     let cgs: Vec<C> = cgs.into_iter().map(|c| c.1).collect();
     mark!("bodies");
+    if ROUTINES.load(Relaxed) { print_routines(g, &cgs, done.slice(0, batches.len()), &fnpos); return 0; }
     let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, ibatch.raw(), threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if MAP.load(Relaxed) {

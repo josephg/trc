@@ -35,6 +35,10 @@ pub trait Gen: Send + Sync + Sized {
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
     fn clone_glue(&mut self, g: &G, t: Ty);
+    /// Routine `n` of the runtime.
+    fn routine(&mut self, g: &G, n: u32);
+    /// The signature of the fn at `at`, where the code needs it.
+    fn sig_at(&self, _at: u32) -> u64 { 0 }
     /// Writes the program.
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
 }
@@ -45,6 +49,14 @@ pub const ROBJ: u32 = 1 << 30; // adrp+add of object
 pub const RPANIC: u32 = 2 << 30; // bl/b to the panic routine
 pub const RADDR: u32 = 3 << 30; // adrp+add of a function or instance
 
+/// Appends the code of routine `n`; its signature.
+pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u32) -> u64 {
+    let (b, sig, rel) = crate::routines::CODE[g.target.arch as usize][n as usize];
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), code.p.add(code.n), b.len()); }
+    for &(at, t) in rel { relocs.push(Reloc { at: code.n as u32 + at, target: if t == NONE { RPANIC } else { RINST | g.instance(FRT + t, g.intern_tuple(&[t::UNIT]), depth) } }); }
+    code.n += b.len();
+    sig
+}
 /// A register machine: masks of registers, and the encoding of each step. Register numbers are the machine's own; from 32 on
 /// they are those of the vector registers, which floats live in. Arguments and results always travel in the others, unless for C.
 pub trait Emit: Sized {
@@ -204,6 +216,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.glue_leave(2); self.ret();
         } else { fields(self, &l); }
     }
+    fn routine(&mut self, g: &G, n: u32) { append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     /// The code of `clone` for a type that does not define it itself: the bits, then what the fields do.
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let [me, to, x] = Self::KEEP;

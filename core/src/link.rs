@@ -14,7 +14,7 @@ pub fn imports(g: &G) -> (Vec<&str>, usize) {
     let mut names = vec![];
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
+        if i >= NBF as usize && f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
     }
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)

@@ -108,7 +108,9 @@ pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub 
 /// the only type argument its type. Number of fns that are not in the source.
 pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
 /// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
-pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
+pub const FDROP: u32 = 3;
+/// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
+pub const FRT: u32 = 4; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 impl Func {

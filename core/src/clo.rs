@@ -226,6 +226,7 @@ impl Fx<'_> {
         let cmp = (op::EQ..=op::GE).contains(&o);
         let ptr = mods(x) != 0 && self.g.deref(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
         if !(is_int(x) || is_float(x) && (cmp || o <= op::SUB) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if o == op::REM && is_float(x) { fail(tk, "unsupported: `%` of floats whose type is only known later; annotate it"); }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
         true
     }

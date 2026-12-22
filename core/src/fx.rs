@@ -1383,6 +1383,23 @@ impl<'g> Fx<'g> {
     fn never() -> E { E { ty: t::NEVER, v: Unit } }
 
     // ------------------------------------------------------------ operators
+    /// Calls routine `r` of the runtime.
+    #[cold]
+    fn rt(&mut self, r: u32, args: &[E], ret: Ty) -> E {
+        let base = self.args.len();
+        for a in args { self.push_arg(*a); }
+        self.b.gcalls.push((FRT + r, self.b.gargs.len() as u32, 1)); self.b.gargs.push(t::UNIT);
+        self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 0)
+    }
+    /// `%` of floats: always that of `f64`, for which exact is exact.
+    #[cold]
+    fn frem(&mut self, ty: Ty, a: Ref, b: Ref) -> Ref {
+        let t = self.sh(ty);
+        let v = [a, b].map(|x| E { ty: t::F64, v: S(if t == t::F64 { x } else { self.e1(op::CAST, t::F64, x, ty) }) });
+        let r = self.rt(crate::routines::FMOD, &v, t::F64);
+        let r = self.s(r);
+        if t == t::F64 { r } else { self.e1(op::CAST, ty, r, t::F64) }
+    }
     fn bin(&mut self, o: u8, ty: Ty, a: Ref, b: Ref) -> Ref {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
             let mut kd = self.kind(ty);
@@ -1392,6 +1409,7 @@ impl<'g> Fx<'g> {
                 if self.cmode { self.err("constant evaluation overflows or panics"); }
             }
         }
+        if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }
         self.e2(o, ty, a, b)
     }
     /// A left operand in memory: its type must be known here, the other operand does not settle it.
