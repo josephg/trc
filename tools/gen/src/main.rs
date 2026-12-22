@@ -8,11 +8,12 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
        minigen --profile closures --lines N [--instances K] [--uses U] [--handwritten] [--mix] [--seed S] [-o FILE]
        minigen --profile drop --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
+       minigen --profile macros --lines N [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures drop
-             real
+             macros real
              (real: the mix of normal plus traits and generics at the rates of real code)
  real only:
   --instances    factor on the number of instances per generic item, whose distribution is that of three
@@ -26,6 +27,9 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
   --mix          print on stderr how many closures there are, and of what kinds
  drop only (--lines counts the generated modules in the form with Drop, without drivers and the base types; --instances and
  --uses are about the generic items; the hand-written form has no Drop impls, but calls of clean-up fns)
+ macros only (--lines counts the generated modules in the form with macros; the hand-written form is the same with every call
+ expanded; it prints the same):
+  --uses          calls of each macro (default 8)
  traits only (--lines counts the generated modules, without drivers, vocabulary and extras; --instances, --uses and
  --handwritten as for generics; the hand-written form has neither traits nor type parameters):
   --level         1: required, provided and static methods, supertraits, bounds, where-clauses, generic impls (default)
@@ -86,7 +90,7 @@ fn main() {
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "drop", "real"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "drop", "macros", "real"].contains(&profile.as_str()) {
         die("unknown profile");
     }
     let generics = profile == "generics" && !fuzz;
@@ -97,6 +101,7 @@ fn main() {
     }
     let closures = profile == "closures" && !fuzz;
     let drops = profile == "drop" && !fuzz;
+    let macros = profile == "macros" && !fuzz;
     if (with_closures || with_drop) && !real {
         die("--closures and --drop need --profile real");
     }
@@ -106,11 +111,14 @@ fn main() {
     if !traits && (level.is_some() || extra_impls + extra_traits > 0 || decoys) {
         die("--level, --extra-impls, --extra-traits and --decoys need --profile traits");
     }
-    if (traits || closures || drops) && paren_commas {
+    if macros && instances.is_some() {
+        die("profile macros has --uses, the calls per macro, but no --instances");
+    }
+    if (traits || closures || drops || macros) && paren_commas {
         die("--paren-commas needs --profile generics");
     }
-    if !generics && !traits && !closures && !drops && !real && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
-        die("--instances, --uses, --handwritten and --paren-commas need --profile generics, traits, closures or drop");
+    if !generics && !traits && !closures && !drops && !macros && !real && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
+        die("--instances, --uses, --handwritten and --paren-commas need --profile generics, traits, closures, drop or macros");
     }
     let text = if fuzz {
         minigen::fuzz(seed, lines.unwrap_or(300), panics)
@@ -155,6 +163,13 @@ fn main() {
         }
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::drop::program(&minigen::drop::Cfg { seed, lines, instances, uses, handwritten })
+    } else if macros {
+        let uses = uses.unwrap_or(8);
+        if uses == 0 {
+            die("--uses must be at least 1");
+        }
+        let lines = lines.unwrap_or_else(|| die("--lines is required"));
+        minigen::macros::program(&minigen::macros::Cfg { seed, lines, uses, handwritten })
     } else {
         program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, profile: Box::leak(profile.into_boxed_str()) })
     };
