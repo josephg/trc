@@ -368,12 +368,17 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn elab(&mut self) {
         if self.b.ndrops == 0 || self.d.moves == 0 { return; }
+        let np = self.b.paths.len();
+        // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they are no parts.
+        // Whoever assigns to one finds it there.
+        let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0)).collect();
         let b = &mut self.b;
-        let np = b.paths.len();
+        let mut inner = vec![false; np];
+        for q in 0..np { let p = b.paths[q].par; inner[q] = p != NONE && (solid[p as usize] || inner[p as usize]); }
         let w = np.div_ceil(64);
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
-        for q in (0..np).rev() { let p = b.paths[q].par; if p != NONE { next[q] = first[p as usize]; first[p as usize] = q as u32; } }
+        for q in (0..np).rev() { let p = b.paths[q].par; if p != NONE && !solid[p as usize] { next[q] = first[p as usize]; first[p as usize] = q as u32; } }
         // The state: bit sets of paths that may be there and that may be gone.
         let set = |s: &mut [u64], q: u32, on: bool| { let m = 1u64 << (q & 63); if on { s[q as usize / 64] |= m; } else { s[q as usize / 64] &= !m; } };
         let has = |s: &[u64], q: u32| s[q as usize / 64] >> (q & 63) & 1 != 0;
@@ -417,7 +422,7 @@ impl Fx<'_> {
                         let (a, u) = cur.split_at_mut(w); below(x.a, &mut |q| { set(a, q, false); set(u, q, true); });
                     }
                     _ => {
-                        if x.b == NONE { continue; }
+                        if x.b == NONE || inner[x.b as usize] { continue; }
                         if last {
                             // Paths from the root down with their state, without those that are as their parents are.
                             let mut l: Vec<(u32, u32)> = vec![];

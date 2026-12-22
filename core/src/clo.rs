@@ -20,8 +20,8 @@ pub struct Notes {
     taken: Vec<u32>,
     /// Reads that move nothing, whatever the type.
     peeks: Vec<u32>,
-    /// With drops, whose order this decides: the variables as they are first mentioned.
-    order: Vec<u32>,
+    /// With drops, whose order this decides: all accesses to variables, as in `roots`, also those that were not kept.
+    order: Vec<(u32, u32)>,
 }
 impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
@@ -487,7 +487,7 @@ impl Fx<'_> {
             let r = self.load(t::USIZE, r, 0);
             self.notes.roots.push((ri(r) as u32, i));
             let e = E { ty: x.ty, v: L(r, 0) };
-            if self.dr { if !self.notes.order.contains(&i) { self.notes.order.push(i); } self.note_captured(i, e); }
+            if self.dr { self.notes.order.push((ri(r) as u32, i)); self.note_captured(i, e); }
             return e;
         }
         if let Var(l) = x.v { let t = self.norm(x.ty, false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.v = L(mk(ADDR, l), 0); } }
@@ -558,10 +558,13 @@ impl Fx<'_> {
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
         blank(&mut taken, n, false);
         for x in &notes.taken { taken[*x as usize] = true; }
+        // Locals that hold such a reference: what it points to is noted with its type where it was made.
+        let mut ltaken = vec![false; b.locals.len()];
         for i in 0..n {
             let ins = b.insts[i];
+            macro_rules! known { ($r:expr) => { match rk($r) { TMP => taken[ri($r)], LOC => ltaken[ri($r)], _ => false } }; }
             // A reference used as a value: borrows its target again.
-            macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !(rk(r) == TMP && taken[ri(r)]) { let md = if let Step::Deref(t) = nodes[m.0 as usize - 1].step { if self.g.deref(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
+            macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !known!(r) { let md = if let Step::Deref(t) = nodes[m.0 as usize - 1].step { if self.g.deref(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
             match ins.op {
                 op::LOAD => {
                     let m = at!(ins.a);
@@ -593,7 +596,7 @@ impl Fx<'_> {
                 }
                 op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & !GRET) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
-                op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; } else { val!(ins.b); } }
+                op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; ltaken[ins.a as usize] = known!(ins.b); } else { val!(ins.b); } }
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }
                 op::CAST | op::NEG | op::NOT | op::WNEG | op::BRT | op::BRF => val!(ins.a),
                 op::MUL..=op::GE | op::CHKIDX | op::CHKLE => { val!(ins.a); val!(ins.b); }
@@ -601,11 +604,16 @@ impl Fx<'_> {
             }
         }
         for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { used!((m.0, m.1 + off, m.2), ty, mode); } }
-        // One variable at a time, in the order in which they first occur.
+        // One variable at a time, in the order in which they are first used: `let _ = x` is no use.
         let mut items: Vec<Item> = vec![];
         blank(&mut of, notes.roots.len(), NONE);
-        let mut vars: Vec<u32> = std::mem::take(&mut notes.order);
-        vars.retain(|v| notes.roots.iter().any(|r| r.1 == *v));
+        let mut vars: Vec<u32> = vec![];
+        if !notes.order.is_empty() {
+            for u in &uses { of[u.acc as usize] = 0; }
+            for x in &notes.order { if !vars.contains(&x.1) && notes.roots.binary_search(x).map_or(true, |k| of[k] == 0) { vars.push(x.1); } }
+            vars.retain(|v| notes.roots.iter().any(|r| r.1 == *v));
+            of.fill(NONE);
+        }
         for r in &notes.roots { if !vars.contains(&r.1) { vars.push(r.1); } }
         if vars.len() > 1 { uses.sort_by_key(|u| vars.iter().position(|v| *v == u.it.var)); }
         for us in uses.chunk_by(|x, y| x.it.var == y.it.var) {
@@ -724,6 +732,8 @@ impl Fx<'_> {
         while x.0 != y.0 { up(&mut x); up(&mut y); }
         if dx != dy || x.3 == NONE {
             let (xe, ye) = (x.1 as u64 + x.2, y.1 as u64 + y.2);
+            // Places nest: what starts within `a` ends there, though the end of `b` may be unknown (`INF`).
+            let ye = if x.1 < y.1 && (y.1 as u64) < xe { ye.min(xe) } else { ye };
             if x.3 == NONE && x.1 <= y.1 && ye <= xe && (y.3 == NONE || (y.1 as u64) < xe) { return 2; }
             return ((y.1 as u64) < xe.max(x.1 as u64 + 1) && (x.1 as u64) < ye.max(y.1 as u64 + 1)) as u8;
         }

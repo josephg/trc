@@ -2543,6 +2543,7 @@ impl<'g> Fx<'g> {
         e
     }
     fn scrut_tag(&mut self, e: E) -> E {
+        if self.dr && self.incl { return e; } // a load would count as the first use of what `match e { _ => {} }` does not use
         let (ty, pl) = if mods(e.ty) == 0 { (e.ty, e.v) } else { let S(p) = e.v else { return e }; (self.g.deref(e.ty).1, L(p, 0)) };
         if ty & LOCAL == 0 && mods(ty) == 0 && ty >= t::NPRIM { if let (Tk::Enum(a), L(p, o) | M(p, o)) = (self.g.tys[ty as usize], pl) { if self.g.layout(ty).kind == 0 {
             let tt = self.tagty(a);

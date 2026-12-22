@@ -43,6 +43,8 @@ fn call<T, F: FnOnce() -> T>(f: F) -> T { ch(99); f() }
 fn call_mut<F: FnMut()>(mut f: F) { f(); f(); }
 fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
 '''
+# What can be read, borrowed or assigned to: also below types with a `drop`, out of which nothing can be moved.
+READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), ('e', 'P')], 'H<P>': [('t', 'P')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
@@ -168,6 +170,17 @@ class Gen:
             return f'if c() {{ {a} }} else {{ {b} }}'
         return s.arg(ty, d)
     def move(s, path): n = s.name(path); s.put(path, False); return n
+    def peek(s):
+        """Mentions part of a value that is there, or all of it, without moving it."""
+        l = [x for x in s.places() if x[1] in READS]
+        if not l: return None
+        path, t = s.pick(l); n = s.name(path)
+        while t in READS and (t == 'O' or t == 'H<P>' or s.p(.6)): f, t = s.pick(READS[t]); n += '.' + f
+        if t == 'i32': return s.pick([f'say({n});', f'{{ let r = &{n}; say(*r); }}', f'match {n} {{ 3 => ch(33), _ => {{}} }}'] + ([f'{n} += 1;'] if len(path) > 0 else []))
+        o = [f'let _ = {n};', f'match {n} {{ _ => {{}} }}', f'look(&{n});', f'{{ let r = &{n}; say(r.v()); }}']
+        if t == 'D': o += [f'match {n} {{ D(5) => ch(33), _ => {{}} }}', f'if let D(1..=60) = {n} {{ ch(33); }}', f'{n} = mk({s.fresh()});', f'swap(&mut {n}, D({s.fresh()}));']
+        if t == 'P': o += [f'match {n} {{ P {{ a: D(5), .. }} => ch(33), _ => {{}} }}', f'{n}.b = mk({s.fresh()});']
+        return s.pick(o)
     def scalar(s, d):
         """An `i32` from temporaries."""
         t = s.pick(TYPES); k = s.r.random()
@@ -296,6 +309,9 @@ class Gen:
         return f'{{ let mut {i} = 0; {lb}{h} {body} }}'
     def stmt(s, d):
         s.fuel -= 1
+        if s.p(.12):
+            x = s.peek()
+            if x: return [x]
         k = s.r.random(); ty = s.pick(TYPES)
         if s.fuel < 0: k *= .5
         if k < .22: e = s.expr(ty, d); t = f': {ty}' if s.p(.3) else ''; return [f'let {s.bind(ty)}{t} = {e};'] if not s.dead else [f'let _x: {ty} = {e};']
