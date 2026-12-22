@@ -56,8 +56,8 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
+    fx.finish();
     let v = v.unwrap_or_else(|| {
-        fx.finish();
         fx.store_init(ty);
         let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, false) as usize] };
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
@@ -326,7 +326,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
                         let kids: Vec<usize> = (q + 1..st.len()).filter(|&k| b.paths[st[k].0 as usize].par == st[q].0).collect();
                         if kids.is_empty() { if on(st[q].1) { todo.push((t, p)); } continue; }
                         if g.adt(t).is_some_and(|a| a.kind == 3) { if on(st[q].1) || kids.iter().any(|&k| on(st[k].1)) { todo.push((t, p)); } continue; }
-                        for (_, f, ft) in g.drop_fields(t) { let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
+                        for (_, f, ft) in g.open_fields(t, |i| kids.iter().any(|&k| b.paths[st[k].0 as usize].fld == i)) { let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
                     }
                 } else if i.x & DF_FLAG == 0 || on(i.b) { todo.push((ty, p)); }
                 while let Some((t, p)) = todo.pop() {

@@ -295,6 +295,18 @@ impl Fx<'_> {
         self.d.pend.push(Pend { src, p, ty: e.ty, sel: vec![], done: false });
         pl
     }
+    /// Binds `name` to elements `run` of the array of type `ty` at `o`, as an array `e`.
+    #[inline(never)]
+    pub(super) fn bind_run(&mut self, name: u32, e: E, o: (Ref, u32), ty: Ty, run: std::ops::Range<u32>) {
+        let whole = self.path_of(o.0, o.1, ty);
+        if whole != NONE && !self.dead { self.movable(whole); }
+        let n = self.pends();
+        self.bind_value(name, e);
+        if whole == NONE || self.pends() == n { return; }
+        let Lt::Array(el, _) = self.lk(self.sh(ty)) else { unreachable!() };
+        let x = self.d.pend.pop().unwrap();
+        for i in run { let src = self.child(whole, i, el, (NOREF, 0)); self.d.pend.push(Pend { src, ..x.clone() }); }
+    }
     /// Alternative `k` of an inner pattern with alternatives has matched, but the whole may still fail: remembers which it was.
     pub(super) fn select_alt(&mut self, from: usize, sel: &mut u32, k: u32) {
         if *sel == NONE { *sel = self.newlocal(t::USIZE, 0); }
@@ -382,13 +394,18 @@ impl Fx<'_> {
         // A value with a `drop` of its own is there as a whole or not at all: its fields may have paths too, but they are no parts.
         // Whoever assigns to one finds it there.
         let solid: Vec<bool> = self.b.paths.iter().map(|x| x.ty != NONE && self.adt_of(self.sh(x.ty)).is_some_and(|d| self.g.adts[d as usize].drop != 0)).collect();
+        let elem: Vec<bool> = self.b.paths.iter().map(|x| x.par != NONE && { let t = self.sh(self.b.paths[x.par as usize].ty); t != NONE && mods(t) == 0 && matches!(self.lk(t), Lt::Array(..)) }).collect();
         let b = &mut self.b;
         let mut inner = vec![false; np];
         for q in 0..np { let p = b.paths[q].par; inner[q] = p != NONE && (solid[p as usize] || inner[p as usize]); }
+        // Elements of arrays that are never moved are part of the runs between those that are.
+        let mut used = vec![false; np];
+        for x in &b.insts { if x.op == op::MOVEP { let mut q = x.a; while q != NONE && !used[q as usize] { used[q as usize] = true; q = b.paths[q as usize].par; } } }
+        let idle: Vec<bool> = (0..np).map(|q| !used[q] && elem[q]).collect();
         let w = np.div_ceil(64);
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
-        for q in (0..np).rev() { let p = b.paths[q].par; if p != NONE && !solid[p as usize] { next[q] = first[p as usize]; first[p as usize] = q as u32; } }
+        for q in (0..np).rev() { let p = b.paths[q].par; if p != NONE && !solid[p as usize] && !idle[q] { next[q] = first[p as usize]; first[p as usize] = q as u32; } }
         // The state: bit sets of paths that may be there and that may be gone.
         let set = |s: &mut [u64], q: u32, on: bool| { let m = 1u64 << (q & 63); if on { s[q as usize / 64] |= m; } else { s[q as usize / 64] &= !m; } };
         let has = |s: &[u64], q: u32| s[q as usize / 64] >> (q & 63) & 1 != 0;

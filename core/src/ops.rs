@@ -5,7 +5,7 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool { *self.g.core != 0 }
-    fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
+    pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
@@ -30,11 +30,21 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn over_bin(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
         let o = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v, t0);
         let base = self.args.len();
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty), self.sh(r.ty));
         self.call_tr(self.lang(o[(tk - k::STAR) as usize]), 0, &[a, b], base, ND, NONE)
+    }
+    /// Integers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.
+    fn lit_refs(&mut self, tk: u32, l: E, r: E) -> Option<(E, E)> {
+        let at = |s: &Self, e: E| { let t = s.sh(e.ty); let (k, i) = if mods(t) == 0 { (0, t) } else { s.der(t) }; let i = s.sh(i); (k <= REF && (is_int(i) || i & LOCAL != 0 && mods(i) == 0 && matches!(s.lk(i), Lt::IntVar))).then_some((k, i)) };
+        let ((a, x), (b, y)) = (at(self, l)?, at(self, r)?);
+        let shift = tk == k::SHL || tk == k::SHR;
+        if x & LOCAL == 0 && y & LOCAL == 0 && (shift || x != y) { return None; }
+        let (l, r) = (self.rv(l), self.rv(r));
+        Some((if a != 0 { self.deref(l) } else { l }, if b != 0 { self.deref(r) } else { r }))
     }
     /// `place op= r` for types that have it from an impl; the cursor is after the operator. Unlike the builtin ones this evaluates the place first.
     #[cold]
@@ -46,6 +56,11 @@ impl<'g> Fx<'g> {
         let t0 = self.pos();
         let r = self.expr(NONE, ND);
         self.hzv(v, t0);
+        if let S(p) = v {
+            let at = E { ty: pl.ty, v: L(p, 0) };
+            let tb = tk - k::MULEQ + k::STAR;
+            if self.sh(r.ty) & LOCAL != 0 || mods(self.sh(r.ty)) != 0 && self.sh(self.der(self.sh(r.ty)).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
+        }
         let base = self.args.len();
         let (a, b) = (self.sh(pl.ty), self.sh(r.ty));
         let ty = self.ptr_to(a, REF);
@@ -272,7 +287,9 @@ impl<'g> Fx<'g> {
         self.bind_base = mark;
         let b0 = self.pends();
         self.d.top = true;
+        let k0 = self.pn.len();
         self.pattern(E { ty: ity, v: L(p, off) }, 0, 0);
+        self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
         let e = self.body(t::UNIT, ND);
