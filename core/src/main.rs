@@ -368,7 +368,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.p = q;
     let mut l = vec![];
     fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l);
-    for i in 0..np { if !g.occurs(args, i) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); } }
+    if !g.settled(args, np, &l) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); }
     let t = g.traits[tr as usize];
     let id = g.timpls.len() as u32;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];

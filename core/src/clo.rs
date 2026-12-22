@@ -207,6 +207,9 @@ impl Fx<'_> {
     }
 
     // ------------------------------------------------------------ arguments
+    /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
+    #[inline]
+    pub(super) fn has_clo(&self) -> bool { self.t() & 63 == k::LC || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if t & 63 == k::LP { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// The same for the token at `q`, in any number of parentheses.

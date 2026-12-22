@@ -452,6 +452,29 @@ impl G {
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
         self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => self.occurs(e, i), Tk::Proj(..) => false, Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
     }
+    /// Does a parameter for which `f` holds occur in `t`, also in associated types?
+    fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
+        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
+    }
+    /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?
+    pub fn settled(&self, args: Ty, np: u32, l: &[Bound]) -> bool {
+        let mut k: Vec<bool> = (0..np).map(|i| self.occurs(args, i)).collect();
+        loop {
+            let old = k.clone();
+            for b in l { if b.tr & BIND != 0 { let (a, t) = self.pair(b.args); if !self.mentions(a, &|i| !k[i as usize]) { for i in 0..np { k[i as usize] |= self.occurs(t, i); } } } }
+            if k == old { return !k.contains(&false); }
+        }
+    }
+    /// Binds the parameters that only bounds settle, see `settled`; false if a bound does not hold.
+    #[cold]
+    fn bind_rest(&self, l: &[Bound], b: &mut [Ty]) -> bool {
+        while b.contains(&NONE) {
+            let n = b.iter().filter(|x| **x == NONE).count();
+            for x in l { if x.tr & BIND != 0 { let (a, t) = self.pair(x.args); if !self.mentions(a, &|i| b[i as usize] == NONE) { let Some(r) = self.try_proj(x.tr & !BIND, self.subst(a, b)) else { return false }; if !self.mat(t, r, b) { return false; } } } }
+            if n == b.iter().filter(|x| **x == NONE).count() { return false; }
+        }
+        true
+    }
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
         if !self.hasv(p) { return p == t; }
@@ -506,7 +529,7 @@ impl G {
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
-                if self.mat(im.args, args, &mut b) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1)) {
+                if self.mat(im.args, args, &mut b) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1)) {
                     if r.im != 0 { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
                     (r.im, r.iargs) = (c, self.intern_tuple(&b));
                 }

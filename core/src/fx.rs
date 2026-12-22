@@ -368,7 +368,7 @@ impl<'g> Fx<'g> {
     pub fn where_bounds(&mut self, out: &mut Vec<Bound>) {
         if !self.eat(kw(s::WHERE)) { return; }
         while !matches!(self.t() & 63, k::LC | k::SEMI) {
-            if self.t() & 63 == k::LIFE { while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.p += 1; } } else { let me = self.ty(); self.want(k::COLON, "`:`"); self.bound_list(me, out); }
+            if self.t() & 63 == k::LIFE { while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.p += 1; } } else { self.for_lifetimes(); let me = self.ty(); self.want(k::COLON, "`:`"); self.bound_list(me, out); }
             if !self.eat(k::COMMA) { break; }
         }
     }
@@ -517,7 +517,10 @@ impl<'g> Fx<'g> {
                 if !self.spec { let t = self.inst(im.args, gv); if !self.unify(t, a) { self.unproved(tr, a, tk); } }
                 let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
                 if v == 0 { fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
-                Some(self.inst(v - 1, gv))
+                let t = self.inst(v - 1, gv);
+                // A parameter that only a bound of the impl settles.
+                if !self.spec && self.norm(t, false) & LOCAL != 0 { for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); } } }
+                Some(self.norm(t, false))
             }
         };
         self.projd -= 1;
@@ -1587,7 +1590,7 @@ impl<'g> Fx<'g> {
     /// Evaluates one argument for a parameter of type `pt`, queueing its registers.
     fn arg(&mut self, pt: Ty) {
         if self.is_var(pt) {
-            let w = if self.at_clo() { pt } else { NONE };
+            let w = if self.has_clo() { pt } else { NONE };
             let e = self.expr(w, ND);
             let e = self.coerce(e, pt);
             let e = self.rv(e);
@@ -1619,7 +1622,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let mut obliged = false;
         for i in skip..fun.nparams {
-            if fun.nb != 0 && self.at_clo() { self.clo_args(f, i, gv); obliged = true; break; }
+            if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
@@ -2183,7 +2186,7 @@ impl<'g> Fx<'g> {
         // which either could be, must that be known before parsing it.
         let w = if want == NONE { NONE } else { self.norm(want, false) };
         let mut first = None;
-        let tup = if w == NONE || self.is_var(w) { let c = if self.at_clo() { want } else { NONE }; let e = self.expr(c, dst); let more = self.p != end; first = Some(e); more } else { matches!(self.lk_any(w), Lt::Tuple(..)) && self.has_comma(self.p, end) };
+        let tup = if w == NONE || self.is_var(w) { let c = if self.has_clo() { want } else { NONE }; let e = self.expr(c, dst); let more = self.p != end; first = Some(e); more } else { matches!(self.lk_any(w), Lt::Tuple(..)) && self.has_comma(self.p, end) };
         let r = if !tup { match first { Some(e) => e, None => self.expr(want, dst) } } else {
             let known = w != NONE && w & LOCAL == 0 && self.conc(w) && mods(w) == 0 && matches!(self.g.tys[w as usize], Tk::Tuple(..));
             // Without a layout yet (parameters, inference variables) elements still coerce.
@@ -2303,7 +2306,7 @@ impl<'g> Fx<'g> {
     fn merge(&mut self, want: Ty, dst: Dst) -> Merge {
         // Two fresh locals: a scalar uses the first, a fat pointer both, an aggregate the first as memory.
         let hint = want;
-        let want = if self.unsized_(want) { NONE } else { want };
+        let want = if self.unsized_(want) || want & LOCAL != 0 && self.is_var(want) { NONE } else { want };
         if dst.p != NOREF || want == t::UNIT { return Merge { ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false }; }
         let l = self.newlocal(NONE, 0); self.newlocal(NONE, 0);
         Merge { ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false }
