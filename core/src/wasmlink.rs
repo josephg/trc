@@ -20,10 +20,10 @@ fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v
 fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !(-64..64).contains(&v) { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8 & 127); }
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
-pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let lit = *g.nstr1 as usize;
     let fnobjs = g.fnobjs.lock().unwrap();
-    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs, None);
+    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs, Some(fnpos));
     let wasi = g.target.name == "wasm32-wasip1";
     let module = |f: usize| g.name(g.modules[g.fns[f].module as usize].name);
     // Imported fns: those of the runtime, our own, or from outside.
@@ -52,9 +52,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
         first.push(base + (OWN.len() + sigs.len()) as u32);
         let c = &cgs[b.worker as usize];
         let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
-        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 { fidx[f as usize] = n; n += 1; } } }
+        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 && fnpos[f as usize].0 != u32::MAX { fidx[f as usize] = n; n += 1; } } }
         sigs.extend(c.fns[x..y].iter().map(|f| f.1));
     }
+    for f in 0..g.fns.len() { let q = fnpos[f]; if g.fns[f].body != 0 && q.0 == u32::MAX { fidx[f] = first[ipos[q.1 as usize] as usize]; } }
     for &f in &ext { let n = g.name(g.fns[f].name); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
     let help = [base, find(HELP[1]).map_or(0, |f| fidx[f]), find(HELP[2]).map_or(0, |f| fidx[f])];
     let func = |t: u32| if t & RINST != 0 { first[ipos[(t & (RINST - 1)) as usize] as usize] } else { fidx[t as usize] };
