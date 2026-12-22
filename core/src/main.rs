@@ -316,7 +316,7 @@ fn builtin(g: &G) {
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
     // `trait Drop { fn drop(&mut self); }`
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0 }));
+    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
     let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
@@ -363,7 +363,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(), ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
+        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
@@ -635,12 +635,8 @@ pub fn trait_bounds(g: &G, i: usize) {
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
     for c in t.c0..t.c0 + t.nc { let c = g.consts.at(c as usize); (c.b0, c.nb) = (b0, nb); }
     for a in t.t0..t.t0 + t.nt {
-        let tok = g.atys[a as usize].tok;
-        if g.tok(tok) != lex::k::COLON { continue; }
-        let mut l = vec![];
-        let args = fx.identity(i as u32);
-        fx.item_bounds(tok + 1, g.intern(Tk::Proj(a, args)), &mut l);
-        let x = g.atys.at(a as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        let x = g.atys[a as usize];
+        if x.np != 0 || g.tok(x.tok) != lex::k::SEMI { fx.gat_decl(i as u32, a); }
     }
 }
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that of the way so far.
@@ -825,10 +821,14 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
     for &(n, x, _) in g.items(im) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
+        let it = di(g.names.get(TROWN | ti.tr, n).ty) as u32;
+        let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
+        if plain { fx.p += 1; } else { fx.gat_value(im, id as u32, it); }
         let ty = fx.ty_unsized();
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if !g.in_core(g.traits[ti.tr as usize].module) && (ty == t::STR || mods(ty) == 0 && ty & LOCAL == 0 && matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
-        if g.tok(fx.p) != lex::k::SEMI { fail(fx.p, "expected `;`"); }
+        if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
+        if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }
 }
@@ -886,7 +886,12 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx) {
         let t = g.traits[m.tr as usize];
         fx.enter_wf(m.b0, m.nb, None);
         for t in g.trargs(m.tr, &m.args) { let t = fx.nz(*t); fx.wf(t, m.tok); }
-        for v in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize) { let t = fx.nz(*v - 1); fx.wf(t, m.tok); }
+        for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
+            let it = t.t0 + k as u32;
+            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None); fx.gat_impl(i as u32, &m, it); }
+            let t = fx.nz(*v - 1); fx.wf(t, m.tok);
+            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None); }
+        }
     }
 }
 
@@ -1010,7 +1015,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     cabi::check(g);
     if tr { self_by_value(g); overlaps(g, &mut fx); }
     subt("overlaps");
-    for i in g.base.timpls as usize..der0 { fx.check_impl(&g.timpls[i]); }
+    for i in g.base.timpls as usize..der0 { fx.check_impl(i as u32, &g.timpls[i]); }
     subt("check impls");
     if der0 != g.timpls.len() { derived_fields(g, &mut fx, der0); }
     subt("derived fields");

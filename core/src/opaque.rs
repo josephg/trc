@@ -12,6 +12,8 @@ pub const RET: u8 = 2;
 pub const TRET: u8 = 3;
 /// In `Fx::impls`: within another one.
 const NEST: u8 = 4;
+/// In `Fx::impls`: this one has `?Sized`.
+const UNSIZED: u8 = 8;
 
 impl Fx<'_> {
     /// `impl A + B` at `start`.
@@ -28,7 +30,7 @@ impl Fx<'_> {
         let g = self.g;
         let (me, it) = if ret {
             let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
-            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0 }]);
+            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }]);
             self.chain.1 = it + 1;
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
@@ -38,15 +40,47 @@ impl Fx<'_> {
         self.impls = at | NEST;
         let mut l = vec![];
         self.bound_list(me, &mut l);
-        self.impls = at;
+        let relaxed = std::mem::replace(&mut self.impls, at) & UNSIZED != 0;
         self.binds = binds;
+        // Only behind a pointer; the fn itself knows better what it is.
+        if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) { fail(start, "the size for values of type `impl ?Sized` cannot be known"); }
         if l.is_empty() && (ret || self.rlx >> n & 1 == 0) && !self.sized_only(start) { fail(start, "at least one trait must be specified"); }
         if ret { let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); } else { self.apb.extend(l); }
         me
     }
+    /// `use<'a, T>`: which parameters the hidden type may name. That must be all types and constants, so it tells of lifetimes only.
+    #[cold]
+    pub(super) fn use_list(&mut self) {
+        let start = self.p;
+        if self.impls != RET | NEST { fail(start, "`use<...>` precise capturing syntax is only allowed in the bounds of an `impl Trait` in a result"); }
+        self.p += 1;
+        self.open_lt();
+        let (mut l, mut lts) = (vec![], true);
+        while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
+            let t = self.t();
+            if t & 63 == k::LIFE { if !lts { self.err("lifetime parameter must be listed before non-lifetime parameters"); } self.p += 1; } else {
+                lts = false;
+                if t == kw(s::SELFTY) { self.err("`Self` can't be captured in `use<...>` parameters list, since it is an alias"); }
+                let n = self.ident();
+                if !self.psc.iter().any(|x| x.0 == n) { fail(self.p - 1, format!("cannot find type or const parameter `{}` in this scope", self.g.name(n))); }
+                if l.contains(&n) { fail(self.p - 1, format!("cannot capture parameter `{}` twice", self.g.name(n))); }
+                l.push(n);
+            }
+            if !self.eat(k::COMMA) { break; }
+        }
+        self.close_gt();
+        if self.psc.iter().any(|x| !l.contains(&x.0)) { fail(start, "`impl Trait` must mention all type and const parameters in scope in `use<...>`"); }
+    }
+    /// `?Sized` was read, of `me`.
+    #[cold]
+    pub(super) fn relaxed_opaque(&mut self, me: Ty) { if me < LOCAL && mods(me) == 0 && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)) { self.impls |= UNSIZED; } }
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
         if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody { self.know(t); } return t; }
+        self.rigid(it, a)
+    }
+    /// One with variables, also an associated type that only an instance knows.
+    pub(super) fn rigid(&mut self, it: u32, a: Ty) -> Ty {
         // One that is the same: there is no end to the variables otherwise, as its bounds are about itself.
         if let Some(t) = self.seenp.iter().find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2)) { return *t; }
         let t = self.newlt(Lt::Opq(it, a));
@@ -57,16 +91,14 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn know(&mut self, t: Ty) {
         let t = self.sh(t);
-        if self.cmode { self.err("unsupported: a value of an opaque type in a constant"); }
+        if self.cmode && matches!(self.lk(t), Lt::Opq(it, _) if self.g.opaque(it)) { self.err("unsupported: a value of an opaque type in a constant"); }
         (self.opqs, self.gener) = (true, true);
         if self.seenp.contains(&t) { return; }
         self.used = true;
         self.seenp.push(t);
         let Lt::Opq(it, a) = self.lk(t) else { unreachable!() };
-        let l = self.elems(a);
-        let gv = self.ltl.len() as u32;
-        self.ltl.extend(l);
         let g = self.g;
+        let gv = if g.opaque(it) { let l = self.elems(a); self.ltl.extend_from_slice(&l); self.ltl.len() as u32 - l.len() as u32 } else { self.gat_args(it, a) };
         let x = &g.atys[it as usize];
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let args = self.inst(b.args, gv); self.assume(Bound { tr: b.tr, args }); }
     }
@@ -113,7 +145,12 @@ impl Fx<'_> {
     pub(super) fn settle_hid(&mut self) {
         for i in 0..self.hid.len() {
             let v = self.hid[i].1;
-            if self.is_var(v) { self.unify(v, t::UNIT); }
+            if self.is_var(v) {
+                // A part of another type that nothing tells, unless it is that of what never returns.
+                let me = self.sh(v);
+                if !self.divs.iter().any(|d| self.sh(*d) == me) && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me))) { fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed"); }
+                self.unify(v, t::UNIT);
+            }
         }
     }
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.

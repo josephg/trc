@@ -1,0 +1,143 @@
+//! Associated types with parameters of their own. Lifetimes are none: `type Item<'a>` is like any other. With types or constants the arguments of the
+//! `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own (`G::own_split`). Its parameters come behind those of the trait or impl.
+use super::*;
+
+impl Fx<'_> {
+    /// The arguments `<..>` at the cursor of associated type `it`, whose trait has the arguments `a`: those of `Tk::Proj`.
+    #[inline]
+    pub(super) fn own_args(&mut self, it: u32, a: Ty, tk: u32) -> Ty {
+        let turbo = self.t() == k::PATH && self.at_lt(1);
+        if self.g.atys[it as usize].np == 0 && !self.at_lt(0) && !turbo { return a; }
+        self.own_args1(it, a, tk, turbo)
+    }
+    #[cold]
+    #[inline(never)]
+    fn own_args1(&mut self, it: u32, a: Ty, tk: u32, turbo: bool) -> Ty {
+        let g = self.g;
+        let x = g.atys[it as usize];
+        if turbo { self.p += 1; }
+        let old = self.binds.len();
+        let mut l = if self.at_lt(0) { self.argof = 0; self.targ_list() } else { vec![] };
+        if self.binds.len() != old { fail(tk, "associated item constraints are not allowed here"); }
+        if l.len() as u32 != x.np { fail(tk, format!("associated type takes {} generic arguments but {} were supplied", x.np, l.len())); }
+        if x.np == 0 { return a; }
+        self.fit(x.gt, g.traits[x.tr as usize].module, &mut l, tk);
+        let own = self.tuple(&l);
+        let r = self.tuple(&[a, own]);
+        if self.inbody && x.nw != 0 {
+            let gv = self.gat_args(it, r);
+            for b in g.bounds.slice(x.w0 as usize, x.nw as usize) { let args = self.inst(b.args, gv); self.oblige(b.tr, args, tk); }
+        }
+        r
+    }
+    /// The arguments of the trait and the type's own.
+    pub(super) fn own_split(&self, it: u32, a: Ty) -> (Ty, Option<Ty>) { if self.g.atys[it as usize].np == 0 { (a, None) } else { let (a, o) = self.pair(a); (a, Some(o)) } }
+    /// All of them as a list for `inst`.
+    #[cold]
+    pub(super) fn gat_args(&mut self, it: u32, a: Ty) -> u32 {
+        let (a, o) = self.own_split(it, a);
+        let mut l = if self.g.traits[self.g.atys[it as usize].tr as usize].np == 1 { vec![a] } else { self.elems(a) };
+        if let Some(o) = o { l.extend(self.elems(o)); }
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        gv
+    }
+    /// The first `np` of the list at `gv`, then the type's own arguments.
+    #[cold]
+    pub(super) fn with_own(&mut self, gv: u32, np: u32, own: Ty) -> u32 {
+        let mut l = self.ltl[gv as usize..(gv + np) as usize].to_vec();
+        l.extend(self.elems(own));
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        gv
+    }
+    /// `Item<..> =` at the cursor, a constraint on an associated type with parameters: where the `=` is.
+    /// Its arguments, a tuple, or `()` without any.
+    #[cold]
+    pub(super) fn bind_args(&mut self) -> Ty { let n = self.binds.len(); let l = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } if l.is_empty() { t::UNIT } else { self.tuple(&l) } }
+    /// The arguments `a` of the trait and those that `bind_args` read, for item `it`.
+    #[inline]
+    pub(super) fn bind_own(&mut self, it: u32, a: Ty, own: Ty, tk: u32) -> Ty {
+        let np = self.g.atys[it as usize].np;
+        if np == 0 && own == t::UNIT { return a; }
+        let mut l = if own == t::UNIT { vec![] } else { self.elems(own) };
+        if l.len() as u32 != np { fail(tk, format!("associated type takes {np} generic arguments but {} were supplied", l.len())); }
+        let x = self.g.atys[it as usize];
+        self.fit(x.gt, self.g.traits[x.tr as usize].module, &mut l, tk);
+        let own = self.tuple(&l);
+        self.tuple(&[a, own])
+    }
+    pub(super) fn gat_bind(&self) -> Option<u32> {
+        if self.t() & 63 != k::IDENT || !self.at_lt(1) { return None; }
+        let (mut q, mut d) = (self.p + 1, 0);
+        loop {
+            let t = self.g.tok(q);
+            match t & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, k::GE | k::SHREQ | k::EOF | k::SEMI => return None, _ => {} }
+            q += 1;
+            // Below 0: the end of the list around it.
+            if d <= 0 { return (d == 0 && self.g.tok(q) == k::EQ).then_some(q); }
+        }
+    }
+    /// Reads the parameters and bounds of associated type `a` of trait `i`, whose parameters are in scope.
+    #[cold]
+    pub fn gat_decl(&mut self, i: u32, a: u32) {
+        let g = self.g;
+        let (t, x) = (g.traits[i as usize], g.atys[a as usize]);
+        self.enter_trait(i, &t);
+        let (n, m) = self.generics(t.gt, x.gt, true);
+        let args = self.identity(i);
+        let args = if m == n { args } else { let l: Vec<Ty> = (n..m).map(|i| t::PARAM0 + i).collect(); let own = g.intern_tuple(&l); g.intern_tuple(&[args, own]) };
+        let mut w = vec![];
+        if x.gt != 0 { self.param_bounds(x.gt, &mut w, false); }
+        let mut l = vec![];
+        self.p = x.tok;
+        let me = g.intern(Tk::Proj(a, args));
+        if self.eat(k::COLON) { self.bound_list(me, &mut l); }
+        self.where_bounds(&mut w);
+        if self.t() != k::SEMI { self.err("expected `;`"); }
+        let x = g.atys.at(a as usize);
+        (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        (x.w0, x.nw) = (g.bounds.extend(&w), w.len() as u32);
+    }
+    /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type. The bounds are kept for `check_impl`.
+    #[cold]
+    pub fn gat_value(&mut self, im: &Impl, id: u32, it: u32) {
+        let g = self.g;
+        let at = self.p;
+        let mut gt = 0;
+        if self.at_lt(0) {
+            let mut c = 0;
+            let (n, end) = g.generics(at, |_, q| if g.tok(q - 1) == kw(s::CONST) { c = GC; });
+            if n != 0 { gt = at | c; }
+            self.p = end;
+        }
+        let x = g.atys[it as usize];
+        let (n, m) = if gt | x.np != 0 { self.generics(im.gt, gt, false) } else { (0, 0) };
+        if m - n != x.np { fail(at - 1, format!("type `{}` has {} generic parameters but its trait declaration has {}", g.name(x.name), m - n, x.np)); }
+        if (gt | x.gt) & GC != 0 && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.tr as usize].module) { fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name))); }
+        self.want(k::EQ, "`=`");
+        let p = self.p;
+        let mut l = vec![];
+        if gt != 0 { self.param_bounds(gt, &mut l, false); }
+        self.p = p;
+        let _ = self.ty_unsized();
+        self.where_bounds(&mut l);
+        if self.t() != k::SEMI { self.err("expected `;`"); }
+        self.p = p;
+        if !l.is_empty() { g.wheres.lock().unwrap().push((id, it, l)); }
+    }
+    /// For `check_impl`: brings into scope what the trait says of the parameters of its associated type `it`, and returns the arguments of that type in the impl.
+    #[cold]
+    pub fn gat_impl(&mut self, id: u32, im: &TImpl, it: u32) -> Vec<Ty> {
+        let g = self.g;
+        let x = g.atys[it as usize];
+        let mut l = g.trargs(im.tr, &im.args).to_vec();
+        l.extend((0..x.np).map(|i| t::PARAM0 + im.np + i));
+        let w: Vec<Bound> = g.bounds.slice(x.w0 as usize, x.nw as usize).iter().map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) }).collect();
+        // Of the impl itself they must hold, whatever the parameters are.
+        self.assume_all(&w);
+        let own: Vec<Bound> = g.wheres.lock().unwrap().iter().filter(|w| (w.0, w.1) == (id, it)).flat_map(|w| w.2.clone()).collect();
+        for b in own { self.prove(b.tr, b.args, im.tok); }
+        l
+    }
+}

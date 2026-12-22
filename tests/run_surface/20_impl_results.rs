@@ -98,4 +98,9 @@ fn main() {
     l[0] = sq(7);
     l.swap(0, 1);
     assert!(l[1].area() == 49);
+    assert!(named(&3, 4u8).0 == 4 && Keep([1, 2]).give() == [1, 2]);
 }
+// Which parameters the hidden type may name.
+fn named<'a, T: Copy>(_: &'a i32, t: T) -> (T, impl Sized + use<'a, T>) { (t, [t; 2]) }
+struct Keep<const N: usize>([u8; N]);
+impl<const N: usize> Keep<N> { fn give(&self) -> impl PartialEq<[u8; N]> + use<N,> { self.0 } }
