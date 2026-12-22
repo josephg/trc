@@ -24,7 +24,8 @@ fn main() {
         } else {
             let n = size(&mut r); let zero = r.next(8) == 0;
             let p = unsafe { if zero { calloc(n, 1) } else { malloc(n) } };
-            if p as usize == 0 || p as usize % 16 != 0 { bad += 1000000; }
+            if p as usize == 0 || p as usize % if n > 8 { 16 } else { 8 } != 0 { // FreeBSD aligns 8 bytes and less to 8
+                bad += 1000000; }
             if zero { bad += check(B { p, n, v: 0 }, n); }
             a[i] = B { p, n, v: (round % 251) as u8 + 1 }; fill(a[i]); total += n as u64;
         }

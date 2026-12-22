@@ -1,7 +1,7 @@
-# Targets: arm64 macOS, x86-64 Linux, wasm32
+# Targets: arm64 macOS, x86-64 Linux and FreeBSD, wasm32
 
 Scope: SPEC 0. One compiler contains all targets, `--target` picks one at run time, the output has the same bytes from every host. Numbers: EXPERIMENTS 30.
-[M] measured, [I] inferred, not tried. All three are finished for Mini; "State" says what is not proven.
+[M] measured, [I] inferred, not tried. All are finished for Mini; "State" says what is not proven. FreeBSD came later and has its own part under "Executables"; what is said of x86-64 elsewhere holds for it too.
 
 ## Decisions
 | Question | Decision | Why |
@@ -103,6 +103,26 @@ loader (`call [rip+..]`). A panic aligns the stack and calls `exit(101)`.
 - A name that is not in the table is newer or not glibc's (`getrandom`, `gettid`, a preloaded library): a reference without version. It works where some library has it, else the program fails at start ("undefined symbol"), as on macOS. There is no
   weak linkage in Mini yet; std's weak names will be references without version and with weak binding.
 
+### FreeBSD
+Same code generator, C ABI, runtime routines (chosen by `Arch`) and `elf.rs` as Linux; what differs is in `Os` there and behind `bsd`. Facts from FreeBSD's sources (releng/13.0, 14.0, 15.0) and the libraries of 12.0, 13.0, 14.4 and 15.2; [M] is on 15.1.
+- **Marks.** `EI_OSABI` 9, loader `/libexec/ld-elf.so.1`, and a note (`PT_NOTE`, "FreeBSD", type 1) with the release a program was made for. Without the note the kernel gives behaviour of old releases. We say 12.0 (1200086): nothing that concerns a program
+  changed in this way since, and a system may be set to refuse files made for a later release than its own.
+- **`DT_HASH`.** The loader takes the number of symbols from it and refuses all references without one; on Linux we have none. One bucket, with only the two symbols below in its list.
+- **`environ` and `__progname`** are in `crt1.o`, not in libc, which refers to them. So the program defines both; the loader fills them in before the start. An `extern` static `environ` is bound to the same one.
+- **Entry point**, in place of `crt1.o`: rdi has the address of argc, rsi a fn of the loader to run at the end. `atexit(rsi); exit(main(argc, argv, envp))`. Since 14.0 `crt1.o` calls `__libc_start1`, which does the same for a dynamic program; not using it keeps
+  12 and 13. `_init_tls` and calling `.init_array` are for static programs only.
+- **Versions**: `core/src/fbsd.txt` (2,642 names, 37 KB) from the dynamic symbols of libc, libm, libthr and librt of 14.4, the release that rustc's own builds link against, by `tools/fbsd.py`. Nearly all have versions that 12.0 has too. Names that
+  came later or changed since bind as rustc's do, and need the release that has them: `rand`, `srand`, `regcomp`, `getlogin_r` 13.0; `qsort_r` (other order of arguments), `swapoff` 14.0. `#[link_name = "qsort_r@FBSD_1.0"]`, as the crate libc has it, asks for a
+  certain version; that works on Linux too. A name that is not in the table gets no version, and the loader takes the one there is (`memalignment`, 15 [M]). Not in the table: libutil, whose number changes (`.so.9`, `.so.10`), and libexecinfo (`backtrace`), so
+  their names are not found. Nothing that programs use is in a static part, as `stat` and `atexit` are with glibc.
+- **Threads** are in libthr; it is only named if a name needs it that libc has no stand-in for (`pthread_create`).
+- **libm** differs from others' in the last digit (86 of 2,209 results of `21_libm`, by at most 2 units, against macOS). `cbrt` is our own, as on Linux.
+- **malloc** aligns blocks of up to 8 bytes to 8, not 16: an allocator for Rust may use it only if `align <= 16 && align <= size`, as std does.
+- No RELRO, as on Linux (rustc asks for full RELRO). No segment is writable and executable; it runs with `wxmap` forbidden and with ASLR on or off [M].
+
+**Compiler on FreeBSD**: `cargo check --target x86_64-unknown-freebsd` passes (with `-Zbuild-std`, as rustup's library for the target is not installed here). By `target_os`: `util::reserve` (flags of `mmap`; 0x4000, NORESERVE on Linux, is EXCL there), `madvise` (Linux
+only), `image::ID` and `image::own` (start of the executable), `target::host`. Never linked or run.
+
 ### Wasm
 Memory: stack 1 MiB first, so that an overflow traps instead of writing over data; then data, zeros, heap. Index 0 of the table is no fn, so a null fn pointer traps.
 
@@ -133,6 +153,7 @@ rustc differs: a panic in its wasm ends in a trap, exit code 134, and what stdou
 
 ## 5. State
 Numbers of runs: EXPERIMENTS 33. Not proven or missing:
+- FreeBSD: only 15.1 was tried. That programs start on 12.0 to 14 follows from the libraries and sources.
 - No old glibc was at hand: that a program starts on 2.17 follows from the tables only.
 - C ABI on wasm: checked against clang 18 and Apple's, and rustc. On arm64 only Apple's rules exist here (Linux's differ on the stack).
 - wasm32-unknown-unknown: modules are validated, but tests run only for wasip1.
@@ -151,6 +172,7 @@ One script per question; all take a target:
 |---|---|---|
 | arm64 | runs | bytes only |
 | x86-64 | bytes only | runs |
+| x86-64 FreeBSD | runs elsewhere, by `tools/freebsd.sh` | bytes only |
 | wasm | runs (wasmtime) | runs |
 
 So: `check.sh` on either machine runs its own target and wasm, and prints one hash per target over all outputs for `-j` 1, 2, 5, 8 (`tools/hashes.py`). `check.sh --leaf` does the same on leaf at the same time and compares the hashes (45 s [M]). A list of tests shorter than it was fails. There is no emulation on either machine.

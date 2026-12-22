@@ -22,6 +22,7 @@ derust must produce programs for all of these. A program accepted for one target
 |---|---|---|---|---|
 | `aarch64-apple-darwin` | signed Mach-O executable | 64 | yes | works |
 | `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | works for Mini; needs glibc 2.17 or later (docs/design/targets.md) |
+| `x86_64-unknown-freebsd` | ELF executable | 64 | not tried, `cargo check` passes | works for Mini; tested on FreeBSD 15.1, meant for 12.0 or later (docs/design/targets.md, "FreeBSD") |
 | `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | works for Mini, with a small libc of ours for WASI |
 
 - **One compiler binary contains all targets** and writes working programs for each of them, chosen at run time (`--target`), as Zig does.
@@ -478,7 +479,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - Not checked: `Sync` of statics.
 
 ### 7.1 Numbers and atomics in core
-- `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. `sin exp ln powf cbrt ..` are those of the target's libm, as with rustc; `cbrt` on Linux, and all of them on wasm, are those of rust-lang/libm (`core/src/lib/libm.rs`, written by `tools/libm.py`, with its license). On wasm the last digit can differ from rustc's, which takes wasi-libc's. Missing: `gamma`, `ln_gamma`, `erf`, `erfc` (unstable), `f16`, `f128`.
+- `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. `sin exp ln powf cbrt ..` are those of the target's libm, as with rustc; `cbrt` on Linux and FreeBSD, and all of them on wasm, are those of rust-lang/libm (`core/src/lib/libm.rs`, written by `tools/libm.py`, with its license). On wasm the last digit can differ from rustc's, which takes wasi-libc's. Missing: `gamma`, `ln_gamma`, `erf`, `erfc` (unstable), `f16`, `f128`.
 - All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
 - `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
   wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.

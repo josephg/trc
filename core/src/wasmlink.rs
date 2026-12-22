@@ -78,7 +78,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     let mut sec_fn = vec![];
     for s in OWNSIG.iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
     let mut oaddr = vec![0u32; g.objs.len()];
-    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = enter(x.1); } }
+    // Threads made these objects, those for vtables in any order.
+    let mut l: Vec<_> = fnobjs.iter().filter(|x| x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX).collect();
+    l.sort_by_key(|x| func(x.1));
+    for x in l { oaddr[x.0 as usize] = enter(x.1); }
     let mut ity: Vec<Vec<u32>> = cgs.iter().map(|c| vec![NONE; c.isigs.len()]).collect();
     for b in &all {
         let c = &cgs[b.worker as usize];
