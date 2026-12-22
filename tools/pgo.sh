@@ -153,7 +153,8 @@ lap merge
 opt=(); [ -n "$release" ] || opt=(-Clto=off)
 stage use "-Cprofile-use=$prof" -Cllvm-args=-disable-vp=true -Cllvm-args=-pgo-warn-missing-function ${opt[@]+"${opt[@]}"}
 # LLVM reports a function whose profile is stale or missing. A few unexecuted ones that stage 1 inlined away are normal.
-grep -E '^warning: .*(profil|hash mismatch|prof data)' "$out/use.log" > "$out/warn.log" || true
+# The build script gets the same flags.
+grep -E '^warning: .*(profil|hash mismatch|prof data)' "$out/use.log" | grep -v build_script > "$out/warn.log" || true
 bad=$(grep -vc 'no profile data available .* up to 0 count discarded' "$out/warn.log" || true) none=$(($(wc -l < "$out/warn.log") - bad))
 [ "$bad" = 0 ] && [ $none -lt $((nf / 50)) ] || { grep -v ' up to 0 count' "$out/warn.log" | head -5 >&2; die "stale profile: $bad functions do not match, $none of $nf are missing"; }
 lap build; i=0

@@ -2,36 +2,34 @@
 //! read, when a body is compiled. Tokens are never changed, so what is cut out costs a jump over it, and code without `cfg` nothing. What is
 //! cut out must be tokens with paired brackets; whether it would parse is not looked at (rustc does).
 use crate::{collect::OFF, glob::*, lex::*};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// What is set: `name` or `name="value"`. As symbols (name, literal or 0), made when the first predicate is met.
-pub struct Cfg { pub list: Vec<String>, set: OnceLock<Vec<(u32, u32)>>, /* some value has an escape */ esc: bool }
-/// Room that the text of all names needs, in front of what macros make.
-pub const TEXT: usize = 1 << 14;
-impl Cfg {
-    pub fn new(target: &crate::target::Target, more: &[String]) -> Self {
-        let mut list = target.cfgs();
-        list.extend_from_slice(more);
-        let esc = list.iter().any(|x| x.contains('\\'));
-        Cfg { list, set: OnceLock::new(), esc }
-    }
-}
+struct Set { l: Vec<(u32, u32)>, /* some value has an escape */ esc: bool }
+/// `old`: of the crates that code in this one needs, by their root.
+#[derive(Default)]
+pub struct Cfg { set: OnceLock<Set>, old: Mutex<Vec<(u32, &'static Set)>> }
 impl G {
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.
-    fn cfgs(&self) -> &[(u32, u32)] {
-        self.cfg.set.get_or_init(|| {
-            let mut at = crate::load::X0 as usize + crate::mac::PRELUDE.len() + 128;
-            let end = at + TEXT;
-            let mut add = |t: &str, lit: bool| {
-                if at + t.len() + 16 > end { fail(0, "too much text in `--cfg`"); }
-                unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(at), t.len()); }
-                let s = unsafe { std::slice::from_raw_parts(self.src.as_ptr(), at + t.len() + 16) };
-                let r = self.syms.intern(key_of(s, at, t.len()) | (lit as u64) << 63, at as u32);
-                at += t.len() + 16;
-                r
-            };
-            self.cfg.list.iter().map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect()
-        })
+    fn cfgs(&self) -> &Set {
+        let m = crate::image::away();
+        if m == 0 { return self.cfg.set.get_or_init(|| self.cfg_set(&self.crates.last().unwrap().cfgs)); }
+        let mut l = self.cfg.old.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(x) = l.iter().find(|x| x.0 == m) { return x.1; }
+        let s: &'static Set = Box::leak(Box::new(self.cfg_set(&self.crates.iter().find(|c| c.root == m).unwrap().cfgs)));
+        l.push((m, s));
+        s
+    }
+    /// The symbol of a name or, with `lit`, a string literal that no source text has.
+    pub fn sym_of(&self, t: &str, lit: bool) -> u32 {
+        let at = self.mac.text.0.fetch_add(t.len() + 16, std::sync::atomic::Ordering::Relaxed);
+        if at + t.len() + 128 > self.src.len() { fail(0, "macros make too much text"); }
+        unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(at), t.len()); }
+        self.syms.intern(key_of(&self.src[..at + t.len() + 16], at, t.len()) | (lit as u64) << 63, at as u32)
+    }
+    fn cfg_set(&self, list: &[String]) -> Set {
+        let add = |t: &str, lit: bool| self.sym_of(t, lit);
+        Set { l: list.iter().map(|x| match x.split_once('=') { Some((n, v)) => (add(n, false), add(v, true)), None => (add(x, false), 0) }).collect(), esc: list.iter().any(|x| x.contains('\\')) }
     }
     /// The value of the predicate at `*q`, which moves past it.
     pub fn cfg(&self, q: &mut u32) -> bool {
@@ -49,10 +47,11 @@ impl G {
         }
         let mut v = 0;
         if self.tok(*q) == k::EQ { v = self.tok(*q + 1); if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); } v >>= 6; *q += 2; }
-        if self.cfgs().contains(&(t >> 6, v)) { return true; }
+        let set = self.cfgs();
+        if set.l.contains(&(t >> 6, v)) { return true; }
         // The same value written in another way.
         let text = |v: u32| str_bytes(self.lit(v), 0);
-        v != 0 && (self.cfg.esc || { let l = self.lit(v); l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\') }) && self.cfgs().iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
+        v != 0 && (set.esc || { let l = self.lit(v); l[1..].iter().find(|c| matches!(c, b'"' | b'\\')) == Some(&b'\\') }) && set.l.iter().any(|c| c.0 == t >> 6 && c.1 != 0 && text(c.1) == text(v))
     }
     /// The end of a field at `q` in a list that ends at `end`, after the comma.
     pub fn skip_field(&self, mut q: u32, end: u32) -> u32 {

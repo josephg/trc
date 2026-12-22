@@ -1,0 +1,365 @@
+//! Compiled libraries. Design: docs/design/crates.md, "Images".
+//!
+//! An image is what a compilation has in memory once the signatures of a crate are known, that is, tables, text and tokens, as a file. Whoever uses
+//! the crate maps it to the same places of its own tables and goes on behind: numbers and positions stay, and what is not looked at is not read. Bodies
+//! are tokens; those that are needed are compiled with the program (`instances`). Hash tables stay as they are and are asked when those of the program
+//! know nothing. An image holds all crates that its own needs, so a compilation stands on one: if its dependencies are in several, `stand` makes one
+//! that has them all, from the text that is in the others.
+use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, par, target::{self, Target}, util::*};
+use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::Arc};
+
+/// Which compiler this is.
+pub const ID: u64 = { let s = env!("DERUST_ID").as_bytes(); let (mut v, mut i) = (0u64, 0); while i < s.len() { v = v * 10 + (s[i] - b'0') as u64; i += 1; } v ^ (cfg!(target_os = "linux") as u64) };
+const MAGIC: u64 = u64::from_le_bytes(*b"derust 1");
+/// Sections start at multiples of this in the file and in memory: no page is larger on the machines at hand.
+const ALIGN: usize = 1 << 14;
+/// Below this, copying is cheaper than a mapping of its own.
+const SMALL: usize = 32 << 10;
+/// The sum of a file is one over those of pieces of this size.
+const CHUNK: usize = 1 << 20;
+/// Longest text of the names in `Info`: more is damage.
+const LONG: usize = 1 << 24;
+
+/// Lengths of the tables, and of the source, when the crate being compiled begins: what is below belongs to the compiler or to crates it depends on.
+#[derive(Clone, Copy, Default)]
+pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
+/// A crate, as a compilation knows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* its files in `Info::files`; the first is the root */ pub files: (u32, u32) }
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
+const HEAD_LEN: usize = std::mem::size_of::<Head>();
+struct Info { crates: Vec<Crate>, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, exports: Vec<(u32, u32)>, /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32> }
+
+/// Eight bytes at a time, four sums side by side.
+pub fn hash(t: &[u8]) -> u64 {
+    let mut h = [0x243f_6a88_85a3_08d3u64, 0x1319_8a2e_0370_7344, 0xa409_3822_299f_31d0, 0x082e_fa98_ec4e_6c89];
+    let w = |c: &[u8]| u64::from_le_bytes(c.try_into().unwrap());
+    let mut l = t.chunks_exact(32);
+    for c in &mut l { for i in 0..4 { h[i] = mix(h[i] ^ w(&c[i * 8..i * 8 + 8]), 0x9E37_79B9_7F4A_7C15); } }
+    let mut last = [0u8; 32];
+    last[..l.remainder().len()].copy_from_slice(l.remainder());
+    for i in 0..4 { h[i] = mix(h[i] ^ w(&last[i * 8..i * 8 + 8]), 0xa076_1d64_78bd_642f); }
+    h.iter().fold(t.len() as u64, |a, b| mix(a ^ b, 0xe703_7ed1_a0b4_28db).rotate_left(23))
+}
+/// Of a file, whose head is still empty or taken as such.
+fn whole_sum(f: &[u8]) -> u64 {
+    let mut first = f[..CHUNK.min(f.len())].to_vec();
+    first[..HEAD_LEN].fill(0);
+    let l: Vec<u64> = f.chunks(CHUNK).enumerate().map(|(i, c)| hash(if i == 0 { &first } else { c })).collect();
+    hash(bytes(&l))
+}
+/// Hash of a symbol's key. Not that of `Syms`: this table is dense.
+#[inline]
+fn spread(key: u64) -> u64 { let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15); h ^ h >> 29 }
+fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
+
+#[derive(Default)]
+struct Out(Vec<u8>);
+impl Out {
+    fn n(&mut self, x: u64) { self.0.extend(x.to_le_bytes()); }
+    fn s(&mut self, x: &str) { self.n(x.len() as u64); self.0.extend(x.as_bytes()); }
+    fn l<T>(&mut self, l: &[T], f: impl Fn(&mut Out, &T)) { self.n(l.len() as u64); for x in l { f(self, x); } }
+}
+struct In<'a>(&'a [u8]);
+impl In<'_> {
+    fn n(&mut self) -> Option<u64> { let (a, b) = self.0.split_at_checked(8)?; self.0 = b; Some(u64::from_le_bytes(a.try_into().unwrap())) }
+    fn s(&mut self) -> Option<String> { let n = self.n()? as usize; if n > LONG { return None; } let (a, b) = self.0.split_at_checked(n)?; self.0 = b; String::from_utf8(a.to_vec()).ok() }
+    fn l<T>(&mut self, f: impl Fn(&mut Self) -> Option<T>) -> Option<Vec<T>> { let n = self.n()? as usize; if n > self.0.len() { return None; } (0..n).map(|_| f(self)).collect() }
+}
+impl Info {
+    fn pack(&self) -> Vec<u8> {
+        let mut o = Out::default();
+        o.l(&self.crates, |o, c| {
+            o.n(c.id); o.s(&c.name); o.s(&c.metadata); o.s(&c.edition); o.l(&c.cfgs, |o, x| o.s(x)); o.l(&c.externs, |o, x| { o.s(&x.0); o.n(x.1); });
+            for x in [c.root, c.dollar, c.tok, c.xtok, c.files.0, c.files.1] { o.n(x as u64); }
+        });
+        o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
+        o.l(&self.cuts, |o, c| for x in c { o.n(*x); });
+        o.l(&self.lang, |o, x| o.n(*x as u64));
+        for l in [&self.log, &self.exports] { o.l(l, |o, x| o.n((x.0 as u64) << 32 | x.1 as u64)); }
+        o.0
+    }
+    fn unpack(b: &[u8]) -> Option<Info> {
+        let mut i = In(b);
+        let crates = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, files: (i.n()? as u32, i.n()? as u32) }))?;
+        let files = i.l(|i| Some((i.s()?, i.n()?, i.n()?, i.n()? as u32)))?;
+        let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
+        let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
+        let mut pairs = || i.l(|i| i.n().map(|x| ((x >> 32) as u32, x as u32)));
+        Some(Info { crates, files, cuts, log: pairs()?, exports: pairs()?, lang })
+    }
+}
+
+/// An image that is open.
+pub struct Image { pub path: String, file: std::fs::File, at: u64, map: &'static [u8], head: Head, info: Info }
+/// Where the crate to be compiled may put its text and tokens.
+#[derive(Clone, Copy, Default)]
+pub struct Free { pub text: usize, pub toks: usize }
+
+/// The tables, in the order of the regions, with how much of each is stored.
+fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
+    fn t<T: Copy>(v: &VArr<T>, n: usize) -> (*mut u8, usize) { (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>()) }
+    let nt = g.tys.len();
+    vec![t(&g.modules, g.modules.len()), t(&g.globs, g.globs.len()), t(&g.adts, g.adts.len()), t(&g.variants, g.variants.len()), t(&g.fields, g.fields.len()), t(&g.fns, g.fns.len()), t(&g.consts, g.consts.len()),
+        t(&g.aliases, g.aliases.len()), t(&g.traits, g.traits.len()), t(&g.atys, g.atys.len()), t(&g.titems, g.titems.len()), t(&g.timpls, g.timpls.len()), t(&g.iitems, g.iitems.len()), t(&g.bounds, g.bounds.len()), t(&g.cands, g.cands.len()),
+        t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
+        t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym)]
+}
+const NAMES: [&str; 31] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side"];
+/// Behind the tables: text, tokens, their side words.
+const TEXT: usize = 28;
+/// The parts of a region that are used, in whole pages.
+fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    let mut l: Vec<(usize, usize)> = l.filter(|x| x.0 < x.1).map(|(s, e)| (s & !(ALIGN - 1), e.next_multiple_of(ALIGN))).collect();
+    l.sort_unstable();
+    let mut out: Vec<(usize, usize)> = vec![];
+    for (s, e) in l { match out.last_mut() { Some(x) if s <= x.1 => x.1 = x.1.max(e), _ => out.push((s, e)) } }
+    out
+}
+
+/// Makes the crate just read into what others see of it: its constants, but for numbers, get their value where they are used, and what is visible in all of it
+/// is private.
+fn close(g: &G) {
+    let b = &*g.base;
+    // For consts with closures: numbers of these are not used again.
+    for i in 0..g.clos.len() { g.clos.at(i).kept = std::ptr::null(); }
+    // Also those of other crates, which this one may have asked for.
+    for i in 0..g.consts.len() { let c = g.consts.at(i); if c.state != 0 && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
+    let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
+    for t in b.tys as usize..g.tys.len() {
+        let list = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |x, t| x | gp(*t));
+        let adt = |a: u32| if g.adts[a as usize].vis != 0 { 128 } else { 0 };
+        let h = match g.tys[t] {
+            Tk::Struct(a) | Tk::Enum(a) => adt(a),
+            Tk::App(a, s, n) => adt(a) | list(s, n),
+            Tk::Tuple(s, n) => list(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) | Tk::FnDef(_, e) | Tk::Closure(_, e) => gp(e),
+            _ => 0,
+        };
+        g.gp.set(t, g.gp.raw_get(t as u32) & !(128 | 4 | 8 | 16) | h);
+    }
+    for i in b.fns as usize..g.fns.len() { let f = g.fns.at(i); if f.tr & IMPLF == 0 && g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| gp(*t) != 0) { f.vis |= LEAK; } }
+    for a in b.adts as usize..g.adts.len() { let a = g.adts[a]; for f in a.f0..a.f0 + a.nf { let f = g.fields.at(f as usize); if gp(f.ty) != 0 { f.vis |= LEAK; } } }
+}
+/// The image of the crate just read, with all it depends on. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
+pub fn save(g: &G, threads: usize) -> &'static mut [u8] {
+    close(g);
+    let nsym = g.syms.count();
+    for i in g.mac.defs.len()..g.mac.list.len() { g.mac.defs.push(unsafe { (*g.mac.list.read(i as u32)).def() }); }
+    let info = {
+        let (mut files, mut cuts): (Vec<(&'static File, (String, u64, u64, u32))>, Vec<[u64; 5]>) = (vec![], vec![]);
+        for c in g.files.all() {
+            let i = files.iter().rposition(|f| std::ptr::eq(f.0, c.file)).unwrap_or_else(|| { files.push((c.file, (c.file.path.clone(), c.file.s as u64, c.file.e as u64, c.file.rank.load(Relaxed)))); files.len() - 1 });
+            cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, i as u64]);
+        }
+        Info { crates: g.crates.to_vec(), files: files.into_iter().map(|f| f.1).collect(), cuts, log: g.mac.log.to_vec(), exports: g.exports.lock().unwrap().clone(), lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+    };
+    // Regions: what, where in it, content.
+    let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
+    let (mactext, xnext) = (g.mac.text.0.load(Relaxed), g.mac.xnext.0.load(Relaxed));
+    let macs = g.syms.macs.load(Relaxed);
+    let part = |b: *const u8, (s, e): (usize, usize)| (s, unsafe { std::slice::from_raw_parts(b.add(s), e - s) });
+    let text = pages(info.files.iter().map(|f| (f.1 as usize, f.2 as usize + PAD)).chain([(X0 as usize, mactext + 1)]));
+    let toks = pages(info.cuts.iter().map(|c| (c[2] as usize * 4, (c[2] + c[3] + 2) as usize * 4)).chain(if macs { [((X0 as usize - mac::PTOKS) * 4, X0 as usize * 4), (X0 as usize * 4, xnext * 4 + 256)] } else { [(0, 0); 2] }));
+    for s in text { let (at, b) = part(g.src.as_ptr(), s); l.push((TEXT as u32, at, b)); }
+    for s in &toks { let (at, b) = part(g.toks as *const u8, *s); l.push((TEXT as u32 + 1, at, b)); }
+    if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); l.push((TEXT as u32 + 2, at, b)); } }
+    // Text ends with whole pages, so what is free begins at one.
+    let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).max().unwrap_or(0).next_multiple_of(PAGE);
+    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, mactext: mactext as u64, xnext: xnext as u64,
+        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6, hsum: 0, mtime: 0 };
+    let (keys, symtab) = symbols(&g.syms, nsym);
+    let names = names(&g.names);
+    let mut types: Vec<u64> = vec![];
+    for i in 0..16 { h.parts[i] = types.len() as u64; types.extend(g.tymap.dump(i)); }
+    let (mut end, mut all) = (ALIGN, vec![]);
+    let mut put = |b: &[u8]| {
+        // What gets a mapping of its own fills whole pages.
+        let n = if b.len() > SMALL { ALIGN } else { 64 };
+        let at = end.next_multiple_of(n);
+        end = (at + b.len()).next_multiple_of(n);
+        all.push((at, b.as_ptr() as usize, b.len()));
+        (at as u64, b.len() as u64)
+    };
+    let secs: Vec<Sec> = l.iter().map(|&(region, at, b)| { let (off, len) = put(b); Sec { region, _pad: 0, at: at as u64, off, len } }).collect();
+    let info = info.pack();
+    h.info = put(&info); h.secs = put(bytes(&secs)); h.symtab = put(bytes(&symtab)); h.keys = put(bytes(&keys)); h.names = put(bytes(&names)); h.types = put(bytes(&types));
+    if std::env::var_os("SUBT").is_some() {
+        for (i, n) in NAMES.iter().enumerate() { eprintln!("  {n:9} {:9} bytes", l.iter().filter(|x| x.0 as usize == i).map(|x| x.2.len()).sum::<usize>()); }
+        eprintln!("  names     {:9} bytes\n  types     {:9} bytes\n  symtab    {:9} bytes", h.names.1, h.types.1, h.symtab.1 + h.keys.1);
+    }
+    let size = end.next_multiple_of(ALIGN);
+    let f = reserve(size) as usize;
+    let sums = par::map(threads, size.div_ceil(CHUNK), |_| (), |_, i| {
+        let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(size));
+        for &(at, b, n) in &all[all.partition_point(|x| x.0 + x.2 <= s)..] {
+            if at >= e { break; }
+            let (x, y) = (at.max(s), (at + n).min(e));
+            unsafe { std::ptr::copy_nonoverlapping((b + x - at) as *const u8, (f + x) as *mut u8, y - x); }
+        }
+        hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
+    });
+    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
+    (h.size, h.sum) = (size as u64, hash(bytes(&sums)));
+    h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
+    f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
+    f
+}
+/// Keys by number, and a table of (upper half of the hash, number + 1).
+fn symbols(s: &Syms, n: usize) -> (Vec<u64>, Vec<u64>) {
+    let mut keys = vec![0u64; n];
+    s.each(|key, id| keys[id as usize] = key);
+    let cap = (n * 2).next_power_of_two();
+    let mut tab = vec![0u64; cap];
+    for (id, key) in keys.iter().enumerate().filter(|k| *k.1 != 0) { let h = spread(*key); let mut i = h as usize & (cap - 1); while tab[i] != 0 { i = (i + 1) & (cap - 1); } tab[i] = h >> 32 << 32 | (id as u64 + 1); }
+    (keys, tab)
+}
+/// Finds a symbol in an image.
+#[inline]
+pub fn symbol(keys: &[u64], tab: &[u64], key: u64) -> Option<u32> {
+    let h = spread(key);
+    let mut i = h as usize;
+    loop { let e = tab[i & (tab.len() - 1)]; if e == 0 { return None; } let id = e as u32 - 1; if e >> 32 == h >> 32 && keys[id as usize] == key { return Some(id); } i += 1; }
+}
+fn names(n: &Names) -> Vec<NameSlot> {
+    let mut k = 0usize;
+    n.each(|_| k += 1);
+    let c = (k * 2 + 2).next_power_of_two();
+    let mut v = vec![NameSlot { key: 0, ty: 0, tvis: 0, val: 0, vvis: 0 }; c];
+    n.each(|e| {
+        if e.ty == 0 && e.val == 0 { return; }
+        let mut i = Names::home(e.key, e.key as u32 - 1) & (c - 1);
+        while v[i].key != 0 && v[i].key != e.key { i = (i + 1) & (c - 1); }
+        v[i] = *e;
+    });
+    v
+}
+
+/// Writes an image so that nobody sees half of one, and notes the time of the file in it: as long as that and the size are right, `open` trusts it.
+pub fn write(path: &str, b: &mut [u8]) -> std::io::Result<()> {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now();
+    let ns = t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    b[HEAD_LEN - 8..HEAD_LEN].copy_from_slice(&ns.to_le_bytes());
+    let tmp = format!("{path}.{}-{}", std::process::id(), N.fetch_add(1, Relaxed));
+    let r = (|| { let mut f = std::fs::File::create(&tmp)?; std::io::Write::write_all(&mut f, b)?; f.set_modified(t)?; std::fs::rename(&tmp, path) })();
+    if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+    r
+}
+/// `FILE@OFFSET`: an image within a file.
+fn place(p: &str) -> (&str, u64) { p.rsplit_once('@').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or((p, 0)) }
+/// Opens an image. Damage is found here: what comes later believes all it reads.
+pub fn open(path: &str, target: &Target) -> Result<Arc<Image>, String> {
+    let bad = |m: &str| format!("cannot use `{path}`: {m}");
+    let io = |e: std::io::Error| format!("cannot read `{path}`: {e}");
+    let (file, at) = place(path);
+    let file = std::fs::File::open(file).map_err(io)?;
+    let md = file.metadata().map_err(io)?;
+    if !md.is_file() { return Err(bad("not a regular file")); }
+    let whole = path.len() == place(path).0.len();
+    let mut h: Head = unsafe { std::mem::zeroed() };
+    let left = md.len().saturating_sub(at);
+    if left < ALIGN as u64 || at % ALIGN as u64 != 0 { return Err(bad("it is not a library made by derust")); }
+    { use std::os::unix::fs::FileExt; file.read_exact_at(unsafe { std::slice::from_raw_parts_mut(&raw mut h as *mut u8, HEAD_LEN) }, at).map_err(io)?; }
+    if h.magic != MAGIC { return Err(bad("it is not a library made by derust")); }
+    if h.compiler != ID { return Err(bad("it was made by another version of derust")); }
+    if h.hsum != hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]) { return Err(bad("the file is damaged")); }
+    if h.target != target.id as u64 { return Err(bad(&format!("it is for the target `{}`, not `{}`", target::TARGETS.iter().find(|t| t.id as u64 == h.target).map_or("?", |t| t.name), target.name))); }
+    if left < h.size || whole && left != h.size { return Err(bad("the file is damaged")); }
+    let map = map_shared(&file, at, h.size as usize).map_err(io)?;
+    let time = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+    // Within another file it is part of the compiler.
+    if whole && time != h.mtime && whole_sum(map) != h.sum { return Err(bad("the file is damaged")); }
+    let info = Info::unpack(cut(map, h.info)).ok_or_else(|| bad("the file is damaged"))?;
+    Ok(Arc::new(Image { path: path.into(), file, at, map, head: h, info }))
+}
+fn cut(map: &'static [u8], x: (u64, u64)) -> &'static [u8] { &map[x.0 as usize..(x.0 + x.1) as usize] }
+fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) } }
+impl Image {
+    pub fn crates(&self) -> &[Crate] { &self.info.crates }
+    pub fn free(&self) -> Free { Free { text: self.head.text as usize, toks: self.head.toks as usize } }
+    /// What the hash of the names in it is worth: how many there are.
+    pub fn nsym(&self) -> usize { self.head.nsym as usize }
+    /// The text of all files of crate `i`, and the path of its root.
+    pub fn sources(&self, i: usize) -> (String, HashMap<String, &'static [u8]>) {
+        let secs: &[Sec] = list(cut(self.map, self.head.secs));
+        let (a, b) = self.info.crates[i].files;
+        let l = &self.info.files[a as usize..b as usize];
+        let text = |s: u64, e: u64| { let x = secs.iter().find(|x| x.region as usize == TEXT && x.at <= s && e <= x.at + x.len).unwrap(); &self.map[(x.off + s - x.at) as usize..(x.off + e - x.at) as usize] };
+        (l[0].0.clone(), l.iter().map(|f| (f.0.clone(), text(f.1, f.2))).collect())
+    }
+    /// Puts all of it in place. The tables of `g` are still empty.
+    pub fn load(&self, g: &G) -> std::io::Result<()> {
+        let h = &self.head;
+        let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
+        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8]);
+        for s in list::<Sec>(cut(self.map, h.secs)) {
+            let p = unsafe { to[s.region as usize].add(s.at as usize) };
+            if s.len as usize <= SMALL { unsafe { std::ptr::copy_nonoverlapping(self.map.as_ptr().add(s.off as usize), p, s.len as usize); } }
+            else { map_over(p, &self.file, self.at + s.off, s.len as usize)?; }
+        }
+        g.syms.get_mut().stand_on(list(cut(self.map, h.keys)), list(cut(self.map, h.symtab)));
+        g.syms.macs.store(h.flags & 8 != 0, Relaxed);
+        let t: &[NameSlot] = list(cut(self.map, h.names));
+        g.names.get_mut().stand_on(t.as_ptr(), t.len() - 1, [g.modules.len() as u32, g.traits.len() as u32, g.tys.len() as u32]);
+        let t: &[u64] = list(cut(self.map, h.types));
+        g.tymap.stand_on(std::array::from_fn(|i| &t[h.parts[i] as usize] as *const u64));
+        (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
+        g.mac.list.set_len(g.mac.defs.len());
+        g.mac.text.0.store(h.mactext as usize, Relaxed);
+        g.mac.xnext.0.store(h.xnext as usize, Relaxed);
+        g.packed.store(h.flags & 64 != 0, Relaxed);
+        *g.mac.log.get_mut() = self.info.log.clone();
+        let l = &self.info.lang;
+        (*g.core.get_mut(), *g.prel.get_mut()) = ((l[0], l[1]), l[2]);
+        g.lang.get_mut().copy_from_slice(&l[3..]);
+        *g.exports.lock().unwrap() = self.info.exports.clone();
+        *g.crates.get_mut() = self.info.crates.clone();
+        let files: Vec<&'static File> = self.info.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
+        *g.files.cuts.get_mut() = self.info.cuts.iter().map(|c| &*Box::leak(Box::new(Cut { s: c[0] as usize, e: c[1] as usize, base: c[2] as u32, n: c[3] as u32, file: files[c[4] as usize], offs: Default::default() }))).collect();
+        Ok(())
+    }
+}
+impl G {
+    /// Are there fns declared in `extern` blocks?
+    fn externs(&self) -> bool { *self.has_externs || (self.base.fns as usize..self.fns.len()).any(|f| { let f = &self.fns[f]; f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0 }) }
+    /// The crate that has the token at `q`, or whose macros made it.
+    pub fn crate_at(&self, q: u32) -> &Crate { let l = &*self.crates; l.iter().rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q }).unwrap_or(&l[0]) }
+}
+thread_local! {
+    /// The root of the crate whose code this thread compiles, if that is not the one being compiled: `cfg` in its bodies asks for this.
+    static AWAY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+pub fn away() -> u32 { AWAY.get() }
+/// `f()`, on behalf of the crate with module `m`.
+pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
+    struct Back(u32);
+    impl Drop for Back { fn drop(&mut self) { AWAY.set(self.0); } }
+    let r = g.crate_of(m);
+    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }));
+    f()
+}
+
+/// The images that every crate stands on, one per target, within the compiler: `DERUST_IMAGES=DIR cargo build --features embed` takes `DIR/<target>.img`.
+/// They are read like any other, from the file of the compiler, at the place that they have in memory.
+#[cfg(feature = "embed")]
+pub fn own(t: &Target) -> Option<String> {
+    #[repr(C, align(16384))]
+    struct A<T: ?Sized>(T);
+    macro_rules! img { ($t:literal) => {{ static I: &A<[u8]> = &A(*include_bytes!(concat!(env!("DERUST_IMAGES"), "/", $t, ".img"))); &I.0 }}; }
+    let l: [(&str, &[u8]); 4] = [("aarch64-apple-darwin", img!("aarch64-apple-darwin")), ("x86_64-unknown-linux-gnu", img!("x86_64-unknown-linux-gnu")), ("wasm32-wasip1", img!("wasm32-wasip1")), ("wasm32-unknown-unknown", img!("wasm32-unknown-unknown"))];
+    let i = l.iter().find(|x| x.0 == t.name)?.1;
+    extern "C" {
+        #[cfg_attr(target_os = "macos", link_name = "_mh_execute_header")]
+        #[cfg_attr(target_os = "linux", link_name = "__ehdr_start")]
+        static START: u8;
+    }
+    Some(format!("{}@{}", std::env::current_exe().ok()?.to_str()?, i.as_ptr() as usize - &raw const START as usize))
+}
+#[cfg(not(feature = "embed"))]
+pub fn own(_: &Target) -> Option<String> { None }
