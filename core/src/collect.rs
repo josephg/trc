@@ -501,10 +501,19 @@ impl<'g> Collect<'g> {
             }
             else if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); self.o.consts[di(x)].tr = id + 1; }
             else if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.trait_items(e, id); }); continue; }
-            else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1; }
+            else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1; let q = self.o.fns[di(x)].sig; let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
             self.o.titems.push(TItem { def: x, tr: id, next: nm });
         }
         true
+    }
+    /// Each `impl` in the result at `q` of a fn of trait `id` stands for an associated type without a name (`Fx::opaque_ret`).
+    fn rets(&mut self, mut q: u32, id: u32) {
+        loop {
+            let t = self.g.tok(q);
+            if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) { return; }
+            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }); }
+            q += 1;
+        }
     }
     /// `unsafe extern "C" fn ..`, see `func`.
     fn qualified(&mut self, kind: u32) -> (u32, Def) {

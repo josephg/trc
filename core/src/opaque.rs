@@ -8,10 +8,14 @@ pub const NONAME: u32 = u32::MAX;
 /// `Fx::impls`: where `impl Trait` may stand.
 pub const ARG: u8 = 1;
 pub const RET: u8 = 2;
-/// In the result of a fn of a trait or its impl.
+/// In the result of a fn of a trait.
 pub const TRET: u8 = 3;
+/// In `Fx::impls`: there was one.
+pub const MET: u8 = 16;
 /// In `Fx::impls`: within another one.
 const NEST: u8 = 4;
+/// In `Fx::impls`: this one has `use<..>`.
+const USES: u8 = 32;
 /// In `Fx::impls`: this one has `?Sized`.
 const UNSIZED: u8 = 8;
 
@@ -23,7 +27,7 @@ impl Fx<'_> {
         let at = self.impls;
         if at == 0 { fail(start, "`impl Trait` is not allowed here"); }
         if at & NEST != 0 { fail(start, "nested `impl Trait` is not allowed"); }
-        if at == TRET { fail(start, "unsupported: `impl Trait` in the result of a trait's fn"); }
+        if at & !MET == TRET { return self.opaque_ret(start); }
         let ret = at == RET;
         let n = self.psc.len() as u32;
         if !ret && n >= t::NPARAM { fail(start, "too many generic parameters"); }
@@ -45,21 +49,102 @@ impl Fx<'_> {
         // Only behind a pointer; the fn itself knows better what it is.
         if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) { fail(start, "the size for values of type `impl ?Sized` cannot be known"); }
         if l.is_empty() && (ret || self.rlx >> n & 1 == 0) && !self.sized_only(start) { fail(start, "at least one trait must be specified"); }
-        if ret { let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); } else { self.apb.extend(l); }
+        if ret {
+            let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+            if let Some(t) = g.fns[self.chain.0 as usize].of_trait() { g.atys.at(self.rets(t, start) as usize).hid = it + 1; }
+        } else { self.apb.extend(l); }
         me
+    }
+    /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
+    fn rets(&self, t: u32, start: u32) -> u32 { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }).unwrap() }
+    /// `impl A + B` at `start`, in the result of a trait's fn: an associated type of the trait, with the parameters of the fn as its own. `collect` has made
+    /// it. What an impl says it is comes from the result of its fn, see `opaque_rets`.
+    #[cold]
+    fn opaque_ret(&mut self, start: u32) -> Ty {
+        let g = self.g;
+        let f = g.fns[self.chain.0 as usize];
+        let t = f.of_trait().unwrap();
+        let it = self.rets(t, start);
+        let own: Vec<Ty> = (f.nig as u32..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let mut args = self.identity(t);
+        if !own.is_empty() { let own = g.intern_tuple(&own); args = g.intern_tuple(&[args, own]); }
+        g.atys.at(it as usize).np = own.len() as u32;
+        let me = g.intern(Tk::Proj(it, args));
+        let binds = std::mem::take(&mut self.binds);
+        (self.p, self.impls) = (start + 1, TRET | NEST);
+        let mut l = vec![];
+        self.bound_list(me, &mut l);
+        let relaxed = self.impls & UNSIZED != 0;
+        (self.impls, self.binds) = (TRET | MET, binds);
+        if l.is_empty() && !self.sized_only(start) { fail(start, "at least one trait must be specified"); }
+        if relaxed && self.g.tok(start - 1) == k::ARROW && !g.asks_size(me, &l) { fail(start, "the size for values of type `impl ?Sized` cannot be known"); }
+        let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
+        me
+    }
+    /// Tells what the associated types are in impl `im` that stand for `impl Trait` in results of the trait's fns, once all signatures are known.
+    pub fn opaque_rets(&mut self, im: &TImpl) {
+        let g = self.g;
+        let t = g.traits[im.tr as usize];
+        if im.neg || !(t.t0..t.t0 + t.nt).any(|i| g.atys[i as usize].name == s::IMPL) { return; }
+        let slot = |it: u32| (im.items + t.nf + t.nc + it - t.t0) as usize;
+        for k in 0..t.nf {
+            let tf = g.fns[(t.f0 + k) as usize];
+            let own = tf.np - tf.nig;
+            let mut l = g.trargs(im.tr, &im.args).to_vec();
+            l.extend((0..own as u32).map(|i| t::PARAM0 + im.np + i));
+            let x = g.iitems[(im.items + k) as usize];
+            if x == 0 {
+                let l = g.intern_tuple(&l);
+                for it in t.t0..t.t0 + t.nt { let d = g.defined(it); if d != it && g.atys[d as usize].tr == OPAQUE | (t.f0 + k) { g.iitems.set(slot(it), g.intern(Tk::Proj(d, l)) + 1); } }
+                continue;
+            }
+            let f = g.fns[di(x)];
+            // Said elsewhere, in better words.
+            if f.np - f.nig != own { self.check_impl_fn(&f); }
+            self.enter_wf(0, 0, Some(&f));
+            let mut todo = vec![(tf.ret, self.nz(f.ret))];
+            while let Some((p, v)) = todo.pop() {
+                if !g.hasj(p) { continue; }
+                if mods(p) != 0 { if mods(v) != 0 { let (a, b) = (g.deref(p), g.deref(v)); if a.0 == b.0 { todo.push((a.1, b.1)); } } continue; }
+                let list = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize);
+                match (g.tys[p as usize], if mods(v) == 0 { g.tys[v as usize] } else { Tk::Prim }) {
+                    (Tk::Proj(it, _), _) if g.atys[it as usize].name == s::IMPL && !g.opaque(it) => {
+                        g.iitems.set(slot(it), v + 1);
+                        let y = g.atys[it as usize];
+                        // One within the bounds is what a type of that is.
+                        for b in g.bounds.slice(y.b0 as usize, y.nb as usize) {
+                            if b.tr & BIND == 0 { continue; }
+                            let l2 = g.tuple_of(b.args);
+                            if g.hasj(l2[1]) { let a = g.subst(l2[0], &l); let v = self.nz(g.intern(Tk::Proj(b.tr & !BIND, a))); todo.push((l2[1], v)); }
+                        }
+                    }
+                    (Tk::Tuple(a, n), Tk::Tuple(b, m)) if n == m => todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied())),
+                    (Tk::App(d, a, n), Tk::App(e, b, _)) if d == e => todo.extend(list(a, n).iter().copied().zip(list(b, n).iter().copied())),
+                    (Tk::Array(a, _), Tk::Array(b, _)) | (Tk::Slice(a), Tk::Slice(b)) => todo.push((a, b)),
+                    _ => {}
+                }
+            }
+            let mut q = tf.sig + (g.tok(tf.sig) >> 6) + 1;
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI) && g.tok(q) != kw(s::WHERE) { if g.tok(q) == kw(s::IMPL) && g.iitems[slot(self.rets(im.tr, q))] == 0 { fail(f.sig - 1, format!("method `{}` has an incompatible type for its trait: there is no type where the result of the trait's fn has `impl Trait`", g.name(f.name))); } q += 1; }
+        }
     }
     /// `use<'a, T>`: which parameters the hidden type may name. That must be all types and constants, so it tells of lifetimes only.
     #[cold]
     pub(super) fn use_list(&mut self) {
         let start = self.p;
-        if self.impls != RET | NEST { fail(start, "`use<...>` precise capturing syntax is only allowed in the bounds of an `impl Trait` in a result"); }
+        if self.impls & NEST == 0 || self.impls & 3 < RET { fail(start, "`use<...>` precise capturing syntax is only allowed in the bounds of an `impl Trait` in a result"); }
+        if self.impls & USES != 0 { fail(start, "duplicate `use<...>` precise capturing syntax"); }
+        self.impls |= USES;
         self.p += 1;
         self.open_lt();
         let (mut l, mut lts) = (vec![], true);
+        let within = self.g.fns[self.chain.0 as usize].of_trait().is_some();
+        let mut me = !within;
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t();
             if t & 63 == k::LIFE { if !lts { self.err("lifetime parameter must be listed before non-lifetime parameters"); } self.p += 1; } else {
                 lts = false;
+                if t == kw(s::SELFTY) && within { self.p += 1; me = true; if !self.eat(k::COMMA) { break; } continue; }
                 if t == kw(s::SELFTY) { self.err("`Self` can't be captured in `use<...>` parameters list, since it is an alias"); }
                 let n = self.ident();
                 if !self.psc.iter().any(|x| x.0 == n) { fail(self.p - 1, format!("cannot find type or const parameter `{}` in this scope", self.g.name(n))); }
@@ -69,7 +154,7 @@ impl Fx<'_> {
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
-        if self.psc.iter().any(|x| !l.contains(&x.0)) { fail(start, "`impl Trait` must mention all type and const parameters in scope in `use<...>`"); }
+        if !me || self.psc.iter().any(|x| x.0 != s::SELFTY && !l.contains(&x.0)) { fail(start, "`impl Trait` must mention all type and const parameters in scope in `use<...>`"); }
     }
     /// `?Sized` was read, of `me`.
     #[cold]
