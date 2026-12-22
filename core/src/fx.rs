@@ -1587,7 +1587,7 @@ impl<'g> Fx<'g> {
             _ => return false,
         }
         let u = self.g.tok(q);
-        u == k::DOT || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || want == t::BOOL && u < 64 && PREC[u as usize] >= 3
+        u == k::DOT || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want & LOCAL != 0 && want != NONE && self.sh(want) == t::BOOL)
     }
     fn postfix<const DR: bool>(&mut self, mut e: E) -> E {
         let ext = DR && std::mem::take(&mut self.d.extm);
