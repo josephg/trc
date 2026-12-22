@@ -2327,12 +2327,17 @@ impl<'g> Fx<'g> {
                     l = E::new(t::BOOL, if pr == 2 { self.pend(c, t, lab) } else { self.pend(c, lab, f) });
                 }
                 3 => {
-                    if self.on() && !self.prim(l.ty()) { l = self.over_cmp(t, l); continue; }
+                    // See `mac::PRELUDE`.
+                    let late = self.t() == odd::TRAP && self.peek(1) == odd::TRAP;
+                    if late { self.p += 2; }
+                    if self.on() && !self.prim(l.ty()) { l = self.over_cmp(t, l, late); continue; }
+                    let place = l;
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
                     if self.is_open_ptr(l.ty()) { l = self.unpack(l); }
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
+                    if late { l = self.reread(place, l, t0); }
                     if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     let r = if self.sh(r.ty()) == t::NEVER || l.ty() >= t::NPRIM && { let t = self.sh(l.ty()); if mods(t) != 0 { self.der(t).0 >= CPTR } else { matches!(self.lk_any(t), Lt::FnPtr(_)) } } { self.coerce(r, l.ty()) } else { r };
                     if l.ty() & LOCAL != 0 && self.is_var(l.ty()) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
