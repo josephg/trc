@@ -182,12 +182,26 @@ impl Gen for Wasm {
             self.each(n, |s, _| { s.get(0); s.addi(o as i32); s.bl(target); s.get(0); s.addi(g.layout(e).size as i32); s.set(0); });
         } else {
             if let Some(a) = g.adt(t).filter(|a| a.drop != 0) { let f = g.own_drop(a, t, self.depth + 1); self.get(0); self.bl(f); }
+            let al = g.packed_to(t);
             for f in g.drop_fields(t).chunk_by(|x, y| x.0 == y.0) {
                 self.if_variant(g, t, f[0].0, (0, 0));
-                for x in f { let (target, o) = g.drop_target(x.2, self.depth + 1); self.get(0); self.addi(g.field_off(t, x.1) as i32 + o as i32); self.bl(target); }
+                for x in f { let (target, o) = g.drop_at(x.2, al, self.depth + 1); self.get(0); self.addi(g.field_off(t, x.1) as i32 + o as i32); self.bl(target); }
                 if f[0].0 != NONE { self.op(END); }
             }
         }
+        self.end(n0, r0, 1 << 3, 0);
+    }
+    fn moved(&mut self, g: &G, t: Ty) {
+        let n0 = self.begin(); let r0 = self.relocs.len();
+        let l = g.layout(t);
+        let z = up(l.size as u64, 16) as i32;
+        (self.nloc, self.frame, self.cold) = (1, 0, false);
+        let f = self.local(I32);
+        self.op2(GGET, 0); self.i32(z); self.op(SUB); self.tee(f); self.op2(GSET, 0);
+        self.copy((f, 0), (0, 0), l.size);
+        let (target, o) = g.drop_target(t, self.depth + 1);
+        self.get(f); self.addi(o as i32); self.bl(target);
+        self.get(f); self.i32(z); self.op(ADD); self.op2(GSET, 0);
         self.end(n0, r0, 1 << 3, 0);
     }
     fn routine(&mut self, g: &G, n: u32) { let n0 = self.code.n as u32; let sig = append(g, n, &mut self.code, &mut self.relocs, self.depth); self.fns.push((n0, sig)); }
@@ -199,14 +213,17 @@ impl Gen for Wasm {
         if r != 0 { let k = if r == TWO { g.pk } else { self.kt(g, t) }; self.load(k, (0, 0)); if r == TWO { self.load(k, (0, 4)); } }
         else if g.flat(t) { if a { self.copy((1, 0), (0, 0), g.layout(t).size); } }
         else {
+            let al = g.packed_to(t);
             let one = |s: &mut Self, t: Ty, o: i32| {
                 let args = g.intern_tuple(&[t]);
                 let target = s.callee(g, FCLONE, args);
                 let r = result(g, t);
                 if r != 0 { s.get(1); }
-                s.get(0); s.addi(o);
+                let z = if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i32 } else { 0 };
+                if z != 0 { let f = s.local(I32); s.op2(GGET, 0); s.i32(z); s.op(SUB); s.tee(f); s.op2(GSET, 0); s.copy((f, 0), (0, o), g.layout(t).size); s.get(f); s.free(f, I32); } else { s.get(0); s.addi(o); }
                 if agg(g, t) { s.get(1); s.addi(o); }
                 s.bl(target);
+                if z != 0 { s.op2(GGET, 0); s.i32(z); s.op(ADD); s.op2(GSET, 0); }
                 if r == TWO { let (x, y) = (s.local(I32), s.local(I32)); s.set(x); s.set(y); s.get(y); s.mem(true, g.pk, o); s.get(1); s.get(x); s.mem(true, g.pk, o + 4); s.free(x, I32); s.free(y, I32); }
                 else if r != 0 { let k = s.kt(g, t); s.mem(true, k, o); }
             };
@@ -851,32 +868,35 @@ impl Wasm {
         let t = res(g, b.ltres, ins.ty);
         if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
         let at = self.at(b, ins.a);
+        let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
-            return self.rest(g, b, &st, 0, t, at);
+            return self.rest(g, b, &st, 0, t, at, al);
         }
-        self.drop_at(g, t, if ins.x & DF_FLAG != 0 { ins.b } else { ST_LIVE }, at);
+        self.drop_at(g, t, if ins.x & DF_FLAG != 0 { ins.b } else { ST_LIVE }, at, al);
     }
     /// Drops the value at `at`, if flag `f` is set or `ST_LIVE`.
-    fn drop_at(&mut self, g: &G, t: Ty, f: u32, at: At) {
+    fn drop_at(&mut self, g: &G, t: Ty, f: u32, at: At, al: u8) {
         if f != ST_LIVE { self.get(self.home[f as usize] as u32); self.op2(IF, 0x40); }
-        let (target, o) = g.drop_target(t, self.depth + 1);
+        let (target, o) = g.drop_at(t, al, self.depth + 1);
         self.get(at.0); self.addi(at.1 + o as i32); self.bl(target);
         if f != ST_LIVE { self.op(END); }
     }
     /// See `Cg::open`.
-    fn rest(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: At) {
+    #[allow(clippy::too_many_arguments)]
+    fn rest(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: At, al: u8) {
         let (path, own) = st[q];
         if !g.needs_drop(t) { return; }
-        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at); } return; }
+        if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
+        let al = al.min(g.packed_to(t));
         let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
         for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             self.if_variant(g, t, f[0].0, at);
             for &(_, i, ty) in f {
                 let at = (at.0, at.1 + g.field_off(t, i) as i32);
-                match kid(i) { Some(k) => self.rest(g, b, st, k, ty, at), None => self.rest(g, b, &[(NONE, own)], 0, ty, at) }
+                match kid(i) { Some(k) => self.rest(g, b, st, k, ty, at, al), None => self.rest(g, b, &[(NONE, own)], 0, ty, at, al) }
             }
             if f[0].0 != NONE { self.op(END); }
         }

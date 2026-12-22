@@ -34,6 +34,8 @@ pub trait Gen: Send + Sync + Sized {
     fn depth(&mut self, d: u32);
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
+    /// See `FMOVED`.
+    fn moved(&mut self, g: &G, t: Ty);
     fn clone_glue(&mut self, g: &G, t: Ty);
     /// Routine `n` of the runtime.
     fn routine(&mut self, g: &G, n: u32);
@@ -203,9 +205,9 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             return;
         }
         if let Some(a) = g.adt(t).filter(|a| a.drop != 0) { let f = g.own_drop(a, t, self.depth + 1); self.bl(g, f); }
-        let l = g.drop_fields(t);
+        let (l, al) = (g.drop_fields(t), g.packed_to(t));
         let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| for (i, x) in f.iter().enumerate() {
-            let (target, o) = g.drop_target(x.2, s.depth + 1);
+            let (target, o) = g.drop_at(x.2, al, s.depth + 1);
             s.addi(Self::arg(0), me, g.field_off(t, x.1) as i64 + o as i64);
             if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
         };
@@ -220,6 +222,18 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         } else { fields(self, &l); }
     }
     fn routine(&mut self, g: &G, n: u32) { append(g, n, &mut self.code, &mut self.relocs, self.depth); }
+    fn moved(&mut self, g: &G, t: Ty) {
+        let l = g.layout(t);
+        let z = up(l.size as u64, 16) as i64;
+        self.glue_enter(2);
+        self.addi(Self::SP, Self::SP, -z);
+        self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
+        let (target, o) = g.drop_target(t, self.depth + 1);
+        self.addi(Self::arg(0), Self::SP, o as i64);
+        self.bl(g, target);
+        self.addi(Self::SP, Self::SP, z);
+        self.glue_leave(2); self.ret();
+    }
     /// The code of `clone` for a type that does not define it itself: the bits, then what the fields do.
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let [me, to, x] = Self::KEEP;
@@ -232,11 +246,15 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         }
         self.glue_enter(3);
         self.mov(me, from); self.mov(to, Self::SRET);
+        let al = g.packed_to(t);
         let one = |s: &mut Self, t: Ty, o: i64| {
             let args = g.intern_tuple(&[t]);
             let target = s.callee(g, FCLONE, args);
-            s.addi(from, me, o); s.addi(Self::SRET, to, o);
+            let z = if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i64 } else { 0 };
+            if z != 0 { s.addi(Self::SP, Self::SP, -z); s.copy(Self::SP, 0, me, o as i32, g.layout(t).size); s.addi(from, Self::SP, 0); } else { s.addi(from, me, o); }
+            s.addi(Self::SRET, to, o);
             s.bl(g, target);
+            if z != 0 { s.addi(Self::SP, Self::SP, z); }
             let k = g.layout(t).kind;
             if k != 0 { s.addi(Self::R1, to, o); s.mem(true, k, Self::R0, Self::R1, 0); }
         };
@@ -666,21 +684,22 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
         if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
+        let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
-            if rk(ins.a) == ADDR { return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)])); }
+            if rk(ins.a) == ADDR { return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)]), al); }
             // The address has to outlast several calls.
             let (n, off) = self.base(b, ins.a, Self::A);
             self.addi(Self::A, n, off as i64);
             let s = self.slot();
             self.mem(true, KPTR, Self::A, Self::SP, s);
-            self.open(g, b, &st, 0, t, (Some(s), 0));
+            self.open(g, b, &st, 0, t, (Some(s), 0), al);
             self.slots_free.push((s as u32 - self.spill_base) / 8);
             return;
         }
         let skip = if ins.x & DF_FLAG != 0 { self.if_flag(ins.b) } else { None };
-        let (target, o) = g.drop_target(t, self.depth + 1);
+        let (target, o) = g.drop_at(t, al, self.depth + 1);
         let (n, off) = self.base(b, ins.a, Self::arg(0));
         self.addi(Self::arg(0), n, off as i64 + o as i64);
         self.bl(g, target);
@@ -689,20 +708,23 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn bl(&mut self, g: &G, target: u32) { self.call_to(g, target); self.free |= Self::ARGS; }
     /// Skips what follows, up to where the result gets patched to, unless the flag is set.
     pub fn if_flag(&mut self, l: u32) -> Option<usize> { Some(self.unless_flag(!self.home[l as usize])) }
-    /// Drops what is left of the value of type `t` whose path is `st[q].0`, at `at`: the address in a slot, or the frame, plus an offset.
-    pub fn open(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: (Option<i32>, i32)) {
+    /// Drops what is left of the value of type `t` whose path is `st[q].0`, at `at`: the address in a slot, or the frame, plus an offset, which
+    /// is aligned to `al`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(&mut self, g: &G, b: &Ir, st: &[(u32, u32)], q: usize, t: Ty, at: (Option<i32>, i32), al: u8) {
         let (path, own) = st[q];
         if !g.needs_drop(t) { return; }
         if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) {
             if own == ST_DEAD { return; }
             let skip = if own != ST_LIVE { self.if_flag(own) } else { None };
-            let (target, o) = g.drop_target(t, self.depth + 1);
+            let (target, o) = g.drop_at(t, al, self.depth + 1);
             let n = self.at(at, Self::arg(0));
             self.addi(Self::arg(0), n, at.1 as i64 + o as i64);
             self.bl(g, target);
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
         }
+        let al = al.min(g.packed_to(t));
         let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
         let l = g.open_fields(t, |i| kid(i).is_some());
         for f in l.chunk_by(|x, y| x.0 == y.0) {
@@ -716,7 +738,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             }
             for &(_, i, ty) in f {
                 let at = (at.0, at.1 + g.field_off(t, i) as i32);
-                match kid(i) { Some(k) => self.open(g, b, st, k, ty, at), None => self.open(g, b, &[(NONE, own)], 0, ty, at) }
+                match kid(i) { Some(k) => self.open(g, b, st, k, ty, at, al), None => self.open(g, b, &[(NONE, own)], 0, ty, at, al) }
             }
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
         }

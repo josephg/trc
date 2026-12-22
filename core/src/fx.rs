@@ -953,7 +953,7 @@ impl<'g> Fx<'g> {
         match self.lk(t) {
             Lt::Ptr(_) => unreachable!(), Lt::Var => 1, Lt::IntVar | Lt::FloatVar => 2, Lt::Slice(_) => 0,
             Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
-            Lt::App(d, s, n) => if self.g.adts[d as usize].derive >> tr & 1 != 0 { list(s, n) } else { 0 },
+            Lt::App(d, s, n) => { let a = &self.g.adts[d as usize]; if a.derive >> tr & 1 == 0 { 0 } else if a.repr & crate::attr::PACKED != 0 { (0..n).map(|i| self.builtin(COPY, self.telem(t, s, i))).min().unwrap_or(2) } else { list(s, n) } }
             Lt::FnDef(..) | Lt::FnPtr(_) => 2,
             Lt::Link(_) if matches!(self.g.tys[t as usize], Tk::Closure(..)) => self.clo_of(t).caps.iter().map(|c| self.builtin(tr, *c)).min().unwrap_or(2),
             Lt::Link(_) => if self.is_param(t) { self.env.iter().any(|b| b.tr == tr && b.args == t) as u8 * 2 } else { self.g.builtin(tr, t) as u8 * 2 },
@@ -1278,16 +1278,21 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn in_packed(&mut self, of: (Ref, u32), ty: Ty, to: (Ref, u32), fty: Ty) {
         let ty = self.sh(ty);
-        let mut al = self.unal.iter().rev().find(|u| (u.0, u.1) == of && self.sh(u.2) == ty).map_or(NONE, |u| u.3);
+        let mut al = self.unaligned(ty, of.0, of.1);
         if let Some(a) = self.adt_of(ty) { let r = self.g.adts[a as usize].repr; if r & crate::attr::PACKED != 0 { al = al.min(r & 7); } }
         if al != NONE { self.unal.push((to.0, to.1, fty, al)); }
     }
+    /// log2 of what the place of type `ty` at `p + o` is aligned to, if it is in something packed.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn unaligned(&self, ty: Ty, p: Ref, o: u32) -> u32 { let ty = self.sh(ty); self.unal.iter().rev().find(|u| (u.0, u.1) == (p, o) && self.sh(u.2) == ty).map_or(NONE, |u| u.3) }
     /// A reference to `e` is to be made.
     #[cold]
     #[inline(never)]
     fn aligned(&mut self, e: E) {
         let (L(p, o), ty) = (e.v, self.sh(e.ty)) else { return };
-        let Some(&(.., al)) = self.unal.iter().rev().find(|u| (u.0, u.1) == (p, o) && self.sh(u.2) == ty) else { return };
+        let al = self.unaligned(ty, p, o);
+        if al == NONE { return; }
         let n = self.norm(ty, false);
         if !self.conc(n) || self.g.layout(n).align > 1 << al { self.err("reference to field of packed struct is unaligned"); }
     }
