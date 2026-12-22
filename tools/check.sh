@@ -31,6 +31,7 @@ tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
 python3 tools/hashes.py $D "${all[@]}" "${big[@]}" > $T/h || touch $T/bad; cat $T/h
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
+tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,closures,drop,macros,privacy,traits}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 tools/routines.sh $D --check || touch $T/bad
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
