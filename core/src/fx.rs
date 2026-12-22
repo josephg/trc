@@ -568,7 +568,7 @@ impl<'g> Fx<'g> {
         let q = self.p;
         while matches!(self.t() & 63, k::IDENT | k::PATH) || self.t() & 63 == k::KW && self.t() != kw(s::WHERE) { self.p += 1; }
         if self.p == q { self.err("expected identifier"); }
-        let i = me.wrapping_sub(t::PARAM0); if i < t::NPARAM { self.rlx |= 1 << i; }
+        let i = me.wrapping_sub(t::PARAM0); if i < t::NPARAM { self.rlx |= 1 << i; } else if self.impls != 0 { self.relaxed_opaque(me); }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) { fail(q, "bounds can only be relaxed with `?Sized`"); }
     }
     /// Reads `A + B<C>`.
@@ -583,7 +583,7 @@ impl<'g> Fx<'g> {
                 self.bound_list(me, out);
                 if self.p != end || matches!(self.g.tok(end - 1) & 63, k::LP | k::PLUS | k::LIFE) { self.err("expected a bound and `)`"); }
                 self.p += 1;
-            } k::IDENT | k::KW | k::NTO | k::PATH if self.t() != kw(s::WHERE) => {
+            } k::KW if self.t() == kw(s::USE) => self.use_list(), k::IDENT | k::KW | k::NTO | k::PATH if self.t() != kw(s::WHERE) => {
                 let tk = self.p;
                 let part = self.t() & 63 == k::NTO;
                 if part { self.p += 1; }
@@ -4049,8 +4049,9 @@ impl<'g> Fx<'g> {
             k::BANG => { self.p += 1; t::NEVER }
             k::LT | k::SHL => {
                 self.open_lt();
+                let at = std::mem::take(&mut self.impls);
                 let me = self.ty_unsized();
-                let r = if self.eat(kw(s::AS)) { let b = self.trait_ref(me); self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, false, self.p - 1) };
+                let r = if self.eat(kw(s::AS)) { let b = self.trait_ref(me); self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, false, self.p - 1) };
                 if self.t() == k::PATH { self.err("ambiguous associated type"); }
                 r
             }
