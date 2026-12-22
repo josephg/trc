@@ -70,6 +70,11 @@ pub struct Fx<'g> {
     nostruct: bool,
     safe: bool,
     need_safe: bool,
+    /// Where a type last came from nothing but what was expected; whether that was for the right side of an arithmetic operator, which
+    /// expects nothing in rustc; `strict`: in a pass that only checks that it was not needed, with the operands it was needed for.
+    hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
+    /// Bindings from here on may be bound again by the alternative that is read (`usize::MAX`: this is the first); those that were.
+    alt_lo: usize, again: Vec<u32>,
     pub cmode: bool,
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
     pub nolazy: bool,
@@ -156,7 +161,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, slow: false, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -209,7 +214,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
         self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
+        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -800,10 +805,22 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn drain(&mut self) {
         self.poll(true);
+        if !self.opens.is_empty() { self.settle_opens(); }
         for i in 0..self.lt.len() { if let Lt::IntVar = self.lt[i] { self.lt[i] = Lt::Link(t::I32); } }
         for t in std::mem::take(&mut self.divs) { if self.is_var(t) { self.unify(t, t::NEVER); } }
         self.poll(true);
+        if !self.opens.is_empty() { self.settle_opens(); }
         if let Some(o) = self.pending.first() { fail(o.tk, "type annotations needed"); }
+        if let Some(o) = self.opens.first() { fail(o.2, "type annotations needed"); }
+    }
+    /// Both sides of an operator have one type, once that of the right one is known.
+    #[cold]
+    fn settle_opens(&mut self) {
+        loop {
+            let n = self.opens.len();
+            for (r, l, tk) in std::mem::take(&mut self.opens) { if self.is_var(r) { self.opens.push((r, l, tk)); } else { self.must(l, r); } }
+            if self.opens.len() == n { return; }
+        }
     }
     /// Does fn `f` of a trait impl have the signature that the trait asks for?
     #[inline(never)]
@@ -1317,6 +1334,7 @@ impl<'g> Fx<'g> {
         self.hzv(l.v, t0);
         if l.ty & LOCAL != 0 && self.is_var(l.ty) { return self.open_op(o, l, r); }
         if o == op::SHL || o == op::SHR { if r.ty & LOCAL != 0 && self.is_var(r.ty) { let v = self.newvar(true); self.unify(r.ty, v); } self.need_int(l.ty); self.need_int(r.ty); } else {
+            if self.strict && self.is_var(r.ty) { self.opens.push((r.ty, l.ty, self.p - 1)); let v = self.poison(l.ty); return E { ty: l.ty, v }; }
             self.must(l.ty, r.ty);
             if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty) == t::BOOL) { self.need_int(l.ty); }
         }
@@ -1361,7 +1379,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn open_cast(&mut self, e: E, ty: Ty, want: Ty) {
         if !self.is_var(ty) { return; }
-        if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] == 0) { self.unify(ty, want); return; }
+        if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] == 0) { self.hinted = self.p; self.unify(ty, want); return; }
         if self.is_var(e.ty) || mods(self.sh(e.ty)) != 0 { return; }
         self.err("type annotations needed");
     }
@@ -1391,8 +1409,9 @@ impl<'g> Fx<'g> {
         if !clean { self.b.insts.truncate(n0 as usize); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
         let agg = self.cls(lty) == Cls::Agg;
         let shift = t == k::SHLEQ || t == k::SHREQ;
-        let t0 = self.pos();
-        let mut r = self.expr1::<DR>(if shift { NONE } else { lty }, ND);
+        let (t0, tk) = (self.pos(), self.p);
+        let mut r = self.expr1::<DR>(if shift || self.strict && t != k::EQ { NONE } else { lty }, ND);
+        if t != k::EQ && (self.hinted >= tk || self.is_var(r.ty)) { self.guess = true; }
         r = self.rv(r);
         if t == k::EQ { r = self.coerce(r, lty); }
         if agg { if let M(p, o) = r.v { if !clean && rk(p) != ADDR { let d = self.memlocal(lty); self.copy(lty, d.p, 0, p, o); r.v = M(d.p, 0); } } }
@@ -1478,8 +1497,9 @@ impl<'g> Fx<'g> {
                 _ => {
                     l = self.rv(l);
                     if let M(..) = l.v { l = self.known(l); }
-                    let t0 = self.pos();
-                    let r = self.binary1::<DR>(pr + 1, if pr == 7 { NONE } else if self.sh(l.ty) == t::NEVER { want } else { l.ty }, ND);
+                    let (t0, tk) = (self.pos(), self.p);
+                    let r = self.binary1::<DR>(pr + 1, if pr == 7 || self.strict { NONE } else if self.sh(l.ty) == t::NEVER { want } else { l.ty }, ND);
+                    if self.hinted >= tk || r.ty & LOCAL != 0 && self.is_var(r.ty) { self.guess = true; }
                     let r = self.rv(r);
                     l = self.arith(t, l, r, t0);
                 }
@@ -1749,7 +1769,7 @@ impl<'g> Fx<'g> {
         if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
         // The expected type is only a hint, so it comes last, for results nothing else determines.
-        if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
+        if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted = self.p; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         self.emit_call(target, fun.ret, base, dst, false)
@@ -2657,10 +2677,15 @@ impl<'g> Fx<'g> {
                 // alternative; they all bind the same storage and share one body.
                 let ok = self.label();
                 self.eat(k::OR);
+                let mut n = usize::MAX;
                 loop {
                     let next = self.label();
                     self.tagc = tagc;
+                    if n != usize::MAX { self.alt_lo = mark; }
                     self.pat1(e, 0, next);
+                    self.alt_lo = usize::MAX;
+                    let (new, old) = (self.undo.len() - mark, std::mem::take(&mut self.again).len());
+                    if n == usize::MAX { n = new; } else if old != n || new != n { self.err("a variable is not bound in all patterns"); }
                     self.tagc = (NOREF, 0, NOREF);
                     let more = self.eat(k::OR);
                     let q = std::mem::replace(&mut self.p, guard + 1);
@@ -2997,10 +3022,19 @@ impl<'g> Fx<'g> {
         if self.dr && mode == 0 && self.nd(e.ty) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.g.ptr_to(self.sh(e.ty), mode), v) };
         // A later alternative of an or-pattern re-binds the same storage.
-        for i in self.bind_base..self.undo.len() { if self.undo[i].0 == name { let x = self.vars[self.scope[name as usize] as usize - 1]; self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; } }
+        if let Some(x) = self.bound(name) { self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; }
         let pl = self.storage(ty);
         self.assign(E { ty, v: pl }, E { ty, v });
         self.push_var(name, ty, pl);
+    }
+    /// What the pattern has already bound `name` to. Only another alternative may do so.
+    #[inline]
+    fn bound(&mut self, name: u32) -> Option<Var_> { for i in self.bind_base..self.undo.len() { if self.undo[i].0 == name { return Some(self.rebound(name, i)); } } None }
+    #[inline(never)]
+    fn rebound(&mut self, name: u32, i: usize) -> Var_ {
+        if i < self.alt_lo || self.again.contains(&name) { let m = format!("identifier `{}` is bound more than once in the same pattern", self.g.name(name)); self.err(m); }
+        self.again.push(name);
+        self.vars[self.scope[name as usize] as usize - 1]
     }
     /// Pattern with alternatives. `fail` 0 means irrefutable position.
     fn pattern(&mut self, e: E, mode: u32, fail: u32) {
@@ -3013,15 +3047,21 @@ impl<'g> Fx<'g> {
         let ok = self.label();
         let tagc = self.tagc;
         let (mut sel, mut k) = (NONE, 0);
+        // All alternatives must bind the same names: `n` of them, new ones from `a0` on or bound again in an alternative around this.
+        let (lo, a0, r0, mut n) = (self.alt_lo, self.undo.len(), self.again.len(), 0);
         loop {
             let next = self.label();
             self.tagc = tagc;
             let b0 = self.pends();
+            self.again.truncate(r0);
             self.pat1(e, mode, next);
+            if k == 0 { n = self.undo.len() - a0 + self.again.len() - r0; self.alt_lo = lo.min(a0); } else if self.again.len() - r0 != n || self.undo.len() - a0 > n { self.err("a variable is not bound in all patterns"); }
             if self.pends() > b0 { if top { self.commit(b0); } else { self.select_alt(b0, &mut sel, k); } }
             k += 1;
             if self.eat(k::OR) { self.jmp(ok); self.bind(next); if self.b.labels[next as usize].refs == 0 { self.dead = true; } self.not_variant(next); } else { self.alias(next, fail); break; }
         }
+        self.alt_lo = lo;
+        if lo == usize::MAX { self.again.truncate(r0); }
         self.bind(ok);
     }
     fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) { let c = self.bin(o, ty, a, b); if fail_ != 0 { self.br(false, c, fail_); } }
@@ -3309,6 +3349,7 @@ impl<'g> Fx<'g> {
     pub fn func(&mut self, f: usize) {
         self.safe = false;
         self.func1(f);
+        if self.guess { let safe = self.need_safe; self.strict = true; self.func1(f); self.strict = false; if !safe { self.func1(f); } self.need_safe |= safe; }
         if self.need_safe { self.safe = true; self.func1(f); self.safe = false; }
     }
     fn func1(&mut self, f: usize) {
@@ -3342,12 +3383,13 @@ impl<'g> Fx<'g> {
             let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
             if self.dr { self.declare(ty, v, true); }
             let nt = g.tok(q);
-            if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && g.patsym.raw_get(nt >> 6) == 0 { self.push_var(nt >> 6, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let b0 = self.pends(); self.pat1(E { ty, v }, 0, 0); self.matched(b0); self.p = q; }
+            if nt & 63 == k::IDENT && g.tok(q + 1) == k::COLON && g.patsym.raw_get(nt >> 6) == 0 { self.push_var(nt >> 6, ty, v); self.p = q; } else { self.bind_base = self.undo.len(); let q = self.p; let b0 = self.pends(); self.pat1(E { ty, v }, 0, 0); self.matched(b0); if self.t() != k::COLON { self.err("expected `:`"); } self.p = q; }
             self.skip_to(k::COLON);
             while self.p < fun.sig + (g.tok(fun.sig) >> 6) && self.t() != k::COMMA { if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } if self.at_lt(0) { self.p = self.g.skip_angles(self.p); } else { self.p += 1; } }
             self.p += 1;
         }
         self.pls = pls;
+        if self.undo.iter().any(|x| x.1 != 0) { self.err("two parameters have the same name"); }
         self.p = fun.body;
         let byval = fun.tr != 0 && fun.of_trait().is_some_and(|t| !fun.sized && !g.self_sized(t));
         let rt = self.ret;
@@ -3382,7 +3424,7 @@ impl<'g> Fx<'g> {
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
-        if !self.pending.is_empty() || !self.divs.is_empty() { self.drain(); }
+        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }

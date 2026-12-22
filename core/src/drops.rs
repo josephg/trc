@@ -278,7 +278,7 @@ impl Fx<'_> {
         if src != NONE && !self.dead { self.movable(src); }
         let v = self.pre0(e).v;
         let e = E { ty: e.ty, v };
-        let old = (self.bind_base..self.undo.len()).find(|&i| self.undo[i].0 == name).map(|_| self.vars[self.scope[name as usize] as usize - 1]);
+        let old = self.bound(name);
         let pl = match old { Some(x) => { self.must(x.ty, e.ty); x.v } None => self.storage(e.ty) };
         self.assign(E { ty: e.ty, v: pl }, e);
         if old.is_none() && name != NONE { self.push_var(name, e.ty, pl); }
