@@ -72,7 +72,7 @@ pub struct Lab { pub refs: u32, pub alias: u32 }
 pub struct Body {
     pub insts: Vec<Inst>, pub extra: Vec<u32>, pub locals: Vec<Local>, pub labels: Vec<Lab>, pub loops: Vec<LoopRange>,
     pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ncalls: u32, pub unsorted: bool, pub max_stack_args: u32,
-    pub ltres: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
+    pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
 }
@@ -94,14 +94,24 @@ fn keep<T: Copy>(a: &crate::util::VArr<u64>, v: &[T]) -> &'static [T] {
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
-    /// Moves every type that depends on generic parameters to `ltres`, one entry per distinct type.
+    /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
+    /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{LOCAL, NONE};
-        let base = self.ltres.len();
-        let (ltres, mut last) = (&mut self.ltres, (NONE, 0));
-        let mut slot = |t: &mut u32| if *t & LOCAL == 0 && *t != 0 && g.hasp(*t) {
-            if last.0 != *t { let i = ltres[base..].iter().position(|x| x == t).unwrap_or_else(|| { ltres.push(*t); ltres.len() - 1 - base }); last = (*t, LOCAL | (base + i) as u32); }
-            *t = last.1;
+        use crate::glob::{mods, res, Ty, BASE, LOCAL, NONE};
+        let old = std::mem::take(&mut self.ltres);
+        let mut new = std::mem::take(&mut self.slots);
+        new.clear();
+        let mut memo = [(0u32, 0u32); 32]; // direct-mapped: type -> its entry
+        let lt = Ir { ltres: &old, insts: &[], extra: &[], locals: &[], labels: &[], loops: &[], bigs: &[], params: &[], bigcross: &[], gcalls: &[], gargs: &[], sret: 0, ncalls: 0, max_stack_args: 0, unsorted: false };
+        let mut slot = |t: &mut Ty| {
+            if *t == NONE { return; }
+            if *t & LOCAL != 0 { *t = res(g, &lt, *t); }
+            // Unresolved is fine where it does not matter.
+            if *t & LOCAL == 0 && !g.hasp(*t) { return; }
+            let b = *t & BASE;
+            let m = &mut memo[(b & 31) as usize];
+            if m.0 != b { *m = (b, new.iter().position(|x| *x == b).unwrap_or_else(|| { new.push(b); new.len() - 1 }) as u32); }
+            *t = LOCAL | m.1 | mods(*t) << 24;
         };
         for i in &mut self.insts {
             slot(&mut i.ty);
@@ -110,6 +120,7 @@ impl Body {
         }
         for l in &mut self.locals { slot(&mut l.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
+        (self.ltres, self.slots) = (new, old);
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
