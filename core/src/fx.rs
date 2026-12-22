@@ -3838,7 +3838,7 @@ impl<'g> Fx<'g> {
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; return self.mac_ty(); }
                 let l = if self.at_lt(0) { let n = self.binds.len(); let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } l } else { vec![] };
-                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), _ => fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(start + (t == k::PATH) as u32) >> 6))) }
+                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
             }
             _ => self.mac_ty(),
         }

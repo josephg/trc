@@ -659,7 +659,7 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - **Scope**: textual, `#[macro_use]` on modules, `#[macro_export]` to the crate root, `use` of macros, paths.
 - **Statements**: `m!{..}` and `m!(..);` are statements, `m!(..)` at the end of a block is its value; a `;` after the call goes to the last expression of the expansion. A macro in statement position may
   bind variables for the statements after it.
-- **Built in**: `stringify! concat! line! column! file! module_path! cfg! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
+- **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated, not formatted; the message is not printed.
 - **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), procedural macros, `macro` items, `include!`, `asm!`, `$$` and `${..}` (unstable).

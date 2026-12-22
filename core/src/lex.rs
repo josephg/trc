@@ -39,7 +39,7 @@ syms! { NPRE:
   FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item" FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
   FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
-  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error"
+  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" STD "std" ALLOC "alloc" }
 /// Keywords that items begin with, as bits.
 pub const ITEMS: u64 = 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;

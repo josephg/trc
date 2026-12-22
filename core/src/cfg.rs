@@ -36,6 +36,8 @@ impl G {
         let t = self.tok(*q);
         *q += 1;
         if t == kw(s::TRUE) || t == kw(s::FALSE) { return t == kw(s::TRUE); }
+        // `$e:expr` of a macro.
+        if t & 63 == k::NTO { let e = *q - 1 + (t >> 6); let r = self.cfg(q); if *q != e { fail(*q, "expected a `cfg` predicate"); } *q += 1; return r; }
         if t & 63 != k::IDENT { fail(*q - 1, "expected a `cfg` predicate"); }
         if self.tok(*q) & 63 == k::LP {
             let e = *q + (self.tok(*q) >> 6);
