@@ -456,7 +456,8 @@ impl<'g> Collect<'g> {
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait.
     fn func(&mut self, kind: u32) -> (u32, Def) {
-        let name = self.ident(); let (gt, _) = self.skip_generics();
+        let name = self.ident(); let (gt, np) = self.skip_generics();
+        if kind == 1 && np != 0 { fail(self.p - 1, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
@@ -569,7 +570,7 @@ struct Mods { base: u32, up: Vec<u32> }
 impl Mods {
     /// The number of module or visibility `m`, for an item in module `of`.
     #[inline]
-    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => *self.up.get((m & !IN) as usize).expect("a chunk leaves more modules than are open"), AT => m & !IN, _ => within(g, of, m & !IN) } }
+    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => *self.up.get((m & !IN) as usize).unwrap_or_else(|| fail(0, "expected item")), AT => m & !IN, _ => within(g, of, m & !IN) } }
 }
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 fn within(g: &G, m: u32, mut q: u32) -> u32 {

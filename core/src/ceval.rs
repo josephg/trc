@@ -24,7 +24,7 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
 }
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
-    if kc.state == 1 { fail(kc.tok, format!("cycle while evaluating constant `{}`", g.name(kc.name))); }
+    if kc.state == 1 { cycle(g, c as u32); }
     if kc.state == 2 { return; }
     kc.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
@@ -131,7 +131,9 @@ fn read_fields(g: &G, adt: u32) {
             let name = if kind == 0 { if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { (l.len() - first) as u32 };
             if a.gt == 0 { fx.reset_sig(); }
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { NONE });
-            let ty = fx.ty();
+            let ty = fx.ty_unsized();
+            if fx.unsized_(ty) { if a.kind != 3 && fx.p + 1 >= end { fail(p, "unsupported: field of an unsized type"); } fx.no_size(ty, p); }
+            if ty.wrapping_sub(t::PARAM0) < t::NPARAM && (a.kind == 3 || fx.p + 1 < end) && fx.relaxed(adt, ty - t::PARAM0) && !g.asks_size(ty, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
@@ -174,7 +176,7 @@ pub fn build(g: &G, c: usize) {
     let mut has = false;
     twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
-        kc.state = 2;
+        kc.state = 3;
         has = g.tok(fx.p) == k::EQ;
         if has { fx.p += 1; fx.cmode = true; fx.const_init(kc.ty); }
     });
@@ -184,9 +186,11 @@ pub fn build(g: &G, c: usize) {
         fx.store_init(kc.ty);
         g.kbodies.set(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `=`"); }
+    kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 
+fn cycle(g: &G, c: u32) -> ! { let k = &g.consts[c as usize]; fail(k.tok, format!("cycle while evaluating constant `{}`", g.name(k.name))) }
 thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) }; }
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask; one at a time evaluates.
 pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
@@ -196,7 +200,7 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let depth = ACTIVE.with(|a| a.borrow().len());
     let _held = (depth == 0).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
     if let Some(i) = g.kmap.find(h, eq) { return i; }
-    if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { fail(g.consts[c as usize].tok, format!("cycle while evaluating constant `{}`", g.name(g.consts[c as usize].name))); }
+    if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { cycle(g, c); }
     struct Pop;
     impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
     ACTIVE.with(|a| a.borrow_mut().push((c, args)));
@@ -208,6 +212,7 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     else if (c2, a2) != (c, args) { let x = g.kinsts[inst(g, c2, a2) as usize]; (r.scalar, r.val, r.obj) = (x.scalar, x.val, x.obj); }
     else {
         build(g, c as usize);
+        if g.consts[c as usize].state == 3 { cycle(g, c); }
         let Tk::Tuple(s, n) = g.tys[args as usize] else { unreachable!() };
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
