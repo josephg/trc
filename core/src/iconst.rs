@@ -1,7 +1,9 @@
 //! `const { .. }` in a body: read with it, since their types are inferred together, but into a `Body` of its own, which the evaluator runs.
 use super::*;
 
-pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body }
+pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body, /// Nothing gets there: it need not have a value.
+    pub off: bool, /// See `Fx::cmut`.
+    pub cmut: bool }
 
 impl Fx<'_> {
     /// The cursor is at `const`.
@@ -11,7 +13,7 @@ impl Fx<'_> {
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         let e = if matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
         // Eight bytes do for any size it may turn out to have.
-        if let S(r) = e.v { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE }); return E { ty: e.ty, v: L(mk(OBJ, o), 0) }; } }
+        if let S(r) = e.v { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: false, own: NONE, var: false }); return E { ty: e.ty, v: L(mk(OBJ, o), 0) }; } }
         e
     }
     /// The same for `&&expr`, the cursor at the `&&`.
@@ -115,10 +117,12 @@ impl Fx<'_> {
         let g = self.g;
         let tk = self.p;
         let want = if want == NONE && !one { self.newvar(false) } else { want };
+        // In a branch that is not taken it must have one.
+        let off = self.dead && (self.cold == NONE || self.b.insts[(self.cold as usize).min(self.b.insts.len())..].iter().any(|i| matches!(i.op, op::JMP | op::RET | op::RETG | op::TRAP)));
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         let outer = replace(&mut self.b, inner);
-        let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes);
+        let flow = (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes, std::mem::replace(&mut self.cold, NONE), std::mem::take(&mut self.cmut));
         let saved = (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.unal.len());
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode) = (0, 0, 0, false, false, one && flow.5, true);
@@ -136,13 +140,14 @@ impl Fx<'_> {
         if plain.is_none() { self.store_init(ty); if self.dr { self.elab(); } }
         let body = replace(&mut self.b, outer);
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, self.tagc, self.bind_base) = saved;
-        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes) = flow;
+        let cmut = self.cmut;
+        (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.holes, self.cold, self.cmut) = flow;
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if let Some(v) = plain { self.pool.push(body); return E { ty, v: S(self.imm(v)) }; }
         let np = self.psc.len() as u32;
         let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, val: 0, obj: 0, scalar: false, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
-        self.iconsts.push(IConst { c, ty, tok: tk, body });
+        self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
         let r = self.raw(op::ACADDR, 0, t::USIZE, c, a);
@@ -167,9 +172,10 @@ impl Fx<'_> {
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             if k.np != 0 { g.kbodies.set(c.c as usize, self.b.keep(g)); }
             std::mem::swap(&mut self.b, &mut c.body);
-            if k.np == 0 { c.body.ltres.clone_from(&self.b.ltres); crate::ceval::settle_value(g, c.c as usize, &c.body); }
+            if k.np == 0 && !c.off { c.body.ltres.clone_from(&self.b.ltres); crate::ceval::settle_value(g, c.c as usize, &c.body, c.cmut); }
             k.state = 2;
             self.pool.push(c.body);
         }
+        crate::ceval::later(g);
     }
 }

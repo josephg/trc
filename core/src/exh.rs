@@ -161,7 +161,7 @@ impl Cx<'_> {
         crate::ceval::fields(g, a);
         let (f, n) = if v == NONE { let a = &g.adts[a as usize]; (a.fields, a.nfields) } else { let v = &g.variants[v as usize]; (v.fields, v.nfields) };
         // That a field is empty is not known where it cannot be seen.
-        (f..f + n).map(|i| { let x = &g.fields[i as usize]; let ty = g.subst(x.ty, args); col(if v == NONE && !g.sees(x.vis, self.module) && self.empty(ty, 0) { NONE } else { ty }) }).collect()
+        (f..f + n).map(|i| { let x = &g.fields[i as usize]; let ty = g.subst(x.ty, args); col(if v == NONE && !g.sees(x.vis & !LEAK, self.module) && self.empty(ty, 0) { NONE } else { ty }) }).collect()
     }
     /// Is there no value of this type, as far as one can see here?
     fn empty(&self, ty: Ty, depth: u32) -> bool {
@@ -188,7 +188,7 @@ impl Cx<'_> {
         };
         crate::ceval::fields(g, a);
         let (f, n) = if v == NONE { let a = &g.adts[a as usize]; (a.fields, a.nfields) } else { let v = &g.variants[v as usize]; (v.fields, v.nfields) };
-        (f..f + n).any(|i| { let x = &g.fields[i as usize]; (v != NONE || g.sees(x.vis, self.module)) && self.empty(g.subst(x.ty, args), depth + 1) })
+        (f..f + n).any(|i| { let x = &g.fields[i as usize]; (v != NONE || g.sees(x.vis & !LEAK, self.module)) && self.empty(g.subst(x.ty, args), depth + 1) })
     }
     /// Goes into one constructor, with the places `fs`: the rows whose node `fits` or that do not look. `at`: which place a part of the node is for.
     fn inside(&mut self, fs: &[Col], rest: &[Col], rows: &[Row], fits: impl Fn(&Pn) -> bool, at: impl Fn(&Pn, u32) -> Option<u32>) -> Option<(Vec<String>, Vec<String>)> {

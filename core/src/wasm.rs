@@ -743,7 +743,7 @@ impl Wasm {
         let o = self.take(b, &ops);
         if o != 0 { if ops.len() == 1 { self.addi(o); } else { self.shift(&ops, b, o); } }
         self.ops = ops;
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        let target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         if target == NONE { let small = if c.is_some() && result(g, rt) == 1 { self.kt(g, rt) } else { 0 }; let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| { self.isigs.push(sig); self.isigs.len() - 1 }); self.op(0x11); self.rel(RSIG | s as u32, 4); self.op(0); if small != 0 && small & 3 < 2 { self.ext(small); } } else { self.bl(target); if target & RINST == 0 && g.fns[target as usize].body == 0 { let k = if rt == t::NEVER { 0 } else { self.kt(g, rt) }; if k != 0 && k & 3 < 2 { self.ext(k); } } }
         if let Some(k) = one { let l = self.local(wt(k)); self.set(l); let d = self.at(b, sret); self.get(d.0); self.get(l); self.mem(true, k, d.1); self.free(l, wt(k)); return 0; }
         let r = result(g, rt);
@@ -779,7 +779,7 @@ impl Wasm {
             Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r)); } self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
-            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f, self.depth + 1) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
     }
@@ -788,7 +788,7 @@ impl Wasm {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f, self.depth + 1), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF == 0 && g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }

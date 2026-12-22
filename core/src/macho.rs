@@ -20,10 +20,12 @@ pub const HDR: usize = 0x400;
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
 /// `fnpos[f]` holds (batch, offset) for compiled functions.
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
-    let (imp_names, exit) = imports(g);
+    let fnobjs = g.fnobjs.lock().unwrap();
+    let o = order(g, cgs, batches, insts, &fnobjs);
+    let (imp_names, exit) = imports(g, &externs(g, cgs, &o, &fnobjs));
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let ni = imp_names.len();
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, oaddr } = place(g, cgs, batches, fnpos, insts, Shape { hdr: HDR, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr: HDR, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
     let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
     let code = |t: u32| code_at(g, batches, bases, &ipos, fnpos, stubs, 12, t);

@@ -17,6 +17,7 @@ pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec
 type Seen = (Def, u32);
 /// What `sym` is in module `m` for module `from`: 0 if it is private there. `strict`: `WAIT` if that may change; otherwise whatever is found now.
 fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
+    if m == 0 { return (if ns == 0 { g.outside(from, sym) } else { 0 }, 0); }
     let e = g.names.get(m, sym);
     let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
     let x = &g.modules[m as usize];
@@ -29,7 +30,7 @@ fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
         s::CRATE | s::SELF | s::SUPER => (g.first(m, sym, ns), 0),
         // `::`
         s::UNDERSCORE => (mkdef(d::MOD, 0), 0),
-        _ => match look(g, m, sym, ns, strict, m) { (0, _) if ns == 0 => (g.global(sym), 0), r => r },
+        _ => match look(g, m, sym, ns, strict, m) { (0, _) if ns == 0 => (g.global(m, sym), 0), r => r },
     }
 }
 fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
@@ -95,8 +96,7 @@ impl Open {
             if ns == 0 && dk(x) == d::TRAIT { g.names.at(im.module, SCOPE | di(x) as u32).widen(g, 0, x, v); }
             if !slot { continue; }
             if !e.define(ns, x, v) {
-                // The same thing twice does no harm, but a name cannot import itself.
-                if e.get(ns) != x || im.up == 0 && im.sym == im.name { ok = false; } else { e.widen(g, ns, x, v); }
+                ok = false;
             }
             if ns == 1 && matches!(dk(x), d::CONST | d::CTOR | d::VARIANT) { g.mark(im.name); }
         }
@@ -161,6 +161,7 @@ impl Imports {
             let im = &g.imports[i as usize];
             let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
             if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
+            if im.flags & XCRATE != 0 { fail(im.tok, format!("can't find crate for `{}`", g.name(im.sym))); }
             fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
         }
         // A macro of the name may be as public as that.

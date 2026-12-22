@@ -20,7 +20,7 @@ impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         let e = if self.incl { self.leaf(e) } else { e };
         if self.dr && mode == 0 && self.nd(e.ty) { self.bind_value(name, e); return; }
-        let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.g.ptr_to(self.sh(e.ty), mode), v) };
+        let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.ptr_to(self.sh(e.ty), mode), v) };
         // A later alternative of an or-pattern re-binds the same storage.
         if let Some(x) = self.bound(name) { self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; }
         let pl = self.storage(ty);
@@ -119,7 +119,7 @@ impl Fx<'_> {
                 k::INT | k::INTBIG | k::CHAR | k::BYTE if one(self, q + 1) => (1, t),
                 k::MINUS if self.g.tok(q + 1) & 63 == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
                 k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
-                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) => {
+                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) => {
                     let p = std::mem::replace(&mut self.p, q);
                     let v = self.scope[(t >> 6) as usize];
                     self.scope[(t >> 6) as usize] = 0;
@@ -138,7 +138,7 @@ impl Fx<'_> {
     pub(super) fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) { let c = self.bin(o, ty, a, b); if fail_ != 0 { self.br(false, c, fail_); } }
     /// A literal, or a constant by its path: its value.
     fn patlit(&mut self, ty: Ty) -> i64 {
-        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) {
+        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) {
             let q = self.p;
             match self.path() {
                 P::Def(_, v) if dk(v) == d::CONST => {
@@ -165,7 +165,7 @@ impl Fx<'_> {
     }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if !matches!(self.t() & 63, k::INT | k::INTBIG | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
-        loop { let t = self.sh(e.ty); e.ty = t; let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.g.deref(t).0; if kd > MUTREF { return (e, mode); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
+        loop { let t = self.sh(e.ty); e.ty = t; let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.der(t).0; if kd > MUTREF { return (e, mode); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
     }
     /// Makes `ty`, unknown so far, a tuple of as many elements as the pattern from the cursor to `end` has.
     #[cold]
@@ -179,7 +179,7 @@ impl Fx<'_> {
     }
     /// `&pat` or `&mut pat` for a value of unknown type; the cursor is after that.
     #[cold]
-    fn ref_shape(&mut self, ty: Ty) -> Ty { let v = self.newvar(false); let r = self.g.ptr_to(v, if self.g.tok(self.p - 1) == kw(s::MUT) { MUTREF } else { REF }); self.unify(ty, r); r }
+    fn ref_shape(&mut self, ty: Ty) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, if self.g.tok(self.p - 1) == kw(s::MUT) { MUTREF } else { REF }); self.unify(ty, r); r }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
         let t = self.t();
         match t & 63 {
@@ -227,7 +227,7 @@ impl Fx<'_> {
                 if self.p != end { self.err("expected `)`"); }
                 self.p += 1;
             }
-            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
+            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), _ => { fail(start, "expected pattern") } };
                 let nx = self.t() & 63;
@@ -321,7 +321,7 @@ impl Fx<'_> {
         }
         self.p += 1;
         let u = self.t();
-        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE);
+        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
         if !ends && t == k::DOT2EQ { fail(self.p - 1, "inclusive range with no end"); }
         let hi = ends.then(|| self.patval(e.ty));
         if !(is_int(ty) || ty == t::CHAR || ty & LOCAL != 0) { fail(start, "only `char` and numeric types are allowed in range patterns"); }
@@ -470,7 +470,7 @@ impl Fx<'_> {
         let b = str_bytes(self.g.lit(t >> 6), 0);
         self.learn(e.ty);
         let want = if t & 63 == k::STR { t::STR } else {
-            let slice = mods(self.sh(e.ty)) != 0 && { let i = self.g.deref(self.sh(e.ty)).1; let i = self.sh(i); mods(i) == 0 && matches!(self.lk(i), Lt::Slice(_)) };
+            let slice = mods(self.sh(e.ty)) != 0 && { let i = self.der(self.sh(e.ty)).1; let i = self.sh(i); mods(i) == 0 && matches!(self.lk(i), Lt::Slice(_)) };
             if slice { self.intern(Tk::Slice(t::U8)) } else { self.intern(Tk::Array(t::U8, b.len() as u32)) }
         } | REF << 24;
         let ty = self.sh(e.ty);
@@ -511,7 +511,7 @@ impl Fx<'_> {
     fn const_val(&mut self, c: usize, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
         let g = self.g;
         if g.consts[c].np == 0 {
-            if g.consts[c].state != 2 { crate::ceval::eval(g, c); }
+            crate::ceval::need(g, c);
             let c = &g.consts[c];
             return (c.ty, if c.scalar { Cv::Num(c.val) } else { Cv::At(c.obj, 0) });
         }
@@ -540,6 +540,8 @@ impl Fx<'_> {
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else { fail(tk, "unsupported: this pointer in a pattern") };
             if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }
             let e = if self.incl { self.leaf(e) } else { e };
+            let of = obj(r.1).own;
+            if of != NONE { if g.consts[of as usize].kind == 2 { fail(tk, "constant cannot be used as pattern: it refers to mutable memory"); } crate::ceval::need(g, of as usize); }
             // Statics may refer to each other in circles.
             if self.cpin.contains(&(r.1, r.2, to)) { fail(tk, "constant cannot be used as pattern: it refers to itself"); }
             self.cpin.push((r.1, r.2, to));
