@@ -59,7 +59,7 @@ impl Fx<'_> {
                 if self.dead { return Some(E::new(ret, self.poison(ret))); }
                 self.hz(a.0, a.1);
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
-                let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
+                let el = if mods(ty) != 0 { NONE } else { match self.lk(ty) { Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE } };
                 let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
                 match n {
                     Some((n, t1)) if what == intr::SIZE as u32 => {

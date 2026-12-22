@@ -46,7 +46,7 @@ def one(name):
             ex = []
             for x in deps.split(): u, _, c = x.partition('='); ex += ['--extern', f'{u}=lib{c or u}.rlib']
             bin = f == 'main.rs'
-            r, _, e = run([cc, f] + opts + target + ex + shlex.split(more) + (['-o', 'main'] if bin else ['--crate-type', 'lib', '-o', f'lib{n}.rlib']), d)
+            r, _, e = run([cc, f] + (opts[2:] if rustc and '--edition' in more else opts) + target + ex + shlex.split(more) + (['-o', 'main'] if bin else ['--crate-type', 'lib', '-o', f'lib{n}.rlib']), d)
             marks = [(p[0], i + 1) for p in parts for i, l in enumerate(p[2].splitlines()) if '//~' in l and (p[0] == f or p[0].startswith(n + '/') or bin)] if err and re.search(r'//~(?!\+)', ''.join(p[2] for p in parts if p[0] == f or p[0].startswith(n + '/'))) else []
             what = f'{f}{"" if rustc else ", -j " + mode}'
             if not marks:
