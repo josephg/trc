@@ -1,7 +1,7 @@
 //! Global program tables: types, items, names. Written in serial phases (or under `lock`), then
 //! read lock-free by the body workers.
 use crate::{attr, ir::wrap, layout::{self, *}, lex::*, mac::*, util::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::Mutex;
@@ -323,6 +323,8 @@ pub struct G {
     pub kmap: Ids,
     pub klock: Mutex<()>,
     /// The IR of `const fn`s that constants have called.
+    /// Endless recursion was found: no more instances.
+    pub halt: std::sync::atomic::AtomicBool,
     pub cbodies: Mutex<std::collections::HashMap<u32, usize>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
@@ -692,13 +694,44 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
-            if depth > 128.max(self.mac.limit.load(Relaxed)) { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
             self.inst_depth(i as usize).store(depth + 1, Release);
+            if i >= 1 << 14 && (i as usize).is_power_of_two() { self.exploding(i as usize); }
             i as u32
         })
+    }
+    /// Endless recursion that branches fills the memory long before it is deep. It is there if one fn makes up much of the instances and its
+    /// arguments are in each other, level after level.
+    #[cold]
+    #[inline(never)]
+    fn exploding(&self, n: usize) {
+        if self.mac.limit.load(Relaxed) > 128 { return; }
+        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
+        for i in (0..n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
+            let t = t & BASE;
+            if t < t::NPRIM || t & LOCAL != 0 { return 0; }
+            if let Some(n) = memo.get(&t) { return *n; }
+            let below = match g.tys[t as usize] {
+                Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| levels(g, g.tylist[i as usize], on, memo)).max().unwrap_or(0),
+                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e) => levels(g, e, on, memo),
+                _ => 0,
+            };
+            let r = below + on.contains(&t) as u32;
+            memo.insert(t, r);
+            r
+        }
+        let mut by: Vec<_> = by.into_iter().collect();
+        by.sort_unstable_by_key(|x| x.0);
+        for (f, l) in by {
+            if l.len() < n / 16 { continue; }
+            let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
+            let mut memo = HashMap::new();
+            if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+        }
     }
     /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it before.
     fn inst_depth(&self, i: usize) -> &AtomicU32 { unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.raw().add(i)).depth) } }
