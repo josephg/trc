@@ -1225,7 +1225,7 @@ impl G {
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
-        if self.virt(tr, args) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) { r.im = VIRT; return r; }
+        if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) { r.im = VIRT; return r; }
         for h in [h, ANY] {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {

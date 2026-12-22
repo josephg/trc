@@ -228,6 +228,18 @@ impl G {
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
     pub fn virt(&self, tr: u32, args: Ty) -> bool { self.has_dyn() && self.is_dyn(self.trargs(tr, &args)[0]) && self.dyn_bounds(self.trargs(tr, &args)[0]).contains(&Bound { tr, args }) }
+    /// The bounds of the associated types of trait `tr` that an object of shape `d` names.
+    fn dyn_asks(&self, tr: u32, d: u32) -> impl Iterator<Item = &'static Bound> + '_ {
+        let x = self.traits[tr as usize];
+        let items = self.shape(d).1;
+        (x.t0..x.t0 + x.nt).filter(move |i| items.contains(i)).flat_map(move |i| { let y = self.atys[i as usize]; let l: &'static [Bound] = unsafe { std::mem::transmute(self.bounds.slice(y.b0 as usize, y.nb as usize)) }; l })
+    }
+    /// Do the associated types of an object, for which `args: tr` holds, satisfy the bounds that the trait has for them?
+    #[cold]
+    pub fn dyn_types(&self, tr: u32, args: Ty, depth: u32) -> bool {
+        let Tk::Dyn(d, _) = self.tys[self.trargs(tr, &args)[0] as usize] else { unreachable!() };
+        self.dyn_asks(tr, d).all(|b| self.holds(b.tr, self.subst(b.args, self.trargs(tr, &args)), depth + 1))
+    }
     /// Is fn `f` of a trait, with these arguments of the fn, one of an object?
     #[inline]
     pub fn fn_virt(&self, f: u32, args: Ty) -> bool { self.has_dyn() && self.through(f, args) }
@@ -426,6 +438,22 @@ impl Fx<'_> {
         self.ltl.extend(l);
         for s in g.bounds.slice(x.b0 as usize, x.ns as usize) { if s.tr & BIND == 0 { let args = self.inst(s.args, gv); self.all_sup(Bound { tr: s.tr, args }, tr, out); } }
     }
+    /// What the trait asks of the associated types of an object, for which `args: tr` holds.
+    #[cold]
+    pub(super) fn dyn_types(&mut self, tr: u32, args: Ty, tk: u32) {
+        let g = self.g;
+        let me = self.trself(tr, args);
+        let me = self.sh(me);
+        if !self.dynamic(me) { return; }
+        let Lt::Dyn(d, _) = self.lk(me) else { unreachable!() };
+        if self.proofs.contains(&(tr, args)) { fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, self.norm(args, false)))); }
+        self.proofs.push((tr, args));
+        let l = if g.traits[tr as usize].np == 1 { vec![args] } else { self.elems(args) };
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        for b in g.dyn_asks(tr, d) { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); }
+        self.proofs.pop();
+    }
     /// From here on it is known what holds for `dyn` type `t`.
     #[cold]
     #[inline(never)]
@@ -485,6 +513,36 @@ impl Fx<'_> {
         let l = self.tuple(&[f, o]);
         let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
         Some(E::new(w, F(p, v)))
+    }
+    /// The raw pointer `e` as another one, neither of which is thin: coerced if possible, else both must have the same metadata. `check_ptr_ptr_cast` in rustc.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn cast_wide(&mut self, e: E, from: Ty, to: Ty) -> E {
+        let g = self.g;
+        if let Some(r) = self.coerce_refs(e, to, from) { return r; }
+        let (a, b) = (self.der(from).1, self.der(to).1);
+        let (a, b) = (self.end_ty(a), self.end_ty(b));
+        if self.is_var(a) || self.is_var(b) { return e.typed(to); }
+        let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
+        let ok = if self.dynamic(a) && self.dynamic(b) {
+            let (Lt::Dyn(d1, l1), Lt::Dyn(d2, l2)) = (self.lk(a), self.lk(b)) else { unreachable!() };
+            let ((t1, i1, a1), (t2, i2, a2)) = (g.shape(d1), g.shape(d2));
+            t1 == t2 && (t1 == NONE || i1 == i2 && self.unify(l1, l2) && { let me = self.dyn_parts(a, a)[0]; a2.iter().all(|x| a1.contains(x) || self.sup_args(me, *x).is_some()) })
+        } else { len(self, a) && len(self, b) || !self.dynamic(a) && !self.dynamic(b) && !len(self, a) && !len(self, b) && self.unify(a, b) };
+        if ok { e.typed(to) } else { self.bad_cast(from, to) }
+    }
+    /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
+    pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
+        let mut t = self.sh(t);
+        loop {
+            let Lt::App(d, s, n) = (if mods(t) != 0 { return t } else { self.lk(t) }) else { return t };
+            let x = self.g.adts[d as usize].tail;
+            if x == t::UNIT { return t; }
+            let gv = self.ltl.len() as u32;
+            for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
+            let x = self.inst(x, gv);
+            t = self.sh(x);
+        }
     }
     /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
     #[cold]
