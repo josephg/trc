@@ -4,6 +4,7 @@
 use crate::ast::*;
 use crate::kinds::*;
 use crate::names;
+use crate::real::Kind;
 use crate::rng::Rng;
 use crate::world::*;
 use std::collections::HashMap;
@@ -121,6 +122,16 @@ pub struct Gen<'w> {
     pat_from: usize,
     /// Nesting of call arguments.
     nest: u32,
+    /// Traits whose methods are called.
+    pub needs: std::collections::BTreeSet<u32>,
+    /// Whether the context fixes the type of the value being made.
+    known: bool,
+    /// Imports added while generating, and what they cover.
+    pub uses: Vec<(String, Vec<S>)>,
+    pub imported: std::collections::HashSet<Item>,
+    pub taken: std::collections::HashSet<S>,
+    /// Associated type of the impl, while its result type is printed.
+    proj: Option<(S, Ty)>,
 }
 
 type R<T> = Option<T>;
@@ -137,8 +148,14 @@ impl<'w> Gen<'w> {
             blanks: 0, paths: HashMap::new(), cur: 0, level: 0, ctor: false, this: None, ret: Ty::Unit, locals: vec![],
             spent: 0, cap: 0, mult: 1, loops: vec![], pre: vec![], hoist: false, allow: None, below: usize::MAX,
             early: false, called: vec![], scratch: String::new(), nest: 0, pat_from: usize::MAX, first: true, debt: 0,
-            avoid: vec![],
+            avoid: vec![], needs: Default::default(), known: false, uses: vec![], imported: Default::default(), taken: Default::default(), proj: None,
         }
+    }
+    pub fn world(&self) -> &'w World {
+        self.w
+    }
+    pub fn is_this(&self, a: AdtId) -> bool {
+        self.this == Some(a)
     }
 
     // ---- statistics feedback ----
@@ -150,7 +167,7 @@ impl<'w> Gen<'w> {
     }
     /// Above 1 if this kind is rarer than its target so far.
     fn want(&self, k: K) -> f64 {
-        let t = TARGET[k as usize].1;
+        let t = if self.w.real() { TARGET_REAL[k as usize] } else { TARGET[k as usize].1 };
         let r = t * (self.tot as f64 + 150.0) / (self.cnt[k as usize] as f64 * 1000.0 + t * 150.0);
         (r * r * r).clamp(0.02, 12.0)
     }
@@ -161,7 +178,10 @@ impl<'w> Gen<'w> {
         if let Some(s) = self.paths.get(&it) {
             return s;
         }
-        let s = self.w.path(self.m, it);
+        let mut s = self.w.path(self.m, it);
+        if self.w.real() {
+            s = self.real_import(it, s);
+        }
         self.paths.insert(it, s);
         s
     }
@@ -176,6 +196,18 @@ impl<'w> Gen<'w> {
         if let Some(a) = self.w.mods[self.m as usize].aliases.iter().find(|a| a.ty == t) {
             if self.rng.pct(50) {
                 return a.name.to_string();
+            }
+        }
+        if self.w.real() {
+            if let Some((n, p)) = self.proj {
+                if p == t && self.rng.pct(85) {
+                    return format!("Self::{n}");
+                }
+            }
+            if let Ty::Adt(a) = t {
+                if let Some(s) = self.real_ty(a) {
+                    return s;
+                }
             }
         }
         match t {
@@ -445,12 +477,15 @@ impl<'w> Gen<'w> {
     fn callable(&self, f: FnId) -> bool {
         let fu = self.w.func(f);
         if fu.ctor {
-            return !self.ctor || fu.of.unwrap() < self.this.unwrap();
+            return !self.ctor || self.w.rank(fu.of.unwrap()) < self.w.rank(self.this.unwrap());
         }
         if self.ctor || fu.level >= self.level || (fu.vis.is_empty() && fu.module != self.m) {
             return false;
         }
-        self.spent + self.mult * self.sh.cost[f as usize].load(Relaxed) <= self.cap
+        if self.w.real() && !self.suits(f) {
+            return false;
+        }
+        self.spent + self.mult * self.sh.cost[self.w.slot(f)].load(Relaxed) <= self.cap
     }
     /// Methods of values at hand whose result satisfies `ok`.
     fn methods(&self, ok: impl Fn(&Func) -> bool) -> Vec<(Pl, FnId)> {
@@ -469,7 +504,7 @@ impl<'w> Gen<'w> {
                 let fits = match fu.recv {
                     Recv::None => false,
                     Recv::Ref | Recv::Val => true,
-                    Recv::Mut => self.mutable(&p),
+                    Recv::Mut => self.mutable(&p) && fu.params.iter().all(|q| self.can_without(q.ty, p.l)),
                 };
                 if fits && ok(fu) && self.callable(f) {
                     if refs && fu.ret.is_ref() && !(self.org_ok(&self.place_org(&p)) && self.early_ok(&p)) {
@@ -489,9 +524,16 @@ impl<'w> Gen<'w> {
     }
     fn choose_method(&mut self, v: &[(Pl, FnId)]) -> (Pl, FnId) {
         let mut best = v[self.rng.below(v.len())];
+        if self.w.real() {
+            // Generic code mostly uses its parameters.
+            let on: Vec<(Pl, FnId)> = v.iter().copied().filter(|x| matches!(x.0.ty, Ty::Adt(a) if self.w.adt(a).g.kind == Kind::Stand)).collect();
+            if !on.is_empty() && on.len() < v.len() && self.rng.pct(75) {
+                return self.choose_method(&on);
+            }
+        }
         if v.len() > 1 {
             let mut score = self.awkward(best.1);
-            for _ in 0..3 {
+            for _ in 0..if self.w.real() { 8 } else { 3 } {
                 let x = v[self.rng.below(v.len())];
                 let s = self.awkward(x.1);
                 if s < score {
@@ -514,8 +556,9 @@ impl<'w> Gen<'w> {
         n
     }
     fn mark(&mut self, f: FnId) {
-        self.spent += self.mult * self.sh.cost[f as usize].load(Relaxed);
+        self.spent += self.mult * self.sh.cost[self.w.slot(f)].load(Relaxed);
         self.called.push(f);
+        self.needs.extend(self.w.func(f).x.tr);
     }
     fn args(&mut self, f: FnId, d: i32, held: &mut Vec<X>, recv: &[u16]) -> Vec<E> {
         let fu = self.w.func(f);
@@ -530,7 +573,7 @@ impl<'w> Gen<'w> {
             if self.w.has_lt(p.ty) && fu.ret.is_ref() {
                 self.avoid.extend(&avoid);
             }
-            let x = self.gen(p.ty, d - 1, true);
+            let x = self.gen(p.ty, d - 1, !fu.x.loose);
             self.hold(&x);
             out.push(x.e.clone());
             held.push(X { e: E::A(""), ..x });
@@ -620,6 +663,11 @@ impl<'w> Gen<'w> {
         match fu.of {
             None => self.path(Item::Fn(f)),
             Some(a) => {
+                if self.w.real() {
+                    if let Some(s) = self.real_fn_path(f, a) {
+                        return s;
+                    }
+                }
                 if self.selfish(a) && self.rng.pct(70) {
                     return leak(format!("Self::{}", fu.name));
                 }
@@ -679,6 +727,12 @@ impl<'w> Gen<'w> {
             }
             found
         };
+        let calls = &self.w.func(self.cur).x.calls;
+        if self.level < 100 && !calls.is_empty() && self.rng.pct(40) {
+            if let Some(f) = try_list(self, calls) {
+                return Some(f);
+            }
+        }
         if self.rng.pct(60) {
             try_list(self, &md.calls_own).or_else(|| try_list(self, &md.calls_ext))
         } else {
@@ -754,6 +808,7 @@ impl<'w> Gen<'w> {
         }
         let (c, assoc) = v[self.rng.below(v.len())];
         let k = self.w.konst(c);
+        self.needs.extend(self.w.r.consts.get(&c));
         let s = if assoc { leak(format!("Self::{}", k.name)) } else { self.path(Item::Const(c)) };
         Some(int(self.apath(s), k.iv))
     }
@@ -1117,7 +1172,7 @@ impl<'w> Gen<'w> {
         let b = if p == P::Char {
             let x = self.gen(Ty::P(p), 0, true).e;
             x
-        } else if self.rng.pct(40) {
+        } else if self.rng.pct(if self.w.real() { 25 } else { 40 }) {
             self.int_lit(p, false, 1000).e
         } else {
             self.num(p, d - 1, true).e
@@ -1134,7 +1189,10 @@ impl<'w> Gen<'w> {
                 let x = self.num(p, d, known);
                 self.fit(p, x, p.inv())
             }
-            Ty::Adt(a) => self.adt(a, d),
+            Ty::Adt(a) => {
+                self.known = known;
+                self.adt(a, d)
+            }
             Ty::Str => self.string(d),
             Ty::Ref(i) => self.reference(*i, d),
             Ty::Mut(i) => self.mutref(*i, d),
@@ -1252,6 +1310,10 @@ impl<'w> Gen<'w> {
     fn adt(&mut self, a: AdtId, d: i32) -> X {
         let t = Ty::Adt(a);
         let ad = self.w.adt(a);
+        if ad.g.kind == Kind::Stand {
+            return self.stand_in(a, d);
+        }
+        let known = self.known;
         let me = self.ctor && self.this == Some(a);
         let place = if me { None } else { self.find(36, |g, q| q.ty == t && (!ad.lifetime || g.org_ok(&g.place_org_copy(q)) && g.early_ok(q))) };
         let methods = self.methods(|f| f.ret == t);
@@ -1259,7 +1321,7 @@ impl<'w> Gen<'w> {
         if place.is_some() {
             o.push((0, 5.0));
         }
-        if !me && (!self.ctor || a < self.this.unwrap()) {
+        if !me && !ad.g.no_ctor && self.suits(ad.ctor) && (!self.ctor || self.w.rank(a) < self.w.rank(self.this.unwrap())) {
             o.push((1, 0.8 * self.want(K::Call)));
         }
         if !methods.is_empty() {
@@ -1289,17 +1351,27 @@ impl<'w> Gen<'w> {
                         return self.call_fn(f, d);
                     }
                 }
-                _ => return self.build(a, d),
+                _ => {
+                    self.known = known;
+                    return self.build(a, d);
+                }
             }
         }
-        if me {
+        if me || ad.g.no_ctor {
+            self.known = known;
             return self.build(a, d);
+        }
+        if let (Some(q), false) = (&place, self.suits(ad.ctor)) {
+            return self.copy_of(q);
         }
         self.call_fn(ad.ctor, d)
     }
     /// Struct literal, tuple struct or variant.
     fn build(&mut self, a: AdtId, d: i32) -> X {
         let ad = self.w.adt(a);
+        if self.w.real() {
+            return self.build_real(a, d);
+        }
         let vi = if ad.is_enum {
             let mut i = self.rng.below(ad.variants.len());
             let j = self.rng.below(ad.variants.len());
@@ -1315,7 +1387,11 @@ impl<'w> Gen<'w> {
     fn build_variant(&mut self, a: AdtId, vi: usize, d: i32) -> X {
         let ad = self.w.adt(a);
         let v = &ad.variants[vi];
-        let path: S = if ad.is_enum {
+        let known = std::mem::replace(&mut self.known, true);
+        let of = self.w.generic(a).map(|g| g.0);
+        let path: S = if ad.is_enum && !known && of.is_some_and(|g| !self.w.determined(g, vi)) {
+            leak(format!("{}::{}", self.turbofish(a), v.name))
+        } else if ad.is_enum {
             if (self.selfish(a) || self.ctor && self.this == Some(a)) && self.rng.pct(60) {
                 leak(format!("Self::{}", v.name))
             } else {
@@ -1336,11 +1412,11 @@ impl<'w> Gen<'w> {
         let mut held: Vec<X> = vec![];
         let base = !ad.is_enum && !self.ctor && v.shape == Shape::Named && v.fields.len() > 2 && self.rng.pct(20);
         let base = if base { self.find(36, |g, q| q.ty == Ty::Adt(a) && (!ad.lifetime || g.org_ok(&g.place_org_copy(q)) && g.early_ok(q))) } else { None };
-        for f in &v.fields {
+        for (i, f) in v.fields.iter().enumerate() {
             if base.is_some() && self.rng.pct(60) {
                 continue;
             }
-            let x = self.gen(f.ty, d - 1, true);
+            let x = self.gen(f.ty, d - 1, known || !of.is_some_and(|g| self.w.dependent(g, vi, i)));
             self.hold(&x);
             es.push((f.name, x.e.clone()));
             held.push(X { e: E::A(""), ..x });
@@ -1365,6 +1441,81 @@ impl<'w> Gen<'w> {
             E::SL(path, es, base)
         };
         X { e, iv: Iv(0, 0), org, excl }
+    }
+
+    // ---- profile `real` ----
+
+    /// Whether a value of this type can be made here: those of stand-ins only come from places and calls.
+    fn can(&self, t: Ty) -> bool {
+        self.can_without(t, u16::MAX)
+    }
+    /// The same without help from one local, which is borrowed at the time.
+    fn can_without(&self, t: Ty, l: u16) -> bool {
+        if !self.w.open(t) {
+            return true;
+        }
+        match t {
+            Ty::Adt(a) if self.w.adt(a).is_enum => self.w.adt(a).variants.iter().any(|v| v.fields.iter().all(|f| self.can_without(f.ty, l))),
+            Ty::Adt(a) => {
+                let mut found = self.maker(a).is_some();
+                self.each_place(36, |q| found |= q.ty == t && q.l != l);
+                found || self.w.generic(a).is_some_and(|g| g.1.iter().all(|&t| self.can_without(t, l)))
+            }
+            Ty::Ref(t) | Ty::Mut(t) | Ty::Slice(t) | Ty::Arr(t, _) => self.can_without(*t, l),
+            _ => true,
+        }
+    }
+    /// Whether `f` is a fn to call as it is, with arguments at hand.
+    fn suits(&self, f: FnId) -> bool {
+        let fu = self.w.func(f);
+        (fu.x.own.is_empty() || fu.x.master.is_some()) && fu.params.iter().all(|p| self.can(p.ty))
+    }
+    /// `T::make()` without arguments, for stand-ins whose bounds offer it.
+    fn maker(&self, a: AdtId) -> Option<FnId> {
+        let ad = self.w.adt(a);
+        let ok = |f: &Func| f.recv == Recv::None && f.ret == Ty::Adt(a) && f.params.is_empty() && f.level < self.level;
+        ad.methods.iter().copied().find(|&f| ad.g.kind == Kind::Stand && !self.ctor && ok(self.w.func(f)))
+    }
+    fn stand_in(&mut self, a: AdtId, d: i32) -> X {
+        let t = Ty::Adt(a);
+        let place = self.find(36, |_, q| q.ty == t);
+        let ms = if place.is_none() || d > 0 { self.methods(|f| f.ret == t) } else { vec![] };
+        // A value from nothing is the last resort, but the only one in the arguments of the methods above.
+        let last = place.is_none() && self.nest > 0 && self.maker(a).is_some();
+        if !ms.is_empty() && !last && (place.is_none() || self.rng.pct(40)) {
+            let (q, f) = self.choose_method(&ms);
+            return self.call_method(q, f, d);
+        }
+        if let Some(q) = place {
+            return self.copy_of(&q);
+        }
+        match self.maker(a) {
+            Some(f) => self.call_fn(f, d),
+            None => val(self.never()),
+        }
+    }
+    /// `build` for this profile, whose enums include options and results.
+    fn build_real(&mut self, a: AdtId, d: i32) -> X {
+        let ad = self.w.adt(a);
+        let known = self.known;
+        let v: Vec<usize> = (0..ad.variants.len()).filter(|&i| ad.variants[i].fields.iter().all(|f| self.can(f.ty))).collect();
+        if v.is_empty() {
+            let t = Ty::Adt(a);
+            return match self.find(36, |_, q| q.ty == t) {
+                Some(q) => self.copy_of(&q),
+                None => val(self.never()),
+            };
+        }
+        let mut i = v[self.rng.below(v.len())];
+        if self.w.generic(a).is_some_and(|g| self.w.adt(g.0).module == 0) && self.rng.pct(35) {
+            // Success is written more often than failure.
+            i = *v.iter().rev().find(|&&i| ad.variants[i].name != "Err").unwrap_or(&i);
+        }
+        if d < 0 {
+            i = v.into_iter().min_by_key(|&j| ad.variants[j].fields.len()).unwrap();
+        }
+        self.known = known;
+        self.build_variant(a, i, d)
     }
 
     /// `&t`
@@ -1403,7 +1554,11 @@ impl<'w> Gen<'w> {
     /// A new value rather than a place, so that borrowing it borrows nothing else.
     fn temporary(&mut self, t: Ty) -> X {
         match t {
-            Ty::Adt(a) => self.call_fn(self.w.adt(a).ctor, 0),
+            t if self.w.open(t) => {
+                let x = self.gen(t, 0, false);
+                val(E::Blk(blk1(x.e)))
+            }
+            Ty::Adt(a) if !self.w.adt(a).g.no_ctor => self.call_fn(self.w.adt(a).ctor, 0),
             Ty::P(p) if p.is_int() => self.int_lit(p, true, 1000),
             _ => {
                 let n = self.locals.len();

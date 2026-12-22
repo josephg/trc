@@ -41,7 +41,7 @@ Keep this list next to any comparison with another compiler.
 
 ### 1.3 Results
 
-The main workload is `m1`: 1,571,529 lines, 54,957,876 bytes, 7,245,057 tokens, 67,199 functions, generated to resemble real Rust (section 6.1). `k100` is a tenth of that and `k10` a hundredth. Times run from opening the source file to closing the finished executable, as measured inside the process. They exclude process start and exit.
+The main workload is `m1`: 1,571,529 lines, 54,957,876 bytes, 7,245,057 tokens, 67,199 functions, generated to resemble real Rust but without traits (section 6.1, which also describes the newer default inputs with traits). `k100` is a tenth of that and `k10` a hundredth. Times run from opening the source file to closing the finished executable, as measured inside the process. They exclude process start and exit.
 
 **Current state, Ryzen 9 7950X, plain build, pinned; minimum of 21 interleaved runs (`-j 1`) or 25 (`-j 8`):**
 
@@ -943,13 +943,19 @@ Speed per token depends strongly on what the tokens are. m1 comes from a generat
 
 **Token mix of k100** (own count): punctuation 30%, identifiers 28%, brackets 24%, keywords 13%, numbers 4.4%, strings and characters 0.3%. 300,929 words, 8,591 distinct; the commonest 256 cover 71% of occurrences.
 
-**Known bias.** m1 has about 40% more expression nodes per code line than real Rust, too many literals and casts, and too few method calls and matches. It has no traits, generics, closures or macros, so a workload with traits and generics at measured rates is being built. Lines per second is therefore probably somewhat pessimistic for this subset, and says little about full Rust.
+**Known bias.** m1 has about 40% more expression nodes per code line than real Rust, too many literals and casts, and too few method calls and matches. It has no traits, generics, closures or macros, which is why r100 and r1m exist (next paragraph). Lines per second is therefore probably somewhat pessimistic for this subset, and says little about full Rust.
+
+**Default inputs: r100 and r1m.** Profile `real`, seed 1: the same generator with traits, generic items and their impls at the rates measured on the same 36 crates, and closer to
+real Rust in function size and expression mix (1.72 nodes per code line; real Rust 1.47, m1 about 2.0). r1m has 1,049,746 code lines, 71,724 functions, 929 traits and 14,470 trait impls; 25% of its
+functions need instantiation, with a mean of 1.9 instances (measured on r100; real programs 2.5-3.2). SPEC 13.4 has the full comparison and what is missing. The measurements in this report were made with m1 and k100.
 
 **To build an equivalent input:** draw function sizes from the table above; place 88% of functions in impls; assign each function a level from 0 to 5 and let it call only lower levels, so that the program terminates; compute types while generating; reuse names from a Zipf-distributed vocabulary with an average length of about 8 bytes; make everything reachable from `main`; add comments and blank lines. **Do not indent module contents**, or adapt the split rule in 4.2.5. The output must be accepted by `rustc`.
 
 **Generics workload.** The same generic items used with K sets of type arguments, and the same program with every instance written by hand. K = 1 and K = 8, about 1,970 generic functions, 37,027 lines; 191,384 lines by hand with K = 8. Vary K separately from the number of uses.
 
 ### 6.2 Benchmarking rules
+
+Decide with r100 and r1m. Use k100 and m1 as the control without traits, and the trait-heavy files in `target/bench/traits` as a stress test only.
 
 1. **Compare minima of interleaved runs**: A, B, A, B, not A, A, B, B. Report the median too. Use 15-25 runs.
 2. **Keep thermal and load effects out.** On the Ryzen, runs are pinned with `taskset`, one core for `-j 1`, and hold an exclusive lock that every other job on the machine also takes. At `-j 8`, pin to the 8 cores of one core complex; spanning both costs 12% on m1.
