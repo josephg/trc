@@ -13,6 +13,6 @@ fn main() { assert!(cast() == 41); both(); assert_eq!([0; _], foo()); if lib()[9
 // Variants of a generic enum with values of their own, cast at once.
 pub enum R<const N: u16> { F = 40, G }
 #[allow(dead_code)] fn cast() -> u8 { let z: u8 = 1; let b: u8 = R::<0>::G as u8; let y: u8 = 2; assert!(b == 41 && z + y == 3); b }
-// A type and a parameter of one name.
-struct N; struct Foo<const N: usize = 1, T = N>(T); impl Foo { fn new() -> Self { Foo(N) } }
-#[allow(dead_code)] fn both() { let Foo::<1, N>(N) = Foo::new(); }
+// A type and a parameter of one name: in a list of arguments the type is meant.
+mod same { pub struct N; pub struct Foo<const N: usize = 1, T = N>(pub T); impl Foo { pub fn new() -> Self { Foo(N) } } }
+#[allow(dead_code)] fn both() { let same::Foo::<1, same::N>(same::N) = same::Foo::new(); }
