@@ -1,0 +1,1 @@
+struct W<T: Clone + = ()> { t: T } struct U<T: Clone +=  ()> { t: T } trait X<T> {} struct V<T: X<u8>= i32, R = u8> { t: T, r: R } impl X<u8> for i32 {} fn f<T: (Clone) + (X<u8>)>(t: T) where T: (::core::cmp::PartialEq) {} fn g<T: (?Sized)>(t: &T) {} fn main() { let a: V = V { t: 1, r: 2 }; f(3); g(&a.t); let w: W = W { t: () }; let u: U = U { t: () }; }

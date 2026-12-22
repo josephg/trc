@@ -22,10 +22,14 @@ pub const HDR: usize = 0x400;
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
-    let (imp_names, exit) = imports(g, &externs(g, cgs, &o, &fnobjs));
+    let mut ext = externs(g, cgs, &o, &fnobjs, false);
+    live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
+    let (mut imp_names, exit) = imports(g, &ext);
+    let cells = cells(g, cgs, &o, &mut imp_names);
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let ni = imp_names.len();
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr: HDR, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr: HDR, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
+    for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
     let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
     let code = |t: u32| code_at(g, batches, bases, &ipos, fnpos, stubs, 12, t);
@@ -39,7 +43,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     for v in [0, 32, imp_off as u32, (imp_off + 4 * noff.len()) as u32, noff.len() as u32, 1, 0, 0, 4, 0, 0, 24, 0, 0] { fx.u32(v); }
     debug_assert_eq!(fx.0.len(), 56);
     let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, 1 << 63 | i as u64)).collect();
-    for i in 0..nobj { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs { slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
+    for i in 0..nobj { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
+        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
+            if add > 255 { fail(0, "unsupported: address far inside a static from an `extern` block in a constant"); }
+            slots.push((oaddr[i] as usize + o as usize, 1 << 63 | (add as u64) << 24 | c.1 as u64)); continue;
+        }
+        slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
     slots.sort_unstable();
     let mut starts = vec![0xffffu16; npages];
     for i in 0..slots.len() { let p = (slots[i].0 - text) / PAGE; if starts[p] == 0xffff { starts[p] = (slots[i].0 % PAGE) as u16; } if i + 1 < slots.len() && (slots[i + 1].0 - text) / PAGE == p { slots[i].1 |= ((slots[i + 1].0 - slots[i].0) as u64 / 4) << 51; } }

@@ -188,7 +188,7 @@ impl Emit for Cg<Arm64> {
                 let d = self.dst(b, i);
                 let (sf_, st) = (from & 3, to & 3);
                 if st < sf_ || st == sf_ && st < 2 { if st == 2 { self.w(0x2a0003e0 | d | n << 16); } else { self.ext(d, n, to); } }
-                else if st == 3 { if from & 4 != 0 { self.w(0x93407c00 | d | n << 5); } else { self.mov(d, n); } }
+                else if st == 3 { if from & 4 != 0 && sf_ < 3 { self.w(0x93407c00 | d | n << 5); } else { self.mov(d, n); } }
                 // Widening within w registers: signed sources are already sign-extended to 32 bits.
                 else if st == 1 && from & 4 != 0 && to & 4 == 0 { self.ext(d, n, to); }
                 else { self.w(0x2a0003e0 | d | n << 16); }

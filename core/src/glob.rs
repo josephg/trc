@@ -151,8 +151,9 @@ pub struct Clo { pub tok: u32, pub caps: u32, pub ncaps: u32, pub kind: u8, pub 
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
 #[derive(Clone, Copy)]
-pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub val: i64, pub obj: u32, pub scalar: bool,
-    pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */ }
+pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8 /* 1: being evaluated, 3: its body is being read, 2: done */, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub val: i64, pub obj: u32, pub scalar: bool,
+    pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */,
+    pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT` */ }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
@@ -252,6 +253,8 @@ pub struct G {
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
+    /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
+    pub cells: Mutex<Vec<(u32, u32)>>,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
@@ -914,6 +917,9 @@ impl G {
         match l { [] => n.into(), [s] => format!("{}: {n}", self.tyname(*s)), [s, r @ ..] => format!("{}: {n}<{}>", self.tyname(*s), r.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }
     }
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
+    /// Does one of these bounds say that `t` is `Sized`?
+    #[cold]
+    pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool { l.iter().any(|b| b.tr & BIND == 0 && self.bself(b) == t && self.self_sized(b.tr)) }
     /// Must what implements `tr` be `Sized`?
     pub fn self_sized(&self, tr: u32) -> bool { let t = &self.traits[tr as usize]; tr <= CLONE || t.sized || self.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|b| b.tr & BIND == 0 && self.self_sized(b.tr)) }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
@@ -1124,11 +1130,20 @@ impl G {
     }
 
     /// Token after the `<...>` that starts at `q`.
+    /// Behind the default of a parameter, at the next `,` or the end of the list.
+    pub fn skip_default(&self, mut q: u32) -> u32 {
+        let mut d = 0;
+        loop {
+            let t = self.tok(q);
+            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
+            q += 1;
+        }
+    }
     pub fn skip_angles(&self, mut q: u32) -> u32 {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
+            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::GE | k::SHREQ => { d -= if t == k::GE { 1 } else { 2 }; if d <= 0 { return q; } } k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
             q += 1;
             if d <= 0 { return q; }
         }
@@ -1141,7 +1156,7 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6); n += 1; } _ => {} }
             if q + 1 < end && t != k::LT { head = false; }
             q += 1;
         }

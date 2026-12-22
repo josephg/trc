@@ -11,7 +11,7 @@ impl<'g> Fx<'g> {
     pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
-    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
+    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR && t != t::UNIT || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.der(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
@@ -137,11 +137,12 @@ impl<'g> Fx<'g> {
     pub(super) fn coerce_ref(&mut self, e: E, w: Ty) -> Option<E> {
         let (kd, to) = self.deref_ty(w);
         let (n, x) = (self.pos(), self.b.extra.len());
-        let (mut e, mut steps) = (self.deref(e), 0);
+        let (mut e, mut steps, mut shared) = (self.deref(e), 0, false);
         loop {
             let t = self.sh(e.ty);
             steps += 1;
             if steps > self.g.mac.limit.load(std::sync::atomic::Ordering::Relaxed) { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
+            if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.
             let Some(y) = next else { self.b.insts.truncate(n as usize); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
@@ -149,7 +150,7 @@ impl<'g> Fx<'g> {
             self.learn(e.ty);
             if self.same(e.ty, to) != 0 && self.unify(e.ty, to) { break; }
         }
-        if kd == MUTREF { e = self.own(e); }
+        if kd == MUTREF { if shared { self.err("cannot borrow data in a `&` reference as mutable"); } e = self.own(e); }
         Some(E { ty: w, v: self.addr_of(e) })
     }
     /// The pointer `e` as another one of the values in `m`, all pointers. If it cannot become what they are, they must become what it is: that happens

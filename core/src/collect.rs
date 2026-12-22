@@ -269,7 +269,7 @@ impl<'g> Collect<'g> {
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
                 self.eat(kw(s::EXTERN)); self.p = g.abi(self.p);
                 if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
-                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e)); }
+                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e, t == kw(s::UNSAFE))); }
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(0); if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
@@ -329,8 +329,8 @@ impl<'g> Collect<'g> {
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
-            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); self.define(n, 0, c, vis, at); }
-            s::TYPE => { let n = self.ident(); let (gt, np) = self.skip_generics(); self.want(k::EQ, "`=`"); self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
+            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } self.define(n, 0, c, vis, at); }
+            s::TYPE => { let n = self.ident(); let (gt, np) = self.skip_generics(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at); self.skip_to_semi(); }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
         }
         // The fns in its body come before it.
@@ -362,9 +362,9 @@ impl<'g> Collect<'g> {
     /// Notes the name for the linker of fn `f`, as the attributes at `p..end` say.
     #[cold]
     fn symbol(&mut self, p: u32, end: u32, f: Def, ext: bool) {
-        let f = di(f) as u32;
+        let (f, st) = (di(f) as u32, dk(f) == d::CONST);
         let Some(n) = attr::symbol(self.g, p, end, ext) else { return };
-        if self.o.fns[f as usize].gt == 0 { self.o.exports.push((f, n)); }
+        if st { self.o.exports.push((f | attr::OWN, n)); } else if self.o.fns[f as usize].gt == 0 { self.o.exports.push((f, n)); }
     }
     /// `mod name;`, with the cursor behind the name. Its attributes are at `first..start`, its name at `at`.
     #[cold]
@@ -428,14 +428,27 @@ impl<'g> Collect<'g> {
         self.done.push(std::mem::take(&mut self.o));
         if self.x.is_none() { self.marks.push(Mark::Hole); }
     }
-    fn extern_items(&mut self, end: u32) -> bool {
+    /// At `safe fn` or `safe static`?
+    fn safety(&self) -> bool { self.t() & 63 == k::IDENT && matches!(self.g.tok(self.p + 1), x if x == kw(s::FN) || x == kw(s::STATIC)) && self.g.name(self.t() >> 6) == "safe" }
+    /// `un`: of an `unsafe extern` block, whose items may say `safe` or `unsafe`.
+    fn extern_items(&mut self, end: u32, un: bool) -> bool {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
-            if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.extern_items(e); }); continue; }
+            if self.t() & 63 != k::KW && !self.safety() && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.extern_items(e, un); }); continue; }
             let start = self.p;
-            let vis = self.vis(); if self.t() == kw(s::STATIC) { fail(self.p, "unsupported: statics in `extern` blocks"); } self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } self.define(n, 0, f, vis, at);
+            let vis = self.vis(); 
+            if self.t() == kw(s::UNSAFE) || self.safety() {
+                if !un { fail(self.p, "items in `extern` blocks without an `unsafe` qualifier cannot have safety qualifiers"); }
+                self.p += 1;
+            }
+            if self.eat(kw(s::STATIC)) {
+                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8);
+                if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
+                self.define(n, 0, c, vis, at); continue;
+            }
+            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } self.define(n, 0, f, vis, at);
         }
         true
     }
@@ -739,7 +752,7 @@ struct Mods { base: u32, up: Vec<u32> }
 impl Mods {
     /// The number of module or visibility `m`, for an item in module `of`.
     #[inline]
-    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => *self.up.get((m & !IN) as usize).expect("a chunk leaves more modules than are open"), AT => m & !IN, _ => within(g, of, m & !IN) } }
+    fn get(&self, g: &G, m: u32, of: u32) -> u32 { match m & IN { 0 => self.base + m, UP => *self.up.get((m & !IN) as usize).unwrap_or_else(|| fail(0, "expected item")), AT => m & !IN, _ => within(g, of, m & !IN) } }
 }
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 fn within(g: &G, m: u32, mut q: u32) -> u32 {
@@ -1016,10 +1029,10 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF));
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
-    if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + b.fns, x.1))); }
+    if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, ty: 0, state: 0, kind: x.kind, val: 0, obj: 0, scalar: false, igt, tr, np, b0: 0, nb: 0, vis: 0 });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: 0, state: 0, kind: x.kind & 3, val: 0, obj: 0, scalar: false, igt, tr, np, b0: 0, nb: 0, vis: 0 });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);

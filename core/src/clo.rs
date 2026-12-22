@@ -244,6 +244,14 @@ impl Fx<'_> {
         }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
+        // An enum that is not held in a register because of its alignment.
+        if let (true, 0, M(p, o) | L(p, o), Some(a)) = (is_int(to), mods(from), e.v, self.adt_of(from)) {
+            let x = &self.g.adts[a as usize];
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let ty = self.tagty(a); let v = S(self.load(ty, p, o)); return self.cast(E { ty, v }, to); }
+        }
+        // All that would also happen without the cast.
+        if mods(from) != 0 && mods(to) != 0 { return self.coerce(e, to); }
+        if !self.is_var(from) && self.unify(from, to) { return E { ty: to, v: e.v }; }
         self.bad_cast(from, to)
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
@@ -295,10 +303,10 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.at_clo() }
     #[inline]
-    pub(super) fn at_clo(&self) -> bool { let t = self.t(); if t & 63 == k::LP { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
-    /// The same for the token at `q`, in any number of parentheses.
+    pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
+    /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
-    fn at_clo_in(&self, mut q: u32) -> bool { while self.g.tok(q) & 63 == k::LP { q += 1; } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
+    fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
     pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32) {

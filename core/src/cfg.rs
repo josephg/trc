@@ -61,7 +61,7 @@ impl G {
             match t & 63 {
                 k::COMMA if d <= 0 => return q + 1,
                 k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
-                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2,
                 _ => {}
             }
             q += 1;
@@ -77,7 +77,7 @@ impl G {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::COMMA if d == 0 => return q + 1, k::GT | k::SHR if d == 0 => return q, k::LP | k::LB | k::LC => q += t >> 6, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, _ => {} }
+            match t & 63 { k::COMMA if d == 0 => return q + 1, k::GT | k::SHR if d == 0 => return q, k::LP | k::LB | k::LC => q += t >> 6, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2, _ => {} }
             q += 1;
         }
     }
@@ -111,7 +111,7 @@ impl G {
             let t = self.tok(q);
             match t & 63 {
                 k::EOF | k::RC => fail(q, "unexpected end of an item"),
-                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2,
+                k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::GE if d > 0 => d -= 1, k::SHREQ if d > 0 => d -= 2,
                 k::SEMI => return q + 1,
                 // A module that ends in another chunk: only a walk in one piece can skip it.
                 k::LC if t >> 6 == 0 => fail(q, "unclosed bracket"),

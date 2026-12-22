@@ -9,9 +9,9 @@ pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
 
-/// The fns from `extern` blocks: all of this crate in the order of their declaration, those of other crates that `o` refers to in the order of the references.
-pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)]) -> Vec<u32> {
-    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f| { let f = &g.fns[f as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 }).collect();
+/// The fns from `extern` blocks: those of this crate that `o` refers to, or `all`, in the order of their declaration, those of other crates that `o` refers to in the order of the references.
+pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)], all: bool) -> Vec<u32> {
+    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f_| { let f = &g.fns[f_ as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 && (all || o.ext.used[f_ as usize - o.ext.lo]) }).collect();
     if !*g.has_externs { return l; }
     let mut seen = vec![false; g.base.fns as usize];
     let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
@@ -27,19 +27,96 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
+/// The slots of statics from `extern` blocks that code or data refer to, as (object, import), in the order of the references. Puts the names among the imports.
+#[inline]
+pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
+    let l = g.cells.lock().unwrap();
+    if l.is_empty() { return vec![]; }
+    let m: std::collections::HashMap<u32, u32> = l.iter().copied().collect();
+    let mut out: Vec<(usize, usize)> = vec![];
+    let mut add = |ob: u32| {
+        let Some(&c) = m.get(&ob) else { return };
+        if out.iter().any(|x| x.0 == ob as usize) { return; }
+        let n = g.link_name_of(&g.consts[c as usize]);
+        out.push((ob as usize, names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 })));
+    };
+    for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if r.target >> 30 == 1 { add(r.target & 0x3fff_ffff); } } }
+    for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in unsafe { &(*g.objs[i]).relocs } { add(r.1); } }
+    out
+}
+/// Names that are in every libc, so that nobody need look for whether they are used.
+const LIBC: [&str; 70] = ["_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
+    "getchar", "getenv", "getpid", "gettimeofday", "isatty", "kill", "labs", "lseek", "malloc", "memchr", "memcmp", "memcpy", "memmove", "memset", "mmap", "munmap", "nanosleep", "open", "perror", "pipe", "posix_memalign", "pthread_create", "pthread_join",
+    "putchar", "puts", "qsort", "rand", "read", "realloc", "sbrk", "signal", "sleep", "snprintf", "sprintf", "srand", "strcmp", "strcpy", "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf"];
+/// Those of the imported fns `ext` and slots `cells` that something refers to that `main` gets to. A program does not start if an import does not
+/// exist, and to a linker that throws away what nothing uses the others would not matter. The search ends when all are found: mostly at once.
+#[allow(clippy::too_many_arguments)]
+pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobjs: &[(u32, u32)], ext: &mut Vec<u32>) {
+    use std::collections::{HashMap, HashSet};
+    let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
+    let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
+    if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
+    let code: HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
+    let mut todo = vec![*g.main];
+    while let Some(t) = todo.pop() {
+        let x = t & 0x3fff_ffff;
+        match t >> 30 {
+            1 => {
+                if std::mem::replace(&mut objs[x as usize], true) { continue; }
+                if cells.contains_key(&x) { left.remove(&t); if left.is_empty() { return; } } else if let Some(c) = code.get(&x) { todo.push(*c); }
+                todo.extend(unsafe { &(*g.objs[x as usize]).relocs }.iter().map(|r| 1 << 30 | r.1));
+            }
+            2 => {}
+            _ => {
+                let (b, from, to) = if x & RINST != 0 {
+                    let i = (x & (RINST - 1)) as usize;
+                    if std::mem::replace(&mut insts[i], true) { continue; }
+                    let b = &o.all[o.ipos[i] as usize]; (b, 0, u32::MAX)
+                } else {
+                    if std::mem::replace(&mut fns[x as usize], true) { continue; }
+                    let f = &g.fns[x as usize];
+                    if f.body == 0 { if f.import & OWN != 0 { todo.push(f.import & !OWN); } else { left.remove(&x); if left.is_empty() { return; } } continue; }
+                    let (b, from) = fnpos[x as usize];
+                    let b = &o.all[b as usize];
+                    // Up to the next one.
+                    (b, from, (x + 1..b.f1).find(|&f| { let f = &g.fns[f as usize]; f.body != 0 && f.np == 0 }).map_or(u32::MAX, |f| fnpos[f as usize].1))
+                };
+                let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
+                let l = &l[l.partition_point(|r| r.at < from)..];
+                todo.extend(l.iter().take_while(|r| r.at < to).map(|r| r.target));
+            }
+        }
+    }
+    // Code that never runs calls whatever comes first.
+    ext.retain(|&f| { let l = left.contains(&f); if l { g.fns.at(f as usize).import = 0; } !l });
+    g.cells.lock().unwrap().retain(|c| !left.contains(&(1 << 30 | c.0)));
+}
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32> }
+pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
+/// Which fns from `lo` on are referred to; the imported ones are among them.
+struct Ext { lo: usize, used: Vec<bool> }
+impl Ext {
+    fn new(g: &G) -> Self {
+        let is = |i: &usize| g.fns[*i].body == 0 && g.fns[*i].tr == 0;
+        let lo = (g.base.fns as usize..g.fns.len()).find(is).unwrap_or(0);
+        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)] }
+    }
+    #[inline]
+    fn note(&mut self, t: u32) { if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
+}
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
 pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
+    let mut ext = Ext::new(g);
     let mut all = batches.to_vec();
     let lit = *g.nstr1 as usize;
     let mut lits: Vec<usize> = vec![];
     let mut ipos = vec![u32::MAX; g.insts.len()];
     let mut seen = vec![false; g.objs.len()];
     // Code that the values of constants point to.
-    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } };
+    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(t & (RINST - 1)); };
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let mut i = 0;
     while i < all.len() {
@@ -50,7 +127,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, f
             else if r.target >> 30 != 2 { add(r.target, &mut all); }
         }
     }
-    Order { all, lits, ipos }
+    Order { all, lits, ipos, ext }
 }
 /// Lists object `o`, made while bodies were compiled, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
@@ -79,7 +156,7 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
 }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
-    let Order { all: batches, lits, ipos } = o;
+    let Order { all: batches, lits, ipos, .. } = o;
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
     for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }

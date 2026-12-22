@@ -1,0 +1,1 @@
+fn f(_: &str) {} fn g(_: &str) {} fn h() {} fn main() { let a: fn(&str) = f; assert!(a == f); assert!(a as usize != 0); assert!(() == ()); assert!(!(() != ())); assert!(() <= ()); let b = &h; b(); let x: fn() = h; assert!(!(x != h)); let u = (); assert!(u == h()); }
