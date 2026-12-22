@@ -321,6 +321,54 @@ Drops against clean-up by hand: k1-s1 14.49 against 13.47 ms (+8%), k8-s1 16.26 
 `-j 8`**: 0.44 ms of that is lexing (1.59 against 1.15, although it is faster on one thread), the rest bodies. Not explained yet.
 r100cd takes 44.5 ms where r100 takes 31.6, for about as many lines, but it also makes 41% more code: 22.6 ns per byte of code in both.
 
+## 24. Macros
+Design and rejected alternatives: [design/macros.md](design/macros.md). M1, instructions (user and kernel) at `-j 1`, minimum of several runs; the machine was shared (load 6-10).
+
+**Programs without macros**, PGO against PGO, both trained on what main accepts (350bab9), mean of four sets of training programs:
+
+| | r100 | r1m | k100 | m1 |
+|---|---|---|---|---|
+| main, million instructions | 261.35 | 2521.5 | 208.33 | 1901.7 |
+| with macros | +0.37% | +0.51% | +0.46% | +0.42% |
+
+One training set alone says anything from -0.1 to +1.3%. The aim was 0.3%, the limit 1%. The lexer needs 0.5-0.9% more, the rest is spread over the bodies.
+Output is byte-identical to main for the 97 programs of `target/bench` that main compiles, at `-j 1` and `-j 8`.
+What helped: shared state of macros behind one box, that of each worker behind another (-0.2%); one comparison instead of two on the path of variables (about -0.5%).
+What did not: reading the `!` in the last branch of the lexer (+0.7% of lexing).
+
+**Programs with macros** against the same program expanded by hand, PGO, macro programs in the training set:
+
+| | r100m | k1-s1 | k1-s2 | k1-s3 | k8-s1 | k8-s2 | k8-s3 |
+|---|---|---|---|---|---|---|---|
+| million instructions | 468.8 | 78.3 | 74.0 | 77.3 | 149.9 | 145.6 | 126.0 |
+| by hand | 444.1 | 58.2 | 52.8 | 56.6 | 123.9 | 118.9 | 98.4 |
+| | **+5.6%** | +35% | +40% | +36% | +21% | +22% | +28% |
+
+r100m has macros at the rates of real code; time 52.0 against 48.9 ms at `-j 1` (+6%), 17.8 against 15.5 at `-j 8` (+15%: items are expanded by one thread). The `k` programs are a stress test: k1 defines a macro
+every 20 lines and uses it about twice, where real code has one definition in 1,100 lines.
+
+The first version that passed all tests needed +18% on r100m and +33 to +66% on the others (plain builds; now +5.6%, +20 to +39%):
+
+| Change | r100m | k1-s1 | k8-s1 |
+|---|---|---|---|
+| `stringify!` lexed the whole chunk again to find its tokens; now from the closest macro call on | -9.4% | not measured alone | |
+| What a name means is remembered per scope; short copies in one loop | -0.6% | -12% with the row above | -8% with the row above |
+| Table of names sized for expansions; closing brackets known in advance | -0.5% | 0 | -0.5% |
+| Rules with one way to go on need no lists | -0.3% | -0.8% | -1.5% |
+| Runs of tokens copied in blocks of 8 | -0.4% | -0.7% | -0.4% |
+
+**Alternatives**, plain builds against the final version:
+
+| Prototype | r100m | k1-s1 | k8-s1 | k8-s2 |
+|---|---|---|---|---|
+| Copy each body that has macros (lower bound for rewriting) | +0.9% | +0.6% | +0.4% | +0.6% |
+| and parse the copy | +1.6% | +1.3% | +1.0% | +0.9% |
+| Compile the rules at each call | +4.7% | +18% | +30% | +32% |
+| Match twice (what matching costs) | +1.4% | +3.5% | +5.3% | |
+
+**Bugs that only random programs found**: the text of tokens after a bracket that was opened before the closest call was lost (7 of 1,500 programs of `tools/macrofuzz.py`, introduced by the
+first change in the table above, unseen by all other tests); `$e:expr` starting with `m!{..}` at the start of a statement was cut in two; a match arm `=> { r }.me(),` was rejected, in main too.
+
 ## 25. A workload with macros
 **What there is.** `minigen --profile macros` is a stress test: every module defines 17 macros or more (operands, statements, items, types, patterns, a token muncher, a list
 with callbacks, a macro that makes macros) and calls each `--uses` times. `real --macros` mixes calls and definitions into `real` at measured rates; `r100m` is made with it.
