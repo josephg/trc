@@ -141,7 +141,7 @@ impl Fx<'_> {
         let a = self.tuple(&l);
         E::new(self.mkfndef(f as u32, a), Unit)
     }
-    /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`.
+    /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`, or the call of one, `T::name(a, b)`.
     #[cold]
     pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
         let ty = self.sh(ty);
@@ -152,22 +152,42 @@ impl Fx<'_> {
             s::IS_NULL => (vec![ty], t::BOOL),
             _ => (vec![ty, ty], ty),
         };
-        self.closure_with(tk, false, &ps, ret, ND, |s, v| {
-            let a = s.rv(E::new(ps[0], v[0]));
-            match (name, a.v()) {
-                (s::LEN | s::AS_BYTES, F(p, n)) => E::new(ret, if name == s::LEN { S(n) } else { F(p, n) }),
-                _ if is_wide(ty) => {
-                    let a = s.wread(a);
-                    if name == s::WNEG { s.wneg(a, true) } else { let b = s.rv(E::new(ty, v[1])); s.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
-                }
-                (_, S(a)) => {
-                    let z = s.imm(0);
-                    let b = if ps.len() == 2 { let b = s.rv(E::new(ty, v[1])); s.s(b) } else { z };
-                    E::new(ret, S(match name { s::WNEG => s.bin(op::WSUB, ty, z, a), s::IS_NULL => s.bin(op::EQ, t::USIZE, a, z), s::WADD => s.bin(op::WADD, ty, a, b), s::WSUB => s.bin(op::WSUB, ty, a, b), _ => s.bin(op::WMUL, ty, a, b) }))
-                }
-                _ => unreachable!(),
+        if self.t() & 63 == k::LP {
+            // Called at once.
+            let mut l = [E::new(ty, Unit); 2];
+            let ns = std::mem::replace(&mut self.nostruct, false);
+            self.p += 1;
+            let mut t0 = 0;
+            for (i, &p) in ps.iter().enumerate() {
+                if self.t() == k::RP { self.err(format!("this function takes {} arguments", ps.len())); }
+                let e = self.expr(p, ND); let e = self.coerce(e, p); let e = self.rv(e);
+                l[i] = if i + 1 < ps.len() { self.over_left(e) } else { e };
+                if i == 0 { t0 = self.pos(); }
+                if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
             }
-        })
+            self.hzv(l[0].v(), t0);
+            if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", ps.len())); }
+            self.nostruct = ns;
+            return self.calc(name, ty, ret, l[0], l[1]);
+        }
+        self.closure_with(tk, false, &ps, ret, ND, |s, v| { let a = s.rv(E::new(ps[0], v[0])); let b = if ps.len() == 2 { s.rv(E::new(ty, v[1])) } else { a }; s.calc(name, ty, ret, a, b) })
+    }
+    /// What the builtin method `name` of `ty` says of values.
+    #[cold]
+    fn calc(&mut self, name: u32, ty: Ty, ret: Ty, a: E, b: E) -> E {
+        match (name, a.v()) {
+            (s::LEN | s::AS_BYTES, F(p, n)) => E::new(ret, if name == s::LEN { S(n) } else { F(p, n) }),
+            _ if is_wide(ty) => {
+                let a = self.wread(a);
+                if name == s::WNEG { self.wneg(a, true) } else { self.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b) }
+            }
+            (_, S(a)) => {
+                let z = self.imm(0);
+                let b = if matches!(name, s::WADD | s::WSUB | s::WMUL) { self.s(b) } else { z };
+                E::new(ret, S(match name { s::WNEG => self.bin(op::WSUB, ty, z, a), s::IS_NULL => self.bin(op::EQ, t::USIZE, a, z), s::WADD => self.bin(op::WADD, ty, a, b), s::WSUB => self.bin(op::WSUB, ty, a, b), _ => self.bin(op::WMUL, ty, a, b) }))
+            }
+            _ => unreachable!(),
+        }
     }
     /// A tuple struct or variant as a fn item: one for each, see `G::ctor_fn`.
     pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: u32, n: u32, tk: u32) -> E {
@@ -343,6 +363,15 @@ impl Fx<'_> {
     /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
     pub(super) fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
+    /// A call at the `(` `at` that is not an operand: if its result is a number of a type that is not known yet, it is the expected one before closures
+    /// are read, `let n: u32 = it.fold(0, |a, b| a.wrapping_add(b))`. Of other types what is expected may only be what the result is converted to.
+    pub(super) fn number_ret(&mut self, at: u32, ret: Ty, want: Ty) {
+        let want = if want == NONE && self.mwant.0 == at { self.mwant.1 } else { want };
+        if want == NONE || !matches!(self.lk_any(ret), Lt::Var | Lt::IntVar | Lt::FloatVar) { return; }
+        let w = self.sh(want);
+        let end = self.g.tok(at + (self.g.tok(at) >> 6) + 1);
+        if mods(w) == 0 && (is_int(w) || is_float(w)) && matches!(end & 63, k::SEMI | k::COMMA | k::RP | k::RB | k::RC | k::EOF) { self.hinted += 1; self.unify(ret, w); }
+    }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
     pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32) {

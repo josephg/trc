@@ -2360,7 +2360,7 @@ fn slice_error_fail_rt(s: &str, begin: usize, end: usize) -> ! {
         let range = floor..ceil;
         let ch = s[floor..ceil].chars().next().unwrap();
         panic!(
-            "start byte index {begin} is not a char boundary; it is inside {ch:?} (bytes {range:?} of string)"
+            "start byte index {begin} is not a char boundary"
         )
     }
     if !s.is_char_boundary(end) {
@@ -2369,7 +2369,7 @@ fn slice_error_fail_rt(s: &str, begin: usize, end: usize) -> ! {
         let range = floor..ceil;
         let ch = s[floor..ceil].chars().next().unwrap();
         panic!(
-            "end byte index {end} is not a char boundary; it is inside {ch:?} (bytes {range:?} of string)"
+            "end byte index {end} is not a char boundary"
         )
     }
     debug_assert_eq!(end, len);
@@ -2463,11 +2463,11 @@ pub const fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> {
         self as *mut str as *mut u8
     }
 #[inline]
-    pub const fn get<I: SliceIndex<str>>(&self, i: I) -> Option<&I::Output> {
+    pub fn get<I: SliceIndex<str>>(&self, i: I) -> Option<&I::Output> {
         i.get(self)
     }
 #[inline]
-    pub const fn get_mut<I: SliceIndex<str>>(&mut self, i: I) -> Option<&mut I::Output> {
+    pub fn get_mut<I: SliceIndex<str>>(&mut self, i: I) -> Option<&mut I::Output> {
         i.get_mut(self)
     }
 #[inline]
@@ -4331,9 +4331,9 @@ type Searcher<'a> = StrSearcher<'a, 'b>;
                     return haystack.as_bytes().contains(&self.as_bytes()[0]);
                 }
                 #[cfg(any(
-                    all(target_arch = "x86_64", target_feature = "sse2"),
+                    all(target_arch = "x86_64", target_feature = "taken"),
                     all(target_arch = "loongarch64", target_feature = "lsx"),
-                    all(target_arch = "aarch64", target_feature = "neon")
+                    all(target_arch = "aarch64", target_feature = "taken")
                 ))]
                 if self.len() <= 32 {
                     if let Some(result) = simd_contains(self, haystack) {
@@ -5465,6 +5465,7 @@ pub const fn kind(&self) -> &IntErrorKind {
     }
 }
 use crate::str::FromStr;
+const ASCII_CASE_MASK: u8 = 0b0010_0000;
 impl u8 {
 #[inline]
     pub const fn is_ascii(&self) -> bool {
@@ -5594,20 +5595,6 @@ macro_rules! from_str_int_impl {
                 <$int_ty>::from_ascii_bytes_radix_impl(src.as_bytes(), radix)
             }
             #[inline]
-            pub const fn from_ascii_bytes<T>(src: T) -> Result<$int_ty, ParseIntError>
-            where
-                T: AsRef<[u8]>
-            {
-                <$int_ty>::from_ascii_bytes_radix(src.as_ref(), 10)
-            }
-            #[inline]
-            pub const fn from_ascii_bytes_radix<T>(src: T, radix: u32) -> Result<$int_ty, ParseIntError>
-            where
-                T: AsRef<[u8]>
-            {
-                <$int_ty>::from_ascii_bytes_radix_impl(src.as_ref(), radix)
-            }
-            #[inline]
             pub(super) const fn from_ascii_bytes_radix_impl(src: &[u8], radix: u32) -> Result<$int_ty, ParseIntError> {
                 use self::IntErrorKind::*;
                 use self::ParseIntError as PIE;
@@ -5696,6 +5683,14 @@ mod range_ {
 use crate::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
 use self::Bound::*;
 use crate::fmt;
+impl RangeInclusive<usize> {
+#[inline]
+    pub(crate) const fn into_slice_range(self) -> Range<usize> {
+        let exclusive_end = self.end + 1;
+        let start = if self.exhausted { exclusive_end } else { self.start };
+        start..exclusive_end
+    }
+}
 #[derive(Copy, Debug, Hash)]
 #[derive(Clone, Eq, PartialEq)]
 pub enum Bound<T> {
@@ -5739,7 +5734,7 @@ pub const fn copied(self) -> Bound<T> {
     }
 }
 impl<T: Clone> Bound<&T> {
-pub const fn cloned(self) -> Bound<T>
+pub fn cloned(self) -> Bound<T>
     where
         T: Clone,
     {
@@ -6071,28 +6066,28 @@ impl<T> [T] {
         Some(unsafe { &mut *(last.as_mut_ptr().cast_array()) })
     }
 #[inline]
-    pub const fn get<I>(&self, index: I) -> Option<&I::Output>
+    pub fn get<I>(&self, index: I) -> Option<&I::Output>
     where
         I: SliceIndex<Self>,
     {
         index.get(self)
     }
 #[inline]
-    pub const fn get_mut<I>(&mut self, index: I) -> Option<&mut I::Output>
+    pub fn get_mut<I>(&mut self, index: I) -> Option<&mut I::Output>
     where
         I: SliceIndex<Self>,
     {
         index.get_mut(self)
     }
 #[inline]
-    pub const unsafe fn get_unchecked<I>(&self, index: I) -> &I::Output
+    pub unsafe fn get_unchecked<I>(&self, index: I) -> &I::Output
     where
         I: SliceIndex<Self>,
     {
         unsafe { &*index.get_unchecked(self) }
     }
 #[inline]
-    pub const unsafe fn get_unchecked_mut<I>(&mut self, index: I) -> &mut I::Output
+    pub unsafe fn get_unchecked_mut<I>(&mut self, index: I) -> &mut I::Output
     where
         I: SliceIndex<Self>,
     {
@@ -6500,10 +6495,10 @@ pub const fn binary_search(&self, x: &T) -> Result<usize, usize>
     where
         T: Ord,
     {
-        self.binary_search_by(const |p| p.cmp(x))
+        self.binary_search_by(|p| p.cmp(x))
     }
 #[inline]
-    pub const fn binary_search_by<'a, F>(&'a self, mut f: F) -> Result<usize, usize>
+    pub fn binary_search_by<'a, F>(&'a self, mut f: F) -> Result<usize, usize>
     where
         F: FnMut(&'a T) -> Ordering,
     {
@@ -6530,12 +6525,12 @@ pub const fn binary_search(&self, x: &T) -> Result<usize, usize>
         }
     }
 #[inline]
-    pub const fn binary_search_by_key<'a, B, F>(&'a self, b: &B, mut f: F) -> Result<usize, usize>
+    pub fn binary_search_by_key<'a, B, F>(&'a self, b: &B, mut f: F) -> Result<usize, usize>
     where
         F: FnMut(&'a T) -> B,
         B: Ord,
     {
-        self.binary_search_by(const |k| f(k).cmp(b))
+        self.binary_search_by(|k| f(k).cmp(b))
     }
 #[inline]
     pub fn partition_dedup(&mut self) -> (&mut [T], &mut [T])
@@ -6652,11 +6647,11 @@ pub fn fill_with<F>(&mut self, mut f: F)
             *el = f();
         }
     }
-pub const fn clone_from_slice(&mut self, src: &[T])
+pub fn clone_from_slice(&mut self, src: &[T])
     where
         T: Clone,
     {
-        self.spec_clone_from(src);
+        let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }
     }
 #[inline]
     pub const fn copy_from_slice(&mut self, src: &[T])
@@ -6702,7 +6697,7 @@ pub unsafe fn align_to<U>(&self) -> (&[T], &[U], &[T]) {
             return (self, &[], &[]);
         }
         let ptr = self.as_ptr();
-        let offset = unsafe { crate::ptr::align_offset(ptr, align_of::<U>()) };
+        let offset = unsafe { ptr.align_offset(align_of::<U>()) };
         if offset > self.len() {
             (self, &[], &[])
         } else {
@@ -6727,7 +6722,7 @@ pub unsafe fn align_to_mut<U>(&mut self) -> (&mut [T], &mut [U], &mut [T]) {
             return (self, &mut [], &mut []);
         }
         let ptr = self.as_ptr();
-        let offset = unsafe { crate::ptr::align_offset(ptr, align_of::<U>()) };
+        let offset = unsafe { ptr.align_offset(align_of::<U>()) };
         if offset > self.len() {
             (self, &mut [], &mut [])
         } else {
@@ -6782,12 +6777,12 @@ pub fn is_sorted_by<'a, F>(&'a self, mut compare: F) -> bool
     {
         self.iter().is_sorted_by_key(f)
     }
-pub const fn partition_point<P>(&self, mut pred: P) -> usize
+pub fn partition_point<P>(&self, mut pred: P) -> usize
     where
         P: FnMut(&T) -> bool,
     {
-        self.binary_search_by(const |x| if pred(x) { Less } else { Greater })
-            .unwrap_or_else(const |i| i)
+        self.binary_search_by(|x| if pred(x) { Less } else { Greater })
+            .unwrap_or_else(|i| i)
     }
 #[inline]
     pub unsafe fn get_disjoint_unchecked_mut<I, const N: usize>(
@@ -6876,6 +6871,16 @@ const unsafe fn copy_from_slice_impl<T: Clone>(dest: &mut [T], src: &[T]) {
     }
     unsafe {
         ptr::copy_nonoverlapping(src.as_ptr(), dest.as_mut_ptr(), dest.len());
+    }
+}
+impl<T> Default for &[T] {
+fn default() -> Self {
+        &[]
+    }
+}
+impl<T> Default for &mut [T] {
+fn default() -> Self {
+        &mut []
     }
 }
 pub trait SlicePattern {
@@ -7014,8 +7019,8 @@ const unsafe fn get_offset_len_noubcheck<T>(
     len: usize,
 ) -> *const [T] {
     let ptr = ptr as *const T;
-    let ptr = unsafe { crate::intrinsics::offset(ptr, offset) };
-    crate::intrinsics::aggregate_raw_ptr(ptr, len)
+    let ptr = unsafe { ptr.add(offset) };
+    ptr.cast_slice(len)
 }
 #[inline]
 const unsafe fn get_offset_len_mut_noubcheck<T>(
@@ -7024,8 +7029,8 @@ const unsafe fn get_offset_len_mut_noubcheck<T>(
     len: usize,
 ) -> *mut [T] {
     let ptr = ptr as *mut T;
-    let ptr = unsafe { crate::intrinsics::offset(ptr, offset) };
-    crate::intrinsics::aggregate_raw_ptr(ptr, len)
+    let ptr = unsafe { ptr.add(offset) };
+    ptr.cast_slice(len)
 }
 pub unsafe trait SliceIndex<T: ?Sized> {
     type Output: ?Sized;

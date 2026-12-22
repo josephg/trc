@@ -54,7 +54,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         let p = p.to_string_lossy();
         if let Ok(m) = image::open(&p, target) { return Ok(m); }
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs")).as_bytes())]);
-        let o = opts::Opts { input: "<core>".into(), name: "core".into(), cfgs: target.cfgs(), rlib: p.to_string(), ..opts::Opts::none(target) };
+        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(), rlib: p.to_string(), ..opts::Opts::none(target) };
         if run(Job { o: &o, base: None, externs: vec![], given: Some(given) }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
     }
     Err("cannot write the image of the library".into())

@@ -69,7 +69,7 @@ def pick(t, keep, inner=False, some=False):
     return '\n'.join(out) + '\n'
 def tidy(t):
     t = attributes(TOK.sub(lambda m: '' if m.group('c') is not None else m.group(0), t))
-    for a, b in ((r'\bconst (unsafe )?impl\b', r'\1impl'), (r'\bconst (unsafe )?trait\b', r'\1trait'), (r'\[const\] ', ''), (r' \+ (crate::marker::)?Destruct\b', ''), (r'\binline\(always\)', 'inline'), (r'\bpub impl\(\w+\) ', 'pub '), (r'\bderive_const\(', 'derive('), (r'\bcrate::fmt::\{self, Write\}', 'crate::fmt'), (r'\bcrate::range::(?=Range)', 'crate::ops::'), (r', TrustedLen, TrustedRandomAccess, TrustedRandomAccessNoCoerce(?=\})', '')): t = re.sub(a, b, t)
+    for a, b in ((r'\bconst (unsafe )?impl\b', r'\1impl'), (r'\bconst (unsafe )?trait\b', r'\1trait'), (r'\bconst ((?:unsafe )?fn [^{;]*\[const\] (?:Fn|SliceIndex|AsRef|Into|From|PartialEq|Clone))', r'\1'), (r'\[const\] ', ''), (r'\bconst (?=(move )?\|)', ''), (r' \+ (crate::marker::)?Destruct\b', ''), (r'\binline\(always\)', 'inline'), (r'\bpub impl\(\w+\) ', 'pub '), (r'\bderive_const\(', 'derive('), (r'\bcrate::fmt::\{self, Write\}', 'crate::fmt'), (r'\bcrate::range::(?=Range)', 'crate::ops::'), (r', TrustedLen, TrustedRandomAccess, TrustedRandomAccessNoCoerce(?=\})', '')): t = re.sub(a, b, t)
     # A trait without methods with us, up to now.
     m, out, at = mask(t), [], 0
     for x in re.finditer(r'\bDebug for [^{;]*\{', m): e = close(m, x.end() - 1); out.append(t[at:x.end()]); at = e

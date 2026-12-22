@@ -58,7 +58,7 @@ PLAN = [
             use crate::char::
             slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode substr_range as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
-            impl !crate::error::Error for''', change=[('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
+            impl !crate::error::Error for''', change=[('; it is inside {ch:?} (bytes {range:?} of string)', '', 2), ('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
         + write('count', ('', file('str/count.rs')))
         + write('converts', ('', file('str/converts.rs', change=[('&*ptr::from_raw_parts(ptr, len)', 'from_utf8_unchecked(crate::slice::from_raw_parts(ptr, len))', 1), ('&mut *ptr::from_raw_parts_mut(ptr, len)', 'from_utf8_unchecked_mut(crate::slice::from_raw_parts_mut(ptr, len))', 1)])))
         + write('error', ('', file('str/error.rs', FMT)))
@@ -70,7 +70,7 @@ PLAN = [
             is_empty? try_fold?
             EscapeDebug* EscapeDefault* EscapeUnicode* escape_types_impls! escape_types_impls
             ''')))
-        + write('pattern', file('str/pattern.rs', FMT + INTERNAL + 'simd_contains small_slice_eq'))
+        + write('pattern', file('str/pattern.rs', FMT + INTERNAL + 'simd_contains small_slice_eq', change=[('target_feature = "sse2"', 'target_feature = "taken"', None), ('target_feature = "neon"', 'target_feature = "taken"', None)]))
         + write('traits', ('', file('str/traits.rs', INTERNAL + '''
             use crate::cmp
             impl Ord for str
@@ -82,17 +82,16 @@ PLAN = [
             impl SliceIndex<str> for range::RangeInclusive
             impl SliceIndex<str> for range::RangeToInclusive''', change=[('use crate::{ops, range};', 'use crate::{ops, ops as range};', 1)])))
         + write('validations', ('', file('str/validations.rs', INTERNAL + 'use crate::num::niche_types', change=[('NonAsciiCodePoint::new_unchecked(ch) }.as_inner()', 'ch }', 2)])))),
-    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + 'use crate::str::FromStr;\n' + file('num/mod.rs', only='''can_not_overflow from_ascii_bytes_radix_panic from_str_int_impl
+    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + 'use crate::str::FromStr;\n' + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
         from_str_int_impl!
         is_ascii to_ascii_uppercase to_ascii_lowercase ascii_change_case_unchecked eq_ignore_ascii_case make_ascii_uppercase make_ascii_lowercase
         is_ascii_alphabetic is_ascii_uppercase is_ascii_lowercase is_ascii_alphanumeric is_ascii_digit is_ascii_octdigit is_ascii_hexdigit is_ascii_punctuation is_ascii_graphic is_ascii_whitespace is_ascii_control
-        is_utf8_char_boundary repeat_u8 repeat_u16 is_utf16_surrogate'''))),
+        is_utf8_char_boundary repeat_u8 repeat_u16 is_utf16_surrogate''', change=[(between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
     ('mem_', ('', 'use crate::intrinsics;\n' + file('mem/mod.rs', only='SizedTypeProperties\nimpl<T> SizedTypeProperties for T', change=[(between('mem/mod.rs', '    const ALIGNMENT: Alignment', '    const IS_ZST'), '', 1), (between('mem/mod.rs', '    const LAYOUT: Layout', '    const MAX_SLICE_LEN'), '', 1)]) + 'impl<T> SizedTypeProperties for T {}\n')),
     ('range_', ('', 'use crate::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};\nuse self::Bound::*;\n' + file('ops/range.rs', FMT + '''
         RangeFull Range RangeFrom RangeTo RangeInclusive RangeToInclusive
         impl fmt::Debug for
         impl<Idx
-        impl RangeInclusive<usize>
         use crate::hash
         use crate::marker::Destruct?'''))),
     # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
@@ -113,10 +112,9 @@ PLAN = [
             impl<T> CloneFromSpec
             impl [f32]
             impl [f64]
-            impl GetDisjointMutIndex for range::
-            impl<T> Default for &''')
+            impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None)])
         + 'use crate::{hint, ops as range, ptr, slice};\n'
-        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1)])))
+        + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
         + write('ascii', ('', 'use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};\n' + file('slice/ascii.rs', FMT + INTERNAL + '''EscapeAscii* as_ascii as_ascii_unchecked escape_ascii
             use core::ascii::EscapeDefault

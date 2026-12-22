@@ -448,6 +448,7 @@ pub mod hint {
     #[inline] pub const unsafe fn assert_unchecked(cond: bool) { if !cond { panic!("unreachable code was reached") } }
     #[inline] pub fn spin_loop() {}
     #[inline] pub const fn cold_path() {}
+    #[inline] pub fn select_unpredictable<T>(condition: bool, true_val: T, false_val: T) -> T { if condition { true_val } else { false_val } }
     #[inline] pub const fn must_use<T>(value: T) -> T { value }
 }
 pub mod mem {
@@ -554,8 +555,24 @@ pub mod ptr {
         #[inline] pub fn align_offset(self, align: usize) -> usize { let (a, s) = (self as usize, super::mem::size_of::<T>()); let mut n = 0; while n < align { if a.wrapping_add(n.wrapping_mul(s)) % align == 0 { return n; } n += 1; } usize::MAX }
         $($m)*
     } }; (@ c $U:ty) => { *const $U }; (@ m $U:ty) => { *mut $U } }
-    pointer! { *const T, c, #[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T } }
-    pointer! { *mut T, m,
+    pointer! { *const T, c, #[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T }
+        #[inline] pub(crate) const fn cast_slice(self, len: usize) -> *const [T] { slice_from_raw_parts(self, len) }
+        #[inline] pub const fn cast_array<const N: usize>(self) -> *const [T; N] { self as *const [T; N] } }
+    impl<T> *const [T] {
+        #[inline] pub const fn len(self) -> usize { unsafe { (*self).len() } }
+        #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 }
+        #[inline] pub(crate) const fn as_ptr(self) -> *const T { self as *const T }
+    }
+    impl<T> *mut [T] {
+        #[inline] pub const fn len(self) -> usize { unsafe { (*self).len() } }
+        #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 }
+        #[inline] pub(crate) const fn as_mut_ptr(self) -> *mut T { self as *mut T }
+        #[inline] pub(crate) unsafe fn split_at_mut_unchecked(self, mid: usize) -> (*mut [T], *mut [T]) { let p = self as *mut T; (slice_from_raw_parts_mut(p, mid), slice_from_raw_parts_mut(p.add(mid), self.len() - mid)) }
+        #[inline] pub(crate) unsafe fn split_at_mut(self, mid: usize) -> (*mut [T], *mut [T]) { assert!(mid <= self.len()); self.split_at_mut_unchecked(mid) }
+        #[inline] pub(crate) unsafe fn get_unchecked_mut<I: super::slice::SliceIndex<[T]>>(self, index: I) -> *mut I::Output { index.get_unchecked_mut(self) }
+    }
+    pointer! { *mut T, m, #[inline] pub(crate) const fn cast_slice(self, len: usize) -> *mut [T] { slice_from_raw_parts_mut(self, len) }
+        #[inline] pub const fn cast_array<const N: usize>(self) -> *mut [T; N] { self as *mut [T; N] }
         #[inline] pub const fn cast_const(self) -> *const T { self as *const T }
         #[inline] pub const unsafe fn as_mut<'a>(self) -> Option<&'a mut T> { if self.is_null() { None } else { Some(&mut *self) } }
         #[inline] pub const unsafe fn write_unaligned(self, val: T) { self.write(val) }
@@ -666,6 +683,7 @@ pub mod option {
         #[inline] pub fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
         #[inline] pub fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
         #[inline] pub fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
+        #[inline] pub unsafe fn unwrap_unchecked(self) -> T { match self { Some(x) => x, None => super::hint::unreachable_unchecked() } }
         #[inline] pub fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
         #[inline] pub fn unwrap_or(self, default: T) -> T { match self { Some(x) => x, None => default } }
         #[inline] pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(x) => x, None => f() } }
@@ -715,6 +733,7 @@ pub mod result {
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Ok(x) => x, Err(_) => T::default() } }
         #[inline] pub fn unwrap(self) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
         #[inline] pub fn expect(self, msg: &str) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("{}", msg) } }
+        #[inline] pub unsafe fn unwrap_unchecked(self) -> T { match self { Ok(x) => x, Err(_) => super::hint::unreachable_unchecked() } }
         #[inline] pub fn unwrap_err(self) -> E where T: Debug { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
     }
 }
@@ -790,6 +809,9 @@ pub mod iter {
         #[inline] fn all<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool { let mut f = f; while let Some(x) = self.next() { if !f(x) { return false; } } true }
         #[inline] fn any<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool { let mut f = f; while let Some(x) = self.next() { if f(x) { return true; } } false }
         #[inline] fn find<P: FnMut(&Self::Item) -> bool>(&mut self, p: P) -> Option<Self::Item> { let mut p = p; while let Some(x) = self.next() { if p(&x) { return Some(x); } } None }
+        fn is_sorted(self) -> bool where Self: Sized, Self::Item: PartialOrd { self.is_sorted_by(|a, b| a <= b) }
+        fn is_sorted_by<F: FnMut(&Self::Item, &Self::Item) -> bool>(self, compare: F) -> bool where Self: Sized { let mut compare = compare; let mut it = self; let mut last = match it.next() { Some(x) => x, None => return true }; while let Some(x) = it.next() { if !compare(&last, &x) { return false; } last = x; } true }
+        #[inline] fn is_sorted_by_key<F: FnMut(Self::Item) -> K, K: PartialOrd>(self, f: F) -> bool where Self: Sized { self.map(f).is_sorted() }
         #[inline] fn rposition<P: FnMut(Self::Item) -> bool>(&mut self, predicate: P) -> Option<usize> where Self: Sized + ExactSizeIterator + DoubleEndedIterator { let mut p = predicate; let mut i = self.len(); while let Some(x) = self.next_back() { i -= 1; if p(x) { return Some(i); } } None }
         #[inline] fn position<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> { let mut p = p; let mut i = 0; while let Some(x) = self.next() { if p(x) { return Some(i); } i += 1; } None }
         fn max(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.max(x); } Some(r) }
@@ -968,9 +990,9 @@ floats! {
 /// Functions on floats that the target has in its libm, or that are in here where it has none.
 #[cfg(not(target_arch = "wasm32"))]
 mod cmath {
-    #[cfg(target_vendor = "apple")] extern "C" { pub fn cbrt(x: f64) -> f64; pub fn cbrtf(x: f32) -> f32; }
+    #[cfg(target_vendor = "apple")] unsafe extern "C" { pub fn cbrt(x: f64) -> f64; pub fn cbrtf(x: f32) -> f32; }
     #[cfg(not(target_vendor = "apple"))] pub(crate) use crate::libm::{cbrt, cbrtf};
-    extern "C" {
+    unsafe extern "C" {
     pub fn acos(x: f64) -> f64; pub fn acosh(x: f64) -> f64; pub fn asin(x: f64) -> f64; pub fn asinh(x: f64) -> f64; pub fn atan(x: f64) -> f64; pub fn cosh(x: f64) -> f64; pub fn expm1(x: f64) -> f64; pub fn log1p(x: f64) -> f64; pub fn sinh(x: f64) -> f64; pub fn tan(x: f64) -> f64; pub fn tanh(x: f64) -> f64; pub fn sin(x: f64) -> f64; pub fn cos(x: f64) -> f64; pub fn exp(x: f64) -> f64; pub fn exp2(x: f64) -> f64; pub fn log(x: f64) -> f64; pub fn log2(x: f64) -> f64; pub fn log10(x: f64) -> f64; pub fn atan2(x: f64, y: f64) -> f64; pub fn hypot(x: f64, y: f64) -> f64; pub fn pow(x: f64, y: f64) -> f64;
     pub fn acosf(x: f32) -> f32; pub fn acoshf(x: f32) -> f32; pub fn asinf(x: f32) -> f32; pub fn asinhf(x: f32) -> f32; pub fn atanf(x: f32) -> f32; pub fn coshf(x: f32) -> f32; pub fn expm1f(x: f32) -> f32; pub fn log1pf(x: f32) -> f32; pub fn sinhf(x: f32) -> f32; pub fn tanf(x: f32) -> f32; pub fn tanhf(x: f32) -> f32; pub fn sinf(x: f32) -> f32; pub fn cosf(x: f32) -> f32; pub fn expf(x: f32) -> f32; pub fn exp2f(x: f32) -> f32; pub fn logf(x: f32) -> f32; pub fn log2f(x: f32) -> f32; pub fn log10f(x: f32) -> f32; pub fn atan2f(x: f32, y: f32) -> f32; pub fn hypotf(x: f32, y: f32) -> f32; pub fn powf(x: f32, y: f32) -> f32;
 } }
