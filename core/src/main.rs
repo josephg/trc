@@ -636,6 +636,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     for c in t.c0..t.c0 + t.nc { let c = g.consts.at(c as usize); (c.b0, c.nb) = (b0, nb); }
     for a in t.t0..t.t0 + t.nt {
         let x = g.atys[a as usize];
+        if x.name == lex::s::IMPL { continue; }
         if x.np != 0 || g.tok(x.tok) != lex::k::SEMI { fx.gat_decl(i as u32, a); }
     }
 }
@@ -723,7 +724,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let nc = if im.neg { items.fill(0); 0 } else { t.nc };
     if !im.neg {
     for i in 0..nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
-    for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
+    for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
     for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
     }
     // Associated types keep their token until `impl_types`.
@@ -1013,6 +1014,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);
+    if tr { for i in g.base.timpls as usize..der0 { fx.opaque_rets(&g.timpls[i]); } }
     subt("fnsigs");
     cabi::check(g);
     if tr { self_by_value(g); overlaps(g, &mut fx); }
