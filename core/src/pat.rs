@@ -540,17 +540,12 @@ impl Fx<'_> {
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else { fail(tk, "unsupported: this pointer in a pattern") };
             if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }
             let e = if self.incl { self.leaf(e) } else { e };
-            if !g.is_fat(ty) { let e = self.deref(e);  return self.cpat(E { ty: to, v: e.v }, to, Cv::At(r.1, r.2), fl, tk); }
-            let n = num(Cv::At(o, off + g.pw), g.pk) as u32;
-            if to == t::STR { return self.bytes_pat(e, &obj(r.1).bytes[r.2 as usize..(r.2 + n) as usize], true, fl); }
-            let Tk::Slice(el) = g.tys[to as usize] else { unreachable!() };
-            let F(p, len) = self.deref(e).v else { unreachable!() };
-            let p = if rk(p) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, p); mk(LOC, l) } else { p };
-            let k = self.imm(n as i64); self.test(op::EQ, t::USIZE, len, k, fl);
-            let nd = self.pnote(pn::SEQ, to, n as i64, 0);
-            let z = g.layout(el).size;
-            for i in 0..n { self.part_of(i); self.cpat(E { ty: el, v: L(p, i * z) }, el, Cv::At(r.1, r.2 + i * z), fl, tk); }
-            return self.noted(nd);
+            // Statics may refer to each other in circles.
+            if self.cpin.contains(&(r.1, r.2, to)) { fail(tk, "constant cannot be used as pattern: it refers to itself"); }
+            self.cpin.push((r.1, r.2, to));
+            self.cpat_ref(e, ty, c, (r.1, r.2), fl, tk);
+            self.cpin.pop();
+            return;
         }
         let l = g.layout(ty);
         if ty < t::NPRIM {
@@ -595,6 +590,23 @@ impl Fx<'_> {
             }
             _ => fail(tk, "function pointers and raw pointers not derived from integers in patterns"),
         }
+    }
+    /// The same behind a reference of type `ty`, which is `c` and points to `r`.
+    fn cpat_ref(&mut self, e: E, ty: Ty, c: Cv, r: (u32, u32), fl: u32, tk: u32) {
+        let g = self.g;
+        let (Cv::At(o, off), to) = (c, g.deref(ty).1) else { unreachable!() };
+        let obj = |o: u32| unsafe { &*g.objs[o as usize] };
+        if !g.is_fat(ty) { let e = self.deref(e); return self.cpat(E { ty: to, v: e.v }, to, Cv::At(r.0, r.1), fl, tk); }
+        let n = { let mut x = [0; 8]; let k = g.pw as usize; x[..k].copy_from_slice(&obj(o).bytes[off as usize + k..off as usize + 2 * k]); u64::from_le_bytes(x) as u32 };
+        if to == t::STR { return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl); }
+        let Tk::Slice(el) = g.tys[to as usize] else { unreachable!() };
+        let F(p, len) = self.deref(e).v else { unreachable!() };
+        let p = if rk(p) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, p); mk(LOC, l) } else { p };
+        let k = self.imm(n as i64); self.test(op::EQ, t::USIZE, len, k, fl);
+        let nd = self.pnote(pn::SEQ, to, n as i64, 0);
+        let z = g.layout(el).size;
+        for i in 0..n { self.part_of(i); self.cpat(E { ty: el, v: L(p, i * z) }, el, Cv::At(r.0, r.1 + i * z), fl, tk); }
+        return self.noted(nd);
     }
     /// Can constants of the type stand for patterns, as far as one can tell from it?
     fn matchable(&self, ty: Ty) -> bool {
