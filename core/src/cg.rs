@@ -25,9 +25,9 @@ impl Code {
 #[derive(Clone, Copy)]
 pub struct Reloc { pub at: u32, pub target: u32 } // target: kind in the top 2 bits
 pub const RFN: u32 = 0; // bl to function, or to instance with RINST
-pub const RINST: u32 = 1 << 29;
 pub const ROBJ: u32 = 1 << 30; // adrp+add of object
 pub const RPANIC: u32 = 2 << 30; // bl/b to the panic routine
+pub const RADDR: u32 = 3 << 30; // adrp+add of a function or instance
 
 const ZR: u32 = 31;
 const SP: u32 = 31;
@@ -258,7 +258,7 @@ impl Cg {
         for i in 0..n {
             let l = b.locals[i];
             if l.end == 0 && l.weight == 0 && !pair { continue; }
-            let lay = if l.ty == NONE { Layout { size: 8, align: 8, kind: KPTR } } else { g.layout(res(g, b, l.ty)) };
+            let lay = if l.ty == NONE { Layout { size: 8, align: 8, kind: KPTR } } else { g.layout(res(g, &b.ltres, l.ty)) };
             if lay.kind != 0 { self.kinds[i] = lay.kind; }
             if l.flags & MEM != 0 || pair {
                 let (sz, al) = if lay.kind == 0 { (lay.size, lay.align as u32) } else { (8, 8) };
@@ -341,7 +341,7 @@ impl Cg {
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.branch(b, ins.a, 0x14000000); } i = self.skip(b, i); continue; }
                 op::TRAP => { self.cold.push(self.code.n as u32); self.w(0x14000000); i = self.skip(b, i); continue; }
                 op::RETG => {
-                    let t = res(g, b, ins.ty);
+                    let t = res(g, &b.ltres, ins.ty);
                     let l = g.layout(t);
                     let (n, o) = self.base(b, ins.a, A);
                     if mods(t) != 0 && g.is_fat(t) { self.mem(false, KPTR, 0, n, o); self.mem(false, KPTR, 1, n, o + 8); }
@@ -352,11 +352,18 @@ impl Cg {
                     if i < n_ { self.rets.push(self.code.n as u32); self.w(0x14000000); }
                     continue;
                 }
-                op::SIZEOF => if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, g.layout(res(g, b, ins.ty)).size as i64); self.fin(b, i, d); },
+                op::SIZEOF => if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, g.layout(res(g, &b.ltres, ins.ty)).size as i64); self.fin(b, i, d); },
                 op::ACONST | op::ACADDR => if ins.uses != 0 {
-                    let v = crate::ceval::inst(g, ins.a, res(g, b, ins.b));
+                    let v = crate::ceval::inst(g, ins.a, res(g, &b.ltres, ins.b));
                     let d = self.dst(b, i);
                     if ins.op == op::ACONST { self.movi(d, g.kinsts[v as usize].val); } else { let o = crate::ceval::obj(g, v); self.objaddr(d, o); }
+                    self.fin(b, i, d);
+                },
+                op::FNADDR => if ins.uses != 0 {
+                    let target = RADDR | g.code_of(res(g, &b.ltres, ins.b), self.depth + 1);
+                    let d = self.dst(b, i);
+                    self.relocs.push(Reloc { at: self.code.n as u32, target });
+                    self.w(0x90000000 | d); self.w(0x91000000 | d | d << 5);
                     self.fin(b, i, d);
                 },
                 op::RET => {
@@ -396,7 +403,7 @@ impl Cg {
                     let (n, off) = self.base(b, ins.a, B);
                     self.mem(true, k, v, n, off + ins.x as i32);
                 }
-                op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b, ins.ty)); let (s, so) = self.base(b, x[2], B); let (d, d0) = self.base(b, x[0], A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
+                op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, &b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], B); let (d, d0) = self.base(b, x[0], A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
                 op::FILL => self.fill(g, b, i),
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 15, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
                 _ => {
@@ -444,9 +451,9 @@ impl Cg {
         let h = self.home[l];
         if h == i32::MAX { return; }
         match p >> 30 {
-            PM_LO => { let k = if g.is_fat(res(g, b, b.locals[l].ty)) { KPTR } else { g.layout(res(g, b, b.locals[l].ty)).kind }; self.mem(true, k, r, SP, !h); }
+            PM_LO => { let k = if g.is_fat(res(g, &b.ltres, b.locals[l].ty)) { KPTR } else { g.layout(res(g, &b.ltres, b.locals[l].ty)).kind }; self.mem(true, k, r, SP, !h); }
             PM_HI => self.mem(true, KPTR, r, SP, !h + 8),
-            _ => { let n = g.layout(res(g, b, b.locals[l].ty)).size; if r == B { self.mov(A, B); self.copy(SP, !h, A, 0, n); } else { self.copy(SP, !h, r, 0, n); } }
+            _ => { let n = g.layout(res(g, &b.ltres, b.locals[l].ty)).size; if r == B { self.mov(A, B); self.copy(SP, !h, A, 0, n); } else { self.copy(SP, !h, r, 0, n); } }
         }
     }
     fn params(&mut self, g: &G, b: &Body, leaf: bool, save: u32) {
@@ -478,11 +485,11 @@ impl Cg {
         match ins.op {
             op::LOAD => { let k = self.k(g, b, ins.ty); let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); return; }
             op::PADD | op::FIELD => {
-                let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, b, ins.ty), y) as i32 };
+                let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, &b.ltres, ins.ty), y) as i32 };
                 return self.address(b, i, x, off);
             }
             op::ELEM => {
-                let sz = g.layout(res(g, b, ins.ty)).size;
+                let sz = g.layout(res(g, &b.ltres, ins.ty)).size;
                 if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
                 let idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
@@ -596,6 +603,7 @@ impl Cg {
                 let m = self.reg(b, y, B); let d = self.dst(b, i);
                 self.w(rrr(0x0a000000 | o | s, d, n, m)); self.fin(b, i, d);
             }
+            op::NOT if ins.ty & LOCAL != 0 && res(g, &b.ltres, ins.ty) == t::BOOL || ins.ty == t::BOOL => { let m = self.reg(b, x, A); let d = self.dst(b, i); self.w(0x52000000 | d | m << 5); self.fin(b, i, d); }
             op::NOT => { let m = self.reg(b, x, A); let d = self.dst(b, i); self.w(0x2a2003e0 | s | d | m << 16); if small && !sg { self.ext(d, d, k); } self.fin(b, i, d); }
             _ => unreachable!("op {}", ins.op),
         }
@@ -621,15 +629,17 @@ impl Cg {
         let mut n = (b.extra[x] & !GRET) as usize;
         let sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
-        let rt = if typed { res(g, b, ins.ty) } else { 0 };
+        let (mut code, mut ptr, mut more) = (NONE, (NOREF, 0), 0);
+        let rt = if typed { res(g, &b.ltres, ins.ty) } else { 0 };
         if typed {
             self.fl.clear();
             for j in 0..n {
                 let (a, t) = (b.extra[x + 2 + j], b.extra[x + 2 + n + j]);
                 if t == NONE { self.fl.push((a, 0, 0)); continue; }
-                let t = res(g, b, t);
+                let t = res(g, &b.ltres, t);
                 if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, KPTR)); self.fl.push((a, 8, KPTR)); } else { let k = g.layout(t).kind; if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
             }
+            if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
             n = self.fl.len();
         }
         // Every live temporary is one of our arguments (others became locals). Vacate argument
@@ -652,10 +662,12 @@ impl Cg {
             self.free &= !(1 << j); // hold it until the call
             self.owner[j] = u32::MAX;
         }
+        for _ in 0..more { self.mem(false, KPTR, 0, 0, 0); }
+        // A fn pointer: found last, so that it needs no register of its own while the arguments are placed.
+        if ptr.0 != NOREF { if ptr.1 == 0 { let r = self.reg(b, ptr.0, B); self.mov(B, r); } else { let (n, off) = self.base(b, ptr.0, B); self.mem(false, KPTR, B, n, off); for _ in 1..ptr.1 { self.mem(false, KPTR, B, B, 0); } } }
         if sret != NOREF { let (n, off) = self.base(b, sret, X8); self.addi(X8, n, off as i64); }
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
-        self.w(0x94000000);
+        let target = if ins.a & GENF == 0 { RFN | ins.a } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, &b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        if target == NONE { self.w(0xd63f0000 | B << 5); } else { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x94000000); }
         self.free |= 0xff;
         if b.extra[x] & GRET != 0 {
             // The result's class was unknown to the body, which expects it in memory.
@@ -668,12 +680,32 @@ impl Cg {
             else if ins.uses != 0 { self.free &= !1; self.owner[0] = i as u32; self.loc[i] = Loc { k: Lk::Reg, own: true, r: 0, off: 0 }; if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 { self.free &= !2; let r = self.alloc(i as u32); self.mov(r, 0); self.loc[i].r = r as u8; self.free |= 3; } }
         }
     }
+    /// Call of a value: replaces the first of the flattened arguments. Returns the code to call or a fn pointer with the
+    /// number of loads to get at it, and how many more loads the first argument needs.
+    #[inline(never)]
+    fn call_val(&mut self, g: &G, b: &mut Body, c: u32) -> (u32, (Ref, u32), u32) {
+        let (f, s, n) = b.gcalls[(c & !GENF) as usize];
+        let mut t = if n == TUPLE { g.tuple_of(res(g, &b.ltres, s))[0] } else { b.gargs[s as usize] };
+        let a = self.fl[0].0;
+        let mut d = 0;
+        while mods(t) != 0 { t = g.deref(t).1; d += 1; }
+        match g.tys[t as usize] {
+            Tk::FnPtr(_) => { self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
+            Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
+                if d != 0 { self.fl[0].2 = KPTR; }
+                (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
+            }
+            Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { f } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
+        }
+    }
     /// Relocation target for generic fn `f` applied to the tuple `t`.
     fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 255;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => f, Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }
@@ -710,7 +742,7 @@ impl Cg {
         let ins = b.insts[i];
         let e = ins.a as usize;
         let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1], b.extra[e + 2], b.extra[e + 3]);
-        let l = g.layout(res(g, b, ins.ty));
+        let l = g.layout(res(g, &b.ltres, ins.ty));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
         if l.kind != 0 && ins.x == 0 {
             let lg = (l.kind & 3) as u32;

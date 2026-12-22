@@ -529,13 +529,17 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 ### 11.4 Closures and fn values
 - Each closure expression has its own type, implementing `FnOnce`, plus `FnMut` if it does not move out of captures,
   plus `Fn` if it also does not mutate them. It is `Copy` if it captures only `Copy` values and shared references.
-- Capture mode per variable, from its uses in the body: moved → by value; mutated or `&mut` → by unique reference;
-  otherwise by shared reference. With `move`, all by value. Rust 2021 captures disjoint *fields*; Mini may capture whole
-  variables, and programs must not depend on the difference.
+- Capture mode per place, from its uses in the body: moved → by value; mutated or `&mut` → by unique reference;
+  otherwise by shared reference. With `move`, all by value. Captures are disjoint places as in edition 2021: `|| s.a.0`
+  captures only that field, array elements capture the array, `let _ = s;` captures nothing. This is observable in
+  `size_of::<F>()` and in whether the closure is `Copy`.
 - Parameter types come from annotations, or from an `Fn*` bound on the callee's type parameter, which must be consulted
-  *before* checking the closure body, or from later use. `return` inside a closure returns from it.
+  *before* checking the closure body, or from an expected `fn(..)` type, or from later use. A type that the body needs
+  at once (`|s| s.a`, `|a, b| a + b * 2`) must be known by then. `return` inside a closure returns from it.
 - `f(x)` works on closures, `F: Fn*(..)` parameters, `&F`, fn names and `fn(A) -> B` pointers. Named fns and
-  non-capturing closures coerce to `fn` pointers. Named fns satisfy `Fn*` bounds as zero-sized types.
+  non-capturing closures coerce to `fn` pointers. Named fns satisfy `Fn*` bounds as zero-sized types. `f(x)` also works
+  for `&mut F` and `&&F`. Constructors, methods and trait methods (`T::zero`) are fn values too. Different fn items or
+  non-capturing closures in the arms of `if`/`match` or in an array get a common `fn` pointer type.
 
 ### 11.5 Drop
 `impl Drop for S { fn drop(&mut self) {…} }`. A type *needs drop* if it implements `Drop` or contains one that does.

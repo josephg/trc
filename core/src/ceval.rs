@@ -151,13 +151,14 @@ fn run(g: &G, b: &Body, tk: u32, cst: bool) -> u32 {
             op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
             op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
             op::SET => loc[i.a as usize] = val!(i.b),
-            op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
+            op::LOAD => { let k = if is_ptr(ty) { KPTR } else { kd(ty) }; tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
             op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
             op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
             op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
             op::SIZEOF => tmp[pc] = Cv { v: g.layout(ty).size as i64, obj: 0 },
             op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0 }; }
             op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))) },
+            op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)) },
             op::ELEM => { let mut p = val!(i.a); p.v += val!(i.b).v * g.layout(ty).size as i64; tmp[pc] = p; }
             op::COPY | op::FILL => {
                 let x = &b.extra[i.a as usize..i.a as usize + 4];
