@@ -331,8 +331,9 @@ pub fn matches(pat: &Ty, t: &Ty, s: &mut Subst) -> bool {
         (Ty::Tup(v), Ty::Tup(w)) => v.len() == w.len() && v.iter().zip(w).all(|(p, t)| matches(p, t, s)),
         (Ty::Arr(p, n), Ty::Arr(t, m)) => n == m && matches(p, t, s),
         (Ty::Ref(p, _), Ty::Ref(t, _)) | (Ty::Mut(p), Ty::Mut(t)) | (Ty::Ptr(p), Ty::Ptr(t)) => matches(p, t, s),
-        // A projection is opaque here; the caller compares after normalising.
-        (Ty::Proj(..), _) => pat == t,
+        // Opaque projections: the same one, of types that match. Comparing them would confuse the parameters of the
+        // pattern with those of `t`, which have the same names.
+        (Ty::Proj(p, r, a), Ty::Proj(t, q, b)) => r == q && a == b && matches(p, t, s),
         _ => pat == t,
     }
 }
