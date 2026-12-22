@@ -60,14 +60,16 @@ impl Fx<'_> {
         let p = std::mem::replace(&mut self.p, q + 1);
         self.want(k::COLON, "`:`");
         let at = self.p;
+        // Without the feature it must be a name, not what a path through a type leads to.
+        let path = matches!(self.t(), k::LT | k::SHL) && !self.g.in_core(self.module) && self.g.own(at) && !self.g.feat(crate::mac::ADTC);
         let ty = self.ty();
-        if !self.deferred && !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty) { fail(at, format!("`{}` is forbidden as the type of a const generic parameter", self.tn(ty))); }
+        if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) { fail(at, { let n = self.tn(ty); if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() { format!("unsupported: constant parameter of type `{n}`") } else { format!("`{n}` is forbidden as the type of a const generic parameter") } }); }
         self.p = p;
         ty
     }
     /// An enum without fields, which may be the type of a constant with a feature that core uses. (That it derives `ConstParamTy` is not checked.)
     #[cold]
-    fn adt_const(&self, ty: Ty) -> bool { ty & LOCAL == 0 && mods(ty) == 0 && self.g.is_cenum(ty) && (self.g.in_core(self.module) || self.g.syms.find("adt_const_params").is_some()) }
+    fn adt_const(&self, ty: Ty) -> bool { ty & LOCAL == 0 && mods(ty) == 0 && self.g.is_cenum(ty) && (self.g.in_core(self.module) || self.g.feat(crate::mac::ADTC) || !self.g.own(self.p)) }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
     pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
         let mut l = vec![];

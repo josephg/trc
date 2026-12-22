@@ -91,8 +91,10 @@ pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
 const CORE: u32 = 0;
 
-/// The macros of `core` that need no more than others. `~` is `odd::TRAP`. Only scalars can be compared, so `assert_eq` and the like
-/// can take their operands by value. Temporaries in these end with the call.
+/// The macros of `core` that need no more than others. `~` is `odd::TRAP`. `assert_eq` and the like do not bind references
+/// to their operands: `==` borrows them, and scalars stay in registers. `~~` behind it: a place on the left is read after the right side has run, as with
+/// the references of rustc. By `match` the temporaries live until after the
+/// panic: none is dropped if it comes to that. The `;` drops them before the locals of a fn that ends with the macro.
 pub const PRELUDE: &str = r#"
 macro_rules! panic { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~($($t)*) } }
@@ -100,10 +102,10 @@ macro_rules! todo { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unimplemented { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
 macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r {} else { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } }; } } }
-macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r { ~($($t)+) } } }; } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r {} else { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r {} else { ~($($t)+) } } }; } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match $l { l => match $r { r => if l == r { ~() } } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match $l { l => match $r { r => if l == r { ~($($t)+) } } }; } } }
+macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
+macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
+macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
+macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 "#;
 
@@ -114,9 +116,10 @@ pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
     ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"), ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"), ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
-    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`")];
+    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`"),
+    ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`")];
 pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
-pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17; pub const LANGI: u32 = 1 << 18; pub const EXPRA: u32 = 1 << 19; pub const FNSTATIC: u32 = 1 << 20;
+pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17; pub const LANGI: u32 = 1 << 18; pub const EXPRA: u32 = 1 << 19; pub const FNSTATIC: u32 = 1 << 20; pub const ADTC: u32 = 1 << 21; pub const CPTT: u32 = 1 << 22;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -247,6 +250,7 @@ impl Skim<'_> {
         }
     }
     /// The end of `if`, `match`, a loop or a block.
+    fn at_block(&self, q: u32) -> bool { blocklike(self.t(q)) || self.is(q, s::CONST) && self.t(q + 1) & 63 == k::LC }
     fn block_like(&mut self, mut q: u32) -> u32 {
         let t = self.t(q);
         if t & 63 == k::LIFE { q = self.want(q + 1, k::COLON, "`:`"); if !blocklike(self.t(q)) { fail(q, "expected `while`, `for`, `loop` or `{` after a label"); } return self.block_like(q); }
@@ -260,7 +264,7 @@ impl Skim<'_> {
             },
             s::WHILE | s::MATCH => { q = self.expr(q + 1, true); self.body(q) }
             s::FOR => { q = self.pat(q + 1, true); q = self.want(q, kw(s::IN), "`in`"); q = self.expr(q, true); self.body(q) }
-            _ => self.body(q + 1), // `loop`, `unsafe`
+            _ => self.body(q + 1), // `loop`, `unsafe`, `const`
         }
     }
     fn operand(&mut self, mut q: u32, ns: bool) -> u32 {
@@ -466,7 +470,7 @@ impl Skim<'_> {
         }
         if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.t(q) == UNI && self.t(q + 1) & 63 == k::IDENT || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
         if self.g.tok(q) & 63 == k::MACID && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LC { let e = self.group(q + 2); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
-        if blocklike(self.t(q)) { let e = self.block_like(q); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
+        if self.at_block(q) { let e = self.block_like(q); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
         self.expr(q, false)
     }
     fn meta(&mut self, q: u32) -> u32 {
@@ -550,7 +554,7 @@ impl G {
         if x.is(q, s::IF) { q = x.expr(q + 1, false); }
         q = x.attrs(x.want(q, k::FATARROW, "`=>`"));
         let mut e = q;
-        if blocklike(x.t(q)) { e = x.block_like(q); }
+        if x.at_block(q) { e = x.block_like(q); }
         let block = e != q && x.t(e) != k::DOT && x.t(e) != odd::QUEST;
         if !block { e = x.expr(q, false); }
         if e < end && self.tok(e) == k::COMMA { e + 1 } else if e < end && !block { fail(e, "expected `,` or `}`") } else { e }
