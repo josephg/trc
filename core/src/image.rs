@@ -6,7 +6,7 @@
 //! know nothing. An image holds all crates that its own needs, so a compilation stands on one: if its dependencies are in several, `stand` makes one
 //! that has them all, from the text that is in the others.
 use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, target::{self, Target}, util::*};
-use std::{collections::HashMap, os::fd::AsRawFd, sync::atomic::{AtomicU64, Ordering::*}, sync::Arc};
+use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::Arc};
 
 /// Which compiler this is.
 pub const ID: u64 = { let s = env!("DERUST_ID").as_bytes(); let (mut v, mut i) = (0u64, 0); while i < s.len() { v = v * 10 + (s[i] - b'0') as u64; i += 1; } v ^ (cfg!(target_os = "linux") as u64) };

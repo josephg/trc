@@ -29,7 +29,7 @@ pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!(
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(2) }
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--time]";
 /// Pretend to be this rustc.
-const VERSION: &str = "1.85.0";
+const VERSION: &str = "1.100.0";
 
 pub fn parse(args: &[String]) -> Opts {
     // (option, its value) and what is not an option.
@@ -45,7 +45,7 @@ pub fn parse(args: &[String]) -> Opts {
             match n {
                 "--time" | "--map" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--image"
-                    | "--warn" | "--allow" | "--deny" | "--forbid" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
+                    | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
             }
             continue;
@@ -116,7 +116,7 @@ fn print(what: &str, target: &Target, types: &[&str], stem: &str) {
     match what {
         "cfg" => for c in target.cfgs() { println!("{c}"); },
         "crate-name" => println!("{stem}"),
-        "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), _ => {} } },
+        "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), "staticlib" => println!("lib{stem}.a"), _ => println!("lib{stem}.{}", if target.name.contains("apple") { "dylib" } else { "so" }) } }, // cargo wants a line for each
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),
         "target-list" => for t in target::TARGETS { println!("{}", t.name); },
         "split-debuginfo" => println!("off"),
