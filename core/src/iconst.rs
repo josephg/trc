@@ -87,7 +87,7 @@ impl Fx<'_> {
                 let (q, u) = (self.p, g.tok(self.p));
                 let td = if u & 63 == k::LC && !self.nostruct { self.unalias(td) } else { 0 };
                 let adt = match dk(vd) {
-                    d::CONST => { let c = &g.consts[di(vd)]; return (c.kind == 0 && (if num { c.ty < t::NPRIM } else { c.ty != 0 && !self.nd(c.ty) })).then_some(q); }
+                    d::CONST => { let c = &g.consts[di(vd)]; return (c.kind == 0 && (if num { c.ty < t::NPRIM } else { c.ty != 0 && !self.nd(c.ty) && !g.cells(c.ty) })).then_some(q); }
                     _ if num => return None,
                     d::VARIANT => g.variants[di(vd)].adt,
                     d::CTOR => di(vd) as u32,

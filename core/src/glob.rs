@@ -685,6 +685,18 @@ impl G {
         if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }
         match self.tys[t as usize] { Tk::App(a, ..) => self.adts[a as usize].ty, Tk::Slice(_) => t::NEVER, _ => t }
     }
+    /// May a value of `t` change behind `&`: is an `UnsafeCell` in it, or a type parameter?
+    #[cold]
+    pub fn cells(&self, t: Ty) -> bool {
+        if mods(t) != 0 || t < t::NPRIM { return false; }
+        match self.tys[t as usize] {
+            Tk::Param(_) | Tk::Proj(..) => true,
+            Tk::Array(e, n) => n != 0 && self.cells(e),
+            Tk::App(a, ..) if a == self.lang[La::UNSAFE_CELL as usize] => true,
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => !self.parts(t, |t| self.cells(t)).is_empty(),
+            _ => false,
+        }
+    }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
     pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the runs between them, last first.

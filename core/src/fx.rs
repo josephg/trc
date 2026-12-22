@@ -2648,12 +2648,19 @@ impl<'g> Fx<'g> {
             let v = crate::ceval::inst(g, c as u32, a);
             let x = &g.kinsts[v as usize]; // `obj` may still change if it is a scalar
             if x.scalar { return E { ty, v: S(self.imm(x.val)) }; }
-            return self.pre(E { ty, v: L(mk(OBJ, x.obj), 0) });
+            return self.const_use(E { ty, v: L(mk(OBJ, x.obj), 0) });
         }
         // Pointers, also those to fns, are relocated: not known as a number.
         if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 && !matches!(self.lk(self.sh(ty)), Lt::FnPtr(_)) { return E { ty, v: S(self.raw(op::ACONST, 0, ty, c as u32, a)) }; }
         let r = self.raw(op::ACADDR, 0, t::USIZE, c as u32, a);
-        self.pre(E { ty, v: L(r, 0) })
+        self.const_use(E { ty, v: L(r, 0) })
+    }
+    /// One that `&` can change is copied at once, others when they are (`own`).
+    fn const_use(&mut self, e: E) -> E {
+        let e = self.pre(e);
+        if self.cmode || !matches!(e.v, L(..) | M(..)) { return e; }
+        let t = self.sh(e.ty);
+        if t & LOCAL != 0 || self.g.cells(t) { self.temp(e) } else { e }
     }
     /// The arguments (a tuple type) and the type of const `c`, which has type parameters around it, named through `own`.
     fn const_args(&mut self, c: usize, own: Ty, tk: u32) -> (Ty, Ty) {
@@ -2682,7 +2689,7 @@ impl<'g> Fx<'g> {
         let c = &self.g.consts[c];
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);
-        E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }
+        E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.const_use(e).v } else { L(p, 0) } }
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
     #[cold]

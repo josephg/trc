@@ -10,7 +10,7 @@ struct Lock { held: AtomicBool, v: AtomicPtr<[u64; 4]> }
 static LOCK: Lock = Lock { held: AtomicBool::new(false), v: AtomicPtr::new(0 as *mut [u64; 4]) };
 static ADD: AtomicU64 = AtomicU64::new(0); static BYTE: AtomicU8 = AtomicU8::new(0); static HALF: AtomicI16 = AtomicI16::new(0); static CAS: AtomicU32 = AtomicU32::new(0);
 static BITS: AtomicU64 = AtomicU64::new(0); static NOT: AtomicU32 = AtomicU32::new(0); static MAX: AtomicUsize = AtomicUsize::new(0); static NTH: AtomicUsize = AtomicUsize::new(0);
-static X: AtomicU32 = AtomicU32::new(0); static Y: AtomicU32 = AtomicU32::new(0); static ROUND: AtomicUsize = AtomicUsize::new(0); static SEEN: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)]; static BAD: AtomicU32 = AtomicU32::new(0);
+static X: AtomicU32 = AtomicU32::new(0); static Y: AtomicU32 = AtomicU32::new(0); static ROUND: AtomicUsize = AtomicUsize::new(0); static DONE: AtomicU32 = AtomicU32::new(0); static SEEN: AtomicU32 = AtomicU32::new(0); static BAD: AtomicU32 = AtomicU32::new(0);
 struct Msg { a: u64, b: u64 }
 static BOX: AtomicPtr<Msg> = AtomicPtr::new(0 as *mut Msg);
 const N: usize = 20000;
@@ -31,12 +31,13 @@ extern "C" fn work(_: *mut u8) -> *mut u8 {
     if me < 2 {
         // Of two that write and then read what the other wrote, one has to see it.
         for r in 0..2000usize {
-            wait(|| ROUND.load(Acquire) >= r * 2);
+            wait(|| ROUND.load(Acquire) == r);
             let (mine, other) = if me == 0 { (&X, &Y) } else { (&Y, &X) };
             let got = if r % 2 == 0 { mine.store(r as u32 + 1, SeqCst); other.load(SeqCst) } else { mine.store(r as u32 + 1, Relaxed); fence(SeqCst); other.load(Relaxed) };
-            SEEN[me].store((got == r as u32 + 1) as u32, Relaxed);
-            if ROUND.fetch_add(1, AcqRel) % 2 == 1 { if SEEN[0].load(Relaxed) + SEEN[1].load(Relaxed) == 0 { BAD.fetch_add(1, Relaxed); } }
-            wait(|| ROUND.load(Acquire) >= r * 2 + 2);
+            SEEN.fetch_add((got == r as u32 + 1) as u32, Relaxed);
+            // The second one looks, and only then lets both go on.
+            if DONE.fetch_add(1, AcqRel) % 2 == 1 { if SEEN.swap(0, Relaxed) == 0 { BAD.fetch_add(1, Relaxed); } ROUND.store(r + 1, Release); }
+            wait(|| ROUND.load(Acquire) == r + 1);
         }
     }
     if me == 2 { for i in 1..500u64 { let mut m = Msg { a: i, b: !i }; BOX.store(&mut m, Release); wait(|| BOX.load(Acquire).is_null()); } }
