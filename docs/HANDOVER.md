@@ -39,7 +39,7 @@ From 3 on, every feature is done when it works on all three targets. The share o
 `core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
-It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Also for x86-64 FreeBSD (`x86_64-unknown-freebsd`, 12.0 or later, tested on 15.1; running the compiler there: `cargo check` passes, not tried). Design: docs/design/targets.md.
+It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Also for x86-64 FreeBSD (`x86_64-unknown-freebsd`, 12.0 or later, tested on 15.1), and it runs there too. Design: docs/design/targets.md.
 
 Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned (EXPERIMENTS 29). M1: the same code, shared machine.
 
@@ -77,6 +77,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `tools/realcore.py COMPILER --out NEWDIR` compiles the real core with what derust cannot read rewritten and what is in error blanked, and counts why (1 min). The list of what is missing, in order: docs/research/real-core.md.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
+- The compiler itself on FreeBSD: `REMOTE=HOST tools/freebsd_host.sh` mirrors HEAD to `~/src/derust` there, builds, tests, compares outputs for all targets with those from here (8 min), sparing the machine; needs cargo there, nothing else of rustc's. Plain builds: no PGO there yet.
 - FreeBSD: `REMOTE=HOST tools/freebsd.sh COMPILER` makes the programs of the tests here and runs them on HOST by ssh (15 s); `tests/remote.sh` says how it spares that machine. `check.sh` never does this, it only compares hashes. `run_freebsd` is for this target alone, with its output in the file. `tools/fbsd.py` makes `core/src/fbsd.txt`.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
 - `difftest --fuzz N --numbers`: programs of floats, 128 bits, methods of numbers and atomics (`tools/gen/src/numbers.rs`). rustc fails on some itself (LLVM: "Unable to copy EFLAGS"): INVALID.
@@ -137,9 +138,10 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Each use of a method that is built in (`clone` of a primitive) as a fn pointer makes a new fn, so two such pointers differ.
 - Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
 - Constants as generic arguments are types (`Tk::Val`), lengths of arrays numbers or types (`LEN`): never compare or compute with the `n` of `Array(e, n)` without `len_of`/`ln`/`flen`. `gt` of an item may have the bit `GC`.
-- Not implemented: `dyn`. `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
+- `dyn`: core/src/object.rs, step 3 of docs/design/dyn.md. Missing: `Box<dyn A>` and other smart pointers, `self: Box<Self>`, alignment above 16. `tools/latefuzz.py COMPILER -d` compares random traits behind `dyn` with rustc. Not rejected yet: E0038 for generic associated types and for `where Self: Trait` on a method, E0227 and E0228 (lifetime of an object not clear), E0785, E0283 where several bounds of an object fit. A program with endless generic recursion through `&dyn` that doubles at each level runs out of memory instead of ending at the limit (infinite/infinite-instantiation-struct-tail-ice-114484).
+- `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
-- `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: dropping a slice in place (an error), `dyn`.
+- `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). 
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
 - An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).
 - Auto traits (`G::auto`): an impl for the type constructor decides, else what a value holds. `Send`/`Sync` messages do not say which part is at fault. Negative impls and `auto trait` need no feature gate here. A cycle through another trait is an error

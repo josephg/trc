@@ -267,7 +267,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                         let ins = g.inst_at(i);
                         let mut r = link::Batch { worker: w as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            if ins.f < NBF { c.depth(ins.depth); return if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let t = g.tuple_of(ins.args)[0]; if ins.f >= FSHIM { fx.shim(ins.f == FONCE, t); } else { fx.with_meta(ins.f, t); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
                                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
                                 let x = &g.fns[ins.f as usize];
@@ -280,8 +280,8 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 dep_body(g, ins.f, fx)
                             };
                             let fun = if ins.f & CLOF == 0 { ins.f } else { g.clos[(ins.f & !CLOF) as usize].own };
-                            let b = if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
-                                let w = wide_body(g, fun, ins.args, fx.get_or_insert_with(|| fx::Fx::new(g)));
+                            let b = if fun != NOWN && ins.f & CLOF == 0 && g.fns[fun as usize].of_trait().is_some() && g.fn_virt(fun, ins.args) { wide_body(g, fun, None, fx.get_or_insert_with(|| fx::Fx::new(g))) } else if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
+                                let w = wide_body(g, fun, Some(ins.args), fx.get_or_insert_with(|| fx::Fx::new(g)));
                                 if ins.f & CLOF == 0 { w } else {
                                     let x = g.clos[(ins.f & !CLOF) as usize];
                                     let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];
@@ -319,17 +319,17 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
 /// Is one of the associated types that this first body has thin pointers to, unsized with these arguments?
 #[inline]
 fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool { !b.open.is_empty() && { let l = g.tuple_of(args); b.open.iter().any(|t| g.no_size(g.subst(*t, l))) } }
-/// The IR of generic fn `f` for instances with arguments that have no size, see `Fx::wide`.
+/// The IR of generic fn `f` for instances with arguments that have no size, see `Fx::wide`. Without `args`: that of a trait's fn, called through a vtable.
 #[cold]
 #[inline(never)]
-fn wide_body<'g>(g: &'g G, f: u32, args: Ty, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+fn wide_body<'g>(g: &'g G, f: u32, args: Option<Ty>, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     // Where a generic body passes on an associated type, the argument is only known now.
-    for (i, t) in g.tuple_of(args).iter().enumerate() { if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) { fail(0, format!("the size for values of type `{}` cannot be known, as a type argument of `{}` needs one", g.tyname(*t), g.name(g.fns[f as usize].name))); } }
-    let slot = g.wbodies.lock().unwrap().entry(f).or_default().clone();
+    if let Some(args) = args { for (i, t) in g.tuple_of(args).iter().enumerate() { if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) { fail(0, format!("the size for values of type `{}` cannot be known, as a type argument of `{}` needs one", g.tyname(*t), g.name(g.fns[f as usize].name))); } } }
+    let slot = g.wbodies.lock().unwrap().entry(if args.is_none() { f | 1 << 31 } else { f }).or_default().clone();
     *slot.get_or_init(|| {
-        fx.wide = true;
+        (fx.wide, fx.thunk) = (true, args.is_none());
         let k = guard(|| image::within(g, g.fns[f as usize].module, || { fx.func(f as usize); fx.b.keep(g) }));
-        fx.wide = false;
+        (fx.wide, fx.thunk) = (false, false);
         match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
     }) as *const ir::Kept
 }
@@ -425,7 +425,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
+        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
@@ -751,6 +751,7 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
         if mods(t) != 0 { continue; }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
+            Tk::Dyn(d, _) if g.shape(d).0 != NONE && g.shape(d).0 >= g.base.traits => return,
             Tk::Param(i) => fail(tk, format!("type parameter {} must be used as the type parameter for some local type: only traits defined in the current crate can be implemented for a type parameter", i + 1)),
             _ => {}
         }
@@ -1126,20 +1127,22 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
     let np = if im.gt != 0 { fx.enter_impl(im, NONE, 0); fx.generics(im.gt, 0, false).1 } else { 0 };
     let own = g.core.0 == *g.root;
-    let ty = if own { fx.ty_unsized() } else { fx.ty() };
+    let ty = if own || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
+    let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
+    if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
     let mut l = vec![];
     if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
-    if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) && !object { fail(im.ty_tok, "impl target must be a struct or enum"); }
     if g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     let owner = g.owner(ty);
     for &(n, x, vis) in g.items(im) {
         if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n, 1); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
         let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
-        if own && g.adt(ty).is_none() { g.mark(n, 2); }
+        if (own || object) && g.adt(ty).is_none() { g.mark(n, 2); }
         if !g.names.at(TYOWN | owner, n).define(1, y, 0) { clash.push((owner, n, x)); }
     }
 }
@@ -1251,6 +1254,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);
     if tr { for i in g.base.timpls as usize..der0 { fx.opaque_rets(&g.timpls[i]); } }
+    g.check_dyns();
     subt("fnsigs");
     cabi::check(g);
     if tr { self_by_value(g); overlaps(g, &mut fx); }

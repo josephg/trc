@@ -11,7 +11,9 @@ impl Fx<'_> {
     /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference lives on.
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
+        self.bhd = 1;
         let e = if matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
+        if std::mem::replace(&mut self.bhd, 0) == 2 { let e = self.pre(e); let e = self.deref(e); self.bhd = 2; return e; }
         if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: true, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         // Eight bytes do for any size it may turn out to have.
         if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
@@ -62,10 +64,21 @@ impl Fx<'_> {
         }
         self.hold(NONE)
     }
+    /// `&K[0]` and `&K.x`, where the constant `K` is a pointer, are in what that points to, say a static, and no copy.
+    pub(super) fn behind(&mut self, e: E) -> E {
+        if std::mem::replace(&mut self.bhd, 0) != 1 { return e; }
+        let L(p, o) = e.v() else { return e };
+        let mut q = p;
+        while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) { q = self.b.insts[ri(q)].a; }
+        if rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD { return e; }
+        self.bhd = 2;
+        E::new(self.ptr_to(self.sh(e.ty()), REF), S(self.addr(p, o)))
+    }
     fn hold(&mut self, end: u32) -> Option<E> {
         let old = std::mem::replace(&mut self.stop, end);
         let e = self.promoted(NONE);
         self.stop = old;
+        if std::mem::replace(&mut self.bhd, 0) == 2 { return Some(e); }
         // What may need drop, or change behind a `&`, is a value of its own.
         if !matches!(e.v(), L(..)) || self.settled(e.ty()) { return Some(e); }
         if self.cls(e.ty()) != Cls::Agg { return Some(self.pre(e)); }

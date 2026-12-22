@@ -293,7 +293,7 @@ impl Fx<'_> {
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
-                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(fty, p, o, pm); self.pattern(E::new(fty, v), mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(ty, fty, p, o, pm); self.pattern(E::new(fty, v), mode, fl); }
                     } else {
                         let short = self.peek(1) != k::COLON;
                         let q = self.p;
@@ -306,7 +306,7 @@ impl Fx<'_> {
                         self.see_field(&self.g.fields[(fields + i) as usize], self.p);
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
-                        let fe = E::new(fty, self.part_v(fty, p, o, pm));
+                        let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
                         if short { let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { self.p += 2; self.part_of(i); self.pattern(fe, mode, fl); }
                     }
                     cnt += 1;
@@ -659,7 +659,7 @@ impl Fx<'_> {
         if !g.is_fat(ty) { let e = self.deref(e); return self.cpat(e.typed(to), to, Cv::At(r.0, r.1), fl, tk); }
         let n = { let mut x = [0; 8]; let k = g.pw as usize; x[..k].copy_from_slice(&obj(o).bytes[off as usize + k..off as usize + 2 * k]); u64::from_le_bytes(x) as u32 };
         if to == t::STR { return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl); }
-        let Tk::Slice(el) = g.tys[to as usize] else { unreachable!() };
+        let Tk::Slice(el) = g.tys[to as usize] else { fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to))) };
         let F(p, len) = self.deref(e).v() else { unreachable!() };
         let p = if rk(p) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, p); mk(LOC, l) } else { p };
         let k = self.imm(n as i64); self.test(op::EQ, t::USIZE, len, k, fl);

@@ -68,8 +68,8 @@ impl Fx<'_> {
             let (c, p, r) = self.callable(i)?;
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
-        if self.is_param(t) {
-            if matches!(self.lk(t), Lt::Opq(..)) { self.know(t); }
+        if self.is_param(t) || self.dynamic(t) {
+            match self.lk(t) { Lt::Opq(..) => self.know(t), Lt::Dyn(..) => self.know_dyn(t), _ => {} }
             for tr in [FN, FNMUT, FNONCE] {
                 let Some(i) = self.env.iter().position(|b| b.tr == tr && { let x = self.pair(b.args).0; x == t || (x | t) & LOCAL != 0 && self.same(x, t) == 2 }) else { continue };
                 let a = self.env[i].args;
@@ -80,7 +80,7 @@ impl Fx<'_> {
         match self.lk(t) {
             Lt::FnPtr(l) => { let l = self.elems(l); let n = marks(&l).0; Some((3, self.tuple(&l[..n]), l[n])) }
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { let c = self.clo_of(t); Some((c.kind, c.params, c.ret)) }
+            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { if self.pclos.is_empty() { return self.g.callable(t); } let c = self.clo_of(t); Some((c.kind, c.params, c.ret)) }
             _ => None,
         }
     }
@@ -99,6 +99,7 @@ impl Fx<'_> {
         if want == NONE { return (None, None); }
         let w = self.sh(want);
         if let Lt::FnPtr(l) = self.lk_any(w) { let l = self.elems(l); let (n, m) = marks(&l); return if m & 1 != 0 { (None, None) } else { (Some(self.tuple(&l[..n])), Some(l[n])) }; }
+        if self.dynamic(w) { return match self.callable(w) { Some((_, p, r)) => (Some(p), Some(r)), None => (None, None) }; }
         if !self.is_var(w) { return (None, None); }
         let mut todo: Vec<Bound> = self.pending.iter().map(|o| Bound { tr: o.tr, args: o.args }).collect();
         let (mut ps, mut ret) = (None, None);
@@ -310,11 +311,12 @@ impl Fx<'_> {
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);
             if once { if let M(..) = e.v() { e = self.own_temp(e, true); } if let L(p, o) = e.v() { self.moved(p, o, ty); } }
-            let S(p) = self.addr_of(e) else { unreachable!() };
+            let ((p, o), m) = match e.v() { F(..) => self.base(e), _ => match self.addr_of(e) { S(p) => ((p, 0), NOREF), _ => unreachable!() } };
+            debug_assert!(o == 0);
             if once { self.part(ty, p, 0); me = p; }
             self.note(p, 0, match kind { 3 => READ, 2 => WRITE, _ => MOVE_ }, ty, p);
             let t0 = self.pos(); self.args.push((p, t0));
-            FCALL
+            if m != NOREF { self.args.push((m, t0)); FCALLM } else { FCALL }
         };
         let ns = std::mem::replace(&mut self.nostruct, false);
         let end = self.p + (self.t() >> 6);

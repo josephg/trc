@@ -1,0 +1,50 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Speed of compiled programs</title>
+<meta name="claude:search" content="Research report on how fast the programs of a from-scratch Rust compiler run against rustc, and which optimisations are worth building. Ranked table of optimisations with speedup, compile time, effort and evidence, benchmark tables, charts, reasons and limits. Long article with section links and a button to copy it as Markdown.">
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Spectral:wght@500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#eceaf2);--blue:light-dark(#1d2bd8,#94a0ff);--dim:light-dark(#5c5f6b,#a3a6b8);--soft:light-dark(#f1f2f5,#191b2a);--line:light-dark(#d5d7de,#34374c);--now:light-dark(#f47230,#e76624);--then:light-dark(#257de0,#338ced)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+header,main{max-width:1120px;margin:auto;padding:clamp(28px,5vw,60px) max(5vw,16px) 0}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;line-height:1.1;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px);margin:0 0 18px;max-width:20ch}
+.lead{font-size:18px;max-width:62ch;margin:0 0 20px}
+button{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:0 18px;border:0;background:var(--blue);color:var(--bg);cursor:pointer}
+button:focus-visible,a:focus-visible,pre:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.note{color:var(--dim);font-size:14px;max-width:70ch}
+figure{margin:32px 0 0;padding:24px 0;border-top:2px solid var(--ink)}figcaption{font:500 22px/1.2 Spectral,Georgia,serif;margin-bottom:16px}
+nav{position:static;background:var(--bg);border-block:1px solid var(--line);z-index:1}
+nav div{display:flex;gap:22px;overflow-x:auto;max-width:1120px;margin:auto;padding:0 max(5vw,16px)}nav a{flex:none;padding:12px 0;font-size:14px;color:var(--ink);text-decoration:none}nav a:hover{color:var(--blue)}
+@media(min-width:900px){nav{position:sticky;top:0}}
+main{padding-top:12px;padding-bottom:80px}main>p,main>ul,main>ol{max-width:70ch}
+h2{font-size:clamp(28px,3.6vw,38px);margin:64px 0 16px;padding-top:20px;border-top:2px solid var(--ink)}h3{font-size:25px;margin:44px 0 12px}h4{font-size:17px;line-height:1.3;margin:32px 0 8px}
+a{color:var(--blue)}li{margin:5px 0}
+pre{background:var(--soft);padding:16px;font-size:13px;line-height:1.5;max-width:100%}pre,.scroll{overflow-x:auto}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}pre code{font-size:13px}p code,li code,td code{background:var(--soft);padding:1px 4px;overflow-wrap:anywhere}
+table{border-collapse:collapse;font-size:14px;line-height:1.45;margin:8px 0}th,td{text-align:left;vertical-align:top;padding:8px 18px 8px 0;border-bottom:1px solid var(--line)}th{border-bottom:2px solid var(--ink)}td{min-width:4.5em}td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+mark{background:var(--blue);color:var(--bg);padding:0 5px}
+.keys{display:flex;gap:24px;margin:0 0 12px;font-size:14px}.keys span{display:flex;align-items:center;gap:8px}.keys i{width:12px;height:12px;border-radius:50%}
+.now{background:var(--now)}.then{background:var(--then)}
+.dot{display:grid;grid-template-columns:minmax(0,14.5em) minmax(0,1fr) 6.5em;gap:14px;align-items:center;font-size:15px}.dot small{font-size:14px;text-align:right;font-variant-numeric:tabular-nums}.dot>span{color:var(--dim)}.dot>span b{color:var(--ink);font-weight:600}
+.lane{position:relative;height:28px}.lane s{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}.lane s.one{width:2px;margin-left:-.5px;background:var(--ink)}
+.lane em{position:absolute;top:13px;height:2px;background:var(--dim)}.lane i{position:absolute;top:8px;width:12px;height:12px;margin-left:-6px;border-radius:50%;box-shadow:0 0 0 2px var(--bg)}
+.dot:hover{background:var(--soft)}.axis:hover{background:none}.axis .lane span{position:absolute;transform:translateX(-50%);font-size:13px;color:var(--dim);top:4px}
+.bar{display:grid;grid-template-columns:minmax(0,14.5em) minmax(0,1fr) 3em;gap:14px;align-items:center;margin:8px 0;font-size:15px}.bar b{text-align:right;font-variant-numeric:tabular-nums}
+.track{position:relative;height:22px}.track i{display:block;height:100%;background:var(--dim);border-radius:0 4px 4px 0}.key .track i{background:var(--then)}.track u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+h3{scroll-margin-top:72px}table.wide td:first-child{font-weight:600;min-width:9em}table.wide td{min-width:8.5em}
+#the-short-answer{margin-top:28px;border-top:0;padding-top:0}
+@media(max-width:700px){.dot{grid-template-columns:minmax(0,1fr) 6.5em;gap:0 10px;margin:8px 0}.dot .lane{grid-row:2;grid-column:1/-1}.axis{margin:0}.bar{grid-template-columns:minmax(0,1fr) 3em;gap:2px 10px}.bar .track{grid-row:2;grid-column:1/-1}
+.stack thead{display:none}.stack,.stack tbody{display:block}.stack tr{display:block;padding-block:14px;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:3px 0}.stack td:first-child{font-size:17px}.stack td:not(:first-child)::before{content:attr(data-l) ": ";color:var(--dim)}}
+</style></head><body>
+<header><h1>Six optimisations would make our programs twice as fast</h1>
+<p class=lead>derust is a Rust compiler written from scratch, built to compile very fast. It hardly optimises. On 15 small benchmarks its programs take 3.7 times as long as with rustc at opt-level=2. A prototype brings that to 1.7, or 1.4 with the same overflow checks on both sides. The open question is the price: the prototype takes 2 to 6 times as long to compile, and a careful design has not been built.</p>
+<button id=copy>Copy the report as Markdown</button> <span id=done class=note role=status></span></header>
+<nav aria-label="Sections"><div>{{NAV}}</div></nav>
+<main>
+{{BODY}}
+</main>
+<script>{for(const t of document.querySelectorAll('.stack')){const h=[...t.rows[0].cells].map(c=>c.textContent);for(const r of t.tBodies[0].rows)[...r.cells].forEach((c,i)=>c.dataset.l=h[i])}
+const b=document.getElementById('copy'),d=document.getElementById('done');b.addEventListener('click',async()=>{try{const r=await fetch('runtime.md');if(!r.ok)throw 0;await navigator.clipboard.writeText(await r.text());d.textContent='Copied.'}catch{d.textContent='Copying failed here. Select the page text instead.'}})}</script>
+</body></html>
