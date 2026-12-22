@@ -14,7 +14,7 @@ thread_local! { static HEAP: Heap = const { Heap { at: Cell::new(0), end: Cell::
 pub struct Global;
 
 #[inline]
-fn size(l: Layout) -> usize { l.size().max(l.align()).max(16).next_power_of_two() }
+fn size(l: Layout) -> usize { if l.align() > 4096 { return usize::MAX; } l.size().max(16).max(l.align()).next_power_of_two() } // chunks are only aligned to pages
 impl Heap {
     /// A block of `n` bytes, a power of two, and whether it is known to be zero.
     #[inline]
