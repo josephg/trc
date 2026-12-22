@@ -759,3 +759,13 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("consts");
     *g.nstr1.get_mut() = g.objs.len() as u32;
 }
+
+/// For measuring: images inside the executable (`IMAGE=FILE cargo build --features embed`), three as for three targets.
+#[cfg(feature = "embed")]
+mod embed {
+    #[repr(C, align(16384))]
+    pub struct A<T: ?Sized>(pub T);
+    #[used] pub static I: [&A<[u8]>; 3] = { const X: &[u8] = include_bytes!(env!("IMAGE")); const N: usize = X.len();
+        const fn a<const D: u8>() -> A<[u8; N]> { let mut v = *include_bytes!(env!("IMAGE")); v[N - 1] = D; A(v) }
+        static P: A<[u8; N]> = a::<1>(); static Q: A<[u8; N]> = a::<2>(); static R: A<[u8; N]> = a::<3>(); [&P, &Q, &R] };
+}

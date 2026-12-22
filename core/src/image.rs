@@ -81,13 +81,14 @@ pub fn save(g: &G, path: &str) -> std::io::Result<()> {
 pub fn load(g: &G, path: &str) -> std::io::Result<()> {
     extern "C" { fn mmap(a: *mut u8, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut u8; fn pread(d: i32, b: *mut u8, n: usize, o: i64) -> isize; }
     let how: u32 = std::env::var("IMG").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let (path, at0) = place(path);
     let f = std::fs::File::open(path)?;
     let mut h = Head::none();
     let bad = |m: &str| Err(std::io::Error::other(m));
-    if unsafe { pread(f.as_raw_fd(), &raw mut h as *mut u8, std::mem::size_of::<Head>(), 0) } as usize != std::mem::size_of::<Head>() || h.magic != MAGIC { return bad("not an image"); }
+    if unsafe { pread(f.as_raw_fd(), &raw mut h as *mut u8, std::mem::size_of::<Head>(), at0 as i64) } as usize != std::mem::size_of::<Head>() || h.magic != MAGIC { return bad("not an image"); }
     // Pages that nothing writes stay those of the file. `rw`: written pages become copies.
     let map = |to: *mut u8, i: usize, rw: bool| -> std::io::Result<()> {
-        let (o, n) = h.sec[i];
+        let (o, n) = (h.sec[i].0 + at0, h.sec[i].1);
         if n == 0 { return Ok(()); }
         if how == 2 { let mut at = 0; while at < n { let r = unsafe { pread(f.as_raw_fd(), to.add(at as usize), (n - at) as usize, (o + at) as i64) }; if r <= 0 { return Err(std::io::Error::last_os_error()); } at += r as u64; } return Ok(()); }
         let p = unsafe { mmap(to, (n as usize).next_multiple_of(ALIGN), if rw { 3 } else { 1 }, 2 | 0x10 | if how == 1 && cfg!(target_os = "linux") { 0x8000 } else { 0 }, f.as_raw_fd(), o as i64) };
@@ -114,10 +115,14 @@ pub fn load(g: &G, path: &str) -> std::io::Result<()> {
 }
 /// Tokens in the image, without reading more than its head.
 pub fn tokens(path: &str) -> std::io::Result<usize> {
-    use std::io::Read;
-    let mut b = [0u8; 24]; std::fs::File::open(path)?.read_exact(&mut b)?;
+    use std::io::{Read, Seek};
+    let (path, at) = place(path);
+    let mut f = std::fs::File::open(path)?; f.seek(std::io::SeekFrom::Start(at))?;
+    let mut b = [0u8; 24]; f.read_exact(&mut b)?;
     if u64::from_le_bytes(b[..8].try_into().unwrap()) != MAGIC { return Err(std::io::Error::other("not an image")); }
     Ok(u64::from_le_bytes(b[16..].try_into().unwrap()) as usize)
 }
 #[inline]
 pub fn hash(key: u64) -> u64 { let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15); h ^ h >> 29 }
+/// `FILE@OFFSET`: an image within a file, such as the compiler's own.
+fn place(p: &str) -> (&str, u64) { p.rsplit_once('@').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or((p, 0)) }

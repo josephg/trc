@@ -13,3 +13,6 @@ debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1
+
+[features]
+embed = []
