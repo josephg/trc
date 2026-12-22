@@ -12,7 +12,7 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
   --uses         uses of each item, cycling through the type arguments (default: as --instances). With U fixed,
                  K changes only type arguments, so time differences are due to instances alone
   --handwritten  the same program with every instance written out as non-generic items
-  --paren-commas also emit `(x as *const P<T, U>)`, which core rejects for now (tests/known_failures);
+  --paren-commas also emit `(x as *const P<T, U>)`, which core used to misread as a tuple;
                  without it such expressions are written `({ .. })`";
 
 fn die(m: &str) -> ! {

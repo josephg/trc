@@ -53,3 +53,18 @@ Generic fns, structs, enums and inherent impls work. Cost to non-generic code on
 quiet machine**. No generic-heavy workload exists yet, so the predicted 3x cheaper instances are still a prediction.
 
 Note: `m1` was re-frozen after experiment 1; the current file has 1,571,529 lines (55 MB), not 1.52M.
+
+## 13. Fuzz failures: what they say about the design
+
+Seven root causes fixed (731674e..bdf1af5), three of them silent miscompiles or a compiler hang. Most lie in two mechanisms: look-ahead
+scans over raw tokens (`stmt_end`, `reshaped`, comma scans) and expected types or destinations pushed down too far. Cost on the loaded M1, `-j 1`:
+m1 286.3 -> 291.8 ms, instructions level; output of m1 and k100 byte-identical. Within noise in total, but `bodies` was 2-4% slower in each comparison.
+
+Look-ahead scans were also suspected of going quadratic on nested code. They do not for the three shapes tried (else-if chains to 4,000 arms,
+nested `if` and parentheses to depth 400): ns/token falls or stays flat, because bracket distances make each skip O(1).
+
+## 14. Cost of a generic instance, measured (tests the prediction in 10)
+
+`minigen --profile generics` against the same program written out by hand; 3 seeds, `-j 1`, loaded M1, **preliminary**. An extra instance is
+~1.5x cheaper than hand-written code in the body pass (1.9 against 2.8 us) and ~2x end to end, not 3x. With one instance per body the generic
+form is ~1.6x **slower** in total (26 against 16 ms on seed 1). Whether that is the shared-IR design or its implementation is open.

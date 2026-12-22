@@ -41,7 +41,7 @@ Checks at the stopping point, all on the current build:
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
 - `target/bench/`: frozen inputs `k10.rs`, `k100.rs`, `m1.rs`; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `LEXDBG=1`.
-- Not a git repository; nothing has been committed.
+- Local git repository since 2026-12-22 (no remote). `target/` and `reference/` are ignored, so the frozen inputs are not in git.
 
 ## How the design works (details in the code comments)
 - Tokens are the AST: u32 each, open brackets hold the distance to their partner. Bodies are parsed, checked, lowered and
@@ -79,10 +79,8 @@ Checks at the stopping point, all on the current build:
   - `target/workloads/gen_*.rs` were regenerated several times. Timings in the logs used the frozen `target/bench/*.rs`
     copies; `k10/k100/m1.rs` come from an earlier generator, so do not compare across the two sets.
   - It appended `target/` to `.gitignore`.
-- **`difftest --fuzz` works now and `core` fails it.** `--fuzz 40 --seed 9000`: core 7 passed / 33 failed, baseline 40/40, rustc
-  accepts all 40. All 33 are compile errors "mismatched types: expected `[T]`, found `[T; N]`" (array-to-slice coercion).
-  The pre-generics build `d7` fails the same number the same way, so generics did not cause it. Fix this first, then fuzz
-  more seeds and `--panics`: it is probably hiding other bugs. Failing programs are in `target/fuzz-failures/`.
+- `core` passes `difftest --fuzz` since bdf1af5 (seven root causes, see EXPERIMENTS 13). The earlier note here that all 33 failures were
+  array-to-slice coercions was wrong. Keep some long programs (`--lines 600` or more) in fuzz runs: several bugs only showed there.
 - PGO: not measured. `tools/pgo.sh` was never created: the command that would have written and run it was denied by the auto
   mode permission classifier. Matching `llvm-profdata` is unpacked in `target/llvm-tools` (official archive, checksum matched).
 
