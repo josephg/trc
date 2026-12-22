@@ -440,10 +440,10 @@ fn ctor_vis(g: &G, a: &Adt) -> u32 {
     if a.kind != 1 { return v; }
     let (mut p, end) = (a.tok + 1, a.tok + (g.tok(a.tok) >> 6));
     loop {
-        p = g.present(p, end, |q| g.skip_elem(q, end, true));
+        p = g.present(p, end, |q| g.skip_field(q, end));
         if p >= end || v == a.module { return v; }
         v = g.narrower(v, vis_at(g, a.module, &mut p));
-        p = g.skip_elem(p, end, true);
+        p = g.skip_field(p, end);
     }
 }
 
