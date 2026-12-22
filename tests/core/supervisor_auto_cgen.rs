@@ -1,0 +1,1 @@
+use std::cell::Cell; struct R<T, const N: usize>([T; N]); unsafe trait Z {} unsafe impl<const N: usize> Z for R<u8, N> {} fn s<T: Send + Sync>(_: T) {} fn main() { s(R([1u8; 4])); s([1u8; 3]); s(std::marker::PhantomData::<R<u8, 3>>); }

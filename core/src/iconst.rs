@@ -82,7 +82,7 @@ impl Fx<'_> {
             k::IDENT | k::LT | k::KW | k::SHL if t & 63 != k::KW || matches!(t >> 6, s::SELFTY | s::CRATE | s::SUPER | s::SELF) => {
                 if t & 63 != k::LT && t & 63 != k::SHL && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH { return None; }
                 self.p = q;
-                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => return Some(self.p), _ => return None };
+                let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) | P::Par(..) => return Some(self.p), _ => return None };
                 self.targs.clear(); self.tq.clear();
                 let (q, u) = (self.p, g.tok(self.p));
                 let td = if u & 63 == k::LC && !self.nostruct { self.unalias(td) } else { 0 };

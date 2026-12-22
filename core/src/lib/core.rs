@@ -344,6 +344,10 @@ pub mod mem {
     #[rustc_intrinsic] pub const fn align_of_val<T: ?Sized>(val: &T) -> usize { align_of::<T>() }
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
+    /// Its value is not dropped with it.
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T> { value: T }
+    impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value } }
+    impl<T> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
     #[inline] pub fn drop<T>(_x: T) {}
     #[inline] pub const fn forget<T>(t: T) { let _x = MaybeUninit::new(t); }
@@ -721,6 +725,45 @@ pub mod iter {
     impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(*x), None => None } } }
     pub struct Cloned<I> { it: I }
     impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(x.clone()), None => None } } }
+}
+pub mod array {
+    use super::{cmp::Ordering::{self, *}, fmt::Debug, hash::{Hash, Hasher}, mem::ManuallyDrop, slice::{Iter, IterMut}};
+    macro_rules! eq { ($($b:ty, $a:ty;)*) => { $( impl<T: PartialEq<U>, U, const N: usize> PartialEq<$b> for $a { #[inline] fn eq(&self, o: &$b) -> bool { let a: &[T] = &self[..]; let b: &[U] = &o[..]; *a == *b } } )* } }
+    eq! { [U; N], [T; N]; [U], [T; N]; [U; N], [T]; &[U], [T; N]; [U; N], &[T]; &mut [U], [T; N]; [U; N], &mut [T]; }
+    impl<T: Eq, const N: usize> Eq for [T; N] {}
+    impl<T: PartialOrd, const N: usize> PartialOrd for [T; N] { #[inline] fn partial_cmp(&self, o: &[T; N]) -> Option<Ordering> { let a: &[T] = self; let b: &[T] = o; a.partial_cmp(b) } }
+    impl<T: Ord, const N: usize> Ord for [T; N] { #[inline] fn cmp(&self, o: &[T; N]) -> Ordering { let a: &[T] = self; a.cmp(o) } }
+    impl<T: Debug, const N: usize> Debug for [T; N] {}
+    impl<T: Hash, const N: usize> Hash for [T; N] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { let a: &[T] = self; a.hash(state) } }
+    impl<T> Default for [T; 0] { #[inline] fn default() -> [T; 0] { [] } }
+    macro_rules! defaults { ($(($n:literal $($x:tt)*))*) => { $( impl<T: Default> Default for [T; $n] { fn default() -> [T; $n] { [$(defaults!(@ $x)),*] } } )* }; (@ $x:tt) => { T::default() }; }
+    defaults! { (1 _) (2 _ _) (3 _ _ _) (4 _ _ _ _) (5 _ _ _ _ _) (6 _ _ _ _ _ _) (7 _ _ _ _ _ _ _) (8 _ _ _ _ _ _ _ _) (9 _ _ _ _ _ _ _ _ _) (10 _ _ _ _ _ _ _ _ _ _) (11 _ _ _ _ _ _ _ _ _ _ _) (12 _ _ _ _ _ _ _ _ _ _ _ _) (13 _ _ _ _ _ _ _ _ _ _ _ _ _) (14 _ _ _ _ _ _ _ _ _ _ _ _ _ _) (15 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (16 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (17 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (18 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (19 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (20 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (21 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (22 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (23 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (24 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (25 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (26 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (27 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (28 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (29 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (30 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (31 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (32 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) }
+    impl<'a, T, const N: usize> IntoIterator for &'a [T; N] { type Item = &'a T; type IntoIter = Iter<'a, T>; #[inline] fn into_iter(self) -> Iter<'a, T> { self.iter() } }
+    impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
+    impl<T, const N: usize> [T; N] {
+        #[inline] pub fn map<F: FnMut(T) -> U, U>(self, mut f: F) -> [U; N] { let a = ManuallyDrop::new(self); let p = &a as *const ManuallyDrop<[T; N]> as *const T; from_fn(|i| f(unsafe { p.add(i).read() })) }
+        #[inline] pub const fn as_slice(&self) -> &[T] { self }
+        #[inline] pub const fn as_mut_slice(&mut self) -> &mut [T] { self }
+        #[inline] pub fn each_ref(&self) -> [&T; N] { from_fn(|i| &self[i]) }
+        #[inline] pub fn each_mut(&mut self) -> [&mut T; N] { let p = self as *mut [T; N] as *mut T; from_fn(|i| unsafe { &mut *p.add(i) }) }
+    }
+    // A panic ends the program, so there is no half of an array to drop.
+    #[inline] pub fn from_fn<T, const N: usize, F: FnMut(usize) -> T>(mut f: F) -> [T; N] {
+        let mut a: ManuallyDrop<[T; N]>;
+        let p = &mut a as *mut ManuallyDrop<[T; N]> as *mut T;
+        let mut i = 0;
+        while i < N { unsafe { p.add(i).write(f(i)); } i += 1; }
+        ManuallyDrop::into_inner(a)
+    }
+    pub struct IntoIter<T, const N: usize> { data: ManuallyDrop<[T; N]>, start: usize, end: usize }
+    impl<T, const N: usize> IntoIterator for [T; N] { type Item = T; type IntoIter = IntoIter<T, N>; #[inline] fn into_iter(self) -> IntoIter<T, N> { IntoIter { data: ManuallyDrop::new(self), start: 0, end: N } } }
+    impl<T, const N: usize> IntoIter<T, N> { #[inline] fn at(&self, i: usize) -> *const T { unsafe { (&self.data as *const ManuallyDrop<[T; N]> as *const T).add(i) } } }
+    impl<T, const N: usize> Iterator for IntoIter<T, N> { type Item = T;
+        #[inline] fn next(&mut self) -> Option<T> { if self.start == self.end { None } else { let i = self.start; self.start = i + 1; Some(unsafe { self.at(i).read() }) } }
+        #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.start; (n, Some(n)) } }
+    impl<T, const N: usize> DoubleEndedIterator for IntoIter<T, N> { #[inline] fn next_back(&mut self) -> Option<T> { if self.start == self.end { None } else { self.end -= 1; Some(unsafe { self.at(self.end).read() }) } } }
+    impl<T, const N: usize> ExactSizeIterator for IntoIter<T, N> { #[inline] fn len(&self) -> usize { self.end - self.start } }
+    #[rustc_drops_only_contents] impl<T, const N: usize> Drop for IntoIter<T, N> { #[inline] fn drop(&mut self) { while let Some(_) = self.next() {} } }
 }
 // Modules of the numbers' names, and what the types themselves have.
 macro_rules! float { ($t:ident [$($c:ident $v:literal)*] [$($i:ident $it:ty = $iv:expr;)*]) => {

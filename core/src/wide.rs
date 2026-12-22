@@ -53,7 +53,7 @@ impl Fx<'_> {
     pub(super) fn wide(&self, t: Ty) -> bool { is_wide(self.sh(t)) }
     pub(super) fn wval(&self, x: (Ref, Ref)) -> Option<u128> { Some(self.b.cval(x.0)? as u64 as u128 | (self.b.cval(x.1)? as u64 as u128) << 64) }
     /// A value from its halves. They are found again without a load if nothing comes in between.
-    fn wjoin(&mut self, ty: Ty, a: Ref, b: Ref) -> E {
+    pub(super) fn wjoin(&mut self, ty: Ty, a: Ref, b: Ref) -> E {
         let d = self.memlocal(ty);
         self.store(W, d.p, 0, a); self.store(W, d.p, 8, b);
         self.whalf = (d.p, a, b, self.pos());
