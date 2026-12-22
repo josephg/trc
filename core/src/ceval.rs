@@ -47,9 +47,11 @@ pub fn all(g: &G) {
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     fx.retry(|fx| {
-        let r = f(fx);
-        if !fx.need_safe { return r; }
-        fx.safe = true; let r = f(fx); fx.safe = false;
+        fx.unfat();
+        let mut r = f(fx);
+        if fx.need_safe { fx.safe = true; r = f(fx); }
+        r = fx.settle_fat(r, &mut f);
+        fx.safe = false;
         r
     })
 }
