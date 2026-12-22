@@ -285,7 +285,7 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
   `rustc_macro_transparency`: `opaque` and `semiopaque`, of a `macro`. `lint::..` with the feature `register_tool`: nothing;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
-- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
+- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
@@ -472,7 +472,8 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
 - Static promotion: `&` before a constant expression in a body refers to a static of its own (`return &5;`, `&[N, 1]`, `&None`). The expression may consist of literals, consts, constructors and operators on numbers
-  The same holds where such an expression is borrowed without `&`: by a method (`[1, 2].iter()`) or by a `ref` in the pattern of a `let`, `if let` or `match`. Not yet: an operator without parentheses before `ref` (`let ref x = 1 + 2;`).
+  The same holds where such an expression is borrowed without `&`: by a method (`[1, 2].iter()`) or by a `ref` in the pattern of a `let`, `if let` or `match`.
+  A macro call counts as what it expands to, a block (`unsafe` or not) as its last expression if all in it is constant, `const { .. }` as a constant whatever is in it. So do ranges, casts to numbers and pointers, `..BASE` in a struct, division by a constant that is not 0 (or -1), and calls of `size_of`, `align_of`, `null` and `null_mut`.
   (`/` and `%` only by a literal that is not 0), not of statics, calls or anything with `Drop`. `&mut` only extends the life of a temporary.
 - `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
 - A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.
@@ -482,7 +483,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
 - Undefined behaviour in constants is an error where a program could see it (E0080): computing with bytes that are not set, a condition that is neither `true` nor `false`, reading or writing outside of an object. Moving such values is fine.
   The final value, and what it refers to, must be one of its type: numbers are set, `bool`, `char` and the variant of an enum exist, a reference is not null, aligned, and to as many bytes as it says, a fn pointer is to a fn, and no pointer is to a
-  variable of the initialiser. In unions and `MaybeUninit` anything goes, in `ManuallyDrop` references may dangle. Reading a part of an address is unsupported. Not checked: `add` and `offset` out of bounds, `match` on an enum without such a variant, writes through `&`, `NonZero` and `NonNull` of 0.
+  variable of the initialiser. An object is checked by the type that its vtable is for. In unions and `MaybeUninit` anything goes, in `ManuallyDrop` references may dangle. Reading a part of an address is unsupported. Not checked: `add` and `offset` out of bounds, `match` on an enum without such a variant, writes through `&`, `NonZero` and `NonNull` of 0.
 - Not checked: `Sync` of statics.
 
 ### 7.1 Numbers and atomics in core

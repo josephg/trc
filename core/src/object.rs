@@ -220,18 +220,21 @@ impl G {
         go(self, b, &mut vec![], &mut out);
         out
     }
-    /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
-    pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
-        let Some(want) = self.dyn_ref(to, from) else { return 0 };
-        let begins = |mut b: Bound| loop {
+    /// Does the vtable of `b` begin with that of `want`?
+    fn begins(&self, mut b: Bound, want: Bound) -> bool {
+        loop {
             if b == want { return true; }
             let x = self.traits[b.tr as usize];
             let Some(s) = self.bounds.slice(x.b0 as usize, x.ns as usize).iter().find(|s| s.tr & BIND == 0 && !self.is_auto(s.tr)) else { return false };
             b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) };
-        };
+        }
+    }
+    /// The slot of the vtable of `dyn` type `from` that leads to that of `to`, for a supertrait. 0: it begins with it.
+    pub fn up_slot(&self, from: Ty, to: Ty) -> u32 {
+        let Some(want) = self.dyn_ref(to, from) else { return 0 };
         let b = self.dyn_ref(from, from).unwrap();
-        if begins(b) { return 0; }
-        self.slots(b).iter().position(|s| matches!(s, Slot::Up(b) if begins(*b))).unwrap() as u32 + 3
+        if self.begins(b, want) { return 0; }
+        self.slots(b).iter().position(|s| matches!(s, Slot::Up(b) if self.begins(*b, want))).unwrap() as u32 + 3
     }
     /// The slot of fn `f` in the vtable of the object that is `Self` in `args`, those of the trait of `f`.
     pub fn slot_of(&self, f: u32, args: Ty) -> u32 {
@@ -270,7 +273,8 @@ impl G {
     pub fn is_vtable(&self, o: u32, d: Ty) -> bool {
         if o < self.base.objs { return true; }
         let Some((t, tr, l)) = self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| *x.0) else { return false };
-        self.dyn_ref(d, d).is_none_or(|b| b.tr == tr && self.on_self(t, &self.trargs(tr, &b.args)[1..]) == l)
+        let Some(b) = self.dyn_ref(d, d) else { return true };
+        tr != NONE && self.begins(Bound { tr, args: l }, Bound { tr: b.tr, args: self.on_self(t, &self.trargs(b.tr, &b.args)[1..]) })
     }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
