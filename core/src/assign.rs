@@ -32,7 +32,7 @@ impl Fx<'_> {
         let e = self.given(e);
         let mut out = Parts { l: vec![], place: matches!(e.v(), L(..)) };
         let e = if dr && self.nd(e.ty()) && matches!(e.v(), M(..)) { self.let_scrut(e, false) } else { self.scrut(e) };
-        self.tagc = (NOREF, 0, NOREF);
+        self.tagc = NOTAG;
         let end = std::mem::replace(&mut self.p, tk);
         let b0 = self.pends();
         self.take_apart(e, eq, &mut out);
@@ -159,7 +159,7 @@ impl Fx<'_> {
                         seen.push(i);
                         if self.g.tok(a + 1) == k::COLON { a += 2; } else if a + 1 != b { self.err("expected `,`"); }
                     }
-                    self.see_field(&self.g.fields[(fields + i) as usize], a);
+                    self.see_field(&self.g.fields[(fields + i) as usize], if self.g.tok(a - 1) == k::COLON { a - 2 } else { a });
                     let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
                     self.p = a;
                     self.take_apart(E::new(ft, L(fp, fo)), b, out);

@@ -116,7 +116,7 @@ interning lost their global locks; new lookups must not add any. Lookup does not
 No GATs, specialisation, negative or auto traits, or `?Sized`. Not supported, and reported as errors:
 - provided methods on an unsized `Self` (`str`, `[T]`): `&Self` is one register in the shared body;
 - impls whose `Self` is a projection, associated consts in an impl's header, or in an associated type that depends on that type;
-- constraints within constraints, and bounds in them (`A<X: B>`);
+- a type given within the arguments of another type that is given (`A<X = impl B<Y = C>>` in some places);
 - a left operand whose type only a later statement settles.
 A right operand of open type takes the type of the left one at first (`1u8 + x.conv()`). Only the bodies where that happens are read once more, in a pass that
 leaves such operands open and fails if nothing else settles them (`Fx::strict`).
@@ -128,3 +128,11 @@ length. But every `&self` of a provided method is such a `&T`: they need a secon
 `Copy` and `Clone` **by hand** are ordinary impls; `Adt::derive` has a bit for each. `G::builtin` asks the selection for such types, `G::follows` answers for types with
 parameters where nothing may be inferred. As long as a crate has no such impl (`G::hc`), `clone` is a copy of the bits in all bodies, as before. Otherwise, unless the type is
 known and `G::flat`, it is a call of `Clone::clone`, which leads to the impl or, for all other types, to code written by `Cg::clone_glue`, as for drops.
+
+## Bounds on associated types, traits in constants
+`A<X: B + C>` is noted by `targ_list` with the position of the bounds, which are read when the trait reference is known, as bounds on the projection (`Fx::item_bounds`).
+In the list of a trait they count as implied (`Trait::na`): who has the trait may use them, as for supertraits.
+
+Fns of a `const trait` and of a `const impl` are marked as `const fn`, so their bodies are checked like these. `Fx::const_call` rejects a call of a trait's fn in a
+constant if the impl is known and not `const`; if it is not known, `ceval` finds out. That a bound is `[const] A` is read and forgotten: `fn f<T: A>` may call `T::a`
+in a `const fn`, which rustc rejects. In a crate with `derive_const` all derived impls count as `const`. `Fn` traits do not work in constants.

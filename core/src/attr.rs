@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{collect::*, glob::*, lex::*};
+use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
 /// From `attrs`: there is one that names a symbol for the linker.
@@ -15,13 +15,22 @@ pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
-    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_clean", "rustc_const_stable",
-    "rustc_const_unstable", "rustc_deprecated_safe_2024", "rustc_diagnostic_item", "rustc_dummy", "rustc_no_mir_inline", "rustc_on_unimplemented", "rustc_promotable", "sanitize",
-    "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "used", "windows_subsystem"];
+    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_const_stable",
+    "rustc_const_unstable", "sanitize",
+    "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
+/// Those of them that need a feature, by its bit in `mac::FEATS`.
+const GATED: &[(&str, u32)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
+    ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
+/// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `splat`: only the calls that need it are rejected.
+const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allow_lifetime_dependent_specialization", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
+    "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
+    "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "lint_query_instability", "never_returns_null_ptr",
+    "no_implicit_autorefs", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
+    "specialization_trait", "splat", "trivial_field_reads", "unsafe_specialization_marker"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "global_allocator", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_implicit_prelude", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
-    "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "unstable_feature_bound", "compiler_builtins"];
+    "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
@@ -37,14 +46,16 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let n = g.name(t >> 6);
     if g.tok(p + 1) == k::PATH {
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { return; }
+        if n == "lint" { return g.needs(p, crate::mac::TOOL); }
         if matches!(n, "core" | "std") { fail(p, "unsupported: path to an attribute of the library"); }
         fail(p, format!("cannot find `{n}`, of which an attribute is used here"));
     }
     match n {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
-        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
+        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
@@ -57,9 +68,13 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         "feature" => {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
-            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
+            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
-        _ if IGNORED.contains(&n) => {}
+        "register_tool" => g.needs(p, crate::mac::TOOL),
+        // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
+        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
+        _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
+        _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => fail(p, format!("unsupported attribute `{n}`")),
         _ => fail(p, format!("cannot find attribute `{n}` in this scope")),
     }
@@ -181,9 +196,26 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
-    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.hasj(f.ty) && !g.plain(f.ty) || g.plain(f.ty) && g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
+    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
+    /// Has `t` neither size nor alignment, whatever its parameters are, and will it stay so? Not promised by `repr(C)` and types of other crates with private fields.
+    #[cold]
+    fn empty(&self, t: Ty) -> bool {
+        if self.hasj(t) { return true; }
+        if mods(t) != 0 || self.plain(t) && { let l = self.layout(t); (l.size, l.align) != (0, 1) } { return false; }
+        match self.tys[t as usize] {
+            Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
+            Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
+            Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
+                if i == self.lang[La::PHANTOM as usize] { return true; }
+                let a = &self.adts[i as usize];
+                let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
+                a.repr & C == 0 && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2)) && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| !(i < self.base.adts && f.vis != 0) && self.empty(self.subst(f.ty, l)))
+            }
+            _ => self.plain(t),
+        }
+    }
     /// Is what `what` says anywhere in a value of type `t`, not behind pointers?
     #[cold]
     pub fn inside(&self, t: Ty, what: u32) -> bool {

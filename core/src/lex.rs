@@ -24,17 +24,17 @@ macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel
 syms! { NPRE:
   // The first 16: those that items begin with, and rare ones; see `itemlike`
   CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type"
-  USE "use" ABSTRACT "abstract" BECOME "become" BOX "box" DO "do" FINAL "final"
+  USE "use" MACRO "macro" BECOME "become" BOX "box" DO "do" FINAL "final"
   AS "as" ASYNC "async" AWAIT "await" BREAK "break" CONTINUE "continue" CRATE "crate" DYN "dyn" ELSE "else" FALSE "false" FOR "for" IF "if"
   IN "in" LET "let" LOOP "loop" MATCH "match" MOVE "move" MUT "mut" PUB "pub" REF "ref" RETURN "return" SELFTY "Self" SELF "self"
-  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" MACRO "macro" OVERRIDE "override" PRIV "priv" TRY "try"
+  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract" OVERRIDE "override" PRIV "priv" TRY "try"
   TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_"
   UNION "union"
   BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
-  SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
+  SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
   READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
   FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
   MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
@@ -47,7 +47,7 @@ syms! { NPRE:
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// What items begin with, as bits.
-pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
+pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
 /// Is `t` one of the first 16 keywords, as all in `ITEMS` are, or `union`? For many tokens at once.
 #[inline]
 pub const fn itemlike(t: u32) -> bool { (t.wrapping_sub(k::KW) & !(15 << 6) == 0) | (t == UNI) }
@@ -83,7 +83,7 @@ pub struct Syms {
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
     room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
-    strict: bool,
+    pub strict: bool,
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -442,7 +442,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                     while CLASS[at!(p) as usize] & 1 != 0 { p += 1; }
                     let mut sym = 0;
                     if matches!(at!(p), b'\'' | b'#' | 128..) && !(at!(p) == b'#' && !syms.strict) {
-                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; }
+                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; if sym < NKW && sym != s::STATIC { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); } } // `'r#loop` is another than `'loop`, which nothing may be called
                         else if at!(p) == b'#' { return Err(LexErr(st, PREFIX)); }
                         else if at!(p) == b'\'' { return Err(LexErr(st, ONE)); }
                         // Else the name goes on, see `wide`.
@@ -468,6 +468,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         let w = &src[q..st];
                         let e = if w == b"r" && named(src, st + 1) { let (sym, e) = raw_name(src, st + 1, syms)?; pop!(); push!(tok(k::IDENT, sym), q); e }
                             else if matches!(w, b"r" | b"br") || w == b"cr" && syms.strict { let e = skip_raw(src, q, st, end)?; pop!(); push!(tok(if w == b"r" { k::STR } else { k::BSTR }, syms.intern(key_of(src, q, e - q) | 1 << 63, q as u32)), q); suffix!(e) }
+                            else if w == b"k" && syms.strict && named(src, st + 1) { let (t, e) = forced(src, st + 1, syms)?; pop!(); push!(t, q); e }
                             else if syms.strict { return Err(LexErr(q, PREFIX)) }
                             else { push!(k::HASH, st); st + 1 };
                         tail = e; seek!(e);
@@ -661,6 +662,14 @@ fn wide(src: &[u8], begin: usize, st: usize, syms: &Syms) -> Result<(u32, u32, u
     if syms.strict && (src[e] == b'#' || !life && matches!(src[e], b'"' | b'\'')) { return Err(LexErr(s, PREFIX)); }
     if life && src[e] == b'\'' { return Err(LexErr(s, ONE)); }
     Ok((if life { k::LIFE } else { k::IDENT }, sym, s, e))
+}
+/// The token for `k#name`, whose name is at `p`. One that is no keyword is a word that nothing begins with; the real core has such in macros. Contextual keywords stay identifiers.
+#[cold]
+fn forced(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
+    if !src.windows(15).any(|w| w == b"forced_keywords") { return Err(LexErr(p - 2, "forced keywords are experimental")); }
+    let (sym, e) = wide_name(src, p, syms);
+    let weak = matches!(&src[p..e], b"auto" | b"default" | b"macro_rules" | b"raw" | b"safe" | b"union");
+    Ok((if sym < NKW { kw(sym) } else if weak { tok(k::IDENT, sym) } else { kw(s::ABSTRACT) }, e))
 }
 /// The raw identifier whose name is at `p`.
 #[cold]

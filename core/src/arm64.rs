@@ -161,6 +161,7 @@ impl Emit for Cg<Arm64> {
         let t = ins.op == op::BRT;
         if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
             let c = b.insts[ri(ins.a)];
+            if c.op == op::ISVAR { return self.branch_variant(g, b, c, ins); }
             let k = self.k(g, b, c.ty);
             if k & FL != 0 { self.fcmp(b, k, c.a, c.b); return self.to_label(b, ins.b, 0x54000000 | Self::fcc(c.op) ^ !t as u32); }
             // Zero tests need no flags.
@@ -196,7 +197,19 @@ impl Emit for Cg<Arm64> {
     fn call_reg(&mut self, r: u32) { self.w(0xd63f0000 | r << 5); }
     fn tail(&mut self, target: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x14000000); }
     fn unless_flag(&mut self, off: i32) -> usize { self.mem(false, 8, A, SP, off); self.w(0x34000000 | A); self.code.n - 4 }
-    fn unless_tag(&mut self, k: u8, r: u32, v: i64) -> usize { self.movi(B, v); self.w(rrr(0x6b00001f | sf(k), 0, r, B)); self.w(0x54000000 | NE); self.code.n - 4 }
+    fn among(&mut self, k: u8, r: u32, v: i64, n: u32) -> u32 {
+        let mut cmp = |r: u32, v: i64| if (0..4096).contains(&v) { self.w(0x7100001f | sf(k) | r << 5 | (v as u32) << 10); } else { self.movi(B, v); self.w(rrr(0x6b00001f | sf(k), 0, r, B)); };
+        if n == 1 { cmp(r, v); return EQ; }
+        if v == 0 { self.mov(A, r); } else { self.movi(B, v); self.w(rrr(0x4b000000 | sf(k), A, r, B)); if k & 3 < 2 { self.w(0x53001c00 | ((k & 1) as u32) << 13 | A | A << 5); } }
+        let n = n as i64;
+        if n < 4096 { self.w(0x7100001f | sf(k) | A << 5 | (n as u32) << 10); } else { self.movi(B, n); self.w(rrr(0x6b00001f | sf(k), 0, A, B)); }
+        LO
+    }
+    fn skip_always(&mut self) -> usize { self.w(0x14000000); self.code.n - 4 }
+    fn skip_if(&mut self, cc: u32) -> usize { self.w(0x54000000 | cc); self.code.n - 4 }
+    fn jump_if(&mut self, b: &Ir, l: u32, cc: u32) { self.to_label(b, l, 0x54000000 | cc); }
+    fn set_if(&mut self, d: u32, cc: u32) { self.w(0x1a9f07e0 | d | (cc ^ 1) << 12); }
+    fn sext(&mut self, r: u32) { self.w(0x93407c00 | r | r << 5); }
     fn count_down(&mut self, r: u32, top: u32) { self.w(0xf1000400 | r | r << 5); self.w(0x54000000 | NE); let at = self.code.n - 4; self.patch(at, top); }
     fn glue_enter(&mut self, n: u32) {
         if n < 3 { self.w(0xa9be7bfd); self.w(0x910003fd); self.w(0xa90153f3); } // stp x29,x30,[sp,#-32]!; mov x29,sp; stp x19,x20,[sp,#16]

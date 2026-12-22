@@ -125,10 +125,10 @@ impl Fx<'_> {
                 k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
                 k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) => {
                     let p = std::mem::replace(&mut self.p, q);
-                    let v = self.scope[(t >> 6) as usize];
-                    self.scope[(t >> 6) as usize] = 0;
+                    let i = Some((t >> 6) as usize).filter(|i| i < &*self.g.nsym);
+                    let v = i.map_or(0, |i| std::mem::replace(&mut self.scope[i], 0));
                     let r = self.path();
-                    self.scope[(t >> 6) as usize] = v;
+                    if let Some(i) = i { self.scope[i] = v; }
                     self.p = p;
                     match r { P::Def(_, x) if dk(x) == d::VARIANT => (3, x), _ => return false }
                 }
@@ -194,9 +194,20 @@ impl Fx<'_> {
         self.unify(ty, t);
         if !self.pending.is_empty() { self.poll(true); }
     }
-    /// `&pat` or `&mut pat` for a value of unknown type; the cursor is after that.
+    /// A deny-by-default lint of rustc: the new variable `n` has the name of a variant of its type.
     #[cold]
-    fn ref_shape(&mut self, ty: Ty) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, if self.g.tok(self.p - 1) == kw(s::MUT) { MUTREF } else { REF }); self.unify(ty, r); r }
+    fn like_variant(&mut self, t: Ty, n: u32) {
+        let mut t = self.sh(t);
+        while mods(t) != 0 { t = self.der(t).1; t = self.sh(t); }
+        let Some(a) = self.adt_of(t) else { return };
+        let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && self.g.syms.find("bindings_with_variant_name").is_none() { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
+    }
+    /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
+    fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) & 1 != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
+    /// `&pat` or `&mut pat` for a value of unknown type.
+    #[cold]
+    fn ref_shape(&mut self, ty: Ty, m: u32) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, m); self.unify(ty, r); r }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
         if crate::par::here() < self.low { self.deep(); }
         let t = self.t();
@@ -205,14 +216,14 @@ impl Fx<'_> {
             k::KW if t == kw(s::REF) || t == kw(s::MUT) => {
                 let m;
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
-                let q = self.p; let n = self.ident(); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
+                let q = self.p; let n = self.ident(); self.no_shadow(q, n); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) & 1 == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) & 1 == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } if self.g.patsym.raw_get(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT { self.like_variant(e.ty(), t >> 6); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
-                self.p += 1; self.eat(kw(s::MUT));
+                self.p += 1; let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let q = self.p;
                 let mut e = e;
-                for _ in 0..if t == k::ANDAND { 2 } else { 1 } { let ty = self.sh(e.ty()); let ty = if self.is_var(ty) { self.ref_shape(ty) } else { ty }; if mods(ty) == 0 { self.err("expected reference in pattern"); } e = self.deref(e); }
+                for &m in &[REF, m][(t != k::ANDAND) as usize..] { let ty = self.sh(e.ty()); let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty }; if mods(ty) == 0 || self.der(ty).0 != m { let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty)); self.err(m); } e = self.deref(e); }
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ)) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
             }
@@ -250,6 +261,7 @@ impl Fx<'_> {
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => { fail(start, "expected pattern") } };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
+                if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
                 let td = self.unalias(td);
@@ -264,10 +276,9 @@ impl Fx<'_> {
                 if !scalar { (pl, pm) = self.base(e); }
                 let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i128, 0) } else { self.pnote(pn::REC, ty, n as i128, 0) };
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
-                    let v = self.g.variants[di(x)];
                     let c = self.imm(self.g.disc(di(x)));
                     if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
-                    else { if self.incl { self.note_all(pl.0, pl.1, ty); } let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
+                    else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }
                 if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
                 let end = self.p + (self.t() >> 6);
@@ -281,7 +292,7 @@ impl Fx<'_> {
                     if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
-                        self.see_field(&self.g.fields[(fields + cnt) as usize], self.p);
+                        self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
                         if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(fty, p, o, pm); self.pattern(E::new(fty, v), mode, fl); }
                     } else {
                         let short = self.peek(1) != k::COLON;
@@ -619,8 +630,7 @@ impl Fx<'_> {
                 if a.der & 1 == 0 { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
-                    let v = num(c, a.tag);
-                    let x = (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v).unwrap();
+                    let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if unsafe { &*g.objs[q as usize] }.relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();
                     self.pnote(pn::VAR, ty, x as i128, 0);
                     pl = self.is_a(e, ty, x, fl);
                     (f0, n) = (g.variants[x as usize].fields, g.variants[x as usize].nfields);
@@ -674,7 +684,7 @@ impl Fx<'_> {
         if self.g.adts[v.adt as usize].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
             if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
-            else { if self.incl { self.note_all(pl.0, pl.1, ty); } let tt = self.tagty(v.adt); let a = if (self.tagc.0, self.tagc.1) == pl { self.tagc.2 } else { self.load(tt, pl.0, pl.1) }; self.test(op::EQ, tt, a, c, fl); if self.dr { self.is_variant(pl.0, pl.1, ty, x, fl); } }
+            else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, x); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, x, fl); } }
         }
         pl
     }
