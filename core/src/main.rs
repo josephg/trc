@@ -1,4 +1,4 @@
-mod ceval; mod cg; mod fx; mod glob; mod ir; mod lex; mod macho; mod par; mod sha; mod util;
+mod ceval; mod cg; mod fx; mod glob; mod heap; mod ir; mod lex; mod macho; mod par; mod sha; mod util;
 use glob::*;
 use par::par;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 use util::*;
 
+#[global_allocator]
+static HEAP: heap::Global = heap::Global;
 static MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn main() {
     let args: Vec<String> = std::env::args().collect();
