@@ -1058,3 +1058,26 @@ Two more steps, together about 1 point of cycles on all four files: string liter
 Against 4e0b906: m1 +10.0% cycles (+13.4% instructions), k100 +11.4% (+13.0%), r100 +12.0% (+12.0%), r1m +11.0% (+11.9%). In the same run 05a014e was at +10.4, +11.4, +9.8 and +9.9%: m1 and k100 are back at that level, r100 and r1m 1 to 2 points above it. The goal, half of the whole loss, is not reached.
 Tried and worse: looking for CR and bytes above 127 in the lexer's blocks, to save the second pass over the text. That pass is 0.2% of the instructions; one more value alive in the lexer's loop cost 1.3%, as it has more of them than there are registers. The pass before the lexer instead of after it: no gain.
 What is left is mostly in bodies, spread over many places without a single large one: methods look through longer lists since core declares its traits, calls and paths know more cases. Random function orders, to tell layout from work, have not been run for this.
+
+## 40. FreeBSD on x86-64 (branch `freebsd`)
+`x86_64-unknown-freebsd` as fifth target. How it works: docs/design/targets.md, "FreeBSD". Code generator, C ABI, layouts and runtime routines are those of x86-64 Linux; new are about 45 lines in `elf.rs`, a row in `target.rs`, a table of names.
+Where a choice was open:
+
+| Choice | Taken | Why |
+|---|---|---|
+| `elf.rs` for both, or a file per system | one; a table `Os` and a few places that ask for FreeBSD | same segments, relocations and version tables |
+| Entry point: `__libc_start1`, or what it does | `atexit`, `main`, `exit` by ourselves | `__libc_start1` is there since 14.0 only, and does nothing more for a dynamic program |
+| Release of the table of names | 14.4, from the libraries themselves | what rustc's own builds link against, so a name means the same as there. Of the names that 12.0 has too, eight have another version or library since, so nearly all programs still start on 12.0. The lists in FreeBSD's sources need its build to be read right |
+| Names newer than the table | no version | the loader then takes the only one there is; tried with `memalignment` of 15 |
+| `name@VERSION` in `link_name` | supported, on Linux too | the crate libc uses it for `qsort_r` |
+| Release in the note | 12.0 | the oldest that has the versions of nearly all names; nothing in the kernel tells it from later ones for our programs |
+| Exports | only `environ` and `__progname`, one hash bucket | libc needs them from the program |
+
+What the first look would have got wrong, found in the sources of the loader and `crt1.o` and not by trial: without `DT_HASH` every reference fails, since the loader learns the number of symbols from it; without the program's `environ` libc does not load; without
+the note a program gets the behaviour of very old releases (before 7.0 and 8.0) for some signals and `mmap`. With these known the first program ran at the first attempt.
+
+**Tests** run on a server that has other things to do, so nothing is compiled there: `tests/remote.sh` sends 40 programs at a time, runs them one by one with limits and low priority in a directory that disappears afterwards, and brings back what they print. rustc has no
+library for FreeBSD on our machines, so its results for the host count. Three tests had to say more: `malloc` aligns up to 8 bytes to 8 only, `stdout` is `__stdoutp`, and libm's last digits differ (up to 2 units; `21_libm` allows that). `run_macros/q3` prints which system it is and is left out.
+On FreeBSD 15.1: 447 programs of `tests/run*`, `panic` and `core`, and 32 of `tests/crates`, all right; also with writable and executable memory forbidden, with ASLR on and off, and started through the loader. Not tried: other releases, other fuzzers' programs, the compiler itself there.
+
+**Cost for the others**: none. On the same sources (416 files, 405 for wasm) the output for the four older targets has the same hash as before.
