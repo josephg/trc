@@ -84,8 +84,9 @@ fn attr(g: &G, p: u32, end: u32, r: &mut u8) {
             let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
             let on = g.cfg(&mut q);
             if g.tok(p) >> 6 == s::CFG { if q != e { fail(q, "expected `)`"); } if !on { *r |= OFF; } }
-            else if q != e && g.tok(q) != k::COMMA { fail(q, "expected `,`"); }
-            else if on { while q < e { let n = g.skip_elem(q + 1, e, false); let n = if n < e || g.tok(n - 1) == k::COMMA { n - 1 } else { n }; if n > q + 1 { attr(g, q + 1, n, r); } q = n; } }
+            else if g.tok(q) != k::COMMA { fail(q, "expected `,`"); }
+            // `q` is at a comma.
+            else if on { while q + 1 < e { let a = q + 1; q = a; while q < e && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1; } if q == a { fail(q, "expected an attribute"); } attr(g, a, q, r); } }
         }
         // What is cut out may have any.
         _ => if *r & OFF == 0 { fail(p, "unsupported attribute") },
@@ -173,7 +174,7 @@ impl<'g> Collect<'g> {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
                     while self.p < end {
-                        if self.attrs() & OFF != 0 { self.p = g.skip_elem(self.p, end, false); continue; }
+                        if self.attrs() & OFF != 0 { self.p = g.skip_variant(self.p); continue; }
                         if self.p == end { break; }
                         let vn = self.ident();
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };

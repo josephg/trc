@@ -165,7 +165,7 @@ impl Skim<'_> {
     fn expr(&mut self, mut q: u32, ns: bool) -> u32 {
         let mut cmp = false;
         loop {
-            loop { match self.t(q) & 63 { k::MINUS | k::BANG | k::STAR => q += 1, k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } } k::HASH if self.t(q + 1) & 63 == k::LB => q = self.group(q + 1), _ => break } }
+            loop { match self.t(q) & 63 { k::MINUS | k::BANG | k::STAR => q += 1, k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } else if self.t(q) & 63 == k::IDENT && (self.is(q + 1, s::MUT) || self.is(q + 1, s::CONST)) { q += 2; /* `raw` */ } } k::HASH if self.t(q + 1) & 63 == k::LB => q = self.group(q + 1), _ => break } }
             if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { q += 1; if !begins_expr(self.t(q)) || ns && self.t(q) & 63 == k::LC { return q; } continue; }
             q = self.operand(q, ns);
             loop {
@@ -379,10 +379,12 @@ impl Skim<'_> {
                     s::CONST if u & 63 != k::LC => {}
                     _ => return None,
                 }
+                // Braces after a `<` are arguments.
+                let mut d = 0;
                 // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
                 let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE) || t == kw(s::CONST) && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN));
                 loop {
-                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi => return Some(self.group(q)), k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
+                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
                 }
             }
             _ => None,
@@ -456,6 +458,38 @@ impl Skim<'_> {
             fr::TY => self.ty(q, true),
             _ => self.vis(q),
         }
+    }
+}
+
+impl G {
+    /// The end of the statement at `q`, which is cut out, with its `;`.
+    pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
+        // `union U {..}` and the like.
+        if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) { return self.skip_item(q); }
+        let e = Skim { g: self, half: false, halfo: false, cmp: false }.stmt(q);
+        if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
+        if e < end && !matches!(self.tok(e - 1) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
+        e
+    }
+    /// The end of the variant at `q`, which is cut out, with its comma.
+    pub fn skip_variant(&self, q: u32) -> u32 {
+        let mut x = Skim { g: self, half: false, halfo: false, cmp: false };
+        let mut q = x.vis(q) + 1;
+        if opens(x.t(q)) { q = x.group(q); }
+        if x.t(q) == k::EQ { q = x.expr(q + 1, false); }
+        q + (self.tok(q) == k::COMMA) as u32
+    }
+    /// The end of the match arm at `q`, which is cut out, with its comma.
+    pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
+        let mut x = Skim { g: self, half: false, halfo: false, cmp: false };
+        let mut q = x.pat(q, true);
+        if x.is(q, s::IF) { q = x.expr(q + 1, false); }
+        q = x.attrs(x.want(q, k::FATARROW, "`=>`"));
+        let mut e = q;
+        if blocklike(x.t(q)) { e = x.block_like(q); }
+        let block = e != q && x.t(e) != k::DOT && x.t(e) != odd::QUEST;
+        if !block { e = x.expr(q, false); }
+        if e < end && self.tok(e) == k::COMMA { e + 1 } else if e < end && !block { fail(e, "expected `,` or `}`") } else { e }
     }
 }
 
