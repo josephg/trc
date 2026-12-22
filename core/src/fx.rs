@@ -108,6 +108,8 @@ pub struct Fx<'g> {
     /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how many it has.
     choosing: bool, choice: Vec<(u32, u32)>, chosen: usize,
     pub cmode: bool,
+    /// In a constant or a `const fn`.
+    pub kctx: bool,
     /// Blocks in what is read may have items in them.
     pub inner: bool,
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
@@ -206,7 +208,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kctx: false, inner: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -310,7 +312,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
+        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -1589,7 +1591,7 @@ impl<'g> Fx<'g> {
         } else if fp { self.der(from).0 >= CPTR && is_int(to) && self.cls(from) != Cls::Fat } else if tp { is_int(from) && self.der(to).0 >= CPTR && self.cls(to) != Cls::Fat }
         else { self.cls(from) == Cls::Scalar && (is_int(to) || from == to || to == t::CHAR && from == t::U8) };
         if !ok { return self.cast_fn(e, from, to); }
-        if self.cmode && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
+        if self.kctx && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
         let S(r) = e.v else { return E { ty: to, v: e.v } };
         let kt = self.kind(to);
         if let Some(v) = self.b.cval(r) { return E { ty: to, v: S(self.imm(wrap(v, kt))) }; }
@@ -1733,7 +1735,7 @@ impl<'g> Fx<'g> {
                     self.must(l.ty, r.ty);
                     let ty = self.sh(l.ty);
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
-                    if self.cmode && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
+                    if self.kctx && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
                     self.hzv(l.v, t0);
                     let (a, b) = (self.s(l), self.s(r));
                     l = E { ty: t::BOOL, v: S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)) };
@@ -1960,6 +1962,7 @@ impl<'g> Fx<'g> {
             }
             let i = self.coerce(i, t::USIZE); lo = Some(self.s(i)); }
         let r = if self.t() == k::DOT2 || self.t() == k::DOT2EQ {
+            self.gated("this index");
             let incl = self.t() == k::DOT2EQ;
             self.p += 1;
             let t1 = self.pos();
@@ -2067,6 +2070,7 @@ impl<'g> Fx<'g> {
     fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let mut fun = self.g.fns[f]; if fun.np != 0 { fun.ret = self.inst(fun.ret, gv); } self.call_fin(f, fun, false, base, dst, gv, want) }
     #[inline(always)]
     fn call_fin(&mut self, f: usize, mut fun: Func, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
+        if self.kctx && !fun.konst { self.non_const(&fun); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
@@ -2123,6 +2127,8 @@ impl<'g> Fx<'g> {
         e
     }
     #[cold]
+    fn non_const(&self, f: &Func) -> ! { fail(self.p - 1, format!("cannot call non-const {} `{}` in constants and `const fn`s", if f.tr != 0 { "method" } else { "function" }, self.g.name(f.name))) }
+    #[cold]
     fn explicit_drop(&self) -> ! { fail(self.p - 1, "explicit use of destructor method") }
     fn method(&mut self, e: E, name: u32) -> E {
         let nt = self.p - 1;
@@ -2136,6 +2142,7 @@ impl<'g> Fx<'g> {
                     let mut x = self.assoc(own, name);
                     if dk(x) == d::CANDS { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } x = self.pick(x, ty, nt); }
                     if dk(x) == d::FN {
+                        if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(x)); }
                         let f = &self.g.fns[di(x)];
                         if !self.g.open(f.vis) && f.vis != self.module {
                             if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } self.private(name, nt); }
@@ -2232,6 +2239,7 @@ impl<'g> Fx<'g> {
                             let it = self.g.titems[i as usize - 1];
                             i = it.next;
                             if dk(it.def) != d::FN { continue; }
+                            if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(it.def)); }
                             let f = &self.g.fns[di(it.def)];
                             if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || !self.applies(it.tr, x, env) { continue; }
                             if hit.is_some() { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); }
@@ -2285,6 +2293,7 @@ impl<'g> Fx<'g> {
             let mut f = self.assoc(self.g.adts[a as usize].ty, name);
             if dk(f) == d::CANDS { f = self.pick(f, x, self.p); }
             if dk(f) != d::FN { return false; }
+            if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(f)); }
             let f = &self.g.fns[di(f)];
             return f.has_self && mods(self.g.tylist[f.params as usize]) == rm && self.g.sees(f.vis & !LEAK, self.module);
         }
@@ -2489,7 +2498,7 @@ impl<'g> Fx<'g> {
     fn const_place(&mut self, c: usize) -> E {
         crate::ceval::need(self.g, c);
         let c = &self.g.consts[c];
-        if self.cmode && c.kind != 0 { self.err("constants cannot refer to statics"); }
+        if self.cmode && c.kind == 2 { self.err("constants cannot refer to a `static mut`"); }
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);
         E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }
@@ -2602,7 +2611,6 @@ impl<'g> Fx<'g> {
             d::FN => {
                 if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(vd)); }
                 let b = self.args.len();
-                if self.cmode && nx == k::LP { self.err("calls are not allowed in constants"); }
                 let f = &self.g.fns[di(vd)];
                 if !self.g.open(f.vis) && f.vis != self.module { self.see_sig(di(vd), tk); }
                 if nx == k::LP && own != NONE && f.np == 1 && f.tr != 0 { if let Some(f) = self.direct(di(vd), own) { return self.call(f, b, 0, dst, 0, want); } }
@@ -2879,13 +2887,13 @@ impl<'g> Fx<'g> {
         let t = self.t();
         if t & 63 == k::INT && self.peek(1) == k::RB { self.p += 1; return t >> 6; }
         if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
-        let old = std::mem::replace(&mut self.cmode, true);
+        let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.kctx, true));
         let dr = std::mem::replace(&mut self.dr, false);
         let holes = std::mem::replace(&mut self.holes, true);
         let (p, checks) = (self.p, self.chk.len());
         let e = self.expr(t::USIZE, ND);
         let e = self.coerce(e, t::USIZE);
-        (self.cmode, self.holes) = (old, holes);
+        (self.cmode, self.kctx, self.holes) = (old.0, old.1, holes);
         self.dr = dr;
         let r = self.s(e);
         // What does not fold on the way is run; so is what has a pattern to check, which only the end of a body does.
@@ -3168,6 +3176,7 @@ impl<'g> Fx<'g> {
     fn looplike(&mut self, label: u32, want: Ty, dst: Dst) -> E { let (m, tail) = (self.due(), self.d.tail); self.d.tail = m as u32; let e = self.looplike1(label, want, dst); self.leave(m); self.d.tail = tail; e }
     fn looplike1(&mut self, label: u32, want: Ty, dst: Dst) -> E {
         let (t, div) = (self.t(), self.div);
+        if t == kw(s::FOR) { self.gated("`for`"); }
         self.p += 1;
         if t == kw(s::LOOP) {
             let head = self.enter_loop(label, want, dst, true);
@@ -3724,7 +3733,7 @@ impl<'g> Fx<'g> {
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
-        self.inner = fun.inner;
+        (self.inner, self.kctx) = (fun.inner, fun.konst);
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
         self.b.ret = fun.ret; self.b.cabi = fun.cabi;
         if self.cls(fun.ret) == Cls::Agg {
@@ -3763,6 +3772,13 @@ impl<'g> Fx<'g> {
         if !self.dead { if self.sh(e.ty) == t::UNIT && rt != t::UNIT { self.must(rt, e.ty); } self.ret_(e); } else if e.ty != rt { self.coerce(e, rt); }
         self.finish();
         if byval { self.check_unsized(fun.body); }
+        if fun.konst && self.b.ndrops != 0 { self.const_drops(fun.body); }
+    }
+    /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
+    #[cold]
+    fn const_drops(&self, tk: u32) {
+        if self.g.in_core(self.module) { return; }
+        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.g.nd(self.norm(i.ty, true)) != 0 { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]

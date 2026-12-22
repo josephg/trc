@@ -90,7 +90,7 @@ pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub f
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub inner: bool /* there are items in its body */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub inner: bool /* there are items in its body */, pub konst: bool,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
@@ -169,7 +169,7 @@ pub const XCRATE: u8 = 4;
 pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32 }
 
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */ }
+pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub mt: bool /* in a `static mut` */ }
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -235,6 +235,8 @@ pub struct G {
     pub kinsts: VArr<KInst>,
     pub kmap: Ids,
     pub klock: Mutex<()>,
+    /// The IR of `const fn`s that constants have called.
+    pub cbodies: Mutex<std::collections::HashMap<u32, usize>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -607,7 +609,7 @@ impl G {
     pub fn fn_obj(&self, target: u32) -> u32 {
         let mut m = self.fnobjs.lock().unwrap();
         if let Some(x) = m.iter().find(|x| x.1 == target) { return x.0; }
-        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, var: false });
+        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, var: false, mt: false });
         m.push((o, target));
         o
     }
@@ -1266,7 +1268,7 @@ impl G {
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, var: false }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, var: false, mt: false }) });
         (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
     }
 }

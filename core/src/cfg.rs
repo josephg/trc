@@ -95,6 +95,9 @@ impl G {
             _ => false,
         }
     }
+    /// Is the `const` at `q` that of a fn?
+    #[inline]
+    pub fn const_fn(&self, q: u32) -> bool { self.tok(q) == kw(s::CONST) && matches!(self.tok(q + 1), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) }
     pub fn skip_item(&self, mut q: u32) -> u32 {
         self.attributed(q, NONE);
         // `d`: depth of `<`. Braces in there are arguments.
