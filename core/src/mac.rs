@@ -588,7 +588,9 @@ impl Def_<'_> {
     /// Kinds of tokens (bits) that may come after step `i` of the transcriber, or before it. `up[i]`: the repetition around it.
     fn near(&self, up: &[u32], i: usize, fwd: bool) -> u64 {
         const ANY: u64 = !0;
-        let first = |o: &Out| match *o { Out::Run(s, n) => 1 << (self.g.tok(if fwd { s } else { s + n - 1 }) & 63), Out::Open(k) => if fwd { 1 << k } else { 1 << k }, Out::Close(k) => 1 << k, Out::Rep { .. } if fwd => ANY, _ => ANY };
+        let first = |o: &Out| match *o { Out::Run(s, n) => 1 << (self.g.tok(if fwd { s } else { s + n - 1 }) & 63), Out::Open(k) | Out::Close(k) => 1 << (k & 63),
+            Out::Var(v, _) => match self.arm.vars[v as usize].kind { fr::IDENT => 1 << k::IDENT | 1 << k::KW, fr::LIFETIME => 1 << k::LIFE, fr::LITERAL if !fwd => 1 << k::INT, fr::BLOCK => 1 << if fwd { k::LC } else { k::RC }, _ => ANY },
+            _ => ANY };
         let l = &self.arm.out;
         let r = up[i];
         let edge = if r != NONE { let Out::Rep { end, .. } = l[r as usize] else { unreachable!() }; if fwd { i + 1 == end as usize } else { i == r as usize + 1 } } else if fwd { i + 1 == l.len() } else { i == 0 };
@@ -625,7 +627,7 @@ impl Def_<'_> {
             let mut m2 = mode;
             if a & !BEFORE == 0 && b & !BEHIND == 0 { m2 |= SAFE; }
             if a & START != 0 { m2 |= STMT; }
-            if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && b & m(&[k::LT, k::SHL, k::PATH]) != 0, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
+            if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && b & m(&[k::LT, k::SHL, k::PATH]) != 0, fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if self.g.tok(s + n - 1) == kw(s::UNSAFE)) { m2 |= UNSAFE; }
             self.arm.out[i] = Out::Var(v, m2);
@@ -961,6 +963,7 @@ impl<'g> X<'g> {
         let whole = |x: u32| s < e && g.tok(s) & 63 == x && s + (g.tok(s) >> 6) + 1 == e;
         if mode & INARG != 0 { return if raw || whole(k::NTO) { self.copy(s, e) } else { self.wrapped(s, e, if kind == fr::EXPR21 { fr::EXPR } else if kind == fr::PATP { fr::PAT } else { kind }) }; }
         if s >= g.x0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
+            if whole(k::NTO) && mode & WRAP != 0 { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
             let w = self.needs(s, e, kind, mode);
             if !w { return self.flat(s, e, None); }
@@ -978,6 +981,7 @@ impl<'g> X<'g> {
                 if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
                 if mode & (SAFE | STMT) == SAFE { return false; }
+                if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
                 if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
             }

@@ -102,7 +102,7 @@ impl<'g> Fx<'g> {
         let t = self.t();
         if t & 63 == k::NTO { if matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK) { return self.inside(|s| s.expr(want, dst)); } self.err("expected expression, found a matched fragment"); }
         if t == odd::TRAP { return self.trap(); }
-        if t & 63 != k::MACID { self.err("expected expression"); }
+        if t & 63 != k::MACID && !(t == k::PATH && self.at_mac_path()) { self.err("expected expression"); }
         self.within("expression", |s| s.expr(want, dst))
     }
     /// The same for a path to a macro at the cursor.
@@ -131,13 +131,13 @@ impl<'g> Fx<'g> {
         self.p = after;
     }
     /// Is the path at the cursor one to a macro?
-    fn at_mac_path(&self) -> bool { let mut q = self.p; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
+    fn at_mac_path(&self) -> bool { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
     /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
     /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
     pub(super) fn mac_stmt(&mut self, end: u32, up: u32, want: Ty, dst: Dst) -> u32 {
         let t = self.t();
-        if t & 63 != k::MACID && !(matches!(t & 63, k::IDENT | k::KW) && self.peek(1) == k::PATH && self.at_mac_path()) { return 0; }
+        if t & 63 != k::MACID && !((t == k::PATH || matches!(t & 63, k::IDENT | k::KW) && self.peek(1) == k::PATH) && self.at_mac_path()) { return 0; }
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
         let Some((after, semi)) = self.stmt_call(end, outer) else { return 0 };
