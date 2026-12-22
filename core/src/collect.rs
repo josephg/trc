@@ -245,7 +245,7 @@ impl<'g> Collect<'g> {
         let vis = self.vis();
         let g = self.g;
         let mut t = self.t();
-        // `impl(crate) trait`: who may implement it is not checked.
+        // `impl(crate) trait`: see `may_impl`.
         if t == kw(s::IMPL) && g.tok(self.p + 1) & 63 == k::LP {
             g.needs(self.p, IMPLR); self.p += 1; self.area(); t = self.t();
             let n = g.tok(self.p + 1);
@@ -519,7 +519,6 @@ impl<'g> Collect<'g> {
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
             if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             let (nm, x);
-            // That no impl has an own version is not checked.
             if self.t() == kw(s::FINAL) && matches!(self.g.tok(self.p + 1), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) {
                 self.g.needs(self.p, FINALF); self.p += 1;
                 let mut q = self.p; while !matches!(self.g.tok(q) & 63, k::LC | k::SEMI | k::EOF) { q += 1; }
@@ -845,6 +844,26 @@ pub fn within_check(g: &G) {
     for (q, m, r) in l { if g.lookup(m, g.tok(q) >> 6, 0) != mkdef(d::MOD, r) { fail(q, NOTAROUND); } }
 }
 
+/// May module `m` implement trait `t` of this crate? `impl(in a::b) trait`.
+pub fn may_impl(g: &G, t: &Trait, m: u32) -> bool {
+    let mut q = t.tok;
+    while g.tok(q) != kw(s::TRAIT) { q -= 1; }
+    while matches!(g.tok(q - 1), x if x == kw(s::UNSAFE) || x == kw(s::CONST) || x == tok(k::IDENT, s::AUTO)) { q -= 1; }
+    if g.tok(q - 1) != k::RP { return true; }
+    let mut a = q - 2;
+    while g.tok(a) & 63 != k::LP { a -= 1; }
+    if g.tok(a - 1) != kw(s::IMPL) { return true; }
+    a += 1;
+    let of = if g.tok(a) == kw(s::CRATE) || g.is_root(g.tok(a)) { *g.root } else { within(g, t.module, a + (g.tok(a) == kw(s::IN)) as u32) };
+    g.sees(of, g.real(m))
+}
+/// Is the fn of a trait whose parameters are at `sig` a `final fn`?
+pub fn is_final(g: &G, sig: u32) -> bool {
+    let mut q = sig;
+    while g.tok(q) != kw(s::FN) { q -= 1; }
+    while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
+    g.tok(q - 1) == kw(s::FINAL)
+}
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     if g.tok(*q) != kw(s::PUB) { return m; }

@@ -723,6 +723,8 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if im.neg && im.n != 0 { fail(im.ty_tok, "negative impls cannot have any items"); }
     if im.neg && tr == DROP { fail(im.ty_tok, "negative `Drop` impls are not supported"); }
     if im.konst && !t.konst { fail(im.ty_tok, format!("const `impl` for trait `{}` which is not `const`", name())); }
+    let own = t.tok >= if t.tok >= load::X0 { g.base.xtok } else { g.base.tok };
+    if own && g.feat(mac::IMPLR) && !collect::may_impl(g, &t, im.module) { fail(im.ty_tok, format!("trait `{}` cannot be implemented here: its `impl` restriction says where", name())); }
     let id = im.id;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
     let b0 = g.bounds.extend(&l);
@@ -730,7 +732,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         let tx = { let e = g.names.get(TROWN | tr, n); if dk(x) == d::ATYPE { e.ty } else { e.val } };
         if tx == 0 || dk(tx) != dk(x) { fail(im.ty_tok, format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
         match dk(x) {
-            d::FN => { let f = g.fns.at(di(x)); (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
+            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(im.ty_tok, format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let f = g.fns.at(di(x)); (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
             d::CONST => { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, l.len() as u32, IMPLF | id, np); }
             _ => {}
         }
