@@ -443,9 +443,12 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - `&constexpr` within a const or static initialiser refers to anonymous read-only static data, so statics may contain
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
-- Static promotion in fn bodies (`return &5;`) is **not** required and Mini programs must not rely on it. Literals
-  (`"…"`, `b"…"`) are always static.
-- Statics cannot contain raw pointers (rustc: not `Sync`). Mini initialisers do not mention other statics.
+- Static promotion: `&` before a constant expression in a body refers to a static of its own (`return &5;`, `&[N, 1]`, `&None`). The expression may consist of literals, consts, constructors and operators on numbers
+  (`/` and `%` only by a literal that is not 0), not of statics, calls or anything with `Drop`. `&mut` only extends the life of a temporary.
+- `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
+- A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.
+- What a constant computes on the way counts even if its value is known without it: `const _: () = assert!(..)`.
+- Not checked: `Sync` of statics. Missing: statics in `extern` blocks ("unsupported").
 
 ## 8. Evaluation
 
