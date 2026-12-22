@@ -246,7 +246,11 @@ impl Gen {
                 let ft = self.w.adts[*a].fields.iter().find(|g| g.0 == *f).unwrap().1.clone();
                 self.number(rope![x, ".", f.as_str()], &ft, STORED)
             }
-            Proj::Method(f) => E::new(rope![P::Call(*f, vec![], vec![x.clone()])], ATOM, STORED),
+            Proj::Method(f) => {
+                // An associated fn whose only parameter happens to be `&Self` does not borrow its argument by itself.
+                let method = self.w.funcs[*f].params[0].0 == "self";
+                E::new(rope![P::Call(*f, vec![], vec![if method || is_ref { x.clone() } else { rope!["&", x] }])], ATOM, STORED)
+            }
             Proj::Call(f, t) => E::new(rope![P::Value(vec![f.clone()], t.clone(), vec![if is_ref { x.clone() } else { rope!["&", x] }])], ATOM, STORED),
         }
     }
