@@ -1,0 +1,1 @@
+unsafe fn u(x: i32) -> i32 { x } fn s(x: i32) -> i32 { x + 1 } fn main() { let c = 1 == 1; let f = [|x: i32| x, |x: i32| x + 1, u]; }

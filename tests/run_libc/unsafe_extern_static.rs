@@ -1,0 +1,1 @@
+unsafe extern "C" { safe static environ: *const u8; } extern "C" { static THIRD: i32; } mod m { #[no_mangle] pub static THIRD: i32 = 6; } fn main() { let x = environ; let p = &raw const THIRD; assert!(unsafe { *p + THIRD } == 12); assert!(!x.is_null()); }

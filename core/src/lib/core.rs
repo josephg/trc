@@ -369,6 +369,15 @@ pub mod intrinsics {
 }
 pub mod marker {
     pub use Copy;
+    #[lang = "send"] pub unsafe auto trait Send {}
+    impl<T: ?Sized> !Send for *const T {} impl<T: ?Sized> !Send for *mut T {}
+    unsafe impl<T: Sync + ?Sized> Send for &T {}
+    #[lang = "sync"] pub unsafe auto trait Sync {}
+    impl<T: ?Sized> !Sync for *const T {} impl<T: ?Sized> !Sync for *mut T {}
+    #[lang = "unpin"] pub auto trait Unpin {}
+    #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)] pub struct PhantomPinned;
+    impl !Unpin for PhantomPinned {}
+    impl<T: ?Sized> Unpin for &T {} impl<T: ?Sized> Unpin for &mut T {} impl<T: ?Sized> Unpin for *const T {} impl<T: ?Sized> Unpin for *mut T {}
     #[lang = "phantom_data"] pub struct PhantomData<T: ?Sized>;
     impl<T: ?Sized> Clone for PhantomData<T> { #[inline] fn clone(&self) -> Self { PhantomData } }
     impl<T: ?Sized> Copy for PhantomData<T> {}
@@ -399,6 +408,10 @@ pub mod mem {
     #[rustc_intrinsic] pub const fn align_of_val<T: ?Sized>(val: &T) -> usize { align_of::<T>() }
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
+    /// Its value is not dropped with it.
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T> { value: T }
+    impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value } }
+    impl<T> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
     #[inline] pub fn drop<T>(_x: T) {}
     #[inline] pub const fn forget<T>(t: T) { let _x = MaybeUninit::new(t); }
@@ -503,6 +516,7 @@ pub mod ptr {
     )* } }
     raw! { *const T; *mut T; }
     #[repr(transparent)] pub struct NonNull<T> { pointer: *const T }
+    impl<T> !Send for NonNull<T> {} impl<T> !Sync for NonNull<T> {}
     impl<T> Copy for NonNull<T> {}
     impl<T> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
     impl<T> PartialEq for NonNull<T> { #[inline] fn eq(&self, o: &Self) -> bool { self.pointer == o.pointer } }
@@ -531,8 +545,25 @@ pub mod ptr {
     impl<T> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
     impl<T> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
+pub mod panic {
+    pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
+    pub mod unwind_safe {
+        use crate::{cell::UnsafeCell, ops::{Deref, DerefMut}, ptr::NonNull};
+        #[lang = "unwind_safe"] pub auto trait UnwindSafe {}
+        #[lang = "ref_unwind_safe"] pub auto trait RefUnwindSafe {}
+        pub struct AssertUnwindSafe<T>(pub T);
+        impl<T: ?Sized> !UnwindSafe for &mut T {}
+        impl<T: RefUnwindSafe + ?Sized> UnwindSafe for &T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *const T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *mut T {} impl<T: RefUnwindSafe> UnwindSafe for NonNull<T> {}
+        impl<T> UnwindSafe for AssertUnwindSafe<T> {}
+        impl<T> !RefUnwindSafe for UnsafeCell<T> {}
+        impl<T> RefUnwindSafe for AssertUnwindSafe<T> {}
+        impl<T> Deref for AssertUnwindSafe<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
+        impl<T> DerefMut for AssertUnwindSafe<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } }
+    }
+}
 pub mod cell {
     #[lang = "unsafe_cell"] #[repr(transparent)] pub struct UnsafeCell<T> { value: T }
+    impl<T> !Sync for UnsafeCell<T> {}
     impl<T> UnsafeCell<T> {
         #[inline] pub const fn new(value: T) -> UnsafeCell<T> { UnsafeCell { value } }
         #[inline] pub const fn into_inner(self) -> T { self.value }
@@ -759,6 +790,45 @@ pub mod iter {
     pub struct Cloned<I> { it: I }
     impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(x.clone()), None => None } } }
 }
+pub mod array {
+    use super::{cmp::Ordering::{self, *}, fmt::Debug, hash::{Hash, Hasher}, mem::ManuallyDrop, slice::{Iter, IterMut}};
+    macro_rules! eq { ($($b:ty, $a:ty;)*) => { $( impl<T: PartialEq<U>, U, const N: usize> PartialEq<$b> for $a { #[inline] fn eq(&self, o: &$b) -> bool { let a: &[T] = &self[..]; let b: &[U] = &o[..]; *a == *b } } )* } }
+    eq! { [U; N], [T; N]; [U], [T; N]; [U; N], [T]; &[U], [T; N]; [U; N], &[T]; &mut [U], [T; N]; [U; N], &mut [T]; }
+    impl<T: Eq, const N: usize> Eq for [T; N] {}
+    impl<T: PartialOrd, const N: usize> PartialOrd for [T; N] { #[inline] fn partial_cmp(&self, o: &[T; N]) -> Option<Ordering> { let a: &[T] = self; let b: &[T] = o; a.partial_cmp(b) } }
+    impl<T: Ord, const N: usize> Ord for [T; N] { #[inline] fn cmp(&self, o: &[T; N]) -> Ordering { let a: &[T] = self; a.cmp(o) } }
+    impl<T: Debug, const N: usize> Debug for [T; N] {}
+    impl<T: Hash, const N: usize> Hash for [T; N] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { let a: &[T] = self; a.hash(state) } }
+    impl<T> Default for [T; 0] { #[inline] fn default() -> [T; 0] { [] } }
+    macro_rules! defaults { ($(($n:literal $($x:tt)*))*) => { $( impl<T: Default> Default for [T; $n] { fn default() -> [T; $n] { [$(defaults!(@ $x)),*] } } )* }; (@ $x:tt) => { T::default() }; }
+    defaults! { (1 _) (2 _ _) (3 _ _ _) (4 _ _ _ _) (5 _ _ _ _ _) (6 _ _ _ _ _ _) (7 _ _ _ _ _ _ _) (8 _ _ _ _ _ _ _ _) (9 _ _ _ _ _ _ _ _ _) (10 _ _ _ _ _ _ _ _ _ _) (11 _ _ _ _ _ _ _ _ _ _ _) (12 _ _ _ _ _ _ _ _ _ _ _ _) (13 _ _ _ _ _ _ _ _ _ _ _ _ _) (14 _ _ _ _ _ _ _ _ _ _ _ _ _ _) (15 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (16 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (17 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (18 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (19 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (20 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (21 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (22 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (23 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (24 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (25 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (26 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (27 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (28 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (29 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (30 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (31 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (32 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) }
+    impl<'a, T, const N: usize> IntoIterator for &'a [T; N] { type Item = &'a T; type IntoIter = Iter<'a, T>; #[inline] fn into_iter(self) -> Iter<'a, T> { self.iter() } }
+    impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
+    impl<T, const N: usize> [T; N] {
+        #[inline] pub fn map<F: FnMut(T) -> U, U>(self, mut f: F) -> [U; N] { let a = ManuallyDrop::new(self); let p = &a as *const ManuallyDrop<[T; N]> as *const T; from_fn(|i| f(unsafe { p.add(i).read() })) }
+        #[inline] pub const fn as_slice(&self) -> &[T] { self }
+        #[inline] pub const fn as_mut_slice(&mut self) -> &mut [T] { self }
+        #[inline] pub fn each_ref(&self) -> [&T; N] { from_fn(|i| &self[i]) }
+        #[inline] pub fn each_mut(&mut self) -> [&mut T; N] { let p = self as *mut [T; N] as *mut T; from_fn(|i| unsafe { &mut *p.add(i) }) }
+    }
+    // A panic ends the program, so there is no half of an array to drop.
+    #[inline] pub fn from_fn<T, const N: usize, F: FnMut(usize) -> T>(mut f: F) -> [T; N] {
+        let mut a: ManuallyDrop<[T; N]>;
+        let p = &mut a as *mut ManuallyDrop<[T; N]> as *mut T;
+        let mut i = 0;
+        while i < N { unsafe { p.add(i).write(f(i)); } i += 1; }
+        ManuallyDrop::into_inner(a)
+    }
+    pub struct IntoIter<T, const N: usize> { data: ManuallyDrop<[T; N]>, start: usize, end: usize }
+    impl<T, const N: usize> IntoIterator for [T; N] { type Item = T; type IntoIter = IntoIter<T, N>; #[inline] fn into_iter(self) -> IntoIter<T, N> { IntoIter { data: ManuallyDrop::new(self), start: 0, end: N } } }
+    impl<T, const N: usize> IntoIter<T, N> { #[inline] fn at(&self, i: usize) -> *const T { unsafe { (&self.data as *const ManuallyDrop<[T; N]> as *const T).add(i) } } }
+    impl<T, const N: usize> Iterator for IntoIter<T, N> { type Item = T;
+        #[inline] fn next(&mut self) -> Option<T> { if self.start == self.end { None } else { let i = self.start; self.start = i + 1; Some(unsafe { self.at(i).read() }) } }
+        #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.start; (n, Some(n)) } }
+    impl<T, const N: usize> DoubleEndedIterator for IntoIter<T, N> { #[inline] fn next_back(&mut self) -> Option<T> { if self.start == self.end { None } else { self.end -= 1; Some(unsafe { self.at(self.end).read() }) } } }
+    impl<T, const N: usize> ExactSizeIterator for IntoIter<T, N> { #[inline] fn len(&self) -> usize { self.end - self.start } }
+    #[rustc_drops_only_contents] impl<T, const N: usize> Drop for IntoIter<T, N> { #[inline] fn drop(&mut self) { while let Some(_) = self.next() {} } }
+}
 // Modules of the numbers' names, and what the types themselves have.
 macro_rules! float { ($t:ident [$($c:ident $v:literal)*] [$($i:ident $it:ty = $iv:expr;)*]) => {
     pub mod $t { pub mod consts { $( pub const $c: $t = $v; )* } $( pub const $i: $it = $t::$i; )* }
@@ -968,7 +1038,7 @@ pub mod num {
     #[cfg(target_pointer_width = "32")] ints! { isize usize isize 4 s usize usize isize 4 u }
 }
 pub mod sync { pub mod atomic {
-    use super::super::{cell::UnsafeCell, intrinsics::{self, ord, Atom}};
+    use super::super::{cell::UnsafeCell, marker::{Send, Sync}, intrinsics::{self, ord, Atom}};
     #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)] pub enum Ordering { Relaxed, Release, Acquire, AcqRel, SeqCst }
     pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<ord::Release>(), Ordering::Acquire => intrinsics::atomic_fence::<ord::Acquire>(), Ordering::AcqRel => intrinsics::atomic_fence::<ord::AcqRel>(), Ordering::SeqCst => intrinsics::atomic_fence::<ord::SeqCst>() } } }
     pub fn compiler_fence(order: Ordering) { if let Ordering::Relaxed = order { panic!("there is no such thing as a relaxed compiler fence"); } unsafe { intrinsics::atomic_singlethreadfence::<ord::SeqCst>() } }
@@ -1009,6 +1079,7 @@ pub mod sync { pub mod atomic {
             #[inline] pub fn fetch_max(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$max::<$t, ord::SeqCst>(self.v.get(), val) } }
             #[inline] pub fn fetch_min(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$min::<$t, ord::SeqCst>(self.v.get(), val) } }
         }
+        unsafe impl Sync for $A {}
         impl Default for $A { fn default() -> $A { $A::new(0) } } impl From<$t> for $A { fn from(v: $t) -> $A { $A::new(v) } } impl super::super::fmt::Debug for $A {}
     )* } }
     ints! { AtomicI8 i8 1 i8_ atomic_max atomic_min AtomicU8 u8 1 u8_ atomic_umax atomic_umin AtomicI16 i16 2 i16_ atomic_max atomic_min AtomicU16 u16 2 u16_ atomic_umax atomic_umin
@@ -1029,6 +1100,7 @@ pub mod sync { pub mod atomic {
         #[inline] pub fn fetch_xor(&self, val: bool, order: Ordering) -> bool { self.int().fetch_xor(val as u8, order) != 0 }
         #[inline] pub fn fetch_not(&self, order: Ordering) -> bool { self.fetch_xor(true, order) }
     }
+    unsafe impl Sync for AtomicBool {}
     impl Default for AtomicBool { fn default() -> AtomicBool { AtomicBool::new(false) } } impl From<bool> for AtomicBool { fn from(v: bool) -> AtomicBool { AtomicBool::new(v) } } impl super::super::fmt::Debug for AtomicBool {}
     #[repr(transparent)] pub struct AtomicPtr<T> { v: UnsafeCell<*mut T> }
     impl<T> AtomicPtr<T> {
@@ -1047,12 +1119,14 @@ pub mod sync { pub mod atomic {
         #[inline] pub fn fetch_and(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_and(val, order) as *mut T }
         #[inline] pub fn fetch_xor(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_xor(val, order) as *mut T }
     }
+    unsafe impl<T> Send for AtomicPtr<T> {} unsafe impl<T> Sync for AtomicPtr<T> {}
     impl<T> Default for AtomicPtr<T> { fn default() -> AtomicPtr<T> { AtomicPtr::null() } } impl<T> From<*mut T> for AtomicPtr<T> { fn from(p: *mut T) -> AtomicPtr<T> { AtomicPtr::new(p) } } impl<T> super::super::fmt::Debug for AtomicPtr<T> {}
 } }
 pub mod prelude {
     pub use super::cmp::{Eq, Ord, PartialEq, PartialOrd};
     pub use super::convert::{AsMut, AsRef, From, Into};
     pub use super::default::Default;
+    pub use super::marker::{Send, Sync, Unpin};
     pub use super::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
     pub use super::option::Option::{self, None, Some};
     pub use super::result::Result::{self, Err, Ok};

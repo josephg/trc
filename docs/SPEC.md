@@ -409,7 +409,7 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
   may take its address, not read it.
 - Imports that only code refers to that `main` does not get to are left out, so they need not exist; not on wasm, where they are imported all the same.
 - An error while a constant is evaluated is reported at the statement of its initialiser that was running.
-- `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
+- `static mut` is an ordinary place. Any use but `&raw` of all of it needs `unsafe`, and so for statics of `extern` blocks that are not `safe`. Mutability is unchecked.
 
 ### 6.6 Method calls
 To resolve `e.m(args)` with `e: T`, build the candidate types: `T`, then repeatedly strip one `&`/`&mut` (not raw
@@ -556,9 +556,9 @@ with status 1. Recovery and message quality are out of scope.
 
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
-  initialisation, mutability, `unsafe`.
+  initialisation, mutability.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
+- `derive(Copy)` with non-`Copy` fields; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
@@ -589,7 +589,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 ```
 
 ### 11.2 Generics
-- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics; types and traits may have defaults. Impls may
+- Type parameters on fns, methods, structs, enums, impls and aliases. Types and traits may have defaults. Impls may
   target one instantiation (`impl Pair<u8, u8>`), and methods are selected by unification.
 - Bodies are type-checked **once**, generically: a value of parameter type `T` supports only what its bounds provide.
   Moving, taking references and `size_of::<T>()` need no bound. Operators do not work on `T`.
@@ -599,6 +599,10 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Instantiation is keyed by (item, concrete type arguments), collected transitively from `main`. Non-generic fns
   unreachable from `main` need type checking but not code. Polymorphic recursion without bound: error at a depth limit
   (rustc's is 128), not a hang.
+- **Constants as parameters** (`const N: usize`): of an integer type, `bool` or `char`. An argument is a literal, with `-` or not, a block, or a name; a name
+  that is also a type means the type. A parameter may be used alone (`N`, `{ N }`) as a length or argument, and anywhere in bodies and in associated constants; `[T; N + 1]` in a type is an error, as in rustc. Lengths and arguments may be `_` in
+  bodies, also in `[x; _]`, and patterns on arrays say how long these are. Two instances with the same value are one type, whatever expression it came from.
+  Unsupported: a macro that expands to a parameter as argument (`Buf<{ n!() }>` with `N`), and in generic items lengths that mention other parameters without needing them (`[0; Self::ASSOC]`), against which rustc warns.
 
 ### 11.3 Traits
 - Required and provided methods, static methods, associated types, associated consts, supertraits, type parameters on
@@ -690,7 +694,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 |---|---|
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
-| `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
+| `dyn Trait`, `async`, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |

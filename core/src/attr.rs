@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering::*;
 pub const SYMBOL: u32 = 1 << 2;
 /// From `attrs`: `#[rustc_intrinsic]`.
 pub const INTR: u32 = 1 << 4;
+/// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
+pub const INERT: u32 = 1 << 15;
 /// From `attrs`: `#[repr]`.
 pub const REPR: u32 = 1 << 3;
 
@@ -41,6 +43,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
+        "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "link" => link(g, p, end),
         // `opts` has read them.
         "crate_type" | "crate_name" => { value(g, p, end); }

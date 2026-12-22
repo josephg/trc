@@ -135,7 +135,7 @@ impl G<'_> {
                     let e = self.expr(t, d);
                     let (x, m) = (self.name(), self.r.pct(30));
                     // An own type wherever the value does not say it.
-                    let ann = if self.r.pct(20) || !e.contains(|c: char| c.is_ascii_lowercase()) { format!(": {t}") } else { String::new() };
+                    let ann = if self.r.pct(20) || e.starts_with("if ") || !e.contains(|c: char| c.is_ascii_lowercase()) { format!(": {t}") } else { String::new() };
                     let _ = writeln!(out, "{pad}let {}{x}{ann} = {e};", if m { "mut " } else { "" });
                     self.add(&x, t, m);
                 }
@@ -248,7 +248,7 @@ pub fn item(r: &mut Rng, kind: usize, fresh: &mut dyn FnMut(&mut Rng, bool) -> S
                 let _ = match r.below(3) {
                     0 => writeln!(text, "    {st}.{op}(value, Ordering::{x}) ^ value\n}}\n"),
                     1 => writeln!(text, "    let old = {st}.{op}(value, Ordering::{x});\n    if old > {st}.load(Ordering::{l}) {{\n        {st}.store(old / 2, Ordering::Release);\n    }}\n    old\n}}\n"),
-                    _ => writeln!(text, "    let mut seen = {st}.load(Ordering::{l});\n    while let Err(now) = {st}.compare_exchange(seen, seen / 2 + value / 2, Ordering::{x}, Ordering::Relaxed) {{\n        seen = now;\n    }}\n    seen\n}}\n"),
+                    _ => writeln!(text, "    let mut seen = {st}.load(Ordering::{l});\n    while let std::result::Result::Err(now) = {st}.compare_exchange(seen, seen / 2 + value / 2, Ordering::{x}, Ordering::Relaxed) {{\n        seen = now;\n    }}\n    seen\n}}\n"),
                 };
             }
         }
