@@ -5,6 +5,8 @@ use crate::{attr::OWN, cg::*, glob::*, util::*};
 #[derive(Clone, Copy, Default)]
 pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, pub f0: u32, pub f1: u32 }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
+/// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
+pub const LATE: u32 = u32::MAX;
 /// Raw image pointer shared by the parallel copy/patch/hash passes (disjoint ranges).
 pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
@@ -78,9 +80,10 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
                     let f = &g.fns[x as usize];
                     if f.body == 0 { if f.import & OWN != 0 { todo.push(f.import & !OWN); } else { left.remove(&x); if left.is_empty() { return; } } continue; }
                     let (b, from) = fnpos[x as usize];
+                    if b == LATE { todo.push(RINST | from); continue; }
                     let b = &o.all[b as usize];
                     // Up to the next one.
-                    (b, from, (x + 1..b.f1).find(|&f| { let f = &g.fns[f as usize]; f.body != 0 && f.np == 0 }).map_or(u32::MAX, |f| fnpos[f as usize].1))
+                    (b, from, (x + 1..b.f1).find(|&f| { let f = &g.fns[f as usize]; f.body != 0 && f.np == 0 } && fnpos[f as usize].0 != LATE).map_or(u32::MAX, |f| fnpos[f as usize].1))
                 };
                 let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
                 let l = &l[l.partition_point(|r| r.at < from)..];
@@ -108,7 +111,7 @@ impl Ext {
 }
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
-pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
+pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
     let mut ext = Ext::new(g);
     let mut all = batches.to_vec();
     let lit = *g.nstr1 as usize;
@@ -117,6 +120,9 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, f
     let mut seen = vec![false; g.objs.len()];
     // Code that the values of constants point to.
     let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(t & (RINST - 1)); };
+    let mut lates = g.lates.lock().unwrap().clone();
+    lates.sort_unstable();
+    for f in lates { add(RINST | fnpos[f as usize].1, &mut all); }
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let mut i = 0;
     while i < all.len() {
@@ -152,7 +158,7 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     if t & RINST != 0 { return bases[ipos[(t & (RINST - 1)) as usize] as usize]; }
     let fi = &g.fns[t as usize];
     if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
-    if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
+    if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; if q.0 == LATE { return bases[ipos[q.1 as usize] as usize]; } bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);

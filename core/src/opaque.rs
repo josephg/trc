@@ -1,0 +1,123 @@
+//! `impl Trait`: as the type of an argument a parameter without a name, behind all others of the fn. In a result it is an opaque type (`AType`): bodies see
+//! only its bounds, which `know` adds to those in scope, and treat its values as those of a parameter. The body of the fn itself has a variable for it (`hide`).
+//! What it is comes out when all bodies are checked, so bodies in which one occurs are kept, like generic ones, and compiled after that.
+use super::*;
+
+/// The name of a parameter that has none.
+pub const NONAME: u32 = u32::MAX;
+/// `Fx::impls`: where `impl Trait` may stand.
+pub const ARG: u8 = 1;
+pub const RET: u8 = 2;
+/// In the result of a fn of a trait or its impl.
+pub const TRET: u8 = 3;
+/// In `Fx::impls`: within another one.
+const NEST: u8 = 4;
+
+impl Fx<'_> {
+    /// `impl A + B` at `start`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn impl_ty(&mut self, start: u32) -> Ty {
+        let at = self.impls;
+        if at == 0 { fail(start, "`impl Trait` is not allowed here"); }
+        if at & NEST != 0 { fail(start, "nested `impl Trait` is not allowed"); }
+        if at == TRET { fail(start, "unsupported: `impl Trait` in the result of a trait's fn"); }
+        let ret = at == RET;
+        let n = self.psc.len() as u32;
+        if !ret && n >= t::NPARAM { fail(start, "too many generic parameters"); }
+        let g = self.g;
+        let (me, it) = if ret {
+            let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
+            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0 }]);
+            self.chain.1 = it + 1;
+            (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
+        } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
+        self.p = start + 1;
+        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
+        let binds = std::mem::take(&mut self.binds);
+        self.impls = at | NEST;
+        let mut l = vec![];
+        self.bound_list(me, &mut l);
+        self.impls = at;
+        self.binds = binds;
+        if l.is_empty() && (ret || self.rlx >> n & 1 == 0) && !self.sized_only(start) { fail(start, "at least one trait must be specified"); }
+        if ret { let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); } else { self.apb.extend(l); }
+        me
+    }
+    /// Opaque type `it` for the arguments `a`.
+    pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
+        if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody { self.know(t); } return t; }
+        // One that is the same: there is no end to the variables otherwise, as its bounds are about itself.
+        if let Some(t) = self.seenp.iter().find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2)) { return *t; }
+        let t = self.newlt(Lt::Opq(it, a));
+        self.know(t);
+        t
+    }
+    /// From here on the bounds of opaque type `t` are in scope.
+    #[cold]
+    pub(super) fn know(&mut self, t: Ty) {
+        let t = self.sh(t);
+        if self.cmode { self.err("unsupported: a value of an opaque type in a constant"); }
+        (self.opqs, self.gener) = (true, true);
+        if self.seenp.contains(&t) { return; }
+        self.used = true;
+        self.seenp.push(t);
+        let Lt::Opq(it, a) = self.lk(t) else { unreachable!() };
+        let l = self.elems(a);
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        let g = self.g;
+        let x = &g.atys[it as usize];
+        for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let args = self.inst(b.args, gv); self.assume(Bound { tr: b.tr, args }); }
+    }
+    /// `assume` of the supertraits of a bound with variables.
+    #[cold]
+    pub(super) fn assume_more(&mut self, b: Bound) {
+        let g = self.g;
+        let t = g.traits[b.tr as usize];
+        let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend(l);
+        for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
+    }
+    /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their bounds.
+    #[cold]
+    pub(super) fn hide(&mut self, f: usize) -> Ty {
+        let g = self.g;
+        let f = &g.fns[f];
+        let mut i = f.opaques;
+        while i != 0 { let v = self.newvar(false); self.hid.push((i - 1, v)); i = g.atys[i as usize - 1].name; }
+        self.hid.reverse();
+        let gv = self.ltl.len() as u32;
+        self.ltl.extend((0..f.np as u32).map(|i| t::PARAM0 + i));
+        self.hiding = true;
+        let r = self.inst(f.ret, gv);
+        let mut l = vec![];
+        for i in 0..self.hid.len() { let x = &g.atys[self.hid[i].0 as usize]; for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { l.push((b.tr, self.inst(b.args, gv), x.tok)); } }
+        self.hiding = false;
+        for (tr, a, tk) in l { self.oblige(tr, a, tk); }
+        r
+    }
+    /// `unify` where one side may be an opaque type of the fn whose body this is, as after a call of itself.
+    #[cold]
+    pub(super) fn own_opaque(&mut self, a: Ty, b: Ty) -> Option<bool> {
+        let of = |s: &Self, t: Ty| if mods(t) != 0 { None } else if let Lt::Opq(it, l) = s.lk(t) { s.hid.iter().position(|h| h.0 == it).filter(|_| l & LOCAL == 0 && s.g.tuple_of(l).iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32)) } else { None };
+        let (i, x) = match (of(self, a), of(self, b)) { (Some(i), None) => (i, b), (None, Some(i)) => (i, a), _ => return None };
+        let h = self.sh(self.hid[i].1);
+        if h == x { return Some(true); }
+        // Its values have another form than those of the type it is.
+        if self.is_var(x) { None } else { fail(self.p.saturating_sub(1), "unsupported: the value of an opaque type where the fn that defines it knows what it is") }
+    }
+    /// What nothing in the body tells: that is `()` if the body never returns, or only what it gets from itself.
+    #[cold]
+    pub(super) fn settle_hid(&mut self) {
+        for i in 0..self.hid.len() {
+            let v = self.hid[i].1;
+            if self.is_var(v) { self.unify(v, t::UNIT); }
+        }
+    }
+    /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
+    pub fn publish(&self) { for &(it, t) in &self.hidt { self.g.atys.at(it as usize).hid = t + 1; } }
+    /// Only `Sized` and lifetimes, of which nothing is kept?
+    fn sized_only(&self, start: u32) -> bool { (start + 1..self.p).any(|q| self.g.tok(q) == tok(k::IDENT, s::SIZED)) }
+}

@@ -453,6 +453,7 @@ impl Vm<'_> {
             if *g.ready < 3 { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             crate::image::within(g, fun.module, || fx.func(f as usize));
+            if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
             let k = fx.b.keep(g) as usize;
             POOL.with(|p| p.borrow_mut().push(fx));
             g.cbodies.lock().unwrap().insert(f, k);

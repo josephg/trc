@@ -554,7 +554,7 @@ pub mod option {
     impl<T: Clone> Option<&T> { #[inline] pub fn cloned(self) -> Option<T> { match self { Some(x) => Some(x.clone()), None => None } } }
     impl<T> Default for Option<T> { #[inline] fn default() -> Option<T> { None } }
     impl<T> From<T> for Option<T> { #[inline] fn from(x: T) -> Option<T> { Some(x) } }
-    pub struct Item<T>(Option<T>);
+    #[derive(Clone)] pub struct Item<T>(Option<T>);
     impl<T> Iterator for Item<T> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { self.0.take() } }
     impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = Item<T>; #[inline] fn into_iter(self) -> Item<T> { Item(self) } }
 }
@@ -664,6 +664,7 @@ pub mod iter {
     impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E> { fn from_iter<I: IntoIterator<Item = Result<A, E>>>(iter: I) -> Result<V, E> { let mut r: Option<Result<A, E>> = None; let v = V::from_iter(Shunt { iter: iter.into_iter(), residual: &mut r }); match r { Some(Err(e)) => Err(e), _ => Ok(v) } } }
     impl<A, V: FromIterator<A>> FromIterator<Option<A>> for Option<V> { fn from_iter<I: IntoIterator<Item = Option<A>>>(iter: I) -> Option<V> { let mut r: Option<Option<A>> = None; let v = V::from_iter(Shunt { iter: iter.into_iter(), residual: &mut r }); match r { Some(_) => None, None => Some(v) } } }
     pub struct FlatMap<I, U: IntoIterator, F> { iter: I, f: F, front: Option<U::IntoIter> }
+    impl<I: Clone, U: IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { iter: self.iter.clone(), f: self.f.clone(), front: self.front.clone() } } }
     impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, U, F> { type Item = U::Item; #[inline] fn next(&mut self) -> Option<U::Item> { loop { if let Some(ref mut a) = self.front { if let Some(x) = a.next() { return Some(x); } } match self.iter.next() { Some(x) => self.front = Some((self.f)(x).into_iter()), None => return None } } } }
     pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); }
     pub trait Sum<A = Self> { fn sum<I: Iterator<Item = A>>(iter: I) -> Self; }
@@ -684,33 +685,33 @@ pub mod iter {
     impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); Some(x) } }
     impl<A: Step> Iterator for super::ops::RangeInclusive<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { self.exhausted = true; if x == self.end { Some(x) } else { None } } } }
     impl<A: Step> DoubleEndedIterator for super::ops::RangeInclusive<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.end; if self.start < x { self.end = x.down(); Some(x) } else { self.exhausted = true; if x == self.start { Some(x) } else { None } } } }
-    pub struct Map<I, F> { iter: I, f: F }
+    #[derive(Clone)] pub struct Map<I, F> { iter: I, f: F }
     impl<B, I: Iterator, F: FnMut(I::Item) -> B> Iterator for Map<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { match self.iter.next() { Some(x) => Some((self.f)(x)), None => None } } }
     impl<B, I: DoubleEndedIterator, F: FnMut(I::Item) -> B> DoubleEndedIterator for Map<I, F> { #[inline] fn next_back(&mut self) -> Option<B> { match self.iter.next_back() { Some(x) => Some((self.f)(x)), None => None } } }
-    pub struct Filter<I, P> { iter: I, predicate: P }
+    #[derive(Clone)] pub struct Filter<I, P> { iter: I, predicate: P }
     impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for Filter<I, P> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while let Some(x) = self.iter.next() { if (self.predicate)(&x) { return Some(x); } } None } }
-    pub struct FilterMap<I, F> { iter: I, f: F }
+    #[derive(Clone)] pub struct FilterMap<I, F> { iter: I, f: F }
     impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for FilterMap<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { while let Some(x) = self.iter.next() { if let Some(y) = (self.f)(x) { return Some(y); } } None } }
-    pub struct Enumerate<I> { iter: I, count: usize }
+    #[derive(Clone)] pub struct Enumerate<I> { iter: I, count: usize }
     impl<I: Iterator> Iterator for Enumerate<I> { type Item = (usize, I::Item); #[inline] fn next(&mut self) -> Option<(usize, I::Item)> { match self.iter.next() { Some(x) => { let i = self.count; self.count += 1; Some((i, x)) } None => None } } }
-    pub struct Zip<A, B> { a: A, b: B }
+    #[derive(Clone)] pub struct Zip<A, B> { a: A, b: B }
     impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> { type Item = (A::Item, B::Item); #[inline] fn next(&mut self) -> Option<(A::Item, B::Item)> { let x = match self.a.next() { Some(x) => x, None => return None }; match self.b.next() { Some(y) => Some((x, y)), None => None } } }
-    pub struct Chain<A, B> { a: Option<A>, b: B }
+    #[derive(Clone)] pub struct Chain<A, B> { a: Option<A>, b: B }
     impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> { type Item = A::Item; #[inline] fn next(&mut self) -> Option<A::Item> { if let Some(ref mut a) = self.a { if let Some(x) = a.next() { return Some(x); } } self.a = None; self.b.next() } }
-    pub struct Rev<I> { iter: I }
+    #[derive(Clone)] pub struct Rev<I> { iter: I }
     impl<I: DoubleEndedIterator> Iterator for Rev<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { self.iter.next_back() } }
-    pub struct Take<I> { iter: I, n: usize }
+    #[derive(Clone)] pub struct Take<I> { iter: I, n: usize }
     impl<I: Iterator> Iterator for Take<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.n != 0 { self.n -= 1; self.iter.next() } else { None } } }
-    pub struct Skip<I> { iter: I, n: usize }
+    #[derive(Clone)] pub struct Skip<I> { iter: I, n: usize }
     impl<I: Iterator> Iterator for Skip<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while self.n > 0 { self.n -= 1; if self.iter.next().is_none() { return None; } } self.iter.next() } }
-    pub struct TakeWhile<I, P> { iter: I, done: bool, predicate: P }
+    #[derive(Clone)] pub struct TakeWhile<I, P> { iter: I, done: bool, predicate: P }
     impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for TakeWhile<I, P> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.done { return None; } match self.iter.next() { Some(x) => if (self.predicate)(&x) { Some(x) } else { self.done = true; None }, None => None } } }
-    pub struct Peekable<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }
+    #[derive(Clone)] pub struct Peekable<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }
     impl<I: Iterator> Peekable<I> { #[inline] pub fn peek(&mut self) -> Option<&I::Item> { if self.peeked.is_none() { self.peeked = Some(self.iter.next()); } match self.peeked { Some(ref x) => x.as_ref(), None => None } } }
     impl<I: Iterator> Iterator for Peekable<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { match self.peeked.take() { Some(x) => x, None => self.iter.next() } } }
-    pub struct Copied<I> { it: I }
+    #[derive(Clone)] pub struct Copied<I> { it: I }
     impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(*x), None => None } } }
-    pub struct Cloned<I> { it: I }
+    #[derive(Clone)] pub struct Cloned<I> { it: I }
     impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(x.clone()), None => None } } }
 }
 pub mod array {
@@ -756,6 +757,10 @@ pub mod array {
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.start; (n, Some(n)) } }
     impl<T, const N: usize> DoubleEndedIterator for IntoIter<T, N> { #[inline] fn next_back(&mut self) -> Option<T> { if self.start == self.end { None } else { self.end -= 1; Some(unsafe { self.at(self.end).read() }) } } }
     impl<T, const N: usize> ExactSizeIterator for IntoIter<T, N> { #[inline] fn len(&self) -> usize { self.end - self.start } }
+    impl<T: Clone, const N: usize> Clone for IntoIter<T, N> { fn clone(&self) -> Self {
+        let mut r = IntoIter { data: unsafe { super::mem::MaybeUninit::uninit().assume_init() }, start: 0, end: 0 };
+        let mut i = self.start; while i < self.end { unsafe { (r.at(r.end) as *mut T).write((*self.at(i)).clone()); } r.end += 1; i += 1; }
+        r } }
     #[rustc_drops_only_contents] impl<T, const N: usize> Drop for IntoIter<T, N> { #[inline] fn drop(&mut self) { while let Some(_) = self.next() {} } }
 }
 // Modules of the numbers' names, and what the types themselves have.

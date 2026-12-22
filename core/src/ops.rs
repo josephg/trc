@@ -114,6 +114,7 @@ impl<'g> Fx<'g> {
         let tr = self.lang(l);
         if tr == 0 || mods(t) != 0 { return false; }
         if let Some(a) = self.adt_of(t) { return self.g.names.get(TROWN | tr, HEAD | self.g.adts[a as usize].ty).val != 0; }
+        if matches!(self.lk_any(t), Lt::Opq(..)) { self.know(t); }
         self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2)
     }
     /// `*e` for a type with `Deref`.
