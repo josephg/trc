@@ -329,17 +329,20 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
     macro_rules! doc { ($s:expr, $e:expr) => {{
         let (l, e) = (open.len(), $e);
-        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3;
-        // Mostly: before an item, a field or a statement, and without a CR.
-        let usual = !inside && at!($s + 2) != b'!' && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0) && { let mut q = $s; loop { if cr64(src, q) { break false; } q += 64; if q >= e { break true; } } };
+        let inside = l > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3; // never if `about.0 == n`
+        // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
+        let usual = at!($s + 2) != b'!' && (about.0 == n || !inside && (l == 0 || unsafe { *out.add(open[l - 1] as usize) } == k::LC) && (n == 0 || DOC_AFTER >> (unsafe { *out.add(n - 1) } & 63) & 1 != 0)) && !(POS && src[$s..e].contains(&b'\r'));
         let m = if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n, if !inside { None } else { Some(if POS { 128 } else { 0 }) }, &open, syms)? }; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
+    // `inner`, and how many are in it.
+    let (mut room, mut ni) = (inner.as_mut_ptr(), inner.len());
     // Loads the block at `base`; `$from` is the first position that still counts.
     macro_rules! block { ($from:expr) => {{
         let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
         let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
         b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
+        if inner.capacity() < ni + 64 { unsafe { inner.set_len(ni); } inner.reserve(ni + 256); room = inner.as_mut_ptr(); }
         if $from > base { b.start &= !0 << ($from - base); }
         if end < base + 64 { b.start &= if end > base { !(!0 << (end - base)) } else { 0 }; }
     }}; }
@@ -370,7 +373,9 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 }
                 let key = if len <= 8 { rd8(src, st) & (!0u64 >> (64 - 8 * len as u32)) } else { key_of(src, st, len) };
                 let id = syms.intern(key, st as u32);
-                if id < 64 && ITEMS >> id & 1 != 0 && !open.is_empty() { inner.push(n as u32); }
+                // Without a jump, which would be taken now and then.
+                unsafe { *room.add(ni) = n as u32; }
+                ni += ((id < 64) as u64 & ITEMS >> (id & 63)) as usize;
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
                 let mut v = 0u64;
@@ -480,6 +485,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             }
         }
     }
+    unsafe { inner.set_len(ni); }
     if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
     if tail > end { return Err(LexErr(end, "token straddles chunk")); }
     if let Some(l) = loose { l.open = open; } else if let Some(&o) = open.last() {
@@ -703,9 +709,6 @@ fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u3
     if !ok { return Err(LexErr(st, "a documentation comment is not possible here")); }
     Ok(NONE)
 }
-/// Is there a CR in the 64 bytes from `p` on?
-#[inline(always)]
-fn cr64(src: &[u8], p: usize) -> bool { unsafe { src.get_unchecked(p..p + 64) }.iter().fold(false, |a, c| a | (*c == b'\r')) }
 /// The tokens that a documentation comment may follow within braces.
 const DOC_AFTER: u64 = 1 << k::EOF | 1 << k::LC | 1 << k::RC | 1 << k::SEMI | 1 << k::COMMA | 1 << k::RB | 1 << k::LT;
 const NONE: usize = usize::MAX; const NOTHING: &str = "found a documentation comment that doesn't document anything";
