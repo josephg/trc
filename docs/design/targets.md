@@ -120,8 +120,14 @@ Same code generator, C ABI, runtime routines (chosen by `Arch`) and `elf.rs` as 
 - **malloc** aligns blocks of up to 8 bytes to 8, not 16: an allocator for Rust may use it only if `align <= 16 && align <= size`, as std does.
 - No RELRO, as on Linux (rustc asks for full RELRO). No segment is writable and executable; it runs with `wxmap` forbidden and with ASLR on or off [M].
 
-**Compiler on FreeBSD**: `cargo check --target x86_64-unknown-freebsd` passes (with `-Zbuild-std`, as rustup's library for the target is not installed here). By `target_os`: `util::reserve` (flags of `mmap`; 0x4000, NORESERVE on Linux, is EXCL there), `madvise` (Linux
-only), `image::ID` and `image::own` (start of the executable), `target::host`. Never linked or run.
+**Compiler on FreeBSD** [M]: built with the system's rustc (1.98.1, 2 min and 1 GB on a small machine), nothing had to be changed after `cargo check`. Its output for all five targets has the bytes of that from macOS (467 files, 454 for wasm; `-j` 1, 2, 4), and its
+messages for programs in error are the same. `tools/freebsd_host.sh` repeats this. What depends on the system, by `target_os` or in effect:
+- `util::reserve`: `mmap` without NORESERVE, which FreeBSD does not have (Linux' value, 0x4000, is EXCL there). Reserved memory counts as swap in use there, but only on paper while `vm.overcommit` is 0, the default: r100 takes 25 MB for real, and a limit of 8 GB for swap
+  (`limits -w`) does not stop it. With bit 0 of `vm.overcommit` set, reservations must fit into the swap there is, so the compiler should end with "mmap of .. bytes failed" (not tried; `MAP_GUARD` and `mprotect` would be the way out). `ulimit -v` does not work with it on any system. `MAP_NOCORE` keeps the reservations out of core files.
+- Huge pages: no calls to `madvise`; the kernel makes them by itself. Whether `MAP_ALIGNED_SUPER` helps has not been measured.
+- Threads: as many as `available_parallelism` says; stacks of 64 and 256 MB are only reserved. Temporary files, executable bit, `current_exe`, times of files: std's, no difference seen.
+- `image::ID` has the system in it: an image or library made by a compiler on another system is refused ("made by another version of derust"), though its bytes differ in nothing but that number and the checksums over it. `image::own` (images inside the compiler, `tools/embed.sh`) works.
+- Scripts: bash is in `/usr/local/bin`, so they are called as `bash tests/reject.sh`; there is no `flock`, so none of the locks of leaf.
 
 ### Wasm
 Memory: stack 1 MiB first, so that an overflow traps instead of writing over data; then data, zeros, heap. Index 0 of the table is no fn, so a null fn pointer traps.
@@ -173,7 +179,7 @@ One script per question; all take a target:
 |---|---|---|
 | arm64 | runs | bytes only |
 | x86-64 | bytes only | runs |
-| x86-64 FreeBSD | runs elsewhere, by `tools/freebsd.sh` | bytes only |
+| x86-64 FreeBSD | runs elsewhere, by `tools/freebsd.sh`; the compiler there by `tools/freebsd_host.sh` | bytes only |
 | wasm | runs (wasmtime) | runs |
 
 So: `check.sh` on either machine runs its own target and wasm, and prints one hash per target over all outputs for `-j` 1, 2, 5, 8 (`tools/hashes.py`). `check.sh --leaf` does the same on leaf at the same time and compares the hashes (45 s [M]). A list of tests shorter than it was fails. There is no emulation on either machine.

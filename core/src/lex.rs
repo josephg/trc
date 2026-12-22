@@ -216,13 +216,14 @@ pub fn key_of(b: &[u8], p: usize, n: usize) -> u64 {
     if n <= 8 {
         return rd8(b, p) & (u64::MAX >> (64 - 8 * n as u32));
     }
-    let mut h = K1 ^ n as u64;
+    // The length goes into the last factor: next to the text it could make up for another letter.
+    let mut h = K1;
     let mut q = p;
     while q + 8 < p + n {
         h = mix(h ^ rd8(b, q), K2);
         q += 8;
     }
-    mix(h ^ rd8(b, p + n - 8), K1) | 1 << 63
+    mix(h ^ rd8(b, p + n - 8), K1 ^ n as u64) | 1 << 63
 }
 
 #[rustfmt::skip]
