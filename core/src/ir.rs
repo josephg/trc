@@ -49,7 +49,8 @@ ops! {
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
 /// what is left: count, then per path, parents first, (path, `ST_*` or flag local).
-pub const DF_ONCE: u16 = 1; pub const DF_FLAG: u16 = 2; pub const DF_OPEN: u16 = 4;
+pub const DF_ONCE: u16 = 1; pub const DF_FLAG: u16 = 2; pub const DF_OPEN: u16 = 4; /// It may be at an address that is not aligned.
+pub const DF_PACK: u16 = 8;
 pub const ST_DEAD: u32 = u32::MAX; pub const ST_LIVE: u32 = u32::MAX - 1;
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
 pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`

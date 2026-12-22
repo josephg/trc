@@ -962,7 +962,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn auto(&self, tr: u32, t: Ty) -> u8 {
         let t = self.norm(t, false);
-        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![], 0)
+        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![])
     }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
     pub fn builtin(&self, tr: u32, t: Ty) -> u8 {
@@ -973,7 +973,7 @@ impl<'g> Fx<'g> {
         match self.lk(t) {
             Lt::Ptr(_) => unreachable!(), Lt::Var => 1, Lt::IntVar | Lt::FloatVar => 2, Lt::Slice(_) => 0,
             Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
-            Lt::App(d, s, n) => if self.g.adts[d as usize].derive >> tr & 1 != 0 { list(s, n) } else { 0 },
+            Lt::App(d, s, n) => { let a = &self.g.adts[d as usize]; if a.derive >> tr & 1 == 0 { 0 } else if a.repr & crate::attr::PACKED != 0 { (0..n).map(|i| self.builtin(COPY, self.telem(t, s, i))).min().unwrap_or(2) } else { list(s, n) } }
             Lt::FnDef(..) | Lt::FnPtr(_) => 2,
             Lt::Opq(..) => self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) as u8 * 2,
             Lt::Link(_) if matches!(self.g.tys[t as usize], Tk::Closure(..)) => self.clo_of(t).caps.iter().map(|c| self.builtin(tr, *c)).min().unwrap_or(2),
@@ -1071,7 +1071,7 @@ impl<'g> Fx<'g> {
     fn drain(&mut self) {
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
-        if !self.reps.is_empty() { for (n, t, tk) in std::mem::take(&mut self.reps) { if self.ln(n) > 1 { self.oblige(COPY, t, tk); } } }
+        if !self.reps.is_empty() { for (n, t, tk) in std::mem::take(&mut self.reps) { let n = self.ln(n); if Self::ln_open(n) { fail(tk, "type annotations needed: the length of an array"); } if n > 1 { self.oblige(COPY, t, tk); } } }
         for x in self.lt.iter_mut() { match x { Lt::IntVar => *x = Lt::Link(t::I32), Lt::FloatVar => *x = Lt::Link(t::F64), _ => {} } }
         if !self.hid.is_empty() { self.settle_hid(); }
         for t in std::mem::take(&mut self.divs) { if self.is_var(t) { self.unify(t, t::NEVER); } }
@@ -1127,7 +1127,7 @@ impl<'g> Fx<'g> {
     pub fn check_impl(&mut self, im: &TImpl) {
         let g = self.g;
         let t = g.traits[im.tr as usize];
-        if t.nb | t.nt == 0 { return; }
+        if t.nb | t.nt == 0 || im.neg { return; }
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for v in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize) { self.nz(*v - 1); }
@@ -1308,16 +1308,21 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn in_packed(&mut self, of: (Ref, u32), ty: Ty, to: (Ref, u32), fty: Ty) {
         let ty = self.sh(ty);
-        let mut al = self.unal.iter().rev().find(|u| (u.0, u.1) == of && self.sh(u.2) == ty).map_or(NONE, |u| u.3);
+        let mut al = self.unaligned(ty, of.0, of.1);
         if let Some(a) = self.adt_of(ty) { let r = self.g.adts[a as usize].repr; if r & crate::attr::PACKED != 0 { al = al.min(r & 7); } }
         if al != NONE { self.unal.push((to.0, to.1, fty, al)); }
     }
+    /// log2 of what the place of type `ty` at `p + o` is aligned to, if it is in something packed.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn unaligned(&self, ty: Ty, p: Ref, o: u32) -> u32 { let ty = self.sh(ty); self.unal.iter().rev().find(|u| (u.0, u.1) == (p, o) && self.sh(u.2) == ty).map_or(NONE, |u| u.3) }
     /// A reference to `e` is to be made.
     #[cold]
     #[inline(never)]
     fn aligned(&mut self, e: E) {
         let (L(p, o), ty) = (e.v, self.sh(e.ty)) else { return };
-        let Some(&(.., al)) = self.unal.iter().rev().find(|u| (u.0, u.1) == (p, o) && self.sh(u.2) == ty) else { return };
+        let al = self.unaligned(ty, p, o);
+        if al == NONE { return; }
         let n = self.norm(ty, false);
         if !self.conc(n) || self.g.layout(n).align > 1 << al { self.err("reference to field of packed struct is unaligned"); }
     }
