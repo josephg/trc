@@ -644,7 +644,12 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   constant parameters of the same kinds, and its bounds must follow from those of the trait. Each use gives all arguments, and must meet the bounds;
   constraints may too (`X: Fam<Of<u8> = u16>`). For a type parameter `X`, `X::Of<A>` and `X::Of<B>` are the same type exactly if `A` and `B` are.
   Not checked: that the number of lifetimes agrees, and that `where Self: 'a` is written where rustc asks for it.
-- No `dyn`, no higher-ranked bounds, no specialisation, no operator overloading.
+- **`dyn A + Send`**: at most one trait that is no auto trait, all of its associated types (also those of supertraits) given unless they have `where Self: Sized` or a supertrait bound fixes them.
+  The trait must be fit for it by rustc's rules (E0038, checked where the type is written). A pointer to it is an address and the address of a vtable. Pointers to a type that
+  implements all of it coerce to it, `dyn B` to `dyn A` if `A` is a supertrait, structs by their last field, and auto traits can be dropped. `dyn A` has the methods of `A` and its supertraits
+  without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. Unsupported: receivers other than `self`, `&self` and
+  `&mut self`, calls of `self` by value.
+- No higher-ranked bounds except in `dyn` and `Fn`, no specialisation.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
   bounds), else find the unique impl whose header unifies with it, then prove that impl's own bounds recursively. If
   inference variables leave more than one impl possible, defer and retry as types become known; error if still ambiguous

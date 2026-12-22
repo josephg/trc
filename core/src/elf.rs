@@ -43,7 +43,7 @@ fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wr
 
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
-    let fnobjs = g.fnobjs.lock().unwrap();
+    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
     let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     let bsd = g.target.os == "freebsd";
     let os = if bsd { &FREEBSD } else { &LINUX };

@@ -19,6 +19,7 @@ fn mix(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9E3779B97F4A7C15) ^ h >> 
 #[inline(never)] fn ok<T, E>(t: Result<T, E>) -> Option<T> { if let Ok(x) = t { some(x) } else { None } }
 fn f0() -> u64 { 11 } fn f1() -> u64 { 22 }
 static X: [u8; 4] = [1, 2, 3, 4];
+trait Dn { fn dn(&self) -> u64 { 7 } } impl<T> Dn for T { fn dn(&self) -> u64 { size_of::<T>() as u64 } }
 #[derive(Clone, Copy, PartialEq)] enum Void {}
 #[derive(Clone, Copy, PartialEq)] enum C2 { A, B } #[derive(Clone, Copy, PartialEq)] enum C3 { A = -1, B = 5, C = 300 } #[derive(Clone, Copy, PartialEq)] #[repr(u8)] enum CU { A = 3, B, C }
 #[derive(Clone, Copy, PartialEq)] enum One { A }
@@ -33,6 +34,7 @@ BOOL = T('bool', lambda r: r.choice(['true', 'false']), lambda e: f'h = mix(h, {
 NICHE = [BOOL, BOOL, T('char', lambda r: r.choice(["'a'", "'\\0'", "'\\u{10ffff}'", "'\\u{d7ff}'"]), lambda e: f'h = mix(h, {e} as u64);'),
     T("&'static u8", lambda r: f'&{r.randint(0, 255)}', lambda e: f'h = mix(h, *{e} as u64);'), T("&'static [u8]", lambda r: r.choice(['(&[] as &[u8])', '(&[1u8, 2] as &[u8])', '(&[7u8] as &[u8])']), lambda e: f'h = mix(h, {e}.len() as u64); for x in {e}.iter() {{ h = mix(h, *x as u64); }}'),
     T("&'static str", lambda r: r.choice(['""', '"ab"']), lambda e: f'h = mix(h, {e}.len() as u64);'), T('fn() -> u64', lambda r: r.choice(['f0 as fn() -> u64', 'f1 as fn() -> u64']), lambda e: f'h = mix(h, ({e})());', cp=False),
+    T("&'static dyn Dn", lambda r: r.choice(['(&5u8 as &dyn Dn)', '(&7u32 as &dyn Dn)']), lambda e: f'h = mix(h, {e}.dn());', cp=False, st=False), T('*const dyn Dn', lambda r: r.choice(['(&5u8 as &dyn Dn as *const dyn Dn)', '(&7u32 as &dyn Dn as *const dyn Dn)']), lambda e: f'h = mix(h, unsafe {{ (*{e}).dn() }});', cp=False, st=False),
     T('C2', lambda r: r.choice(['C2::A', 'C2::B']), lambda e: f'h = mix(h, {e} as u64);'), T('C3', lambda r: r.choice(['C3::A', 'C3::B', 'C3::C']), lambda e: f'h = mix(h, {e} as i64 as u64);'), T('CU', lambda r: r.choice(['CU::A', 'CU::B', 'CU::C']), lambda e: f'h = mix(h, {e} as u64);')]
 ODD = [T('()', lambda r: '()', lambda e: ''), T('One', lambda r: 'One::A', lambda e: f'h = mix(h, {e} as u64);'), T('Void', lambda r: None, lambda e: '', un=True), T('f64', lambda r: r.choice(['0.0', '1.5', '-2.0']), lambda e: f'h = mix(h, ({e} * 4.0) as i64 as u64);'), T('f32', lambda r: '0.25', lambda e: f'h = mix(h, ({e} * 4.0) as u64);')]
 class Gen:
@@ -79,7 +81,7 @@ class Gen:
         off = lambda p: ' '.join(f'out(unsafe {{ &raw const (*{p}).{k} }} as *const u8 as usize as u64 - {p} as *const u8 as usize as u64);' for k in names)
         x = f'out({900 + i}); out(size_of::<&{u}>() as u64); out(size_of::<Option<&{u}>>() as u64); out(size_of::<Option<std::ptr::NonNull<{u}>>>() as u64); out(size_of::<*const {u}>() as u64); out(size_of::<Option<*const {u}>>() as u64);'
         if kind == 'fix': x += f' let b = [0u128; 256]; let p = std::ptr::slice_from_raw_parts(&b as *const _ as *const u8, {n}) as *const {u}; {off("p")}'
-        else: x += f' out(size_of::<{t}>() as u64); out(size_of::<Option<{t}>>() as u64); let m = MaybeUninit::<{t}>::uninit(); let q = m.as_ptr(); {off("q")} let p: *const {u} = q; {off("p")}'
+        else: x += f' out(size_of::<{t}>() as u64); out(size_of::<Option<{t}>>() as u64); let m = MaybeUninit::<{t}>::uninit(); let q = m.as_ptr(); {off("q")} let p: *const {u} = q; {off("p")} let d = q as *const {t.split("<")[0]}<dyn Dn>; {off("d")} out(std::mem::size_of_val(unsafe {{ &*d }}) as u64); out(std::mem::align_of_val(unsafe {{ &*d }}) as u64); out(size_of::<Option<*const {t.split("<")[0]}<dyn Dn>>>() as u64);'
         # The size asks for a reference, never for the values.
         x += ' let v = unsafe { &*p }; out(std::mem::size_of_val(v) as u64); out(std::mem::align_of_val(v) as u64);'
         return d, f'fn u{i}() {{ {x} nl(); }}', f'u{i}();'
