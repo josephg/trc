@@ -1067,7 +1067,7 @@ impl World {
         }
         // Scale the sizes so that the total comes out right. Constructors, items and imports take the rest.
         let fixed: f64 = self.adts.iter().filter(|a| a.module > 0 && a.g.kind == real::Kind::Item).map(|a| a.variants.iter().map(|v| v.fields.len().min(3) + 1).sum::<usize>() as f64 * 1.6 + 9.0).sum::<f64>()
-            + self.cfg.lines as f64 * if self.real() { 0.25 } else { 0.105 };
+            + self.cfg.lines as f64 * if self.real() { 0.29 } else { 0.105 };
         let want = (self.cfg.lines as f64 - fixed).max(self.cfg.lines as f64 * 0.3);
         let have: f64 = self.fns.iter().map(|f| f.lines as f64).sum();
         let k = (want / have).clamp(0.5, 2.5);

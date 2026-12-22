@@ -694,7 +694,7 @@ impl World {
                 let t = self.add_trait(name, m as u32);
                 self.mods[m].traits.push(t);
                 self.mods[m].scope.insert(Item::Trait(t), name);
-                let n = if rng.pct(11) { 0 } else { rng.quantile(&[(0.0, 1.0), (0.2, 1.0), (0.4, 2.0), (0.7, 3.4), (0.88, 7.5), (0.94, 13.0), (1.0, 60.0)]).round() as usize };
+                let n = if rng.pct(11) { 0 } else { rng.quantile(&[(0.0, 1.0), (0.3, 1.0), (0.55, 2.0), (0.8, 3.0), (0.93, 6.0), (1.0, 25.0)]).round() as usize };
                 // A quarter has provided fns, and those have many.
                 let provided = if n > 0 && rng.pct(27) { rng.quantile(&[(0.0, 1.0), (0.5, 3.0), (0.9, 12.0), (1.0, 40.0)]).round() as usize } else { 0 };
                 let n = n + provided;
