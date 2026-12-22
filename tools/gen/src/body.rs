@@ -504,7 +504,7 @@ impl<'w> Gen<'w> {
                 let fits = match fu.recv {
                     Recv::None => false,
                     Recv::Ref | Recv::Val => true,
-                    Recv::Mut => self.mutable(&p),
+                    Recv::Mut => self.mutable(&p) && fu.params.iter().all(|q| self.can_without(q.ty, p.l)),
                 };
                 if fits && ok(fu) && self.callable(f) {
                     if refs && fu.ret.is_ref() && !(self.org_ok(&self.place_org(&p)) && self.early_ok(&p)) {
@@ -808,6 +808,7 @@ impl<'w> Gen<'w> {
         }
         let (c, assoc) = v[self.rng.below(v.len())];
         let k = self.w.konst(c);
+        self.needs.extend(self.w.r.consts.get(&c));
         let s = if assoc { leak(format!("Self::{}", k.name)) } else { self.path(Item::Const(c)) };
         Some(int(self.apath(s), k.iv))
     }
@@ -1446,19 +1447,21 @@ impl<'w> Gen<'w> {
 
     /// Whether a value of this type can be made here: those of stand-ins only come from places and calls.
     fn can(&self, t: Ty) -> bool {
+        self.can_without(t, u16::MAX)
+    }
+    /// The same without help from one local, which is borrowed at the time.
+    fn can_without(&self, t: Ty, l: u16) -> bool {
         if !self.w.open(t) {
             return true;
         }
         match t {
-            Ty::Adt(a) if self.w.adt(a).is_enum => self.w.adt(a).variants.iter().any(|v| v.fields.iter().all(|f| self.can(f.ty))),
+            Ty::Adt(a) if self.w.adt(a).is_enum => self.w.adt(a).variants.iter().any(|v| v.fields.iter().all(|f| self.can_without(f.ty, l))),
             Ty::Adt(a) => {
-                // Also `T::make()`, for bounds that offer it.
-                let make = |&f: &FnId| self.w.func(f).recv == Recv::None && self.w.func(f).ret == t && self.w.func(f).params.is_empty() && self.w.func(f).level < self.level;
-                let mut found = self.w.adt(a).g.kind == Kind::Stand && !self.ctor && self.w.adt(a).methods.iter().any(make);
-                self.each_place(36, |q| found |= q.ty == t);
-                found || self.w.generic(a).is_some_and(|g| g.1.iter().all(|&t| self.can(t)))
+                let mut found = self.maker(a).is_some();
+                self.each_place(36, |q| found |= q.ty == t && q.l != l);
+                found || self.w.generic(a).is_some_and(|g| g.1.iter().all(|&t| self.can_without(t, l)))
             }
-            Ty::Ref(t) | Ty::Mut(t) | Ty::Slice(t) | Ty::Arr(t, _) => self.can(*t),
+            Ty::Ref(t) | Ty::Mut(t) | Ty::Slice(t) | Ty::Arr(t, _) => self.can_without(*t, l),
             _ => true,
         }
     }
@@ -1467,20 +1470,26 @@ impl<'w> Gen<'w> {
         let fu = self.w.func(f);
         (fu.x.own.is_empty() || fu.x.master.is_some()) && fu.params.iter().all(|p| self.can(p.ty))
     }
+    /// `T::make()` without arguments, for stand-ins whose bounds offer it.
+    fn maker(&self, a: AdtId) -> Option<FnId> {
+        let ad = self.w.adt(a);
+        let ok = |f: &Func| f.recv == Recv::None && f.ret == Ty::Adt(a) && f.params.is_empty() && f.level < self.level;
+        ad.methods.iter().copied().find(|&f| ad.g.kind == Kind::Stand && !self.ctor && ok(self.w.func(f)))
+    }
     fn stand_in(&mut self, a: AdtId, d: i32) -> X {
         let t = Ty::Adt(a);
         let place = self.find(36, |_, q| q.ty == t);
         let ms = if place.is_none() || d > 0 { self.methods(|f| f.ret == t) } else { vec![] };
-        if !ms.is_empty() && (place.is_none() || self.rng.pct(40)) {
+        // A value from nothing is the last resort, but the only one in the arguments of the methods above.
+        let last = place.is_none() && self.nest > 0 && self.maker(a).is_some();
+        if !ms.is_empty() && !last && (place.is_none() || self.rng.pct(40)) {
             let (q, f) = self.choose_method(&ms);
             return self.call_method(q, f, d);
         }
         if let Some(q) = place {
             return self.copy_of(&q);
         }
-        let make = |f: &&FnId| self.w.func(**f).recv == Recv::None && self.w.func(**f).ret == t && !self.ctor && self.callable(**f);
-        let f = self.w.adt(a).methods.iter().find(make).copied();
-        match f {
+        match self.maker(a) {
             Some(f) => self.call_fn(f, d),
             None => val(self.never()),
         }
@@ -1491,7 +1500,11 @@ impl<'w> Gen<'w> {
         let known = self.known;
         let v: Vec<usize> = (0..ad.variants.len()).filter(|&i| ad.variants[i].fields.iter().all(|f| self.can(f.ty))).collect();
         if v.is_empty() {
-            return val(self.never());
+            let t = Ty::Adt(a);
+            return match self.find(36, |_, q| q.ty == t) {
+                Some(q) => self.copy_of(&q),
+                None => val(self.never()),
+            };
         }
         let mut i = v[self.rng.below(v.len())];
         if self.w.generic(a).is_some_and(|g| self.w.adt(g.0).module == 0) && self.rng.pct(35) {

@@ -1,4 +1,4 @@
-//! Profile `real`: the mix of `normal` with traits and generics at the rates of real code (docs/SPEC.md §13.6).
+//! Profile `real`: the mix of `normal` with traits and generics at the rates of real code (docs/SPEC.md §13.4).
 //!
 //! The plan of `normal` is extended rather than replaced. A type parameter, the `Self` of a trait and a projection
 //! are *stand-in* types without fields, whose methods are those of their bounds. An instance of a generic type or fn
@@ -97,6 +97,8 @@ pub struct Plan {
     /// Instances of each generic type that the program should have.
     inst: HashMap<AdtId, Vec<AdtId>>,
     names: HashSet<S>,
+    /// The trait that a const of an impl belongs to.
+    pub consts: HashMap<ConstId, TraitId>,
 }
 
 const OPT: AdtId = 0;
@@ -1161,6 +1163,7 @@ impl World {
             };
             let c = self.add_const(m, Some(a), name, ty, iv, init, "", false, false);
             self.adts[a as usize].consts.push(c);
+            self.r.consts.insert(c, tid);
             c
         });
         self.mods[m].timpls.push(TraitImpl { adt: a, tr: tid, arg, item: item.map(|x| x.1), konst, fns, where_: rng.pct(50) });
