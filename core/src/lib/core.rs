@@ -63,7 +63,7 @@ pub mod cmp {
     use self::Ordering::*;
     #[lang = "partial_eq"] pub trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
     #[lang = "eq"] pub trait Eq: PartialEq {}
-    #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+    #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
         #[inline] pub const fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
         #[inline] pub const fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
@@ -604,6 +604,7 @@ pub mod ptr {
         #[inline] pub const unsafe fn replace(self, src: T) -> T { replace(self, src) }
         #[inline] pub const unsafe fn swap(self, with: *mut T) { swap(self, with) }
     }
+    impl<T> Default for *const T { #[inline] fn default() -> Self { null() } } impl<T> Default for *mut T { #[inline] fn default() -> Self { null_mut() } }
     macro_rules! raw { ($($P:ty;)*) => { $(
         impl<T: ?Sized> PartialEq for $P { #[inline] fn eq(&self, o: &$P) -> bool { *self == *o } } impl<T: ?Sized> Eq for $P {}
         impl<T> PartialOrd for $P { #[inline] fn partial_cmp(&self, o: &$P) -> Option<Ordering> { Some(self.cmp(o)) } }
@@ -918,7 +919,7 @@ pub mod iter {
     impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Take<I> { fn next_back(&mut self) -> Option<I::Item> { if self.n == 0 { return None; } let n = self.n; self.n -= 1; self.iter.nth_back(self.iter.len().saturating_sub(n)) } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Take<I> {}
     #[derive(Clone)] pub struct Skip<I> { iter: I, n: usize }
-    impl<I: Iterator> Iterator for Skip<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while self.n > 0 { self.n -= 1; if self.iter.next().is_none() { return None; } } self.iter.next() } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let (a, x) = self.iter.size_hint(); (a.saturating_sub(self.n), match x { Some(x) => Some(x.saturating_sub(self.n)), None => None }) } }
+    impl<I: Iterator> Iterator for Skip<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while self.n > 0 { self.n -= 1; if self.iter.next().is_none() { return None; } } self.iter.next() } fn nth(&mut self, n: usize) -> Option<I::Item> { let k = super::mem::replace(&mut self.n, 0); if k == 0 { return self.iter.nth(n); } match k.checked_add(n) { Some(n) => self.iter.nth(n), None => { self.iter.nth(k - 1)?; self.iter.nth(n) } } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let (a, x) = self.iter.size_hint(); (a.saturating_sub(self.n), match x { Some(x) => Some(x.saturating_sub(self.n)), None => None }) } }
     impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Skip<I> { #[inline] fn next_back(&mut self) -> Option<I::Item> { if self.len() > 0 { self.iter.next_back() } else { None } } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Skip<I> {}
     #[derive(Clone)] pub struct TakeWhile<I, P> { iter: I, done: bool, predicate: P }
