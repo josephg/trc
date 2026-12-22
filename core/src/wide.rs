@@ -283,7 +283,7 @@ impl Fx<'_> {
     }
     fn next_wide(&mut self) { self.wnext = self.wides.get(self.wat).filter(|w| w.0 == self.strict).map_or(NONE, |w| w.1); }
     #[cold]
-    pub(super) fn first_wide(&mut self) { self.wat = self.wides.partition_point(|w| w.0 < self.strict); self.next_wide(); }
+    pub(super) fn first_wide(&mut self) { let n = self.lt.len() as u32; self.wat = self.wides.partition_point(|w| (w.0, w.1) < (self.strict, n)); self.next_wide(); }
     /// Runs `f`, again and again while it finds types to be wide that it took for others.
     pub fn retry<R>(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
         loop {
