@@ -225,7 +225,7 @@ impl Fx<'_> {
                 let mut e = e;
                 for &m in &[REF, m][(t != k::ANDAND) as usize..] { let ty = self.sh(e.ty()); let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty }; if mods(ty) == 0 || self.der(ty).0 != m { let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty)); self.err(m); } e = self.deref(e); }
                 self.pat1(e, 0, fl);
-                if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ)) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
+                if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != k::DOT) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
             }
             k::LB => self.slice_pat(e, mode, fl),
             k::LP => {
@@ -246,7 +246,7 @@ impl Fx<'_> {
                         if r != 0 { i = self.skip_rest(r, i, n, end, &mut rest); continue; }
                         if i >= n { self.err("too many elements in tuple pattern"); }
                         let et = self.telem(e.ty(), s0, i);
-                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let x = self.sub(p, o, e.ty(), i, et); self.part_of(i); self.pattern(x, mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let x = self.sub(p, o, e.ty(), i, et); self.part_of(i); self.pattern(x, mode, fl); }
                         i += 1;
                         if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
                     }
@@ -293,7 +293,7 @@ impl Fx<'_> {
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
-                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(fty, p, o, pm); self.pattern(E::new(fty, v), mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(ty, fty, p, o, pm); self.pattern(E::new(fty, v), mode, fl); }
                     } else {
                         let short = self.peek(1) != k::COLON;
                         let q = self.p;
@@ -306,7 +306,7 @@ impl Fx<'_> {
                         self.see_field(&self.g.fields[(fields + i) as usize], self.p);
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
-                        let fe = E::new(fty, self.part_v(fty, p, o, pm));
+                        let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
                         if short { let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { self.p += 2; self.part_of(i); self.pattern(fe, mode, fl); }
                     }
                     cnt += 1;
@@ -350,6 +350,8 @@ impl Fx<'_> {
             return self.is_num(v, ty, lo, fl);
         }
         self.p += 1;
+        // `a...b`
+        let t = if t == k::DOT2 && self.t() == k::DOT { if self.g.crate_at(self.p).edition.as_str() >= "2021" { fail(self.p - 1, "`...` range patterns are not allowed"); } self.p += 1; k::DOT2EQ } else { t };
         let u = self.t();
         let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
         if !ends && t == k::DOT2EQ { fail(self.p - 1, "inclusive range with no end"); }
@@ -482,7 +484,7 @@ impl Fx<'_> {
                 self.p = x.1;
             } else {
                 self.p = x.0;
-                if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else {
+                if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else {
                     let j = if after { l.len() - i } else { i } as u32;
                     let (q, off) = at(self, j, after);
                     if own { let i = if after { len.unwrap() - j } else { j }; self.note_field((p, o), ty, i, el, (q, off)); }
@@ -585,6 +587,13 @@ impl Fx<'_> {
         let num = |c: Cv, k: u8| match c { Cv::Num(v) => v as i64, Cv::At(o, off) => { let mut x = [0; 8]; let n = 1 << (k & 3); x[..n].copy_from_slice(&obj(o).bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), k) } };
         if mods(ty) != 0 {
             let (kd, to) = g.deref(ty);
+            // Made from a number.
+            if kd > MUTREF && !g.is_fat(ty) && match c { Cv::At(o, off) => obj(o).relocs.iter().all(|r| r.0 != off), _ => true } {
+                let v = num(c, g.pk);
+                self.num_node(t::USIZE, v as i128);
+                let r = E::new(t::USIZE, S(self.held(e)));
+                return self.is_num(r, t::USIZE, v as i128, fl);
+            }
             let Cv::At(o, off) = c else { fail(tk, "function pointers and raw pointers not derived from integers in patterns") };
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else { fail(tk, "unsupported: this pointer in a pattern") };
             if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }

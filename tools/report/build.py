@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""build.py OUTDIR : docs/TECHNIQUES.md -> OUTDIR/index.html and OUTDIR/techniques.md, and checks that no text was lost."""
+"""build.py OUTDIR [runtime] : docs/TECHNIQUES.md, or docs/research/runtime.md, -> OUTDIR/index.html and a copy of the Markdown, and checks that no text
+was lost. A line `<!-- figure: NAME -->` becomes the figure of that name (runtime.py)."""
 import html, re, sys, os
 from html.parser import HTMLParser
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 out = sys.argv[1]; os.makedirs(out, exist_ok=True)
-src = open(R + "/docs/TECHNIQUES.md").read()
+runtime = sys.argv[2:] == ["runtime"]
+src = open(R + ("/docs/research/runtime.md" if runtime else "/docs/TECHNIQUES.md")).read()
+if runtime: import runtime as rt
 def inline(t):
     parts = re.split(r"(`[^`]+`)", t); o = []
     for p in parts:
@@ -37,6 +40,7 @@ def lst(i, ind):
 while i < len(L):
     l = L[i]
     if not l.strip(): i += 1
+    elif m := re.fullmatch(r"<!-- figure: (\w+) -->", l): H.append(f"\1{m[1]}\1"); i += 1
     elif l.startswith("```"):
         j = i + 1
         while not L[j].startswith("```"): j += 1
@@ -59,14 +63,16 @@ while i < len(L):
         assert p, l
         H.append(f"<p>{inline(' '.join(p))}</p>")
 body = "\n".join(H)
+if runtime: src = re.sub(r"(?m)^<!-- figure: \w+ -->$", "", src)
 # Every word and number of the source must be in the page, in order.
 class T(HTMLParser):
     def __init__(s): super().__init__(); s.t = []
     def handle_data(s, d): s.t.append(d)
-t = T(); t.feed(body); norm = lambda s: re.findall(r"[A-Za-z0-9]+", s)
+t = T(); t.feed(re.sub("\1\\w+\1", "", body)); norm = lambda s: re.findall(r"[A-Za-z0-9]+", s)
 a = norm("".join(x if x.strip() else " " for x in [re.sub(r"$", " ", d) for d in t.t]))
-plain = re.sub(r"(?m)^```.*$", "", src); plain = re.sub(r"(?m)^\s*\d+\. ", "", plain); plain = re.sub(r"\A# .*", "", plain)
+plain = re.sub(r"(?m)^```.*$", "", src); plain = re.sub(r"(?m)^\s*\d+\. ", "", plain); plain = re.sub(r"\A# .*", "", plain); plain = re.sub(r"(\[[^\]]+\])\(https?://[^)\s]+\)", r"\1", plain)
 assert "".join(a) == "".join(norm(plain)), "text lost in conversion"
+if runtime: rt.write(out, body, nav, src); print(len(a), "words checked,", len(nav), "sections"); sys.exit()
 bars = [("Lexer", 69, 37), ("Parse, check, build IR", 184, 92), ("Code generation", 59, 33), ("Items and signatures", 12, 7), ("Linking and signing", 7, 3), ("C library", 6, 4)]
 fig = "".join(f'<div class=row><span>{n}</span><div class=track><i style="width:{c/92*100:.1f}%"></i></div><b>{c}</b><small>{k}</small></div>' for n, k, c in bars)
 pend = "PGO-PENDING" in src.replace("- `PGO-PENDING` marks", "")

@@ -2,6 +2,7 @@
 # tools/latefuzz.py DERUST [-j JOBS] [-s FIRST_SEED] [-n PROGRAMS]: programs in which only a later statement shows what a
 # reference refers to (a `str`, a slice, something thin), compared with rustc. Programs that rustc rejects do not count.
 # With -g: generic fns with a parameter `T: ?Sized`, each called with several sized and unsized types.
+# With -d: random traits, supertraits, associated types and impls, all used through `dyn`.
 import argparse, collections, concurrent.futures, os, random, resource, subprocess, sys, tempfile
 HEAD='''use std::mem::{size_of_val, align_of_val};
 extern "C" { fn putchar(c: i32) -> i32; }
@@ -96,14 +97,97 @@ def prog(r, gen=False):
         return HEAD+GHEAD+'\n'.join(fs)+'\nfn main() { '+' '.join(f'f{j}({p});' for j in range(3) for p in r.sample(GPAIRS,4))+' }\n'
     for j in range(4): fs.append(f'fn f{j}{r.choice(["","","<T>"])}() {{ {block()} }}')
     return HEAD+'\n'.join(fs)+'\nfn main() { '+' '.join(f'f{j}{"::<u8>" if f"fn f{j}<T>" in fs[j] else ""}();' for j in range(4))+' }\n'
+DHEAD='''use std::mem::{size_of_val, align_of_val, ManuallyDrop};
+extern "C" { fn putchar(c: i32) -> i32; }
+fn num(n: usize) { if n > 9 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
+fn show(n: usize) { num(n); unsafe { putchar(32); } }
+trait Enc { fn enc(&self) -> usize; }
+impl Enc for usize { fn enc(&self) -> usize { *self % 9973 } } impl Enc for u8 { fn enc(&self) -> usize { *self as usize } } impl Enc for u32 { fn enc(&self) -> usize { *self as usize % 9973 } } impl Enc for () { fn enc(&self) -> usize { 1 } }
+impl Enc for f64 { fn enc(&self) -> usize { (*self * 4.0) as usize } } impl Enc for u128 { fn enc(&self) -> usize { (*self >> 64) as usize + *self as usize % 9973 } } impl Enc for [u16; 3] { fn enc(&self) -> usize { self[0] as usize + self[2] as usize * 3 } }
+impl<A: Enc, B: Enc> Enc for (A, B) { fn enc(&self) -> usize { self.0.enc() * 7 + self.1.enc() } } impl<T: Enc> Enc for Option<T> { fn enc(&self) -> usize { match self { Some(x) => x.enc() + 1, None => 0 } } } impl Enc for str { fn enc(&self) -> usize { self.len() * 10 } } impl<T: Enc + ?Sized> Enc for &T { fn enc(&self) -> usize { (**self).enc() + 2 } }
+struct D(usize); impl Drop for D { fn drop(&mut self) { show(self.0 + 500); } }
+struct W<T: ?Sized> { a: u8, b: u16, t: T }
+struct V<T: ?Sized> { d: D, w: W<T> }
+'''
+def dynprog(r):
+    TY=[('usize',['7usize','123']),('u8',['3u8','200']),('u32',['9u32']),('()',['()']),('f64',['1.5','2.25']),('u128',['5u128 << 64','77u128']),('[u16; 3]',['[1u16, 2, 3]']),('(u8, usize)',['(4u8, 9usize)']),('Option<u32>',['Some(5u32)','None']),('(u32, [u16; 3])',['(6u32, [4u16; 3])']),('&str',['"ab"','"xyz"'])]
+    rty=lambda ref=True: r.choice(TY if ref else TY[:-1])
+    n=r.randint(2,5); X=r.random; tr=[]
+    for i in range(n):
+        sup=[(j,r.choice(['X','u8','u32']) if X()<.6 else 'X') for j in r.sample(range(i),min(i,r.choice([0,1,1,2,2,3])))]
+        gen=X()<.4; own=[(j,p if gen or p!='X' else 'u8') for j,p in sup]
+        o=rty(False)[0] if X()<.35 else None; ms=[]
+        for j in range(r.randint(1 if not own else 0,3)):
+            args=[rty() for _ in range(r.randint(0,3))]; ret=rty(False)
+            ms.append(dict(name=f'm{i}_{j}',mut=X()<.4,args=args,ret=ret,x=gen and X()<.5,prov=X()<.35,sized=X()<.12,o=o is not None and X()<.6))
+        tr.append(dict(i=i,sup=own,gen=gen,o=o,ms=ms,auto=X()<.15))
+    def closure(i,p,out):
+        if (i,p) in out: return out
+        out.append((i,p))
+        for j,q in tr[i]['sup']: closure(j,(p if q=='X' else q) if tr[j]['gen'] else None,out)
+        return out
+    def dname(i,p):
+        l=[p] if tr[i]['gen'] else []; done=set()
+        for j,q in closure(i,p,[]):
+            if tr[j]['o'] and j not in done: done.add(j); l.append(f"O{j} = {tr[j]['o']}")
+        return f'T{i}'+('<'+', '.join(l)+'>' if l else '')
+    VAL={'u8':'11u8','u32':'12u32'}
+    def call(m,recv,p): return f"{recv}.{m['name']}({', '.join([r.choice(a[1]) for a in m['args']]+([VAL[p] if p in VAL else 'x'] if m['x'] else []))})"
+    out=[DHEAD]
+    for t in tr:
+        i=t['i']; b=[f"T{j}<{q}>" if tr[j]['gen'] else f'T{j}' for j,q in t['sup']]+(['Send'] if t['auto'] else [])
+        s=f"trait T{i}{'<X: Enc + Copy>' if t['gen'] else ''}{': '+' + '.join(b) if b else ''} {{ "
+        if t['o']: s+=f'type O{i}: Enc; fn o{i}(&self) -> Self::O{i}; '
+        for m in t['ms']:
+            sig=f"fn {m['name']}(&{'mut ' if m['mut'] else ''}self{''.join(f', a{k}: {a[0]}' for k,a in enumerate(m['args']))}{', x: X' if m['x'] else ''}) -> {m['ret'][0]}{' where Self: Sized' if m['sized'] else ''}"
+            m['sig']=sig; m['body']=f"{{ show({'+'.join([str(r.randint(1,90))]+[f'a{k}.enc()' for k in range(len(m['args']))]+(['x.enc()'] if m['x'] else []))}); "
+            s+=sig+(' '+m['body']+(f"show(self.o{i}().enc()); " if t['o'] and not m['sized'] else '')+f"{r.choice(m['ret'][1])} }} " if m['prov'] else '; ')
+        out.append(s+'}')
+    ST=['u8','(u64, u8)','','[u8; 5]','D','(u8, D)','u128','(D, D)','usize']; EX={'u8':'2u8','(u64, u8)':'(3u64, 4u8)','':'','[u8; 5]':'[5u8; 5]','D':'D(6)','(u8, D)':'(7u8, D(8))','u128':'9u128','(D, D)':'(D(10), D(11))','usize':'12usize'}
+    ss=[(k,r.choice(ST),X()<.2) for k in range(r.randint(1,3))]
+    for k,f,al in ss:
+        out.append(f"{'#[repr(align(16))] ' if al else ''}struct S{k}(usize{', '+f if f else ''});")
+        for t in tr:
+            i=t['i']; s=f"impl{'<X: Enc + Copy>' if t['gen'] else ''} T{i}{'<X>' if t['gen'] else ''} for S{k} {{ "
+            if t['o']: s+=f"type O{i} = {t['o']}; fn o{i}(&self) -> {t['o']} {{ {next(a[1][0] for a in TY if a[0]==t['o'])} }} "
+            for m in t['ms']:
+                if not m['prov'] or X()<.3: s+=m['sig'].replace(' where Self: Sized','' if X()<.5 else ' where Self: Sized')+' '+m['body']+f"{'self.0 += 1; ' if m['mut'] else ''}show(self.0); {r.choice(m['ret'][1])} }} "
+            out.append(s+'}')
+    def calls(i,p,recv):
+        l=[]
+        for j,q in closure(i,p,[]):
+            if tr[j]['o'] and not tr[j]['gen']: l.append(f'show({recv}.o{j}().enc());')
+            for m in tr[j]['ms']:
+                if m['sized']: continue
+                # Two instances of one generic trait make `x.m()` ambiguous.
+                if sum(a==j for a,_ in closure(i,p,[]))>1: l.append(f"show({call(m,f'T{j}::<{q}>',q).replace('(',f'(&{chr(109)+chr(117)+chr(116)+chr(32) if m[chr(109)+chr(117)+chr(116)] else str()}*{recv}, ',1).replace(', )',')')}.enc());")
+                else: l.append(f'show({call(m,recv,q)}.enc());')
+        r.shuffle(l); return ' '.join(l[:6])
+    main=[]
+    for t in tr:
+        i=t['i']; p=r.choice(['u8','u32']) if t['gen'] else None; d=dname(i,p); cl=closure(i,p,[])
+        up=' '.join(f"{{ let y: &mut dyn {dname(j,q)} = &mut *x; {calls(j,q,'y')} show(size_of_val(y)); }}" for j,q in r.sample(cl,min(len(cl),3)))
+        out.append(f"fn t{i}(x: &mut dyn {d}) {{ show(size_of_val(x)); show(align_of_val(x)); {calls(i,p,'x')} {up} }}")
+        b=f"T{i}{f'<{p}>' if p else ''}"
+        out.append(f"fn g{i}<Q: ?Sized + {b}>(x: &mut Q) {{ show(size_of_val(x)); {calls(i,p,'x')} }}")
+        out.append(f"fn w{i}(x: &mut V<dyn {d}>) {{ show(size_of_val(x)); show(align_of_val(&x.w)); show(x.d.0 + x.w.a as usize + x.w.b as usize); {{ let y = &mut x.w.t; {calls(i,p,'y')} }} g{i}(&mut x.w.t); }}")
+        for k,f,al in ss:
+            e=f"S{k}({r.randint(1,99)}{', '+EX[f] if f else ''})"
+            main.append(f'{{ let mut s = {e}; t{i}(&mut s); g{i}(&mut s); {{ let x: &mut dyn {d} = &mut s; g{i}(x); }} }}')
+            main.append(f'{{ let mut s = V {{ d: D(20), w: W {{ a: 1, b: 2, t: {e} }} }}; w{i}(&mut s); }}')
+            if X()<.5: main.append(f"{{ let mut s = ManuallyDrop::new({e}); let x: &mut (dyn {d} + Send) = &mut *s; unsafe {{ std::ptr::drop_in_place(x); }} }}")
+            if X()<.5: main.append(f"{{ let mut s = ManuallyDrop::new(V {{ d: D(21), w: W {{ a: 1, b: 2, t: {e} }} }}); let x: &mut V<dyn {d}> = &mut *s; unsafe {{ std::ptr::drop_in_place(x); }} }}")
+    r.shuffle(main)
+    return '\n'.join(out)+'\nfn main() {\n'+'\n'.join(main)+'\n}\n'
 def run(cmd, t):
     try: p = subprocess.run(cmd, capture_output=True, timeout=t, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (20, 20)))
     except subprocess.TimeoutExpired: return 'timeout', b'', b''
     return p.returncode, p.stdout, p.stderr
+def make(seed, gen): r = random.Random(seed); return dynprog(r) if gen == 'd' else prog(r, gen)
 def one(derust, tmp, seed, gen):
     b = os.path.join(tmp, str(seed))
     try:
-        with open(b + '.rs', 'w') as f: f.write(prog(random.Random(seed), gen))
+        with open(b + '.rs', 'w') as f: f.write(make(seed, gen))
         if run(['rustc', '--edition', '2021', '-A', 'warnings', b + '.rs', '-o', b + '.r'], 60)[0] != 0: return seed, 'invalid', ''
         c, _, e = run([derust, b + '.rs', '-o', b + '.d'], 10)
         if c != 0: return seed, 'rejected', e.decode(errors='replace').split('\n')[0]
@@ -113,9 +197,9 @@ def one(derust, tmp, seed, gen):
         for e in ('.rs', '.r', '.d'):
             if os.path.exists(b + e): os.remove(b + e)
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('derust'); a.add_argument('-g', action='store_true'); a.add_argument('-j', type=int, default=4); a.add_argument('-s', type=int, default=0); a.add_argument('-n', type=int, default=200); a.add_argument('--show', type=int, help='print the program of a seed')
+    a = argparse.ArgumentParser(); a.add_argument('derust'); a.add_argument('-g', action='store_true'); a.add_argument('-d', dest='g', action='store_const', const='d'); a.add_argument('-j', type=int, default=4); a.add_argument('-s', type=int, default=0); a.add_argument('-n', type=int, default=200); a.add_argument('--show', type=int, help='print the program of a seed')
     a = a.parse_args()
-    if a.show is not None: print(prog(random.Random(a.show), a.g)); return
+    if a.show is not None: print(make(a.show, a.g)); return
     n = collections.Counter(); bad = 0
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(a.j) as ex:
         for seed, k, m in ex.map(lambda s: one(os.path.abspath(a.derust), tmp, s, a.g), range(a.s, a.s + a.n)):

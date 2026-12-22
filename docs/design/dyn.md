@@ -85,8 +85,14 @@ A test if a set is empty for each instance, nothing per expression. The first bo
 Each is mergeable, with tests against rustc on all three targets.
 1. Second body, for `str` and slices; `?Sized` parameters accept them; provided methods on them; matching by `?Sized`. **Built.** No new operations were needed: the two words of an open pointer are put together and taken apart with `COPY` through a pair in memory.
 2. Unsized associated types (`Deref::Target`), structs with an unsized last field, casts of raw pointers. **Built.** `Adt.tail` names the type a struct ends in; the size of a value is `PER` times the metadata plus `FIXED`, rounded up. Open pointers are put together where a reference is made (`pack_ref`), not where a value is read: a test in `rv` and `cls` cost 0.8% on r100 although no program there has a second body.
-3. `dyn`: type, object safety, vtables, calls, drop, `&dyn`.
-4. Upcasting, `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, `self: Box<Self>` and by value.
+3. `dyn`: type, object safety, vtables, calls, drop, `&dyn`, upcasting. **Built**, in core/src/object.rs, with these choices:
+   - `Tk::Dyn(shape, types)`. The shape is a run in `G::shapes`: trait, given associated types, auto traits. The types are a tuple, so that inference and substitution treat them as those of a struct.
+   - A call of a trait's fn with `Self = dyn A` *is* the virtual call: the code generator sees that `Self` is an object (`fn_virt`) and loads the slot. Generic bodies need nothing. Only where the address of such a fn is taken a body is made (`pass_on`).
+   - A vtable is an ordinary constant with relocations to code, found by (type, trait reference). Slots are numbered per instance (`slots`), as `A<T>` and `A<u8>` may turn out to be the same supertrait; so is the step to the vtable of a supertrait (`intr::UPCAST`).
+   - `dyn Fn*`: slot 3 takes the address of the value, calls it and drops it (`FONCE`); slot 4 serves `FnMut` and `Fn`. Closures with captures go in directly, all other callables through a shim (`FSHIM`).
+   - Size, alignment and drop of a type that ends in an object are fns of the instance (`with_meta`), called with the metadata.
+   - Which traits have objects is checked where the text names the type, once per shape, as soon as the signatures are known (`check_shape`).
+4. `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, `self: Box<Self>` and by value.
 5. `Box<dyn A>` and then `fmt`, as far as real files of core need it.
 
 ## Risks

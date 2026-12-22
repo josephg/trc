@@ -182,14 +182,16 @@ impl Emit for Cg<Arm64> {
             self.saves(0x29000000);
         }
         if self.frame != 0 { self.sp(0xd1000000); }
+        if self.over() { let lg = 31 - self.aligns.leading_zeros(); self.w(0x910003e0 | A); self.w(0x9240001f | (64 - lg) << 16 | (63 - lg) << 10 | A << 5); } // mov x16,sp; and sp,x16,#-align
     }
     fn leave(&mut self) {
         let save = self.save();
-        if self.frame != 0 { self.sp(0x91000000); }
+        if self.over() { self.w(0x910003bf); } else if self.frame != 0 { self.sp(0x91000000); }
         if save != 0 { self.saves(0x29400000); self.w(0xa8c00000 | FP | 30 << 10 | SP << 5 | (save / 8) << 15); }
         self.w(0xd65f03c0);
     }
-    fn stack_param(&self, i: usize) -> i32 { let f = if self.frame < 4096 { self.frame } else { (self.frame + 4095) & !4095 }; (f + self.save()) as i32 + (i as i32 - 8) * 8 }
+    const KEEPSP: u64 = 0;
+    fn stack_param(&self, i: usize) -> (u32, i32) { if self.over() { return (FP, self.save() as i32 + (i as i32 - 8) * 8); } let f = if self.frame < 4096 { self.frame } else { (self.frame + 4095) & !4095 }; (SP, (f + self.save()) as i32 + (i as i32 - 8) * 8) }
     fn give(&mut self, b: &Ir, ins: Inst) {
         if ins.b != NOREF { let y = self.reg(b, ins.b, B); let x = self.reg(b, ins.a, A); if y == 0 { self.mov(B, 0); self.mov(0, x); self.mov(1, B); } else if x == 1 { self.mov(A, 1); self.mov(1, y); self.mov(0, A); } else { self.mov(1, y); self.mov(0, x); } } else { let x = self.reg(b, ins.a, 0); self.mov(0, x); }
     }
