@@ -17,12 +17,13 @@ if [ $pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; els
 (cd core && cargo build --release 2>&1 | grep -E '^(error|warning: unused)' -A9) && { echo BUILD FAILED; exit 1; }; fi
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
-all=(tests/run*/*.rs tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
+all=(tests/run*/*.rs tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
   *) wasm+=("$f");; esac; done
+here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); cuts=(tests/*_chunks/*.rs tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
 for f in "${all[@]}" "${big[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need tests 183 "${all[@]}"; need wasm 180 "${wasm[@]}"; need cuts 118 "${cuts[@]}"
-( tests/target.sh $D $host "${all[@]}" || touch $T/bad ) &
+need tests 183 "${here[@]}"; need wasm 180 "${wasm[@]}"; need cuts 118 "${cuts[@]}"
+( tests/target.sh $D $host "${here[@]}" || touch $T/bad ) &
 ( tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad ) &
 ( python3 tools/hashes.py $D "${all[@]}" "${big[@]}" > $T/h || touch $T/bad; cat $T/h ) &
 ( tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad ) &

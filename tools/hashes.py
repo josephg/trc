@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """hashes.py COMPILER [-j LIST] FILES.. : for each target one hash over what COMPILER makes of all FILES. The output must be the same for every -j, and
-the hash on every host. tests/run_libc is not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
+the hash on every host. tests/run_libc and run_linux are not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
 import hashlib, os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 cc, *files = sys.argv[1:]; js = '1,2,5,8'
@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as d:
         except subprocess.TimeoutExpired: r, e = None, 'hangs'
         if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
         h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h
-    jobs = [(t, f, j) for t in T for f in files if not ('wasm' in t and 'run_libc' in f) for j in js]
+    jobs = [(t, f, j) for t in T for f in files if not ('wasm' in t and ('run_libc' in f or 'run_linux' in f)) for j in js]
     with ThreadPoolExecutor(int(os.environ.get('JOBS', 6))) as ex: h = dict(zip(jobs, ex.map(one, enumerate(jobs))))
 for t in T:
     fs = [f for f in files if (t, f, js[0]) in h]
