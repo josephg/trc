@@ -2363,7 +2363,7 @@ impl<'g> Fx<'g> {
                 self.postfix::<DR>(e)
             }
             _ => {
-                if matches!(t & 63, k::LP | k::LB | k::LC | k::IDENT | k::MACID) | (t == kw(s::UNSAFE)) && self.may_hold() { if let Some(e) = self.held_prim() { return self.postfix::<DR>(e); } }
+                if matches!(t & 63, k::LP | k::LB | k::LC | k::IDENT | k::MACID) | (t == kw(s::UNSAFE)) | (t == kw(s::SELFTY)) && self.may_hold() { if let Some(e) = self.held_prim() { return self.postfix::<DR>(e); } }
                 // No destination for a number or a pointer: this may be the left side of an operator that makes one of a struct.
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }

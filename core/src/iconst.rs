@@ -28,18 +28,25 @@ impl Fx<'_> {
         let g = self.g;
         let mut q = self.p;
         if self.t() & 63 == k::MACID { q += 2; } else if self.t() == kw(s::UNSAFE) { q += 1; }
-        if self.t() & 63 == k::IDENT {
-            if self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH { return false; }
+        if self.t() & 63 == k::IDENT || self.t() == kw(s::SELFTY) {
+            if self.t() & 63 == k::IDENT && self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH { return false; }
+            let mut last = g.tok(q);
             q += 1;
-            while g.tok(q) == k::PATH { if matches!(g.tok(q + 1), k::LT | k::SHL) { q = g.skip_angles(q + 1); } else { q += 2; } }
-            if g.tok(q) == k::DOT { return !self.cmode; }
-            if g.tok(q) & 63 != k::LP && (g.tok(q) & 63 != k::LC || self.nostruct) { return false; }
+            while g.tok(q) == k::PATH { if matches!(g.tok(q + 1), k::LT | k::SHL) { q = g.skip_angles(q + 1); } else { last = g.tok(q + 1); q += 2; } }
+            match g.tok(q) & 63 {
+                k::DOT => return !self.cmode,
+                // Nearly all calls are of fns.
+                k::LP if last & 63 == k::IDENT && g.patsym.raw_get(last >> 6) & 1 == 0 => return false,
+                k::LP => {}
+                k::LC if !self.nostruct => {}
+                _ => return false,
+            }
         }
-        let e = q + (g.tok(q) >> 6) + 1;
-        if !matches!(g.tok(e) & 63, k::DOT | k::LB) || g.tok(e) & 63 == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT) { return false; }
-        // Most have a variable in them.
+        // Most have a variable in them. What is behind them is far away.
         let t = g.tok(q + 1);
-        !(t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH) && t != kw(s::SELF) && !self.cmode && self.mutp != self.p
+        if t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return false; }
+        let e = q + (g.tok(q) >> 6) + 1;
+        matches!(g.tok(e) & 63, k::DOT | k::LB) && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT)) && self.mutp != self.p
     }
     /// That primary, if it is constant.
     #[cold]
