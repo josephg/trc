@@ -32,13 +32,13 @@ fuzz      --fuzz --lines 600
 fuzz_p    --fuzz --panics --lines 600
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed.
-RUNS="1 1 1 4 8"                         # thread counts, one training run each
+RUNS="1 4 8"                             # thread counts, one training run each
 # ---
 
 if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do cat tests/$d/*.rs; done; cat tools/gen/Cargo.* tools/gen/src/*.rs; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
 src=$(cd "${src:-$R}" && pwd); [ -f "$src/$crate/Cargo.toml" ] || die "no crate $src/$crate"
 out=${out:-$src/target/pgo/$crate}; mkdir -p "$out"; out=$(cd "$out" && pwd)
-case $crate in core) name=derust;; baseline) name=minibase;; *) die "unknown crate $crate";; esac
+case $crate in core) name=derust;; baseline) name=minibase RUNS=none;; *) die "unknown crate $crate";; esac
 rm -f "$out/$name-pgo"; rm -rf "$out/raw" "$out/exe"; mkdir -p "$out/raw" "$out/exe"
 # RUSTFLAGS in the environment would replace the flags of .cargo/config.toml (target-cpu, and with it the AVX-512 lexer).
 # Flags given with --config are added to them instead.
@@ -75,21 +75,43 @@ while read -r n opts; do
   inputs+=("$out/in/$n.rs"); seed=$((seed + 1))
 done < <(programs)
 
-raws=() used=() skipped=0 i=0
+raws=() par=() used=() skipped=0 i=0
 for f in "${inputs[@]}"; do
   i=$((i + 1)); mine=(); ok=1; r=0
-  for j in $RUNS; do
+  for j in $RUNS; do j="-j $j"; [ $crate = core ] || j= # baseline has no -j
     raw=$out/raw/$i.${#mine[@]}.profraw; mine+=("$raw")
-    LLVM_PROFILE_FILE=$raw "$out/instr/release/$name" "$f" -o "$out/exe/$i" -j $j > /dev/null 2> "$out/run.log" || { ok=; break; }
+    LLVM_PROFILE_FILE=$raw "$out/instr/release/$name" "$f" -o "$out/exe/$i" $j > /dev/null 2> "$out/run.log" || { ok=; break; }
     [ -s "$raw" ] || die "no profile was written for $f"
   done
-  if [ -n "$ok" ]; then raws+=("${mine[@]}"); used+=("$i:$f"); else
+  if [ -n "$ok" ]; then raws+=("${mine[0]}"); par+=("${mine[@]:1}"); used+=("$i:$f"); else
     [ -n "$rejects" ] || { head -5 "$out/run.log" >&2; die "the instrumented compiler failed on $f"; }
     skipped=$((skipped + 1)); rm -f "$out/exe/$i"; echo "pgo.sh: not trained on ${f##*/}: $(head -1 "$out/run.log")"; fi
 done
 [ ${#used[@]} -gt $skipped ] || die "$skipped of ${#inputs[@]} training programs were rejected"
 
-"$pd" merge -o "$out/new.profdata" "${raws[@]}"
+# Serial runs give the same counts every time, parallel runs do not, and the smallest difference changes the binary. So parallel
+# runs contribute only the functions that no serial run enters, with counts rounded to a power of two
+# and rare events (lost races) dropped.
+"$pd" merge --text -o "$out/serial.txt" "${raws[@]}"; : > "$out/par.txt"
+if [ ${#par[@]} != 0 ]; then "$pd" merge --text -o "$out/par.txt" "${par[@]}"; fi
+python3 -I - "$out" <<'P'
+import sys
+def read(name): # name -> (lines before the counts, counts); a record is: name, hash, number of counters, counters
+    d = {}
+    for rec in open(f'{sys.argv[1]}/{name}.txt').read().split('\n\n'):
+        l = [x for x in rec.split('\n') if x and x[0] not in '#:']
+        if l: n = int(l[2]); d[l[0]] = (l[:3], [int(x) for x in l[3:3 + n]]); assert len(l) == 3 + n, l[0]
+    return d
+serial, par, added = read('serial'), read('par'), 0
+with open(f'{sys.argv[1]}/merged.txt', 'w') as f:
+    f.write(':ir\n')
+    for k in sorted(serial | par):
+        h, c = serial.get(k) or par[k]
+        if not any(c) and k in par and any(par[k][1]): h, c = par[k]; c = [1 << (x * x // 2).bit_length() // 2 if x > 7 else 0 for x in c]; added += 1
+        f.write('\n'.join(h + [str(x) for x in c]) + '\n\n')
+print(f'pgo.sh: {added} functions run only with several threads')
+P
+"$pd" merge -o "$out/new.profdata" "$out/merged.txt"
 prof=$out/$(git hash-object "$out/new.profdata" | cut -c1-16).profdata # a new name when the content changes, so that cargo sees it
 mv "$out/new.profdata" "$prof"
 nf=$("$pd" show "$prof" | sed -n 's/^Total functions: //p'); [ "${nf:-0}" -gt 100 ] || die "the merged profile covers only ${nf:-0} functions"
@@ -100,6 +122,6 @@ grep -E '^warning: .*(profil|hash mismatch|prof data)' "$out/use.log" > "$out/wa
 bad=$(grep -vc 'no profile data available .* up to 0 count discarded' "$out/warn.log" || true) none=$(($(wc -l < "$out/warn.log") - bad))
 [ "$bad" = 0 ] && [ $none -lt $((nf / 50)) ] || { grep -v ' up to 0 count' "$out/warn.log" | head -5 >&2; die "stale profile: $bad functions do not match, $none of $nf are missing"; }
 for u in "${used[@]}"; do i=${u%%:*} # the optimised compiler must produce what the instrumented one did
-  "$out/use/release/$name" "${u#*:}" -o "$out/exe/pgo" -j 1 > /dev/null 2>&1 && cmp -s "$out/exe/pgo" "$out/exe/$i" || die "wrong output for ${u#*:}"; done
+  "$out/use/release/$name" "${u#*:}" -o "$out/exe/pgo" $([ $crate != core ] || echo -j 1) > /dev/null 2>&1 && cmp -s "$out/exe/pgo" "$out/exe/$i" || die "wrong output for ${u#*:}"; done
 cp "$out/use/release/$name" "$out/$name-pgo.new"; mv "$out/$name-pgo.new" "$out/$name-pgo"
 echo "built $out/$name-pgo (trained on ${#used[@]} programs, $skipped skipped, $nf functions, profile $(basename "$prof" .profdata))"
