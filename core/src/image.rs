@@ -5,7 +5,7 @@
 //! are tokens; those that are needed are compiled with the program (`instances`). Hash tables stay as they are and are asked when those of the program
 //! know nothing. An image holds all crates that its own needs, so a compilation stands on one: if its dependencies are in several, `stand` makes one
 //! that has them all, from the text that is in the others.
-use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, target::{self, Target}, util::*};
+use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, par, target::{self, Target}, util::*};
 use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::Arc};
 
 /// Which compiler this is.
@@ -15,6 +15,8 @@ const MAGIC: u64 = u64::from_le_bytes(*b"derust 1");
 const ALIGN: usize = 1 << 14;
 /// Below this, copying is cheaper than a mapping of its own.
 const SMALL: usize = 32 << 10;
+/// The sum of a file is one over those of pieces of this size.
+const CHUNK: usize = 1 << 20;
 /// Longest text of the names in `Info`: more is damage.
 const LONG: usize = 1 << 24;
 
@@ -43,6 +45,13 @@ pub fn hash(t: &[u8]) -> u64 {
     last[..l.remainder().len()].copy_from_slice(l.remainder());
     for i in 0..4 { h[i] = mix(h[i] ^ w(&last[i * 8..i * 8 + 8]), 0xa076_1d64_78bd_642f); }
     h.iter().fold(t.len() as u64, |a, b| mix(a ^ b, 0xe703_7ed1_a0b4_28db).rotate_left(23))
+}
+/// Of a file, whose head is still empty or taken as such.
+fn whole_sum(f: &[u8]) -> u64 {
+    let mut first = f[..CHUNK.min(f.len())].to_vec();
+    first[..HEAD_LEN].fill(0);
+    let l: Vec<u64> = f.chunks(CHUNK).enumerate().map(|(i, c)| hash(if i == 0 { &first } else { c })).collect();
+    hash(bytes(&l))
 }
 /// Hash of a symbol's key. Not that of `Syms`: this table is dense.
 #[inline]
@@ -136,7 +145,7 @@ fn close(g: &G) {
     for a in b.adts as usize..g.adts.len() { let a = g.adts[a]; for f in a.f0..a.f0 + a.nf { let f = g.fields.at(f as usize); if gp(f.ty) != 0 { f.vis |= LEAK; } } }
 }
 /// The image of the crate just read, with all it depends on. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
-pub fn save(g: &G) -> Vec<u8> {
+pub fn save(g: &G, threads: usize) -> &'static mut [u8] {
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() { g.mac.defs.push(unsafe { (*g.mac.list.read(i as u32)).def() }); }
@@ -166,19 +175,35 @@ pub fn save(g: &G) -> Vec<u8> {
     let names = names(&g.names);
     let mut types: Vec<u64> = vec![];
     for i in 0..16 { h.parts[i] = types.len() as u64; types.extend(g.tymap.dump(i)); }
-    let mut f = vec![0u8; ALIGN];
-    let total: usize = l.iter().map(|x| x.2.len() + ALIGN).sum();
-    f.reserve(total + bytes(&types).len() + bytes(&names).len() + bytes(&keys).len() * 5 + (1 << 20));
-    let mut put = |b: &[u8]| { if b.len() > SMALL { f.resize(f.len().next_multiple_of(ALIGN), 0); } let at = f.len(); f.extend_from_slice(b); f.resize(f.len().next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 }), 0); (at as u64, b.len() as u64) };
+    let (mut end, mut all) = (ALIGN, vec![]);
+    let mut put = |b: &[u8]| {
+        // What gets a mapping of its own fills whole pages.
+        let n = if b.len() > SMALL { ALIGN } else { 64 };
+        let at = end.next_multiple_of(n);
+        end = (at + b.len()).next_multiple_of(n);
+        all.push((at, b.as_ptr() as usize, b.len()));
+        (at as u64, b.len() as u64)
+    };
     let secs: Vec<Sec> = l.iter().map(|&(region, at, b)| { let (off, len) = put(b); Sec { region, _pad: 0, at: at as u64, off, len } }).collect();
-    h.info = put(&info.pack()); h.secs = put(bytes(&secs)); h.symtab = put(bytes(&symtab)); h.keys = put(bytes(&keys)); h.names = put(bytes(&names)); h.types = put(bytes(&types));
+    let info = info.pack();
+    h.info = put(&info); h.secs = put(bytes(&secs)); h.symtab = put(bytes(&symtab)); h.keys = put(bytes(&keys)); h.names = put(bytes(&names)); h.types = put(bytes(&types));
     if std::env::var_os("SUBT").is_some() {
         for (i, n) in NAMES.iter().enumerate() { eprintln!("  {n:9} {:9} bytes", l.iter().filter(|x| x.0 as usize == i).map(|x| x.2.len()).sum::<usize>()); }
         eprintln!("  names     {:9} bytes\n  types     {:9} bytes\n  symtab    {:9} bytes", h.names.1, h.types.1, h.symtab.1 + h.keys.1);
     }
-    // Whole pages: maps end there.
-    f.resize(f.len().next_multiple_of(ALIGN), 0);
-    (h.size, h.sum) = (f.len() as u64, hash(&f[ALIGN..]));
+    let size = end.next_multiple_of(ALIGN);
+    let f = reserve(size) as usize;
+    let sums = par::map(threads, size.div_ceil(CHUNK), |_| (), |_, i| {
+        let (s, e) = (i * CHUNK, ((i + 1) * CHUNK).min(size));
+        for &(at, b, n) in &all[all.partition_point(|x| x.0 + x.2 <= s)..] {
+            if at >= e { break; }
+            let (x, y) = (at.max(s), (at + n).min(e));
+            unsafe { std::ptr::copy_nonoverlapping((b + x - at) as *const u8, (f + x) as *mut u8, y - x); }
+        }
+        hash(unsafe { std::slice::from_raw_parts((f + s) as *const u8, e - s) })
+    });
+    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
+    (h.size, h.sum) = (size as u64, hash(bytes(&sums)));
     h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
     f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
     f
@@ -247,7 +272,7 @@ pub fn open(path: &str, target: &Target) -> Result<Arc<Image>, String> {
     let map = map_shared(&file, at, h.size as usize).map_err(io)?;
     let time = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
     // Within another file it is part of the compiler.
-    if whole && time != h.mtime && hash(&map[ALIGN..]) != h.sum { return Err(bad("the file is damaged")); }
+    if whole && time != h.mtime && whole_sum(map) != h.sum { return Err(bad("the file is damaged")); }
     let info = Info::unpack(cut(map, h.info)).ok_or_else(|| bad("the file is damaged"))?;
     Ok(Arc::new(Image { path: path.into(), file, at, map, head: h, info }))
 }

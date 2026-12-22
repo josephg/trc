@@ -260,7 +260,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let r = guard(|| signatures(g, threads, o.lib));
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("sigs");
-    let mut lib = vec![];
+    let mut lib: &mut [u8] = &mut [];
     if o.lib && (trusted || !(o.rlib.is_empty() && o.rmeta.is_empty())) {
         if let Err(e) = guard(|| {
             let files = g.files.list(g.base.cuts);
@@ -269,10 +269,10 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
             let count = |own: bool| g.files.all().iter().filter(|c| own || c.base < g.base.tok).map(|c| c.file as *const _ as usize).collect::<std::collections::HashSet<_>>().len() as u32;
             c.files = (count(false), count(true));
             c.id = crate_id(g, c, &files);
-            lib = image::save(g);
+            lib = image::save(g, threads);
         }) { report(g, &e); return 1; }
         mark!("image");
-        if trusted { return match image::write(&o.rlib, &mut lib) { Ok(()) => 0, Err(_) => 1 }; }
+        if trusted { return match image::write(&o.rlib, lib) { Ok(()) => 0, Err(_) => 1 }; }
     }
     // Without a program to write, bodies are only checked.
     let check = o.bin.is_empty();
@@ -333,7 +333,13 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     subt("instances");
     let mut errs = errs.into_inner().unwrap();
     if !errs.is_empty() { errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); for e in errs.iter().take(20) { report(g, e); } return 1; }
-    if check { return outputs(g, o, lib, &[]); }
+    if check {
+        mark!("bodies");
+        let r = outputs(g, o, lib, &[]);
+        mark!("write");
+        if time { let _ = last; eprintln!("{} | total {:.2} ms | {nt} tokens, {} types | {threads} threads", times(&marks), t0.elapsed().as_secs_f64() * 1e3, g.tys.len()); }
+        return r;
+    }
     let mut cgs = cgs.into_inner().unwrap();
     cgs.sort_by_key(|c| c.0);
     let cgs: Vec<C> = cgs.into_iter().map(|c| c.1).collect();
@@ -352,21 +358,22 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         let total = t0.elapsed().as_secs_f64() * 1e3;
         let lines: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| g.src[c.s..c.e].iter().filter(|c| **c == b'\n').count()).sum();
         let st = cgs.iter().fold((0, 0, 0, 0, 0), |a, c| (a.0 + c.stats().insts, a.1 + c.stats().bytes, a.2 + c.stats().spills, a.3 + c.stats().locals, a.4 + c.stats().reglocals));
-        eprintln!("{} | total {total:.2} ms | {:.2} Mlines/s, {lines} lines, {nt} tokens, {nf} fns, {} types | ir {} code {} B out {n} B | {threads} threads | spills {} reg {}/{}", marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  "), lines as f64 / total / 1e3, g.tys.len(), st.0, st.1, st.2, st.4, st.3);
+        eprintln!("{} | total {total:.2} ms | {:.2} Mlines/s, {lines} lines, {nt} tokens, {nf} fns, {} types | ir {} code {} B out {n} B | {threads} threads | spills {} reg {}/{}", times(&marks), lines as f64 / total / 1e3, g.tys.len(), st.0, st.1, st.2, st.4, st.3);
     }
     0
 }
 
+fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  ") }
 /// Writes all files that were asked for.
-fn outputs(g: &G, o: &opts::Opts, mut lib: Vec<u8>, bin: &[u8]) -> i32 {
+fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
     if !o.dep.is_empty() && !one(&o.dep, "dep-info", std::fs::write(&o.dep, load::dep_info(g, &o.about))) { return 1; }
-    if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, &mut lib) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
+    if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
     if !o.rlib.is_empty() {
         // Both files are the same.
         let _ = std::fs::remove_file(&o.rlib);
-        if !one(&o.rlib, "link", if o.rmeta.is_empty() || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, &mut lib) } else { Ok(()) }) { return 1; }
+        if !one(&o.rlib, "link", if o.rmeta.is_empty() || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib) } else { Ok(()) }) { return 1; }
     }
     if !o.bin.is_empty() {
         let _ = std::fs::remove_file(&o.bin);
