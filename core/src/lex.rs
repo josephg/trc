@@ -474,7 +474,9 @@ pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
     let mut p = off + 1 + byte as usize;
     let mut v = vec![];
     while src[p] != b'"' {
-        if src[p] == b'\\' {
+        // A `\` at the end of a line: the string goes on at the next character that is not white space.
+        if src[p] == b'\\' && matches!(src[p + 1], b'\n' | b'\r') { p += 1; while matches!(src[p], b' ' | b'\n' | b'\t' | b'\r') { p += 1; } }
+        else if src[p] == b'\\' {
             let x = src[p + 1] == b'x';
             let Ok((c, e)) = char_lit(src, p) else { break };
             if byte || x { v.push(c as u8) } else { v.extend(char::from_u32(c).unwrap_or('?').encode_utf8(&mut [0; 4]).as_bytes()) }
