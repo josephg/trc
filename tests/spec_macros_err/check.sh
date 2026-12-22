@@ -3,6 +3,7 @@
 # status 1 and a message on stderr, within 5 s, without a signal, a panic (101) or an output file.
 # COMPILER is run as `COMPILER in.rs -o out`. --codes, for rustc: also compare the error codes with the first line. Most errors
 # about macros have no code; rustc must then give none.
+# rustc needs a wrapper that adds `--edition 2021`: 5 of the programs are fine or fail otherwise in edition 2015.
 # Prints one line per bad case and a count; exit status 1 if there was any.
 codes=; [ "$1" = --codes ] && { codes=1; shift; }
 cc=$1; shift
