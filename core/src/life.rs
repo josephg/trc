@@ -351,7 +351,11 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     if a != f.sig { w.heads(a, |p, _| if life(p) { own.push(p); }); }
     let has = |a: u32, b: u32, n: u32| (a..b).any(|q| w.t(q) == n);
     // Known only from the arguments: those that bounds do not name and that are in parameters, or nowhere.
-    let late = |p: u32| { let n = w.t(p); w.t(p + 1) != k::COLON && !(a..f.sig).any(|q| q != p && w.t(q) == n) && !has(wh, end, n) && (has(f.sig, pe, n) || !has(pe, wh, n)) };
+    let mut bound = vec![];
+    let mut q = f.sig + 1;
+    // `impl Trait<'a>` is a parameter with a bound.
+    while q < pe { if w.t(q) == kw(s::IMPL) { let e = w.ext(q + 1, pe, true); bound.extend((q..e).map(|q| w.t(q)).filter(|t| t & 63 == k::LIFE)); q = e; } else { q += 1; } }
+    let late = |p: u32| { let n = w.t(p); w.t(p + 1) != k::COLON && !bound.contains(&n) && !(a..f.sig).any(|q| q != p && w.t(q) == n) && !has(wh, end, n) && (has(f.sig, pe, n) || !has(pe, wh, n)) };
     let early = own.iter().filter(|p| !late(**p)).count();
     let (mut some, mut plain, mut q) = (early != own.len(), true, f.sig + 1);
     while q < pe {

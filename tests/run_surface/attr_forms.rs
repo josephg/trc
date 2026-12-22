@@ -18,7 +18,10 @@ macro_rules! item { ($i:item) => { #[inline] $i } }
 item!(fn passed() -> u8 { 7 });
 #[no_mangle] #[used] static Y: u8 = 1;
 #[allow(deprecated)]
+macro_rules! block { () => { #[allow(unused)] { 1i32 } } }
+#[deprecated = concat!("a", "b")] fn old() {}
 fn main() {
+    old(); let b = block!().abs(); assert!(b == 1);
     #[allow(unused, reason = "b")] let c = #[inline] || 8;
     #[expect(unused_variables)] let d = #[inline(always)] move |x: u8| x;
     let s = S { union: 9 };

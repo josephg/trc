@@ -1581,6 +1581,8 @@ impl<'g> Fx<'g> {
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
+        // Not that of a list within this one, which may end with it.
+        self.ltat = 0;
         if self.g.tok(at + 1) & 63 == k::LIFE && self.inbody { self.ltat = at; crate::life::of_type(self.g, of, at); }
         l
     }
@@ -3293,7 +3295,7 @@ impl<'g> Fx<'g> {
                 _ => self.err("expected expression"),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { self.g.needs(self.p, crate::mac::EXPRA); let (q, r) = crate::collect::attrs(self.g, self.p); if r & crate::collect::OFF != 0 { self.err("removing an expression is not supported in this position"); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if self.g.tok(q) & 63 != k::LC { self.g.needs(self.p, crate::mac::EXPRA); } if r & crate::collect::OFF != 0 { self.err("removing an expression is not supported in this position"); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }

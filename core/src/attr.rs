@@ -139,8 +139,8 @@ fn place(g: &G, p: u32, end: u32) -> u32 {
 /// Are the arguments of attribute `n` at `p` in one of its forms, and is it before something that may have it?
 fn form(g: &G, p: u32, end: u32, n: &str) {
     let (t, word) = (g.tok(p + 1), p + 1 == end);
-    // `$x:literal`
-    if (p + 1..end).any(|q| g.tok(q) & 63 == k::NTO) { return; }
+    // `$x:literal`, `concat!(..)`
+    if (p + 1..end).any(|q| matches!(g.tok(q) & 63, k::NTO | k::MACID)) { return; }
     let text = || t == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end;
     // `(a = "..", b = "..")` with names of `l`, each once.
     let pairs = |l: &[&str]| t & 63 == k::LP && {
