@@ -47,7 +47,8 @@ pub struct Syms {
     slots: AtomicPtr<Slot>, // these two change only in `grow`
     mask: AtomicU64,
     solo: bool,
-    next: AtomicU32,
+    /// Every new name writes this, every name read needs the fields around it.
+    next: Alone<AtomicU32>,
     pub names: VArr<u32>,
     pub full: std::sync::atomic::AtomicBool,
 }
@@ -69,7 +70,7 @@ impl Syms {
             slots: AtomicPtr::new(reserve(cap * 16) as *mut Slot),
             mask: AtomicU64::new(cap as u64 - 1),
             solo,
-            next: AtomicU32::new(0),
+            next: Alone(AtomicU32::new(0)),
             names: VArr::new(if solo { src_len + PRE.len() + 2 } else { cap + 1 }),
             full: false.into(),
         };
@@ -81,7 +82,7 @@ impl Syms {
         t
     }
     pub fn count(&self) -> usize {
-        self.next.load(Relaxed) as usize
+        self.next.0.load(Relaxed) as usize
     }
     /// Moves to a table four times the size. Ids stay the same.
     #[cold]
@@ -125,7 +126,7 @@ impl Syms {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
                     continue;
                 }
-                let id = self.next.fetch_add(1, Relaxed);
+                let id = self.next.0.fetch_add(1, Relaxed);
                 if id as u64 > mask / 4 * 3 {
                     if self.solo {
                         self.names.set(id as usize, off);
