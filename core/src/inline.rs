@@ -13,6 +13,8 @@ const LARGE: usize = 3000;
 const DEEP: u32 = 12;
 static MAX: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("INLMAX").ok().and_then(|x| x.parse().ok()).unwrap_or(u32::MAX));
 static STAT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("STAT").is_ok());
+static CALLS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("INLCALLS").ok().and_then(|x| x.parse().ok()).unwrap_or(u32::MAX));
+static MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("INLMIN").ok().and_then(|x| x.parse().ok()).unwrap_or(0));
 static NTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// What an op reads: 1: `a`, 2: `b`, 4: more in `extra`; 8: `pure_`.
@@ -206,7 +208,7 @@ impl<'g> Inl<'g> {
         };
         if let Some((f, t)) = to {
             let k = if depth < DEEP && self.ins.len() < LARGE && !self.stack.contains(&(f, t)) { self.kept(f) } else { None };
-            if let Some(k) = k.filter(|k| k.insts.len() <= *SMALL && Self::fit(k)) {
+            if let Some(k) = k.filter(|k| self.took < *CALLS && k.insts.len() <= *SMALL && Self::fit(k)) {
                 let mut own = Own::default();
                 let c = k.instance(g, t, &mut own);
                 let mut args = self.args(b, i, m);
@@ -363,8 +365,8 @@ impl<'g> Inl<'g> {
             if i.op != op::COPY { Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP { *r = map[ri(*r)]; }); }
             let hit = |a: Ref, o: u32| if rk(a) == ADDR && ri(a) < nl && ok[ri(a)] { parts[ri(a)].iter().find(|p| p.off == o) } else { None };
             match i.op {
-                op::LOAD => if let Some(p) = hit(i.a, i.b) { let l = mk(LOC, p.loc); map[k] = if g.layout(p.ty).kind != g.layout(i.ty).kind { self.put(op::CAST, 0, i.ty, l, p.ty) } else { let z = mk(IMM, 0); self.put(op::OR, 0, i.ty, l, z) }; continue; }
-                op::STORE => if let Some(p) = hit(i.a, i.x as u32) { let p = *p; let v = if g.layout(p.ty).kind != g.layout(i.ty).kind { self.put(op::CAST, 0, p.ty, i.b, i.ty) } else { i.b }; map[k] = self.put(op::SET, 0, 0, p.loc, v); continue; }
+                op::LOAD => if let Some(p) = hit(i.a, i.b) { let l = mk(LOC, p.loc); map[k] = if g.layout(p.ty).kind != g.layout(i.ty).kind && g.layout(i.ty).size < 8 { self.put(op::CAST, 0, i.ty, l, p.ty) } else { let z = mk(IMM, 0); self.put(op::OR, 0, i.ty, l, z) }; continue; }
+                op::STORE => if let Some(p) = hit(i.a, i.x as u32) { let p = *p; let v = if g.layout(p.ty).kind != g.layout(i.ty).kind && g.layout(i.ty).size < 8 { self.put(op::CAST, 0, p.ty, i.b, i.ty) } else { i.b }; map[k] = self.put(op::SET, 0, 0, p.loc, v); continue; }
                 op::COPY => {
                     let e = [0, 1, 2, 3].map(|j| self.extra[i.a as usize + j]);
                     let e = [if rk(e[0]) == TMP { map[ri(e[0])] } else { e[0] }, e[1], if rk(e[2]) == TMP { map[ri(e[2])] } else { e[2] }, e[3]];
@@ -529,7 +531,7 @@ impl<'g> Inl<'g> {
         if self.took == 0 { return false; }
         let n0 = self.ins.len();
         // For finding the fn that goes wrong: only the first so many.
-        if *MAX != u32::MAX && NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= *MAX { return false; }
+        if *MAX != u32::MAX || *MIN != 0 { let n = NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if n >= *MAX || n < *MIN { return false; } }
         tm!(1, self.values(b.params, b.sret)); tm!(2, self.sweep());
         for _ in 0..3 { if !tm!(3, self.split(b.params)) { break; } tm!(1, self.values(b.params, b.sret)); tm!(2, self.sweep()); }
         for _ in 0..3 { if !tm!(4, self.thread()) { break; } tm!(4, self.jumps()); tm!(2, self.sweep()); tm!(1, self.values(b.params, b.sret)); }
