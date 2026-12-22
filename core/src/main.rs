@@ -935,7 +935,7 @@ fn self_by_value(g: &G) {
         let t = g.traits[i];
         if g.self_sized(i as u32) || g.in_core(t.module) { continue; }
         let no = |tk| fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
-        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) { if b.tr & BIND == 0 && g.trargs(b.tr, &b.args)[1..].iter().any(|t| g.holds_self(*t, true)) { no(t.tok - 1); } }
+        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) { if b.tr & BIND == 0 && g.trargs(b.tr, &b.args)[1..].iter().enumerate().any(|(i, t)| g.holds_self(*t, true) && !(*t == t::PARAM0 && { let x = &g.traits[b.tr as usize]; let mut wh = x.tok; while !matches!(g.tok(wh), lex::k::LC | lex::k::SEMI | lex::k::EOF) && g.tok(wh) & 63 != lex::k::LC && g.tok(wh) != lex::kw(lex::s::WHERE) { wh += 1; } fx::relaxed_in(g, x.gt, if g.tok(wh) == lex::kw(lex::s::WHERE) { wh } else { 0 }, i as u32) })) { no(t.tok - 1); } }
         for f in g.fns.slice(t.f0 as usize, t.nf as usize) {
             if !f.sized && g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| g.holds_self(*t, f.body != 0)) { no(f.sig); }
         }

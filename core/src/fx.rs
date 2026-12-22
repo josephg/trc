@@ -1328,6 +1328,16 @@ impl<'g> Fx<'g> {
         }
         self.env.clear(); self.seenp.clear();
     }
+    /// Proves a bound on associated type `it` for impl `im`. An error is where the impl gives the type.
+    fn prove_item(&mut self, tr: u32, args: Ty, im: &TImpl, it: u32) {
+        let g = self.g;
+        if tr & BIND == 0 && args & LOCAL == 0 && !g.hasp(args) && !g.hasj(args) && g.holds(tr, args, 0) { return; }
+        let (mut q, name) = (im.tok, tok(k::IDENT, g.atys[it as usize].name));
+        while g.tok(q) & 63 != k::LC { q += 1; }
+        let end = q + (g.tok(q) >> 6);
+        while q < end && (g.tok(q) != kw(s::TYPE) || g.tok(q + 1) != name) { q += 1; }
+        self.prove(tr, args, if q < end { let mut e = q + 2; while e < end && g.tok(e) != k::EQ && g.tok(e) != k::SEMI { e += 1; } e + 1 } else { im.tok });
+    }
     /// An impl must also satisfy its trait's supertraits and other bounds.
     pub fn check_impl(&mut self, id: u32, im: &TImpl) {
         let g = self.g;
@@ -1336,12 +1346,15 @@ impl<'g> Fx<'g> {
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if g.atys[t.t0 as usize + i].np == 0 { self.nz(*v - 1); } }
-        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) { self.prove(b.tr, g.subst(b.args, g.trargs(im.tr, &im.args)), im.tok); }
+        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
+            let a = g.subst(b.args, g.trargs(im.tr, &im.args));
+            match if b.tr & BIND == 0 && mods(g.bself(b)) == 0 { g.tys[g.bself(b) as usize] } else { Tk::Prim } { Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => { self.prove_item(b.tr, a, im, it); } _ => { self.prove(b.tr, a, im.tok); } }
+        }
         for it in t.t0..t.t0 + t.nt {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
             let l = if x.np | x.nw != 0 || x.gt != 0 { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
-            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove(b.tr, g.subst(b.args, &l), im.tok); }
+            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove_item(b.tr, g.subst(b.args, &l), im, it); }
             if x.np != 0 { self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1); }
             self.env.truncate(e); self.seenp.truncate(s);
         }
@@ -2087,7 +2100,7 @@ impl<'g> Fx<'g> {
         if is_wide(from) || is_wide(to) { return self.wcast(e, from, to); }
         if self.is_flo(to) || self.is_flo(from) { return self.fcast(e, from, to); }
         if from & LOCAL != 0 && mods(from) == 0 { if let Lt::IntVar = self.lk(from) { // A constant takes the target type; a variable keeps its own, which is still open.
-            if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
+            if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { if is_int(to) || to == t::CHAR || mods(to) != 0 && self.cls(to) != Cls::Fat { let kd = if to == t::CHAR { self.must(t::U8, from); self.g.layout(t::U8).kind } else { self.kind(to) }; if is_int(to) { self.must(to, from); } return E::new(to, S(self.imm(wrap(v, kd)))); } } }
             if to == t::CHAR { self.must(t::U8, from); }
             if is_int(to) { let S(r) = e.v() else { return e.typed(to) }; return E::new(to, S(self.e1(op::CAST, to, r, from))); }
         } }
@@ -4799,17 +4812,19 @@ impl<'g> Fx<'g> {
 }
 /// Does the definition of type `a` say `?Sized` of its parameter `i`?
 #[cold]
-pub fn relaxed(g: &G, a: u32, i: u32) -> bool {
-    let x = &g.adts[a as usize];
+pub fn relaxed(g: &G, a: u32, i: u32) -> bool { let x = &g.adts[a as usize]; relaxed_in(g, x.gt, x.wh, i) }
+/// The same for parameter `i` of the list at `gt` with the `where` at `wh`, or 0.
+#[cold]
+pub fn relaxed_in(g: &G, gt: u32, wh: u32, i: u32) -> bool {
     let mut l = vec![];
-    let (_, end) = g.generics(x.gt, |n, _| l.push(n));
+    let (_, end) = g.generics(gt, |n, _| l.push(n));
     let n = l[i as usize];
-    let gt = x.gt & !GC;
-    [(gt + 1, end), (x.wh, u32::MAX)].into_iter().any(|(mut q, end)| {
+    let gt = gt & !GC;
+    [(gt + 1, end), (wh, u32::MAX)].into_iter().any(|(mut q, end)| {
         let mut on = false;
         while q != 0 && q < end {
             let t = g.tok(q);
-            match t & 63 { k::LC if q < x.wh || x.wh == 0 => q += t >> 6, k::LC | k::SEMI | k::EOF => break, k::IDENT if g.tok(q + 1) == k::COLON => on = t >> 6 == n, k::LT | k::SHL if q > gt + 1 => { q = g.skip_angles(q); continue; } k::LP | k::LB => q += t >> 6, k::ODD if on && t == odd::QUEST => return true, _ => {} }
+            match t & 63 { k::LC if q < wh || wh == 0 => q += t >> 6, k::LC | k::SEMI | k::EOF => break, k::IDENT if g.tok(q + 1) == k::COLON => on = t >> 6 == n, k::LT | k::SHL if q > gt + 1 => { q = g.skip_angles(q); continue; } k::LP | k::LB => q += t >> 6, k::ODD if on && t == odd::QUEST => return true, _ => {} }
             q += 1;
         }
         false
