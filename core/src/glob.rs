@@ -78,7 +78,7 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32 }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub derive: u8 /* bit per builtin trait */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32 }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub derive: u8 /* bit per builtin trait */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */ }
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
 #[derive(Clone, Copy)]
@@ -90,10 +90,12 @@ pub const BIND: u32 = 1 << 30;
 /// Traits known to the compiler, and `Clone::clone`. Whether a type has them follows from its structure.
 pub const COPY: u32 = 0; pub const CLONE: u32 = 1; pub const FCLONE: u32 = 0;
 /// `FnOnce<Args>`, `FnMut<Args>` and `Fn<Args>`, with `FnOnce::Output`; the number of such traits.
-pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub const NBT: u32 = 5; pub const OUTPUT: u32 = 0;
+pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub const DROP: u32 = 5; pub const NBT: u32 = 6; pub const OUTPUT: u32 = 0;
 /// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or a fn pointer (`FPTR`), and
 /// the only type argument its type. Number of fns that are not in the source.
-pub const FCALL: u32 = 1; pub const FPTR: u32 = 2; pub const NBF: u32 = 3;
+pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
+/// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
+pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 impl Func {
@@ -173,6 +175,12 @@ pub struct G {
     pub atys: VArr<AType>,
     /// Impls: 0 still being read, 1 headers and bounds known, 2 associated types too.
     pub ready: Phase<u8>,
+    /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
+    pub dr: Phase<bool>,
+    /// Per type: does it need drop? 1 no, 2 yes, 0 not known yet. Workers that race write the same.
+    pub nds: VArr<u8>,
+    /// Per type, memoised (`publish`): `drop_target` + 1.
+    pub dtarget: VArr<u64>,
     /// Do any structs or enums have bounds?
     pub adtb: Phase<bool>,
     pub kinsts: VArr<KInst>,
@@ -411,6 +419,64 @@ impl G {
         m.push((o, target));
         o
     }
+    // ---- drop
+    /// Does dropping a value of concrete type `t` do anything?
+    #[inline]
+    pub fn needs_drop(&self, t: Ty) -> bool { if mods(t) != 0 || t < t::NPRIM { return false; } match self.nds.raw_get(t) { 0 => self.find_nd(t), x => x == 2 } }
+    #[inline(never)]
+    fn find_nd(&self, t: Ty) -> bool {
+        let r = *self.dr && match self.tys[t as usize] {
+            Tk::Array(e, n) => n != 0 && self.needs_drop(e),
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].drop != 0 => true,
+            _ => !self.drop_fields(t).is_empty(),
+        };
+        self.nds.set(t as usize, 1 + r as u8);
+        r
+    }
+    /// The fields of concrete type `t` that need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
+    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> {
+        let (a, args): (u32, &[Ty]) = match self.tys[t as usize] {
+            Tk::Tuple(a, n) => return self.tylist.slice(a as usize, n as usize).iter().enumerate().filter(|x| self.needs_drop(*x.1)).map(|(i, t)| (NONE, i as u32, *t)).collect(),
+            Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); return self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).enumerate().filter(|x| self.needs_drop(x.1)).map(|(i, t)| (NONE, i as u32, t)).collect(); }
+            Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
+            Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
+            _ => return vec![],
+        };
+        let ad = &self.adts[a as usize];
+        let mut l = vec![];
+        let mut add = |v: u32, f: u32, n: u32| for i in f..f + n { let t = self.subst(self.fields[i as usize].ty, args); if self.needs_drop(t) { l.push((v, i, t)); } };
+        if ad.kind != 3 { add(NONE, ad.fields, ad.nfields); } else { for v in ad.variants..ad.variants + ad.nvariants { let x = &self.variants[v as usize]; add(v, x.fields, x.nfields); } }
+        l
+    }
+    /// The nominal type definition behind concrete type `t`, if any.
+    pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
+    /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
+    pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> u32 {
+        let f = di(self.iitems[self.timpls[a.drop as usize - 1].items as usize]) as u32;
+        if self.fns[f as usize].np == 0 { return f; }
+        let Some(s) = self.select(DROP, t, 0) else { fail(a.tok, "`Drop` is not implemented for all types of this kind") };
+        RINST | self.instance(f, s.iargs, depth)
+    }
+    /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it. Calls the one `drop` that
+    /// is concerned directly if there is only one.
+    pub fn drop_target(&self, t: Ty, depth: u32) -> (u32, u32) {
+        let w = self.dtarget.read(t);
+        if w != 0 { return ((w >> 32) as u32, w as u32 - 1); }
+        let (mut u, mut off) = (t, 0);
+        let r = loop {
+            if let Tk::Array(e, 1) = self.tys[u as usize] { u = e; continue; }
+            let glue = RINST | FDROP;
+            let own = self.adt(u).filter(|a| a.drop != 0);
+            if let Tk::Array(..) = self.tys[u as usize] { break glue; }
+            let l = self.drop_fields(u);
+            if let Some(a) = own { break if l.is_empty() { self.own_drop(a, u, depth) } else { glue }; }
+            if l.len() != 1 || l[0].0 != NONE { break glue; }
+            off += self.field_off(u, l[0].1) as u32; u = l[0].2;
+        };
+        let r = if r == RINST | FDROP { RINST | self.instance(FDROP, u, depth) } else { r };
+        self.dtarget.publish(t as usize, (r as u64) << 32 | (off + 1) as u64);
+        (r, off)
+    }
     // ---- traits
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: u32, args: Ty) -> Option<Ty> {
@@ -645,7 +711,7 @@ impl G {
                     let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
                     let kind = self.enum_tag(a);
                     let lg = kind & 3;
-                    if vs.iter().all(|v| v.nfields == 0) { Layout { size: 1 << lg, align: 1 << lg, kind } } else {
+                    if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 { Layout { size: 1 << lg, align: 1 << lg, kind } } else {
                         let (mut ms, mut ma) = (1u64 << lg, 1u8 << lg);
                         for v in vs { let (s, a) = self.lay_fields(v.fields, v.nfields, 1 << lg); ms = ms.max(s); ma = ma.max(a); }
                         self.lay_ok(up(ms, ma), ma)
@@ -694,6 +760,7 @@ impl G {
             Tk::Tuple(a, _) => { let mut o = 0; for j in 0..=i { let l = self.layout(self.tylist[(a + j) as usize]); o = up(o, l.align); if j < i { o += l.size as u64; } } o }
             Tk::App(a, ..) => { self.layout(t); self.offs[(self.appoff.read(t) + i - self.adts[a as usize].f0) as usize] as u64 }
             Tk::Closure(..) => { self.layout(t); self.offs[(self.appoff.read(t) + i) as usize] as u64 }
+            Tk::Struct(_) | Tk::Enum(_) => { self.layout(t); self.fields[i as usize].off as u64 }
             _ => 0,
         }
     }
@@ -796,7 +863,7 @@ impl G {
     }
 }
 pub fn prim(sym: u32) -> Def {
-    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::I8..=s::USIZE => mkdef(d::TYPE, sym - s::I8 + t::I8), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), _ => 0 }
+    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::I8..=s::USIZE => mkdef(d::TYPE, sym - s::I8 + t::I8), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
 }
 #[inline]
 pub fn up(x: u64, a: u8) -> u64 { (x + a as u64 - 1) & !(a as u64 - 1) }
@@ -892,7 +959,7 @@ impl Collect<'_> {
                 let isen = t == kw(s::ENUM);
                 g.lay.push(UNSET.pack()); g.gp.push(0);
                 let ty = g.tys.push(if isen { Tk::Enum(id) } else { Tk::Struct(id) });
-                let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, derive, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0 };
+                let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, derive, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0 };
                 let td = mkdef(d::TYPE, ty);
                 if isen {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }

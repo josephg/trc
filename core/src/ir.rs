@@ -37,7 +37,15 @@ ops! {
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
   TRAP
+  NOP
+  INITP MOVEP // the value at path a (see `Path`) is there | was moved away or is not there yet; b = token, or NONE. Only `Fx::elab` reads them
+  DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
+  DSET      // drop flag (a local) a = x, or b flags at extra[a..]
 }
+/// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides | extra[b..] says
+/// what is left: count, then per path from the root down (path, `ST_*` or flag local).
+pub const DF_ONCE: u16 = 1; pub const DF_FLAG: u16 = 2; pub const DF_OPEN: u16 = 4;
+pub const ST_DEAD: u32 = u32::MAX; pub const ST_LIVE: u32 = u32::MAX - 1;
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
 pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`
 pub const FUSED: u16 = 1 << 14; // compare consumed by the branch right after it
@@ -52,6 +60,7 @@ pub struct Inst { pub op: u8, pub uses: u8, pub x: u16, pub ty: u32, pub a: u32,
 pub const MEM: u8 = 1; // must live in memory (aggregate or address taken)
 pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
+pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop
 #[derive(Clone, Copy)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
@@ -68,6 +77,10 @@ pub struct LoopRange { pub start: u32, pub end: u32, pub calls: u32 }
 #[derive(Clone, Copy)]
 pub struct Lab { pub refs: u32, pub alias: u32 }
 
+/// A value whose moves are tracked: a variable or temporary, or field `fld` (numbered as in `FIELD`) of `par`.
+#[derive(Clone, Copy)]
+pub struct Path { pub par: u32, pub fld: u32, pub ty: u32 }
+
 /// Everything codegen needs about one function body; buffers are reused between functions.
 #[derive(Default)]
 pub struct Body {
@@ -76,13 +89,15 @@ pub struct Body {
     pub ltres: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
+    /// Moves (see `Fx::elab`): paths, the path + 1 of each local that is one, and whether there is anything to do.
+    pub paths: Vec<Path>, pub lroot: Vec<u32>, pub drops: bool,
 }
 /// The IR of a generic fn, kept for its instances: an exact copy in the shared arena, so that the buffers it was built
 /// in stay with the body pass, already grown and mapped.
 #[derive(Clone, Copy)]
 pub struct Kept {
     insts: &'static [Inst], extra: &'static [u32], locals: &'static [Local], labels: &'static [Lab], loops: &'static [LoopRange], bigs: &'static [i64], params: &'static [u32],
-    ltres: &'static [u32], bigcross: &'static [(u32, u32)], gcalls: &'static [(u32, u32, u32)],
+    ltres: &'static [u32], bigcross: &'static [(u32, u32)], gcalls: &'static [(u32, u32, u32)], paths: &'static [Path],
     sret: u32, ncalls: u32, max_stack_args: u32, unsorted: bool,
 }
 fn keep<T: Copy>(a: &crate::util::VArr<u64>, v: &[T]) -> &'static [T] {
@@ -108,6 +123,7 @@ impl Body {
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
         }
         for l in &mut self.locals { slot(&mut l.ty); }
+        for p in &mut self.paths { slot(&mut p.ty); }
         for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
     }
     /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
@@ -121,17 +137,19 @@ impl Body {
             if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { f(t); } }
         }
         for l in &mut self.locals { f(&mut l.ty); }
+        for p in &mut self.paths { f(&mut p.ty); }
         self.ltres = lt;
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
         self.slot_types(g);
         let a = &g.arena;
         let k = Kept { insts: keep(a, &self.insts), extra: keep(a, &self.extra), locals: keep(a, &self.locals), labels: keep(a, &self.labels), loops: keep(a, &self.loops), bigs: keep(a, &self.bigs), params: keep(a, &self.params),
-            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), paths: keep(a, &self.paths), sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
         &keep(a, &[k])[0]
     }
     pub fn clear(&mut self) {
         self.insts.clear(); self.extra.clear(); self.locals.clear(); self.labels.clear(); self.loops.clear(); self.bigs.clear(); self.params.clear(); self.bigcross.clear(); self.gcalls.clear(); self.gargs.clear();
+        if self.drops || !self.lroot.is_empty() { self.paths.clear(); self.lroot.clear(); self.drops = false; }
         self.sret = NOREF; self.ncalls = 0; self.unsorted = false; self.max_stack_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
@@ -140,7 +158,7 @@ impl Body {
     pub fn instantiate(&mut self, g: &crate::glob::G, s: &Kept, args: &[u32]) {
         use crate::glob::{mods, res};
         refill(&mut self.insts, s.insts); refill(&mut self.extra, s.extra); refill(&mut self.locals, s.locals); refill(&mut self.labels, s.labels); refill(&mut self.loops, s.loops); refill(&mut self.bigs, s.bigs);
-        refill(&mut self.bigcross, s.bigcross); refill(&mut self.gcalls, s.gcalls);
+        refill(&mut self.bigcross, s.bigcross); refill(&mut self.gcalls, s.gcalls); refill(&mut self.paths, s.paths);
         (self.sret, self.ncalls, self.unsorted, self.max_stack_args) = (s.sret, s.ncalls, s.unsorted, s.max_stack_args);
         self.ltres.clear();
         for &t in s.ltres { self.ltres.push(if t & crate::glob::LOCAL == 0 { g.subst(t, args) } else { t }); }
