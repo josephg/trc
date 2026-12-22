@@ -30,6 +30,7 @@ pub fn eval(g: &G, c: usize) {
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
     let kd = g.layout(ty).kind;
+    if v.is_some() && fx.b.ndrops != 0 { fx.store_init(ty); run(g, &fx.b.ir(), kc.tok, false); }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
         if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false }); }
@@ -138,6 +139,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         m.relocs.retain(|r| r.0 as usize != at);
         if v.obj != 0 { m.relocs.push((at as u32, v)); }
     }
+    if b.ndrops != 0 { for (l, x) in b.locals.iter().zip(&mut loc) { if l.flags & DFLAG != 0 { x.v = (l.depth == 2) as i64; } } }
     let mut pc = 0;
     let mut steps = 0u64;
     while pc < b.insts.len() {
@@ -177,7 +179,34 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
             }
             op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { fail(tk, "index out of bounds in constant"); },
             op::CHKLE => if val!(i.a).v as u64 > val!(i.b).v as u64 { fail(tk, "slice out of bounds in constant"); },
-            op::LABEL => {}
+            op::LABEL | op::NOP | op::INITP | op::MOVEP | op::VARP => {}
+            op::DSET => { let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] }; for &l in l { loc[l as usize].v = i.x as i64; } }
+            op::DROP => {
+                // Only values that need no drop may go: `None`, or what is left after a move.
+                let mut todo = vec![];
+                let p = val!(i.a);
+                let on = |s: u32| s == ST_LIVE || s != ST_DEAD && loc[s as usize].v != 0;
+                if i.x & DF_OPEN != 0 {
+                    let x = i.b as usize;
+                    let st: Vec<_> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
+                    let mut open = vec![(0, ty, p)];
+                    while let Some((q, t, p)) = open.pop() {
+                        let kids: Vec<usize> = (q + 1..st.len()).filter(|&k| b.paths[st[k].0 as usize].par == st[q].0).collect();
+                        if kids.is_empty() { if on(st[q].1) { todo.push((t, p)); } continue; }
+                        if g.adt(t).is_some_and(|a| a.kind == 3) { if on(st[q].1) || kids.iter().any(|&k| on(st[k].1)) { todo.push((t, p)); } continue; }
+                        for (_, f, ft) in g.drop_fields(t) { let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
+                    }
+                } else if i.x & DF_FLAG == 0 || on(i.b) { todo.push((ty, p)); }
+                while let Some((t, p)) = todo.pop() {
+                    if !g.needs_drop(t) { continue; }
+                    let bad = || fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
+                    if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..n { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
+                    let a = g.adt(t);
+                    if a.is_some_and(|a| a.drop != 0) { bad() }
+                    let tag = a.filter(|a| a.kind == 3).map(|a| get(&mem, p, 0, 1 << (a.tag & 3), a.tag & 4 != 0).v);
+                    for (v, f, ft) in g.drop_fields(t) { if v != NONE && tag != Some(g.variants[v as usize].disc) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
+                }
+            }
             op::JMP => { pc = lab(i.a); continue; }
             op::BRT | op::BRF => if (val!(i.a).v != 0) == (i.op == op::BRT) { pc = lab(i.b); continue; },
             _ => fail(tk, "unsupported operation in constant"),

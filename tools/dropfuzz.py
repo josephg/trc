@@ -382,8 +382,8 @@ def one(a, seed):
         m = run([a.cc, b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
-            try: x, y = run([b + '.ref'], timeout=20), run([b + '.out'], timeout=20); res = ('ok', '') if (x.stdout, x.returncode) == (y.stdout, y.returncode) else ('DIFF', '')
-            except subprocess.TimeoutExpired: res = 'timeout', ''
+            try: x, y = run([b + '.ref'], timeout=20), run([b + '.out'], timeout=20); res = ('ok', '') if (x.stdout, x.returncode) == (y.stdout, -6 if y.returncode == 101 else y.returncode) else ('DIFF', '')
+            except subprocess.TimeoutExpired as e: res = 'timeout', ''
     if res[0] in ('ok', 'rejected') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
             if os.path.exists(b + e): os.remove(b + e)

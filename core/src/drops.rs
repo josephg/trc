@@ -13,8 +13,8 @@ pub enum Own {
     Env,
 }
 /// A value due to be dropped. `path`: NONE if nothing can move it. `lim`: not a temporary of its statement but of the `let` that began when
-/// the stack was this high, else `u32::MAX`. `tail`: it is of the tail expression of a block that began at that height, so a jump
-/// drops it after the variables of the block. `cond`: such a one that may not come to be.
+/// the stack was this high, else `u32::MAX`. `tail`: a temporary of a statement, or
+/// of the last expression of a block, which began at that height: a jump drops it before what is below, after what is above. `cond`: such a one that may not come to be.
 #[derive(Clone, Copy)]
 pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: Own, cond: bool }
 /// A binding by value of a pattern not known to match yet: moves path `src` to `p`. `sel`: only if each of these locals has the
@@ -34,7 +34,7 @@ pub struct Drops {
     pub ext: bool,
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
-    lim: u32,
+    pub lim: u32,
     /// `Sch::tail` of what becomes due now.
     pub tail: u32,
     labs: u32,
@@ -171,7 +171,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn exit_far(&mut self, m: usize) {
         if self.dead { return; }
-        let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| self.d.sch[i].lim > m as u32).map(|i| { let x = self.d.sch[i]; let x = x.lim.min(x.tail); (if x == u32::MAX { 2 * i as u32 + 1 } else { 2 * x }, i) }).collect();
+        let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| self.d.sch[i].lim > m as u32).map(|i| { let x = self.d.sch[i]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i as u32 + 2 }, i) }).collect();
         l.sort_unstable();
         for (_, i) in l.into_iter().rev() { let s = self.d.sch[i]; self.drop_due(s); }
     }

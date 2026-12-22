@@ -1420,7 +1420,7 @@ impl<'g> Fx<'g> {
                     if self.cmode { if let S(c) = self.rv(l).v { if let Some(v) = self.b.cval(c) { let d = self.dead; self.dead |= (v != 0) == (pr == 1); let r = self.binary(pr + 1, t::BOOL, ND); self.dead = d; if (v != 0) == (pr == 2) { l = r; } continue; } } }
                     if self.due() > m { l = self.rv(l); self.leave(m); }
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
-                    let tail = std::mem::replace(&mut self.d.tail, u32::MAX);
+                    let tail = std::mem::replace(&mut self.d.tail, m as u32);
                     let mut r = self.binary(pr + 1, t::BOOL, ND);
                     self.d.tail = tail;
                     if self.due() > m { r = self.rv(r); self.leave(m); }
@@ -2469,7 +2469,7 @@ impl<'g> Fx<'g> {
             self.matched(b0);
             self.p = end;
             f
-        } else { self.d.tail = u32::MAX; let m = self.due(); let mut e = self.expr(t::BOOL, ND); if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m; self.unless(e) };
+        } else { let m = self.due(); self.d.tail = m as u32; let mut e = self.expr(t::BOOL, ND); if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m; self.unless(e) };
         self.nostruct = ns;
         f
     }
@@ -2601,6 +2601,7 @@ impl<'g> Fx<'g> {
             let blk = self.t() & 63 == k::LC;
             let start = self.p;
             self.d.ext = ext;
+            self.d.tail = self.due() as u32;
             let v = if blk { self.block(w, d) } else { self.expr(w, d) };
             self.join(&mut m, v);
             self.leave(base);
@@ -2620,7 +2621,7 @@ impl<'g> Fx<'g> {
     }
     /// Compiles the condition of a guard; returns the label to go to if it fails.
     #[inline]
-    fn guard(&mut self) -> u32 { let m = self.due(); let mut c = self.expr(t::BOOL, ND); if self.due() > m { c = self.rv(c); self.leave(m); } self.unless(c) }
+    fn guard(&mut self) -> u32 { let m = self.due(); self.d.tail = m as u32; let mut c = self.expr(t::BOOL, ND); if self.due() > m { c = self.rv(c); self.leave(m); } self.unless(c) }
     /// Position of the guard if the arm at the cursor has both top-level alternatives and a guard.
     fn guarded_alts(&self) -> Option<u32> {
         let (mut q, mut alts) = (self.p, false);
@@ -2646,7 +2647,7 @@ impl<'g> Fx<'g> {
         self.b.loops[id].calls = self.b.ncalls;
         self.cx.pop().unwrap()
     }
-    fn looplike(&mut self, label: u32, want: Ty, dst: Dst) -> E { let tail = self.d.tail; let e = self.looplike1(label, want, dst); self.d.tail = tail; e }
+    fn looplike(&mut self, label: u32, want: Ty, dst: Dst) -> E { let (m, tail) = (self.due(), self.d.tail); self.d.tail = m as u32; let e = self.looplike1(label, want, dst); self.leave(m); self.d.tail = tail; e }
     fn looplike1(&mut self, label: u32, want: Ty, dst: Dst) -> E {
         let t = self.t();
         self.p += 1;
@@ -2751,7 +2752,7 @@ impl<'g> Fx<'g> {
         let (m, ext, under) = (self.due(), std::mem::take(&mut self.d.ext), self.d.tail);
         let mut s0 = m;
         while self.p < end {
-            if self.dr { self.end_stmt(s0); s0 = self.due(); let last = self.is_tail(end); self.d.ext = ext && last; self.d.tail = if !last { u32::MAX } else { under.min(m as u32) }; }
+            if self.dr { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end); self.d.ext = ext && last; self.d.tail = if !last { s0 as u32 } else { under.min(m as u32) }; }
             let t = self.t();
             if t == k::SEMI { self.p += 1; continue; }
             if t == kw(s::LET) { self.let_(); s0 = self.due(); continue; }
@@ -2793,6 +2794,8 @@ impl<'g> Fx<'g> {
     /// Force side effects of a pending bool.
     fn discard(&mut self, e: E) { if self.dr { return self.drop_unused(e); } if let J(..) = e.v { self.rv(e); } }
     fn is_tail(&self, end: u32) -> bool { let mut q = self.p; while q < end { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::SEMI => return false, _ => {} } q += 1; } true }
+    /// The same, when a block-like expression at the cursor may be a statement without `;`.
+    fn is_last(&self, end: u32) -> bool { if self.is_blocklike(self.p) { let q = self.stmt_end(self.p); return q == end || self.g.tok(q) == k::DOT && self.is_tail(end); } self.is_tail(end) }
     /// End of the block-like expression starting at `q`. In a head, a `{` where an operand is due opens a
     /// nested block; any other one is the body.
     fn stmt_end(&self, mut q: u32) -> u32 {
@@ -3259,12 +3262,13 @@ impl<'g> Fx<'g> {
     }
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
     pub fn const_init(&mut self, ty: Ty) -> Option<i64> {
-        self.dr = false;
+        (self.d.ext, self.d.lim) = (self.dr, 0);
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
         let e = self.expr(ty, d);
         let e = self.coerce(e, ty);
         let e = self.rv(e);
+        self.leave(0);
         self.cinit = e.v;
         if let S(r) = e.v { self.b.cval(r) } else { None }
     }

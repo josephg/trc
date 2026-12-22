@@ -394,6 +394,7 @@ impl Fx<'_> {
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
             let d = s.rdst;
+            s.d.tail = s.due() as u32;
             s.expr(ret, d)
         })
     }
