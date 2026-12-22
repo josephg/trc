@@ -16,6 +16,7 @@ M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/nu
 if [ $pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; else
 (cd core && cargo build --release 2>&1 | grep -E '^(error|warning: unused)' -A9) && { echo BUILD FAILED; exit 1; }; fi
 cp $D $T/derust && D=$T/derust # a build meanwhile does no harm
+tests/asserts.sh --build || exit 1 # before the limit on CPU time
 # need WHAT AT-LEAST LIST.. : is the list complete?
 need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there were $2"; touch $T/bad; }; }
 all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
