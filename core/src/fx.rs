@@ -1003,7 +1003,7 @@ impl<'g> Fx<'g> {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
-        self.unify(s, t) && !(x..y + b.np).any(|i| self.unsized_(self.ltl[i as usize]) || self.endless(self.ltl[i as usize], 0)) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))
+        self.unify(s, t) && !(x..y + b.np).any(|i| self.unsized_(self.ltl[i as usize]) && { let (r, i) = if i < y { (a.rlx, i - x) } else { (b.rlx, i - y) }; i > 63 || r >> i & 1 == 0 } || self.endless(self.ltl[i as usize], 0)) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))
     }
     /// Requires what the definitions of the types in `t` require of their arguments.
     pub fn wf(&mut self, t: Ty, tk: u32) {
@@ -4740,6 +4740,7 @@ impl<'g> Fx<'g> {
                 // `Self` of a trait may have no size, unless the fn says so; bounds of the trait are looked at elsewhere.
                 let f = &self.g.fns[c.0 as usize];
                 let skip = (f.of_trait().is_some() && !f.sized) as u32;
+                if skip != 0 && c.0 >= NBF && f.has_self && self.g.has_dyn() && self.g.tylist[f.params as usize] == t::PARAM0 && self.g.no_size(self.b.gargs[c.1 as usize]) { fail(self.p.saturating_sub(1), format!("cannot move a value of type `{}`", self.g.tyname(self.b.gargs[c.1 as usize]))); }
                 for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 || self.g.open_proj(r) { self.passes(r, c.0, i - c.1, &mut own); } if self.g.no_size(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
             }
     }
