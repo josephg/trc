@@ -442,7 +442,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if b.cabi && l.kind == 0 && !g.is_unit(t) { self.c_give(g, b, ins, t); returns = true; i = self.skip(b, i); if i < n_ { self.jump_end(); } continue; }
                     let (n, o) = self.base(b, ins.a, Self::A);
                     if mods(t) != 0 && g.is_fat(t) { if Self::R0 == Self::A { self.mem(false, KPTR, Self::R1, n, o + 8); self.mem(false, KPTR, Self::R0, n, o); } else { self.mem(false, KPTR, Self::R0, n, o); self.mem(false, KPTR, Self::R1, n, o + 8); } }
-                    else if l.kind != 0 { self.mem(false, l.kind, Self::R0, n, o); }
+                    else if l.kind != 0 { self.mem(false, l.kind, if b.cabi && l.kind & FL != 0 { 32 } else { Self::R0 }, n, o); }
                     else if !g.is_unit(t) { let d = self.reg(b, ins.b, Self::B); self.copy(d, 0, n, o, l.size); }
                     returns = true;
                     i = self.skip(b, i);
@@ -463,7 +463,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     self.fin(b, i, d);
                 },
                 op::RET => {
-                    if ins.a != NOREF { self.give(b, ins); }
+                    if b.cabi && ins.a != NOREF && self.k(g, b, b.ret) & FL != 0 { let r = self.reg(b, ins.a, 32); if r != 32 { self.mov(32, r); } } else if ins.a != NOREF { self.give(b, ins); }
                     returns = true;
                     if is_main { self.movi(Self::R0, 0); }
                     i = self.skip(b, i);
@@ -597,11 +597,16 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
-        if c && target == NONE { let k = if rt == t::NEVER { 0 } else { g.layout(rt).kind }; if k != 0 { self.small(Self::R0, k); } }
+        let fl = c && rt != t::NEVER && g.layout(rt).kind & FL != 0; // the result is in the first vector register
+        if fl && b.extra[x] & GRET == 0 {
+            if ins.x & CROSS != 0 { self.ffin(b, i, 32); } else if ins.uses != 0 { let d = self.fdst(b, i); self.mov(d, 32); }
+            return;
+        }
+        if c && target == NONE && !fl { let k = if rt == t::NEVER { 0 } else { g.layout(rt).kind }; if k != 0 { self.small(Self::R0, k); } }
         if b.extra[x] & GRET != 0 {
             // The result's class was unknown to the body, which expects it in memory.
             let h = !self.home[ri(sret)];
-            if mods(rt) != 0 && g.is_fat(rt) { self.mem(true, KPTR, Self::R0, Self::SP, h); self.mem(true, KPTR, Self::R1, Self::SP, h + 8); } else { let k = g.layout(rt).kind; if k != 0 { self.mem(true, k, Self::R0, Self::SP, h); } }
+            if mods(rt) != 0 && g.is_fat(rt) { self.mem(true, KPTR, Self::R0, Self::SP, h); self.mem(true, KPTR, Self::R1, Self::SP, h + 8); } else { let k = g.layout(rt).kind; if k != 0 { self.mem(true, k, if fl { 32 } else { Self::R0 }, Self::SP, h); } }
             return;
         }
         if ins.uses != 0 || (i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2) {

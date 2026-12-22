@@ -241,7 +241,7 @@ impl Fx<'_> {
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
-    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
+    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
