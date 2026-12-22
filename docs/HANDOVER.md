@@ -87,6 +87,8 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   open, `clone_from`, moving some elements out of an array that is a variable (`[a, _] = v`), and an unsafe builtin method as a fn value (`<*const u8>::add`).
 - `tools/dropfuzz.py --cc COMPILER -n N -s SEED` writes random programs about moves and drops and compares with rustc. A tenth are rejected by rustc and skipped.
 - Macros: differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
+- A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
+- `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.

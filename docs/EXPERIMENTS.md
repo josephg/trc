@@ -465,6 +465,9 @@ What was wrongly rejected or accepted, and why. Reference: rustc 1.100.1, `--edi
 | `1u8 + x.conv()` | the left type was pushed into the right operand | the few bodies where that decided something are read again without it |
 | nested alternatives with a guard | the first match won | the arm is compiled once per choice, if several may match |
 
+Added after macros were merged: `let .. else` (the pattern gets a place to go to; there the `else` runs with names and drops as they were before), and `$p {` with a `path` fragment, which
+rustc takes in patterns, types and at the start of a statement only: such a fragment keeps its invisible brackets before a `{`, and paths can be read out of them.
+
 **The fallback is `!`, not `()`.** Older notes and the task said `()`. rustc 1.100.1 takes `!` in every edition: `g(return 2)` with `impl A for ()` is E0277, "`!: A`".
 
 **Not taken.** Pushing nothing into right operands at all would be simpler (not measured), but expected types also settle literals early, and all code would have open variables.
@@ -477,5 +480,7 @@ Making the tests for `!` cheaper (a compare before the lookup) saved nothing wit
 | plain, two series | -0.02, +0.08% | -0.30, +0.08% | -0.04, +0.17% | +0.03, +0.17% |
 | PGO, default seed | +0.76% | +0.72% | +0.51% | +0.62% |
 | PGO, three other training seeds | +0.45, +0.50, +0.65% | +0.50, +0.46, +0.69% | +0.29, +0.32, +0.60% | +0.41, +0.43, +0.77% |
+| after the merge of macros, against main with them: plain | +0.41% | +0.33% | +0.26% | +0.30% |
+| the same, PGO, three training seeds | +0.58, +0.50, +0.39% | +0.63, +0.97, +0.93% | +0.50, +0.41, +0.34% | +0.52, +0.48, +0.33% |
 
 With PGO the choice of training seed moves the result by 0.3%, so one build says little about a change of this size.

@@ -266,12 +266,11 @@ impl Fx<'_> {
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
     pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.clone() }
-    /// Goes back to where `sch` was due and drops all of it since `m`; returns what was due instead.
+    /// Goes back to where `sch` was due and drops all of it since `m`, last what was to live as long as the variables; returns what was due instead.
     pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
         let new = std::mem::replace(&mut self.d.sch, sch);
-        let n = self.due();
-        if n > m { for s in &mut self.d.sch[m..] { s.lim = u32::MAX; } }
         self.leave(m);
+        if self.due() > m { for s in &mut self.d.sch[m..] { s.lim = u32::MAX; } self.leave(m); }
         new
     }
     pub(super) fn due_again(&mut self, sch: Vec<Sch>) { self.d.sch = sch; }

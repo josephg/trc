@@ -169,6 +169,41 @@ mod s32 {
 use super::*;
 pub fn main() { let mut x = 1; let 1 = x else { return }; x = 2; let 1 = x else { say(x); return }; }
 }
+// base rest fail
+mod s33 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(b: bool) -> bool { b } fn f(b: bool) { let (G { x, y }, true) = (G { x: D(1), ..G { x: D(2), y: D(3) } }, t(b)) else { say(50); return; }; say(60); } pub fn main() { f(true); f(false); }
+}
+// base rest fail ref
+mod s34 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(b: bool) -> bool { b } fn f(b: bool) { let (G { ref x, y }, true) = (G { x: D(1), ..G { x: D(2), y: D(3) } }, t(b)) else { say(50); return; }; say(60); } pub fn main() { f(true); f(false); }
+}
+// plain let ref
+mod s35 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(b: bool) -> bool { b } fn f(b: bool) { let (G { ref x, y }, _) = (G { x: D(1), ..G { x: D(2), y: D(3) } }, t(b)); say(60); } pub fn main() { f(true); f(false); }
+}
+// plain let
+mod s36 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(b: bool) -> bool { b } fn f(b: bool) { let (G { x, .. }, _) = (G { x: D(1), ..G { x: D(2), y: D(3) } }, t(b)); say(60); } pub fn main() { f(true); f(false); }
+}
+// arg temp ref
+mod s37 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(d: &D) -> bool { d.0 > 5 } fn f(b: i64) { let (G { ref x, y }, true) = (G { x: D(1), y: D(3) }, t(&D(b))) else { say(50); return; }; say(60); } pub fn main() { f(7); f(3); }
+}
+// arg temp borrowed extended
+mod s38 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(d: &D) -> bool { d.0 > 5 } fn f(b: i64) { let (r, true) = (&G { x: D(1), y: D(3) }, t(&D(b))) else { say(50); return; }; say(60); } pub fn main() { f(7); f(3); }
+}
+// arg temp value
+mod s39 {
+use super::*;
+struct D(i64); impl Drop for D { fn drop(&mut self) { say(self.0); } } struct G { x: D, y: D } fn t(d: &D) -> bool { d.0 > 5 } fn f(b: i64) { let (G { x, y }, true) = (G { x: D(1), y: D(3) }, t(&D(b))) else { say(50); return; }; say(60); } pub fn main() { f(7); f(3); }
+}
 fn main() {
     s0::main(); ch(10);
     s1::main(); ch(10);
@@ -203,4 +238,11 @@ fn main() {
     s30::main(); ch(10);
     s31::main(); ch(10);
     s32::main(); ch(10);
+    s33::main(); ch(10);
+    s34::main(); ch(10);
+    s35::main(); ch(10);
+    s36::main(); ch(10);
+    s37::main(); ch(10);
+    s38::main(); ch(10);
+    s39::main(); ch(10);
 }

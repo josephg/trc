@@ -138,7 +138,7 @@ RangeEnd  = "-"? INT | CHAR | BYTE | PathExpr
 ```ebnf
 Block     = "{" Stmt* Expr? "}"
 Stmt      = ";"
-          | "let" PatNoAlt ( ":" Type )? ( "=" Expr )? ";"
+          | "let" PatNoAlt ( ":" Type )? ( "=" Expr ( "else" Block )? )? ";"   (* `else`: the pattern may fail; the block has type `!` *)
           | BlockLike                           (* no ";" needed *)
           | Expr ";"
 BlockLike = Block | "unsafe" Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
@@ -289,6 +289,8 @@ One forward pass over the body in source order with unification suffices:
   `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
   of `&&` and `||` and the body of `while` and `for` do not count (also of `while true`), an `if` or `match` only if its head or
   all arms diverge, a `loop` only if it has no `break`, even one that is never reached.
+- `let p = e else { .. };`: `e` must not end in `}` nor be a `&&` or `||`. If `p` does not match, the temporaries and then the value (unless `e` is a
+  place) are dropped before the block runs, in which the names of `p` are not known.
 - `_ = e` evaluates `e` and drops it at once, unless it is a place, which is not touched. `(a, s.x, _) = e` evaluates `e`, takes it
   apart as `let` would, then assigns to the places from left to right, evaluating each just before.
 - `[e; N]`: `e` is a constant or has a `Copy` type; `N` is a constant expression.
@@ -592,12 +594,12 @@ macros that define macros, and calls as expressions, statements, patterns, types
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;
-- `$p { .. }` in an expression with a `path` fragment `$p`; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
+- `$p { .. }` in an expression with a `path` fragment `$p` that came through `tt` fragments, or with a `ty` fragment; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
 - an import of a macro that clashes with an exported macro of the root (E0255), a name that is both in textual scope and in a module (E0659), `#[macro_use(name)]`.
 
 Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines. Doc comments are not `#[doc]` attributes.
 
-Rejected, though rustc accepts it: what Mini lacks anyway (floats, `let .. else`, labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
+Rejected, though rustc accepts it: what Mini lacks anyway (floats, labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ## 12. Left out, and why
@@ -609,7 +611,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking, exhaustiveness checking | Per-fn analyses on an IR that parallelise trivially. They will add time to a real compiler; benchmark conclusions should allow for that. |
-| Items in fn bodies, `const fn`, `let … else`, let chains, slice patterns, string patterns, exclusive range patterns, nested-tuple assignment | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
+| Items in fn bodies, `const fn`, let chains, slice patterns, string patterns, exclusive range patterns | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Multiple files and crates, incremental builds, debug info | Concern the driver, not the core. Splitting the file at top-level `mod` boundaries simulates multiple files. |
 
 ## 13. Representativeness
