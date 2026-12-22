@@ -35,7 +35,7 @@ pub fn eval(g: &G, c: usize) {
         if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false }); }
     } else {
         fx.store_init(ty);
-        kc.obj = run(g, &fx.b, kc.tok, kc.kind == 0);
+        kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0);
     }
     kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
@@ -89,9 +89,9 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     else {
         build(g, c as usize);
         let Tk::Tuple(s, n) = g.tys[args as usize] else { unreachable!() };
-        let mut b = Body::default();
+        let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
-        b.instantiate(g, unsafe { &*g.kbodies.raw_get(c) }, l);
+        let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, l, &mut own);
         r.obj = run(g, &b, k2.tok, true);
         let kd = g.layout(g.subst(g.consts[c as usize].ty, l)).kind;
         if kd != 0 {
@@ -113,7 +113,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
 }
 
 /// Interprets the body; local 0 holds the result. Returns the global object.
-fn run(g: &G, b: &Body, tk: u32, cst: bool) -> u32 {
+fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
     let mut loc = vec![Cv::default(); b.locals.len()];

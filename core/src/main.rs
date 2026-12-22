@@ -46,7 +46,7 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
     let n = cgs.lock().unwrap().len();
     par(threads.min(n), |_| {
         let Some((w, mut c)) = cgs.lock().unwrap().pop() else { return };
-        let mut b = ir::Body::default();
+        let mut own = ir::Own::default();
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
             busy.fetch_add(1, SeqCst);
@@ -57,9 +57,9 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                     let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                     let e = guard(|| {
                         let Tk::Tuple(a, n) = g.tys[ins.args as usize] else { unreachable!() };
-                        b.instantiate(g, unsafe { &*g.gbodies.raw_get(ins.f) }, g.tylist.slice(a as usize, n as usize));
+                        let b = unsafe { &*g.gbodies.raw_get(ins.f) }.instance(g, g.tylist.slice(a as usize, n as usize), &mut own);
                         c.depth = ins.depth;
-                        c.func(g, &mut b, false);
+                        c.func(g, &b, false);
                     });
                     if let Err(mut e) = e { if e.tok == 0 { e.tok = g.fns[ins.f as usize].sig; } errs.lock().unwrap().push(e); }
                     (r.end, r.r1) = (c.code.n as u32, c.relocs.len() as u32);
@@ -206,7 +206,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
                     match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } errs.lock().unwrap().push(e); fx = fx::Fx::new(g); } }
                     continue;
                 }
-                let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth = 0; c.func(g, &mut fx.b, f == *g.main) });
+                let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth = 0; c.func(g, &fx.b.ir(), f == *g.main) });
                 match r { Ok((s, _)) => fnpos.set(f as usize, (i as u32, s)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } errs.lock().unwrap().push(e); fx = fx::Fx::new(g); } }
             }
             (b.end, b.r1) = (c.code.n as u32, c.relocs.len() as u32);

@@ -76,21 +76,23 @@ pub struct Body {
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
 }
-/// The IR of a generic fn, kept for its instances: an exact copy in the shared arena, so that the buffers it was built
-/// in stay with the body pass, already grown and mapped.
+/// A finished body as codegen reads it. That of a generic fn is an exact copy in the shared arena, so that the buffers it was
+/// built in stay with the body pass, already grown and mapped; its instances read it in place, with their own `ltres` and `params`.
 #[derive(Clone, Copy)]
-pub struct Kept {
-    insts: &'static [Inst], extra: &'static [u32], locals: &'static [Local], labels: &'static [Lab], loops: &'static [LoopRange], bigs: &'static [i64], params: &'static [u32],
-    ltres: &'static [u32], bigcross: &'static [(u32, u32)], gcalls: &'static [(u32, u32, u32)],
-    sret: u32, ncalls: u32, max_stack_args: u32, unsorted: bool,
+pub struct Ir<'a> {
+    pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
+    pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32],
+    pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub unsorted: bool,
 }
+pub type Kept = Ir<'static>;
 fn keep<T: Copy>(a: &crate::util::VArr<u64>, v: &[T]) -> &'static [T] {
     const { assert!(std::mem::align_of::<T>() <= 8) };
     if v.is_empty() { return &[]; }
     unsafe { let p = a.alloc(std::mem::size_of_val(v).div_ceil(8)) as *mut T; std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len()); std::slice::from_raw_parts(p, v.len()) }
 }
-#[inline]
-fn refill<T: Copy>(d: &mut Vec<T>, s: &[T]) { d.clear(); d.extend_from_slice(s); }
+/// What an instance has of its own (see `Kept`); reused between instances.
+#[derive(Default)]
+pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
     /// Moves every type that depends on generic parameters to `ltres`, one entry per distinct type.
     fn slot_types(&mut self, g: &crate::glob::G) {
@@ -113,7 +115,7 @@ impl Body {
         self.slot_types(g);
         let a = &g.arena;
         let k = Kept { insts: keep(a, &self.insts), extra: keep(a, &self.extra), locals: keep(a, &self.locals), labels: keep(a, &self.labels), loops: keep(a, &self.loops), bigs: keep(a, &self.bigs), params: keep(a, &self.params),
-            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+            ltres: keep(a, &self.ltres), bigcross: keep(a, &self.bigcross), gcalls: keep(a, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
         &keep(a, &[k])[0]
     }
     pub fn clear(&mut self) {
@@ -121,26 +123,34 @@ impl Body {
         self.sret = NOREF; self.ncalls = 0; self.unsorted = false; self.max_stack_args = 0;
         self.labels.push(Lab { refs: 0, alias: 0 }); self.loops.push(LoopRange { start: 0, end: 0, calls: 0 });
     }
-    /// Makes `self` the instance of generic body `s` for `args`. All types that depend on parameters sit in
-    /// `ltres` (see `keep`), so nothing else needs a look: codegen resolves them as it does inferred types.
-    pub fn instantiate(&mut self, g: &crate::glob::G, s: &Kept, args: &[u32]) {
-        use crate::glob::{mods, res};
-        refill(&mut self.insts, s.insts); refill(&mut self.extra, s.extra); refill(&mut self.locals, s.locals); refill(&mut self.labels, s.labels); refill(&mut self.loops, s.loops); refill(&mut self.bigs, s.bigs);
-        refill(&mut self.bigcross, s.bigcross); refill(&mut self.gcalls, s.gcalls);
-        (self.sret, self.ncalls, self.unsorted, self.max_stack_args) = (s.sret, s.ncalls, s.unsorted, s.max_stack_args);
-        self.ltres.clear();
-        for &t in s.ltres { self.ltres.push(if t & crate::glob::LOCAL == 0 { g.subst(t, args) } else { t }); }
-        self.params.clear();
-        for &p in s.params {
-            if p & PARAMT == 0 { self.params.push(p); continue; }
-            let l = p & !PARAMT;
-            let t = res(g, self, self.locals[l as usize].ty);
-            let y = g.layout(t);
-            if mods(t) != 0 && g.is_fat(t) { self.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { self.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { self.params.push(l | PM_PTR << 30); }
-        }
+    pub fn ir(&self) -> Ir<'_> {
+        Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs,
+            sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted }
     }
     #[inline]
-    pub fn cval(&self, r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(self.bigs[ri(r)]), _ => None } }
+    pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
+}
+#[inline]
+fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(bigs[ri(r)]), _ => None } }
+impl<'a> Ir<'a> {
+    #[inline]
+    pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
+    /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
+    /// so nothing else needs a look: codegen resolves them as it does inferred types.
+    pub fn instance(&self, g: &crate::glob::G, args: &[u32], own: &'a mut Own) -> Ir<'a> {
+        use crate::glob::{mods, res};
+        own.ltres.clear(); own.params.clear();
+        for &t in self.ltres { own.ltres.push(if t & crate::glob::LOCAL == 0 { g.subst(t, args) } else { t }); }
+        let b = Ir { ltres: &own.ltres, ..*self };
+        for &p in self.params {
+            if p & PARAMT == 0 { own.params.push(p); continue; }
+            let l = p & !PARAMT;
+            let t = res(g, &b, b.locals[l as usize].ty);
+            let y = g.layout(t);
+            if mods(t) != 0 && g.is_fat(t) { own.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { own.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { own.params.push(l | PM_PTR << 30); }
+        }
+        Ir { params: &own.params, ..b }
+    }
 }
 /// Truncates `v` to scalar kind `k` and re-extends: the canonical constant form.
 #[inline]

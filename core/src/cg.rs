@@ -69,7 +69,7 @@ pub struct Cg {
     lazy: u32, // registers used as the base of a lazy address that does not own them
     saved: u32,
     overflow: bool,
-    use_backup: Vec<u8>,
+    uses: Vec<u8>, // uses left of each temporary
     live_lazy: Vec<u32>,
     pub stats: Stats,
     fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
@@ -102,7 +102,7 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
 
 impl Cg {
     pub fn new(cap: usize, sure: usize) -> Self {
-        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, use_backup: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
+        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
     }
     #[inline(always)]
     fn w(&mut self, x: u32) { self.code.w(x) }
@@ -163,25 +163,25 @@ impl Cg {
     fn release(&mut self, r: u32) { if (1u32 << r) & (TEMPS | 0xff) != 0 { self.free |= 1 << r; } }
     /// Consumes one use of temporary `t`.
     #[inline]
-    fn done(&mut self, b: &mut Body, t: usize) {
-        let i = &mut b.insts[t];
-        if i.uses == 255 { return; }
-        i.uses -= 1;
-        if i.uses == 0 {
+    fn done(&mut self, t: usize) {
+        let u = &mut self.uses[t];
+        if *u == 255 { return; }
+        *u -= 1;
+        if *u == 0 {
             let l = self.loc[t];
             match l.k { Lk::Reg | Lk::Addr => if l.own { self.release(l.r as u32) }, Lk::Slot => self.slots_free.push((l.off as u32 - self.spill_base) / 8), _ => {} }
             self.loc[t].k = Lk::Dead;
         }
     }
     /// Register holding operand `r`; memory operands and constants go to scratch `s`.
-    fn reg(&mut self, b: &mut Body, r: Ref, s: u32) -> u32 {
+    fn reg(&mut self, b: &Ir, r: Ref, s: u32) -> u32 {
         match rk(r) {
             TMP => {
                 let t = ri(r);
                 if b.insts[t].x & CROSS != 0 { let l = cross(b, t); return self.lreg(l, s); }
                 let l = self.loc[t];
                 let out = match l.k { Lk::Reg => l.r as u32, Lk::Slot => { self.mem(false, KPTR, s, SP, l.off); s } Lk::Addr => { self.addi(s, l.r as u32, l.off as i64); s } Lk::Dead => ZR };
-                self.done(b, t);
+                self.done(t);
                 out
             }
             LOC => self.lreg(ri(r), s),
@@ -194,16 +194,16 @@ impl Cg {
     fn lreg(&mut self, l: usize, s: u32) -> u32 { let h = self.home[l]; if h >= 0 { if h == i32::MAX { return ZR; } h as u32 } else { self.mem(false, self.kinds[l], s, SP, !h); s } }
     fn objaddr(&mut self, r: u32, o: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target: ROBJ | o }); self.w(0x90000000 | r); self.w(0x91000000 | r | r << 5); }
     /// Base register and offset for a pointer operand, consuming it.
-    fn base(&mut self, b: &mut Body, r: Ref, s: u32) -> (u32, i32) {
+    fn base(&mut self, b: &Ir, r: Ref, s: u32) -> (u32, i32) {
         match rk(r) {
             ADDR => (SP, !self.home[ri(r)]),
-            TMP if b.insts[ri(r)].x & CROSS == 0 && self.loc[ri(r)].k == Lk::Addr => { let l = self.loc[ri(r)]; self.done(b, ri(r)); (l.r as u32, l.off) }
+            TMP if b.insts[ri(r)].x & CROSS == 0 && self.loc[ri(r)].k == Lk::Addr => { let l = self.loc[ri(r)]; self.done(ri(r)); (l.r as u32, l.off) }
             _ => { let x = self.reg(b, r, s); (if x == ZR { self.movi(s, 0); s } else { x }, 0) }
         }
     }
     /// Picks the register for the result of instruction `i`.
     #[inline]
-    fn dst(&mut self, b: &Body, i: usize) -> u32 {
+    fn dst(&mut self, b: &Ir, i: usize) -> u32 {
         let x = b.insts[i].x;
         if x & CROSS != 0 { let h = self.home[cross(b, i)]; if h >= 0 && h != i32::MAX { self.clob(i, h as u32); return h as u32; } return A; }
         let h = x & HINT;
@@ -215,9 +215,9 @@ impl Cg {
     }
     /// Completes a result: stores values whose home is in the frame.
     #[inline]
-    fn fin(&mut self, b: &Body, i: usize, r: u32) { if b.insts[i].x & CROSS != 0 { let l = cross(b, i); let h = self.home[l]; if h < 0 { self.mem(true, KPTR, r, SP, !h); } } }
+    fn fin(&mut self, b: &Ir, i: usize, r: u32) { if b.insts[i].x & CROSS != 0 { let l = cross(b, i); let h = self.home[l]; if h < 0 { self.mem(true, KPTR, r, SP, !h); } } }
     fn trap_if(&mut self, cc: u32) { self.cold.push(self.code.n as u32); self.w(0x54000000 | cc); }
-    fn cmp(&mut self, b: &mut Body, k: u8, x: Ref, y: Ref) {
+    fn cmp(&mut self, b: &Ir, k: u8, x: Ref, y: Ref) {
         let n = self.reg(b, x, A);
         if let Some(v) = b.cval(y) { if (0..4096).contains(&v) { return self.w(0x7100001f | sf(k) | n << 5 | (v as u32) << 10); } if (-4095..0).contains(&v) { return self.w(0x3100001f | sf(k) | n << 5 | ((-v) as u32) << 10); } }
         let m = self.reg(b, y, B);
@@ -227,11 +227,11 @@ impl Cg {
     /// Re-normalises a w-register value to kind `k` (8/16 bit).
     fn ext(&mut self, d: u32, n: u32, k: u8) { let bits = (8 << (k & 3)) - 1; self.w(if k & 4 != 0 { 0x13000000 } else { 0x53000000 } | d | n << 5 | bits << 10); }
 
-    fn label(b: &Body, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
-    fn branch(&mut self, b: &Body, l: u32, word: u32) { let l = Self::label(b, l); self.fix.push((self.code.n as u32, l)); self.w(word); }
+    fn label(b: &Ir, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
+    fn branch(&mut self, b: &Ir, l: u32, word: u32) { let l = Self::label(b, l); self.fix.push((self.code.n as u32, l)); self.w(word); }
 
     // ---- function
-    pub fn func(&mut self, g: &G, b: &mut Body, is_main: bool) -> (u32, u32) {
+    pub fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         debug_assert!(b.params.iter().all(|p| *p != PARAMT));
         let (n0, r0) = (self.code.n, self.relocs.len());
         assert!(n0 + b.insts.len() * 24 + 4096 < self.code.cap, "code buffer full");
@@ -239,7 +239,7 @@ impl Cg {
         loop {
             self.overflow = false;
             self.spill_cap = cap;
-            if cap == 0 { self.go(g, b, is_main); } else { let saved = std::mem::take(&mut self.use_backup); for (i, u) in b.insts.iter_mut().zip(&saved) { i.uses = *u; } self.use_backup = saved; self.go(g, b, is_main); }
+            self.go(g, b, is_main);
             if !self.overflow { break; }
             cap = self.nspill + 8;
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
@@ -247,7 +247,7 @@ impl Cg {
         self.stats.insts += b.insts.len(); self.stats.words += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
     }
-    fn homes(&mut self, g: &G, b: &mut Body) -> u32 {
+    fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         let leaf = b.ncalls == 0;
         let n = b.locals.len();
         self.home.clear(); self.home.resize(n, i32::MAX);
@@ -282,10 +282,9 @@ impl Cg {
         for ki in 0..self.keys.len() {
             let (start, i) = self.keys[ki];
             if self.home[i as usize] != i32::MAX { continue; }
-            let l = &mut b.locals[i as usize];
+            let mut l = b.locals[i as usize];
             let lp = b.loops[l.loopid as usize];
             if lp.end > l.end { l.end = lp.end; l.call_e = lp.calls; }
-            let l = *l;
             let crosses = l.call_s != l.call_e;
             let mut got = 32;
             if !crosses { let mut m = avail; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
@@ -306,8 +305,8 @@ impl Cg {
         self.stats.locals += self.keys.len();
         mem
     }
-    fn go(&mut self, g: &G, b: &mut Body, is_main: bool) {
-        if self.spill_cap == 0 { self.use_backup.clear(); self.use_backup.extend(b.insts.iter().map(|i| i.uses)); }
+    fn go(&mut self, g: &G, b: &Ir, is_main: bool) {
+        self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));
         let mem = self.homes(g, b);
         self.spill_base = mem; self.nspill = 0; self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
@@ -432,14 +431,14 @@ impl Cg {
         if *w >> 26 == 5 { *w |= d as u32 & 0x3ff_ffff; } else { if !(-(1 << 18)..1 << 18).contains(&d) { fail(0, "function too large"); } *w |= (d as u32 & 0x7_ffff) << 5; }
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.
-    fn skip(&mut self, b: &Body, i: usize) -> usize { self.free |= TEMPS; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
+    fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= TEMPS; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
     fn sp(&mut self, op: u32) { if self.frame < 4096 { self.w(op | SP | SP << 5 | self.frame << 10); } else { let f = (self.frame + 4095) >> 12; if f >= 4096 { fail(0, "stack frame too large"); } self.w(op | 1 << 22 | SP | SP << 5 | f << 10); } }
     fn saves(&mut self, op: u32) {
         let mut m = self.saved; let mut off = 2;
         while m != 0 { let a = m.trailing_zeros(); m &= m - 1; if m == 0 { self.w(if op == 0x29000000 { 0xf9000000 } else { 0xf9400000 } | a | FP << 5 | off << 10); } else { let c = m.trailing_zeros(); m &= m - 1; self.w(op | 1 << 31 | a | c << 10 | FP << 5 | off << 15); } off += 2; }
     }
     /// Incoming register `r` of a parameter whose class was unknown in the generic body: spill to its local.
-    fn param_mem(&mut self, g: &G, b: &Body, p: u32, r: u32) {
+    fn param_mem(&mut self, g: &G, b: &Ir, p: u32, r: u32) {
         let l = (p & 0x3fff_ffff) as usize;
         let h = self.home[l];
         if h == i32::MAX { return; }
@@ -449,7 +448,7 @@ impl Cg {
             _ => { let n = g.layout(res(g, b, b.locals[l].ty)).size; if r == B { self.mov(A, B); self.copy(SP, !h, A, 0, n); } else { self.copy(SP, !h, r, 0, n); } }
         }
     }
-    fn params(&mut self, g: &G, b: &Body, leaf: bool, save: u32) {
+    fn params(&mut self, g: &G, b: &Ir, leaf: bool, save: u32) {
         let f = if self.frame < 4096 { self.frame } else { (self.frame + 4095) & !4095 };
         if b.sret != NOREF { let h = self.home[ri(b.sret)]; if h < 0 { self.mem(true, KPTR, 8, SP, !h); } else if h != i32::MAX { self.mov(h as u32, 8); } }
         // Register parameters first: homes never alias another incoming argument register.
@@ -458,10 +457,10 @@ impl Cg {
         let _ = leaf;
     }
     #[inline]
-    fn k(&self, g: &G, b: &Body, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } g.lay[t as usize].kind }
+    fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } g.lay[t as usize].kind }
     /// The instruction's operands are not needed after all.
-    fn drop_ops(&mut self, b: &mut Body, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
-    fn drop1(&mut self, b: &mut Body, r: Ref) { if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && b.insts[ri(r)].uses > 0 { self.done(b, ri(r)); } }
+    fn drop_ops(&mut self, b: &Ir, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+    fn drop1(&mut self, b: &Ir, r: Ref) { if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && self.uses[ri(r)] > 0 { self.done(ri(r)); } }
     #[inline]
     fn clob(&mut self, i: usize, h: u32) { if self.lazy >> h & 1 != 0 { self.unlazy(i, h); } }
     /// Local register `h` is about to change: compute addresses that still refer to it.
@@ -472,7 +471,7 @@ impl Cg {
         self.lazy &= !(1 << h);
     }
 
-    fn value(&mut self, g: &G, b: &mut Body, i: usize) {
+    fn value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         match ins.op {
@@ -601,9 +600,9 @@ impl Cg {
         }
     }
     /// Result `i` = pointer `x` + `off`, kept lazy when possible.
-    fn address(&mut self, b: &mut Body, i: usize, x: Ref, off: i32) {
+    fn address(&mut self, b: &Ir, i: usize, x: Ref, off: i32) {
         let ins = b.insts[i];
-        let owned = rk(x) == TMP && b.insts[ri(x)].x & CROSS == 0 && b.insts[ri(x)].uses == 1 && matches!(self.loc[ri(x)].k, Lk::Reg | Lk::Addr) && { let l = self.loc[ri(x)]; l.own && TEMPS >> l.r & 1 != 0 };
+        let owned = rk(x) == TMP && b.insts[ri(x)].x & CROSS == 0 && self.uses[ri(x)] == 1 && matches!(self.loc[ri(x)].k, Lk::Reg | Lk::Addr) && { let l = self.loc[ri(x)]; l.own && TEMPS >> l.r & 1 != 0 };
         let (n, o) = self.base(b, x, A);
         let hint = ins.x & HINT;
         if ins.x & CROSS == 0 && hint < HLOC {
@@ -615,7 +614,7 @@ impl Cg {
         self.addi(d, n, (o + off) as i64);
         self.fin(b, i, d);
     }
-    fn call(&mut self, g: &G, b: &mut Body, i: usize) {
+    fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
         let mut n = (b.extra[x] & !GRET) as usize;
@@ -706,7 +705,7 @@ impl Cg {
             n -= 1 << lg; soff += 1 << lg; doff += 1 << lg;
         }
     }
-    fn fill(&mut self, g: &G, b: &mut Body, i: usize) {
+    fn fill(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let e = ins.a as usize;
         let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1], b.extra[e + 2], b.extra[e + 3]);
@@ -743,4 +742,4 @@ impl Cg {
     }
 }
 #[inline]
-fn cross(b: &Body, i: usize) -> usize { let h = b.insts[i].x & HINT; if h != HINT { h as usize } else { b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1 as usize } }
+fn cross(b: &Ir, i: usize) -> usize { let h = b.insts[i].x & HINT; if h != HINT { h as usize } else { b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1 as usize } }
