@@ -270,7 +270,7 @@ impl Emit for Cg<X64> {
                 let d = self.dst(b, i);
                 let (sf, st) = (from & 3, k & 3);
                 if st < 2 && (st <= sf || from & 4 != 0 && !sg) { self.ext(d, n, k); }
-                else if st == 3 { if from & 4 != 0 { self.rr(W, 0x63, d, n); } else { self.mov(d, n); } }
+                else if st == 3 { if from & 4 != 0 && sf < 3 { self.rr(W, 0x63, d, n); } else { self.mov(d, n); } }
                 else { self.rr(0, 0x89, n, d); }
                 self.fin(b, i, d);
             }

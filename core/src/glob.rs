@@ -96,11 +96,11 @@ pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub f
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub inner: bool /* there are items in its body */, pub konst: bool,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub inner: bool /* there are items in its body */, pub konst: bool, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
-langs! { ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
+langs! { MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" PHANTOM "phantom_data" ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "Eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop" }
@@ -120,6 +120,9 @@ pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
 pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
+/// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
+pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place"];
+pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }
@@ -153,7 +156,7 @@ pub struct Clo { pub tok: u32, pub caps: u32, pub ncaps: u32, pub kind: u8, pub 
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
 #[derive(Clone, Copy)]
-pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub val: i64, pub obj: u32, pub scalar: bool,
+pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8 /* 1: being evaluated, 3: its body is being read, 2: done */, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub val: i64, pub obj: u32, pub scalar: bool,
     pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */,
     pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT` */ }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
@@ -661,11 +664,29 @@ impl G {
             Tk::Array(e, n) => if n == 0 { 0 } else { self.nd(e) },
             Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] => 0,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].drop != 0 => 2,
+            Tk::App(a, ..) if a == self.lang[La::MAYBE_UNINIT as usize] => 0,
             _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(0),
         } };
         DEPTH.set(DEPTH.get() - 1);
         unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).store(r + 1, Relaxed); }
         r
+    }
+    /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
+    pub fn about(&self, what: u32, t: Ty) -> i64 {
+        match what as u8 {
+            intr::ALIGN => self.layout(t).align as i64,
+            intr::NEEDS_DROP => self.needs_drop(t) as i64,
+            intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(l[0]), self.tyname(l[1]))); } 0 }
+            _ => self.layout(t).size as i64,
+        }
+    }
+    /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
+    #[inline]
+    pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
+    /// The type under which the inherent items of `t`, which only core has if it is not nominal, are entered.
+    pub fn owner(&self, t: Ty) -> Ty {
+        if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }
+        match self.tys[t as usize] { Tk::App(a, ..) => self.adts[a as usize].ty, Tk::Slice(_) => t::NEVER, Tk::Array(..) => t::UNIT, _ => t }
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
     pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }
@@ -909,6 +930,9 @@ impl G {
         match l { [] => n.into(), [s] => format!("{}: {n}", self.tyname(*s)), [s, r @ ..] => format!("{}: {n}<{}>", self.tyname(*s), r.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }
     }
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
+    /// Does one of these bounds say that `t` is `Sized`?
+    #[cold]
+    pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool { l.iter().any(|b| b.tr & BIND == 0 && self.bself(b) == t && self.self_sized(b.tr)) }
     /// Must what implements `tr` be `Sized`?
     pub fn self_sized(&self, tr: u32) -> bool { let t = &self.traits[tr as usize]; tr <= CLONE || t.sized || self.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|b| b.tr & BIND == 0 && self.self_sized(b.tr)) }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
@@ -918,24 +942,28 @@ impl G {
         match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(_, a, n) | Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
     }
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
+        let (m, l) = self.resolved(f, args);
+        if l == NONE { Ok(m) } else { Err(self.instance(m, l, depth)) }
+    }
+    /// The definition that trait fn `f` applied to `args` means, and its arguments, `NONE` if it has none.
+    pub fn resolved(&self, f: u32, args: Ty) -> (u32, Ty) {
         let Tk::Tuple(a, n) = self.tys[args as usize] else { unreachable!() };
         let l = self.tylist.slice(a as usize, n as usize);
         let tr = self.fns[f as usize].tr - 1;
         let t = self.traits[tr as usize];
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
-        if f == FCLONE && !self.by_hand(CLONE, ta) { return Err(self.instance(f, ta, depth)); }
+        if f == FCLONE && !self.by_hand(CLONE, ta) { return (f, ta); }
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
         let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
         if m == 0 {
             if own[0] == t::STR || mods(own[0]) == 0 && matches!(self.tys[own[0] as usize], Tk::Slice(_)) { fail(0, "unsupported: provided method on an unsized type"); }
-            return Err(self.instance(f, args, depth));
+            return (f, args);
         }
         let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
         let k = n + rest.len() as u32;
-        if k == 0 { return Ok(di(m) as u32); }
-        let l = if rest.is_empty() { s.iargs } else { self.intern_tuple(&Few::new(0, k, |i| if i < n { self.tylist[(a + i) as usize] } else { rest[(i - n) as usize] })) };
-        Err(self.instance(di(m) as u32, l, depth))
+        if k == 0 { return (di(m) as u32, NONE); }
+        (di(m) as u32, if rest.is_empty() { s.iargs } else { self.intern_tuple(&Few::new(0, k, |i| if i < n { self.tylist[(a + i) as usize] } else { rest[(i - n) as usize] })) })
     }
     /// The definition, with its arguments, of const `c` applied to `args`.
     pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {
@@ -1117,11 +1145,20 @@ impl G {
     }
 
     /// Token after the `<...>` that starts at `q`.
+    /// Behind the default of a parameter, at the next `,` or the end of the list.
+    pub fn skip_default(&self, mut q: u32) -> u32 {
+        let mut d = 0;
+        loop {
+            let t = self.tok(q);
+            match t & 63 { k::COMMA | k::GT if d == 0 => return q, k::SHR if d < 2 => return q, k::EOF => return q, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, _ => {} }
+            q += 1;
+        }
+    }
     pub fn skip_angles(&self, mut q: u32) -> u32 {
         let mut d = 0;
         loop {
             let t = self.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
+            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::GE | k::SHREQ => { d -= if t == k::GE { 1 } else { 2 }; if d <= 0 { return q; } } k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::EOF | k::SEMI | k::RC => fail(q, "expected `>`"), _ => {} }
             q += 1;
             if d <= 0 { return q; }
         }
@@ -1136,8 +1173,8 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; }
-                k::EQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
@@ -1302,7 +1339,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, inner: false, konst: true, vis: 0 })
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, inner: false, konst: true, intr: 0, vis: 0 })
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.

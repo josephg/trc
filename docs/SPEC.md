@@ -548,7 +548,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
   initialisation, mutability, `unsafe`.
 - Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
+- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
@@ -579,7 +579,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 ```
 
 ### 11.2 Generics
-- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics and no defaults. Impls may
+- Type parameters on fns, methods, structs, enums, impls and aliases. Types and traits may have defaults. Impls may
   target one instantiation (`impl Pair<u8, u8>`), and methods are selected by unification.
 - Bodies are type-checked **once**, generically: a value of parameter type `T` supports only what its bounds provide.
   Moving, taking references and `size_of::<T>()` need no bound. Operators do not work on `T`.
@@ -589,6 +589,10 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Instantiation is keyed by (item, concrete type arguments), collected transitively from `main`. Non-generic fns
   unreachable from `main` need type checking but not code. Polymorphic recursion without bound: error at a depth limit
   (rustc's is 128), not a hang.
+- **Constants as parameters** (`const N: usize`): of an integer type, `bool` or `char`. An argument is a literal, with `-` or not, a block, or a name; a name
+  that is also a type means the type. A parameter may be used alone (`N`, `{ N }`) as a length or argument, and anywhere in bodies and in associated constants; `[T; N + 1]` in a type is an error, as in rustc. Lengths and arguments may be `_` in
+  bodies, also in `[x; _]`, and patterns on arrays say how long these are. Two instances with the same value are one type, whatever expression it came from.
+  Unsupported: a macro that expands to a parameter as argument (`Buf<{ n!() }>` with `N`), and in generic items lengths that mention other parameters without needing them (`[0; Self::ASSOC]`), against which rustc warns.
 
 ### 11.3 Traits
 - Required and provided methods, static methods, associated types, associated consts, supertraits, type parameters on
@@ -681,7 +685,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | Floats, `i128`/`u128` | Floats add a second register class and more encodings, but no new phase. The register allocator should take the class as a parameter from the start. |
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
-| `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
+| `dyn Trait`, `async`, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |

@@ -54,6 +54,23 @@ impl Fx<'_> {
         self.p = end;
         Self::unit()
     }
+    /// Is what is at the cursor, up to `end`, the path of a unit struct or variant? Then that is checked, and nothing is left to do.
+    fn unit_pat(&mut self, e: E, end: u32) -> bool {
+        let tk = self.p;
+        if self.g.tok(end - 1) & 63 != k::IDENT && self.g.tok(end - 1) != kw(s::SELFTY) && !matches!(self.g.tok(end - 1), k::GT | k::SHR) || (tk..end).any(|q| matches!(self.g.tok(q) & 63, k::DOT | k::LP | k::LB | k::LC | k::STAR)) { return false; }
+        if let P::Def(_, vd) = self.path() {
+            if self.p == end && matches!(dk(vd), d::CTOR | d::VARIANT) {
+                let own = self.pty;
+                let (ty, _, _, kind) = self.ctor(vd, own);
+                if kind == 2 {
+                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt as usize].nvariants > 1 { self.err("refutable pattern in an assignment"); }
+                    self.must(e.ty, ty); return true;
+                }
+            }
+        }
+        self.p = tk;
+        false
+    }
     /// Takes `e` apart as the pattern at the cursor says, which is all there is up to `end`.
     fn take_apart(&mut self, e: E, end: u32, out: &mut Parts) {
         let tk = self.p;
@@ -109,6 +126,7 @@ impl Fx<'_> {
                 }
                 self.p = end + 1;
             }
+            k::IDENT | k::KW | k::PATH | k::LT | k::SHL if self.unit_pat(e, end) => {}
             k::IDENT | k::KW | k::LT | k::SHL if { let q = self.ctor_group(tk); q != 0 && close(self, q) + 1 == end } => {
                 let P::Def(td, vd) = self.path() else { self.err("invalid left-hand side of assignment") };
                 let named = self.t() & 63 == k::LC;
@@ -149,9 +167,6 @@ impl Fx<'_> {
                 self.p = end + 1;
             }
             _ => {
-                if tk + 1 == end && t & 63 == k::IDENT && self.var_at(tk, t >> 6) == 0 {
-                    if let P::Def(_, x) = self.path() { if dk(x) == d::CTOR && self.g.adts[di(x)].kind == 2 { let ty = self.ctor(x, NONE).0; self.must(e.ty, ty); return; } }
-                }
                 let e = if self.incl { self.leaf(e) } else { e };
                 let v = if self.dr && self.nd(e.ty) { self.bind_value(NONE, e) } else { let r = self.rv(e); let v = self.storage(e.ty); self.assign(E { ty: e.ty, v }, r); v };
                 out.l.push(Leaf { tk, ty: e.ty, v });

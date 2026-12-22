@@ -89,7 +89,7 @@ impl Gen for Wasm {
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
-        assert!(self.code.n + b.insts.len() * 96 + 16384 < self.code.bytes(), "code buffer full");
+        if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
         let r0 = self.relocs.len();
         self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));
@@ -162,7 +162,7 @@ impl Gen for Wasm {
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => { crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); }
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) { if !matches!(ins.op, op::SIZEOF | op::FNADDR) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }
@@ -591,7 +591,7 @@ impl Wasm {
                 let off = if self.pending(b, y) && !self.pending(b, x) { self.take1(b, y, I32); self.scale(sz); let o = self.push(b, od(x, I32), true); self.op(ADD); o } else { let o = self.take(b, &[od(x, I32), od(y, I32)]); self.scale(sz); self.op(ADD); o };
                 return self.out(b, i, I32, off);
             }
-            op::SIZEOF => { self.i32(g.layout(res(g, b.ltres, ins.ty)).size as i32); return self.out(b, i, I32, 0); }
+            op::SIZEOF => { self.i32(g.about(ins.a, res(g, b.ltres, ins.ty)) as i32); return self.out(b, i, I32, 0); }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
                 let ty = if ins.op == op::ACONST { let ty = wt(self.k(g, b, ins.ty)); self.cons(ty, g.kinsts[v as usize].val); ty } else { let o = crate::ceval::obj(g, v); self.op(0x41); self.rel(ROBJ | o, 5); I32 };
