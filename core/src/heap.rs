@@ -5,7 +5,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::null_mut;
 
-/// Larger blocks are left to the system.
+/// Larger blocks are left to the system, and so are the few that must be aligned to more than 16 bytes: a freed block can become any
+/// other of its size, so all have the same alignment.
 const MAX: usize = 1 << LOG;
 const LOG: usize = 16;
 const CHUNK: usize = 1 << 20;
@@ -14,16 +15,16 @@ thread_local! { static HEAP: Heap = const { Heap { at: Cell::new(0), end: Cell::
 pub struct Global;
 
 #[inline]
-fn size(l: Layout) -> usize { if l.align() > 4096 { return usize::MAX; } l.size().max(16).max(l.align()).next_power_of_two() } // chunks are only aligned to pages
+fn size(l: Layout) -> usize { if l.align() > 16 { return usize::MAX; } l.size().max(16).next_power_of_two() }
 impl Heap {
     /// A block of `n` bytes, a power of two, and whether it is known to be zero.
     #[inline]
-    fn get(&self, n: usize, align: usize) -> (*mut u8, bool) {
+    fn get(&self, n: usize) -> (*mut u8, bool) {
         let f = &self.free[n.trailing_zeros() as usize];
         let p = f.get();
         // A free block starts with the address of the next.
         if !p.is_null() { f.set(unsafe { *(p as *mut *mut u8) }); return (p, false); }
-        let mut p = (self.at.get() + align - 1) & !(align - 1);
+        let mut p = self.at.get();
         if p + n > self.end.get() { p = crate::util::reserve(CHUNK) as usize; self.end.set(p + CHUNK); }
         self.at.set(p + n);
         (p as *mut u8, true)
@@ -34,12 +35,12 @@ unsafe impl GlobalAlloc for Global {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let n = size(l);
         if n > MAX { return System.alloc(l); }
-        HEAP.with(|h| h.get(n, l.align().max(16)).0)
+        HEAP.with(|h| h.get(n).0)
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         let n = size(l);
         if n > MAX { return System.alloc_zeroed(l); }
-        let (p, zero) = HEAP.with(|h| h.get(n, l.align().max(16)));
+        let (p, zero) = HEAP.with(|h| h.get(n));
         if !zero { p.write_bytes(0, l.size()); }
         p
     }
