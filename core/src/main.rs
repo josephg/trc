@@ -152,6 +152,12 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }); }
         g.modules.push(Module { parent: 0, globs: 0 });
         g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false })));
+        // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
+        let own = Trait { name: lex::s::COPY, module: 0, gt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, nb: 1 };
+        g.traits.push(own); g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
+        let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true }));
+        g.names.get_mut().slot(TROWN | CLONE, lex::s::FCLONE).val = x;
+        g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
         subt("-");
         let mut c = Collect { g, p: 0, m: 0 };
         while g.tok(c.p) == lex::k::HASH && g.tok(c.p + 1) == lex::k::BANG { c.attrs(); }
@@ -241,7 +247,7 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     let mut out = Vec::with_capacity(1024);
     let mut late = vec![];
     for f in fs.clone() {
-        fx.reset(); fx.nolazy = lazy; fx.deferred = false;
+        fx.reset_sig(); fx.nolazy = lazy; fx.deferred = false;
         fx.signature(f, &mut out);
         if fx.deferred { late.push(f); }
     }
@@ -260,10 +266,10 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
 fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let n = g.fns.len();
     let threads = threads.min(n / 512 + 1);
-    if threads == 1 { sig_batch(g, fx, 0..n, false); return; }
+    if threads == 1 { sig_batch(g, fx, FCLONE as usize + 1..n, false); return; }
     fx.resolve_aliases();
     subt(" aliases");
-    let next = AtomicUsize::new(0);
+    let next = AtomicUsize::new(FCLONE as usize + 1);
     let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
     par(threads, |_| {
@@ -296,7 +302,7 @@ fn subt(n: &str) {
 
 /// Resolves supertraits and other bounds of traits.
 fn traits(g: &'static G, fx: &mut fx::Fx) {
-    for i in 0..g.traits.len() {
+    for i in CLONE as usize + 1..g.traits.len() {
         let t = *g.traits.at(i);
         fx.reset(); (fx.module, fx.self_ty) = (t.module, NONE);
         fx.generics(t.gt, 0, true);
@@ -334,6 +340,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l);
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
+    if tr <= CLONE { fail(im.ty_tok, "unsupported: impl of `Copy` or `Clone` other than by `derive`"); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     for i in 0..np { if !g.occurs(args, i) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); } }
     let t = g.traits[tr as usize];
@@ -359,7 +366,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 fn signatures(g: &'static G, threads: usize) {
     let mut fx = fx::Fx::new(g);
-    if g.traits.len() != 0 { traits(g, &mut fx); }
+    if g.traits.len() as u32 > CLONE + 1 { traits(g, &mut fx); }
     for im in g.impls.get_mut().iter() {
         if im.for_tok != 0 { trait_impl(g, &mut fx, im); continue; }
         fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);

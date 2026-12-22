@@ -31,7 +31,7 @@ struct Var_ { ty: Ty, v: V }
 struct Ob { tr: u32, args: Ty, watch: u32, tk: u32 }
 /// Outcome of `select`: nothing, where-clause `env[i]`, impl with its arguments at `ltl[gv..]`, or not known yet.
 #[derive(Clone, Copy)]
-enum Pick { No, Env(usize), Impl(u32, u32), Maybe }
+enum Pick { No, Builtin, Env(usize), Impl(u32, u32), Maybe }
 struct LoopCx { label: u32, brk: u32, cont: u32, res: E, dst: Dst, slot: u32, want: Ty, hint: Ty, is_loop: bool, mem: bool }
 /// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`)
 /// went to memory, so the others do too.
@@ -142,6 +142,8 @@ impl<'g> Fx<'g> {
         c.set((self.g.tys[t as usize], t));
         t
     }
+    /// `reset` between signatures, most of which only read types.
+    pub fn reset_sig(&mut self) { if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 { self.psc.clear(); self.half = false; } else { self.reset(); } }
     pub fn reset(&mut self) {
         self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
         self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.env.clear(); self.pending.clear(); self.tq.clear(); self.plain = false;
@@ -310,6 +312,7 @@ impl<'g> Fx<'g> {
             if self.env[i].tr == tr { match self.same(self.env[i].args, args) { 0 => {} 2 => return Pick::Env(i), _ => { n += 1; hit = Pick::Env(i); } } }
         }
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
+        if tr <= CLONE { return match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin }; }
         if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         // An integer variable may be any integer type.
@@ -333,14 +336,27 @@ impl<'g> Fx<'g> {
         }
         hit
     }
+    /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
+    fn builtin(&self, tr: u32, t: Ty) -> u8 {
+        let t = self.sh(t);
+        if mods(t) != 0 { return (self.g.deref(t).0 != MUTREF) as u8 * 2; }
+        let list = |s: u32, n: u32| (0..n).map(|i| self.builtin(tr, self.telem(t, s, i))).min().unwrap_or(2);
+        match self.lk(t) {
+            Lt::Var => 1, Lt::IntVar => 2, Lt::Slice(_) => 0,
+            Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
+            Lt::App(d, s, n) => if self.g.adts[d as usize].derive >> tr & 1 != 0 { list(s, n) } else { 0 },
+            Lt::Link(_) => if self.is_param(t) { self.env.iter().any(|b| b.tr == tr && b.args == t) as u8 * 2 } else { self.g.builtin(tr, t) as u8 * 2 },
+        }
+    }
     /// Proves a bound, unifying it with what proves it; false if inference must get further first.
     fn prove(&mut self, tr: u32, args: Ty, tk: u32) -> bool {
         let g = self.g;
         let a = self.norm(args, false);
-        let p = if self.conc(a) { if g.select(tr, a, 0).is_some() { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
+        let p = if self.conc(a) { if g.holds(tr, a, 0) { return true; } Pick::No } else { self.fuel = FUEL; self.select(tr, a, 0) };
         match p {
             Pick::No => { let m = if a & LOCAL == 0 { g.brname(tr, a) } else { format!("{}: {}", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }; fail(tk, format!("the trait bound `{m}` is not satisfied")) }
             Pick::Maybe => return false,
+            Pick::Builtin => {}
             Pick::Env(i) => { let b = self.env[i].args; self.unify(b, a); }
             Pick::Impl(i, gv) => {
                 let im = g.timpls[i as usize];
@@ -1211,6 +1227,7 @@ impl<'g> Fx<'g> {
         self.nostruct = ns;
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { self.oblige_call(f, gv); } fun.ret = self.known(fun.ret); }
+        if f as u32 == FCLONE { return self.clone_(base, fun.ret); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let c = self.cls(fun.ret);
         let gret = c == Cls::Agg && self.is_open(fun.ret);
@@ -1237,6 +1254,16 @@ impl<'g> Fx<'g> {
         if fun.ret == t::NEVER { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; return Self::never(); }
         let v = match c { Cls::Unit => Unit, Cls::Scalar => S(r), Cls::Fat => F(r, self.raw(op::RET2, 0, t::USIZE, r, 0)), Cls::Agg => res };
         E { ty: fun.ret, v }
+    }
+    /// `clone` copies the bits: no type can define its own.
+    #[inline(never)]
+    fn clone_(&mut self, base: usize, ty: Ty) -> E {
+        let (p, t0) = self.args[base];
+        self.args.truncate(base);
+        self.hz(p, t0);
+        let e = self.pre(E { ty, v: L(p, 0) });
+        if let M(..) = e.v { let d = self.memlocal(ty); self.put(d, e); return E { ty, v: M(d.p, 0) }; }
+        e
     }
     fn method(&mut self, e: E, name: u32) -> E {
         let nt = self.p - 1;
@@ -1379,7 +1406,7 @@ impl<'g> Fx<'g> {
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env { return self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2); }
-        if self.lookup(self.module, SCOPE | tr, 0) == 0 { return false; }
+        if tr > CLONE && self.lookup(self.module, SCOPE | tr, 0) == 0 { return false; }
         let (l, m) = (self.ltl.len(), self.lt.len());
         let a = self.fresh(self.g.traits[tr as usize].np);
         self.ltl[a as usize] = x;

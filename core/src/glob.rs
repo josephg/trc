@@ -66,13 +66,15 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32 }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */ }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub derive: u8 /* bit per builtin trait */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */ }
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool }
 pub const IMPLF: u32 = 1 << 31;
+/// Traits known to the compiler, and `Clone::clone`. Whether a type has them follows from its structure.
+pub const COPY: u32 = 0; pub const CLONE: u32 = 1; pub const FCLONE: u32 = 0;
 impl Func {
     /// The trait that declares this fn.
     #[inline]
@@ -121,7 +123,7 @@ pub struct G {
     pub lay: VArr<Layout>,
     pub tylist: VArr<Ty>,
     pub tymap: Ids,
-    /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`.
+    /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is `Copy`, `Clone`.
     pub gp: VArr<u8>,
     /// Per `App` type with a layout: start of its field offsets in `offs`.
     pub appoff: VArr<u32>,
@@ -348,6 +350,24 @@ impl G {
             _ => false,
         }
     }
+    /// Does concrete type `t` have builtin trait `tr`?
+    pub fn builtin(&self, tr: u32, t: Ty) -> bool {
+        if mods(t) != 0 { return self.deref(t).0 != MUTREF; }
+        let b = self.gp[t as usize];
+        if b & 4 != 0 { return b >> (3 + tr) & 1 != 0; }
+        let list = |a: u32, n: u32| { let (mut c, mut l) = (true, true); for x in self.tylist.slice(a as usize, n as usize) { c &= self.builtin(COPY, *x); l &= self.builtin(CLONE, *x); } (c as u8 | (l as u8) << 1) };
+        let r = match self.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => self.adts[a as usize].derive,
+            Tk::App(d, a, n) => self.adts[d as usize].derive & list(a, n),
+            Tk::Tuple(a, n) => list(a, n),
+            Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
+            _ => if t == t::STR || t >= t::NPRIM { 0 } else { 3 },
+        };
+        self.gp.set(t as usize, b | 4 | r << 3); // racing workers write the same
+        r >> tr & 1 != 0
+    }
+    /// Is `args: tr` true for concrete types?
+    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if tr <= CLONE { self.builtin(tr, args) } else { self.select(tr, args, depth).is_some() } }
     /// The impl that proves `args: tr` for concrete types, if any.
     pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
         let h = mix((tr as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
@@ -366,7 +386,7 @@ impl G {
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
-                if self.mat(im.args, args, &mut b) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.select(x.tr, self.subst(x.args, &b), depth + 1).is_some()) {
+                if self.mat(im.args, args, &mut b) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1)) {
                     if r.im != 0 { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
                     (r.im, r.iargs) = (c, self.intern_tuple(&b));
                 }
@@ -593,7 +613,7 @@ impl G {
     }
 }
 pub fn prim(sym: u32) -> Def {
-    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::I8..=s::USIZE => mkdef(d::TYPE, sym - s::I8 + t::I8), _ => 0 }
+    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::I8..=s::USIZE => mkdef(d::TYPE, sym - s::I8 + t::I8), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), _ => 0 }
 }
 #[inline]
 pub fn up(x: u64, a: u8) -> u64 { (x + a as u64 - 1) & !(a as u64 - 1) }
@@ -610,18 +630,21 @@ impl Collect<'_> {
     fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { fail(self.p, format!("expected {what}")); } }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { fail(self.p, "expected identifier"); } self.p += 1; t >> 6 }
     fn skip_group(&mut self) { self.p += (self.t() >> 6) + 1; }
-    pub fn attrs(&mut self) {
+    /// Skips attributes; returns the traits derived, as in `Adt::derive`.
+    pub fn attrs(&mut self) -> u8 {
+        let mut r = 0;
         while self.t() == k::HASH {
             self.p += 1; self.eat(k::BANG);
             if self.t() & 63 != k::LB { fail(self.p, "expected `[`"); }
             let end = self.p + (self.t() >> 6);
             match self.g.tok(self.p + 1) >> 6 {
                 s::ALLOW..=s::DOC => {}
-                s::DERIVE => for q in self.p + 3..end - 1 { let t = self.g.tok(q); if t != k::COMMA && t != tok(k::IDENT, s::CLONE) && t != tok(k::IDENT, s::COPY) { fail(q, "unsupported derive"); } }
+                s::DERIVE => for q in self.p + 3..end - 1 { let t = self.g.tok(q); if t == tok(k::IDENT, s::CLONE) { r |= 1 << CLONE; } else if t == tok(k::IDENT, s::COPY) { r |= 1 << COPY; } else if t != k::COMMA { fail(q, "unsupported derive"); } }
                 _ => fail(self.p + 1, "unsupported attribute"),
             }
             self.p = end + 1;
         }
+        r
     }
     /// Returns the module within which the item is visible (0 = everywhere).
     fn vis(&mut self) -> u32 {
@@ -653,7 +676,7 @@ impl Collect<'_> {
     pub fn items(&mut self, end: u32) { while self.p < end { let t = self.t(); if t & 63 == k::GAP { self.p += t >> 6; } else { self.item(); } } }
     fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
     fn item(&mut self) {
-        self.attrs();
+        let derive = self.attrs();
         let start = self.p;
         let vis = self.vis();
         let g = self.g;
@@ -686,7 +709,7 @@ impl Collect<'_> {
                 let isen = t == kw(s::ENUM);
                 g.lay.push(UNSET); g.gp.push(0);
                 let ty = g.tys.push(if isen { Tk::Enum(id) } else { Tk::Struct(id) });
-                let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0 };
+                let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, derive, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0 };
                 let td = mkdef(d::TYPE, ty);
                 if isen {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
