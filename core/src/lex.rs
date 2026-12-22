@@ -92,6 +92,10 @@ impl Syms {
                 }
             }
             if cur == 0 {
+                // Claim nothing more once full: with no free slot left, probing would never end.
+                if self.full.load(Relaxed) {
+                    return 0;
+                }
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
                     continue;
                 }
