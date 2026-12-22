@@ -247,10 +247,12 @@ pub struct Cfg {
     pub drops: bool,
     /// Profile `real`: mix in macros.
     pub macros: bool,
+    /// Profile `real`: mix in floats, 128-bit integers, methods of integers, atomics.
+    pub numbers: bool,
 }
 impl Cfg {
     pub fn extras(&self) -> bool {
-        self.closures || self.drops || self.macros
+        self.closures || self.drops || self.macros || self.numbers
     }
 }
 

@@ -2,25 +2,27 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
-       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--macros [--handwritten]] [--seed S] [-o FILE]
+       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--macros [--handwritten]] [--numbers] [--seed S] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
        minigen --profile closures --lines N [--instances K] [--uses U] [--handwritten] [--mix] [--seed S] [-o FILE]
        minigen --profile drop --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile macros --lines N [--uses U] [--handwritten] [--seed S] [-o FILE]
+       minigen --profile numbers --lines N [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--ptr32] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures drop
-             macros real
+             macros numbers real
              (real: the mix of normal plus traits and generics at the rates of real code)
  real only:
   --instances    factor on the number of instances per generic item, whose distribution is that of three
                  applications (default 1; 0 gives every item one instance)
   --closures     mix in closures at the rate of real code (14 per 1000 lines)
   --drop         mix in owning types with Drop impls (31 variables of such types and 0.24 impls per 1000 lines)
-                 Without the two, the output is that of older versions, byte by byte
+  --numbers      mix in floats, 128-bit integers, methods of integers and atomics (rates: extras.rs)
+                 Without any, the output is that of older versions, byte by byte
  closures only (--lines counts the generated modules, without drivers and helpers; --instances and --uses are about
  the generic items, which have closures in their bodies; the hand-written form has capture structs with methods in
  place of closures, and neither traits nor type parameters; fn pointers stay):
@@ -58,7 +60,7 @@ fn main() {
     let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let (mut level, mut extra_impls, mut extra_traits, mut decoys) = (None, 0, 0, false);
     let mut mix = false;
-    let (mut with_closures, mut with_drop, mut with_macros) = (false, false, false);
+    let (mut with_closures, mut with_drop, mut with_macros, mut with_numbers) = (false, false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
@@ -84,6 +86,7 @@ fn main() {
             "--closures" => with_closures = true,
             "--macros" => with_macros = true,
             "--drop" => with_drop = true,
+            "--numbers" => with_numbers = true,
             "--mix" => mix = true,
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
@@ -92,7 +95,7 @@ fn main() {
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "drop", "macros", "real"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "drop", "macros", "numbers", "real"].contains(&profile.as_str()) {
         die("unknown profile");
     }
     let generics = profile == "generics" && !fuzz;
@@ -104,8 +107,8 @@ fn main() {
     let closures = profile == "closures" && !fuzz;
     let drops = profile == "drop" && !fuzz;
     let macros = profile == "macros" && !fuzz;
-    if (with_closures || with_drop || with_macros) && !real {
-        die("--closures, --drop and --macros need --profile real");
+    if (with_closures || with_drop || with_macros || with_numbers) && !real {
+        die("--closures, --drop, --macros and --numbers need --profile real");
     }
     if mix && !closures {
         die("--mix needs --profile closures");
@@ -172,8 +175,10 @@ fn main() {
         }
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::macros::program(&minigen::macros::Cfg { seed, lines, uses, handwritten })
+    } else if profile == "numbers" {
+        minigen::numbers::program(seed, lines.unwrap_or_else(|| die("--lines is required")))
     } else {
-        let text = program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, macros: with_macros, profile: Box::leak(profile.into_boxed_str()) });
+        let text = program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, macros: with_macros, numbers: with_numbers, profile: Box::leak(profile.into_boxed_str()) });
         if with_macros && handwritten { minigen::macros::expand::expand(&text) } else { text }
     };
     match out {

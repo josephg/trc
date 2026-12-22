@@ -13,6 +13,8 @@ mod fxmac;
 #[path = "wide.rs"]
 pub mod wide;
 use wide::is_wide;
+#[path = "intrin.rs"]
+pub mod intrin;
 #[path = "pat.rs"]
 mod pat;
 #[path = "cgen.rs"]
@@ -1752,15 +1754,33 @@ impl<'g> Fx<'g> {
     /// own copy before they are changed.
     fn own(&mut self, e: E) -> E {
         let (L(mut p, _) | M(mut p, _) | F(mut p, _)) = e.v() else { return e };
+        if !self.b.shared.is_empty() { if let Some(i) = self.shared(p) { self.b.shared.swap_remove(i); return e; } }
         let fat = matches!(e.v(), F(..));
         if fat && mods(self.sh(e.ty())) != 0 { return e; }
-        loop { if rk(p) == LOC { let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else { break }; p = x.1; continue; } if rk(p) != TMP { break; } let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR if !fat => return self.temp(e), op::CALL | op::CALLG if self.on() => { p = self.mutably(ri(p)); if p == NOREF { return e; } } _ => return e } }
-        if !fat && rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { self.temp(e) } else { e }
+        loop { if rk(p) == LOC { let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else { break }; p = x.1; continue; } if rk(p) != TMP { break; } let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR | op::PICK if !fat => return self.new_copy(e), op::CALL | op::CALLG if self.on() => { p = self.mutably(ri(p)); if p == NOREF { return e; } } _ => return e } }
+        if !fat && rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { self.new_copy(e) } else { e }
+    }
+    /// It may be given a value that needs drop.
+    fn new_copy(&mut self, e: E) -> E { if self.dr && !self.cmode && self.nd(e.ty()) { self.own_temp(e, false) } else { self.temp(e) } }
+    /// Is the place `p` in one of `Body::shared`?
+    #[cold]
+    fn shared(&self, mut p: Ref) -> Option<usize> {
+        while rk(p) == TMP { let i = &self.b.insts[ri(p)]; if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) { return None; } p = i.a; }
+        if rk(p) == ADDR { self.b.shared.iter().position(|x| x.0 == ri(p) as u32) } else { None }
     }
     /// Address of a place, spilling rvalues to a function-long temporary.
     fn addr_of(&mut self, e: E) -> V {
         match e.v() {
-            M(..) if self.dr && self.nd(e.ty()) => { let L(p, _) = self.own_temp(e, false).v() else { unreachable!() }; S(p) }
+            M(..) if self.dr && self.nd(e.ty()) => { let e = self.own_temp(e, false); self.addr_of(e) }
+            L(p, o) if !self.b.shared.is_empty() && let Some(i) = self.shared(p) => {
+                // The same place in the const itself, should nothing in it need drop.
+                let (l, q) = self.b.shared[i];
+                let (x, l) = (self.addr(p, o), mk(ADDR, l));
+                let y = self.e2(op::PICK, t::USIZE, q, l);
+                if x == l { return S(y); }
+                let d = self.e2(op::WSUB, t::USIZE, y, l);
+                S(self.e2(op::WADD, t::USIZE, x, d))
+            }
             L(p, o) | M(p, o) => S(self.addr(p, o)),
             Var(l) => {
                 let p = self.pos();
@@ -2453,47 +2473,10 @@ impl<'g> Fx<'g> {
         if fun.np != 0 { if want != NONE && self.is_var(ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } } ret = self.sh(ret); }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
         if (f as u32) < NBF || fun.tr == DROP + 1 || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
-        if fun.intr != 0 { return self.intrinsic(fun, ret, base, gv); }
+        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else { 0 };
         self.emit_call(target, ret, base, dst, how)
-    }
-    #[cold]
-    #[inline(never)]
-    fn intrinsic(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> E {
-        let ty = self.sh(self.ltl[gv as usize]);
-        let v = match fun.intr {
-            intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return e; }
-            intr::DROP => {
-                let (p, t0) = self.args[base];
-                self.args.truncate(base);
-                self.hz(p, t0);
-                if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
-                return Self::unit();
-            }
-            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Self::unit(); }
-            intr::SLICE | intr::SLICE_MUT => {
-                let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
-                self.args.truncate(base);
-                self.hz(p, t0); self.hz(n, t1);
-                return E::new(ret, F(p, n));
-            }
-            intr::SIZE_VAL | intr::ALIGN_VAL => {
-                let (a, n) = (self.args[base], self.args.get(base + 1).copied());
-                self.args.truncate(base);
-                if self.dead { return E::new(ret, self.poison(ret)); }
-                self.hz(a.0, a.1);
-                let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
-                let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
-                let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
-                // Its pointer is fat, but what it is is only known later.
-                if let (Some((n, t1)), NONE, true) = (n, el, what == intr::SIZE as u32) { self.hz(n, t1); let u = self.raw(op::SIZEOF, 0, ty, intr::UNIT as u32, 0); let v = self.e2(op::WMUL, t::USIZE, n, u); return E::new(ret, S(v)); }
-                match n { Some((n, t1)) if el != NONE && what == intr::SIZE as u32 => { self.hz(n, t1); let v = self.e2(op::WMUL, t::USIZE, n, size); return E::new(ret, S(v)) } _ => return E::new(ret, S(size)) }
-            }
-            // What it is may not be known yet.
-            what => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
-        };
-        E::new(ret, S(v))
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
@@ -2706,7 +2689,7 @@ impl<'g> Fx<'g> {
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
     #[cold]
     #[inline(never)]
-    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, Lt::Array(..) => t::UNIT, _ => return NONE } }; if self.assoc(o, name) != 0 { o } else { NONE } }
+    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, Lt::Array(..) => t::UNIT, _ => return NONE } }; if !(is_int(ty) && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG)) && self.assoc(o, name) != 0 { o } else { NONE } }
     /// Is `name` a safe builtin method of `x`?
     fn has_builtin(&mut self, x: Ty, name: u32) -> bool {
         if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG | s::LEN | s::AS_BYTES | s::IS_NULL) { return false; }
@@ -2919,12 +2902,26 @@ impl<'g> Fx<'g> {
             let v = crate::ceval::inst(g, c as u32, a);
             let x = &g.kinsts[v as usize]; // `obj` may still change if it is a scalar
             if x.scalar { return E::new(ty, S(self.imm(x.val))); }
-            return self.pre(E::new(ty, L(mk(OBJ, x.obj), 0)));
+            return self.const_use(E::new(ty, L(mk(OBJ, x.obj), 0)), x.holds);
         }
         // Pointers, also those to fns, are relocated: not known as a number.
         if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 && !matches!(self.lk(self.sh(ty)), Lt::FnPtr(_)) { return E::new(ty, S(self.raw(op::ACONST, 0, ty, c as u32, a))); }
         let r = self.raw(op::ACADDR, 0, t::USIZE, c as u32, a);
-        self.pre(E::new(ty, L(r, 0)))
+        self.const_use(E::new(ty, L(r, 0)), 3)
+    }
+    /// The const at the place `e`, in which there may be what `holds` says. One that `&` can change is copied at once, others when they are (`own`).
+    /// One that is not known yet is copied by its type; if it turns out to hold neither, `PICK` takes the shared one. What needs drop waits for `addr_of`, since nobody may borrow it.
+    fn const_use(&mut self, e: E, holds: u8) -> E {
+        let t = self.sh(e.ty());
+        if self.cmode || self.is_var(t) || self.cls(t) != Cls::Agg { return self.pre(e); }
+        let (nd, cells) = (self.nd(t), t & LOCAL != 0 || self.g.cells(t));
+        if !nd && !cells { return self.pre(e); }
+        if holds == 0 { return e; }
+        let L(p, _) = e.v() else { return self.pre(e) };
+        let late = rk(p) != OBJ;
+        if late && nd || !cells || holds & 1 == 0 { return self.pre(e); }
+        let L(q, _) = self.temp(e).v() else { unreachable!() };
+        if late { E::new(e.ty(), L(self.e2(op::PICK, t::USIZE, p, q), 0)) } else { E::new(e.ty(), M(q, 0)) }
     }
     /// The arguments (a tuple type) and the type of const `c`, which has type parameters around it, named through `own`.
     fn const_args(&mut self, c: usize, own: Ty, tk: u32) -> (Ty, Ty) {
@@ -2955,7 +2952,7 @@ impl<'g> Fx<'g> {
         let c = &self.g.consts[c];
         if c.scalar && c.kind == 0 { return E::new(c.ty, S(self.imm(c.val))); }
         let p = mk(OBJ, c.obj);
-        E::new(c.ty, if c.kind == 0 { let e = E::new(c.ty, L(p, 0)); self.pre(e).v() } else { L(p, 0) })
+        E::new(c.ty, if c.kind == 0 { let e = E::new(c.ty, L(p, 0)); self.const_use(e, c.holds).v() } else { L(p, 0) })
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
     #[cold]
@@ -3162,7 +3159,7 @@ impl<'g> Fx<'g> {
                 self.see_ty(e.ty(), tk);
                 let mut q = tk - 1;
                 while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q -= 1; }
-                if matches!(e.v(), M(..)) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
+                if matches!(e.v(), M(..)) && !(self.dr && self.nd(e.ty())) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
             _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))),
         }

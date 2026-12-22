@@ -16,12 +16,13 @@ const RUSTC_FLAGS: &[&str] = &[
 ];
 const USAGE: &str = "\
 usage: difftest --cc COMPILER [options] FILES...
-       difftest --cc COMPILER --fuzz N [--seed S] [--lines L] [--panics] [--batch K] [options]
+       difftest --cc COMPILER --fuzz N [--seed S] [--lines L] [--panics | --numbers] [--batch K] [options]
   COMPILER is run as `COMPILER input.rs -o output`; `--cc rustc` tests the harness against itself
   --jobs J        parallel jobs (default 6)
   --cache DIR     oracle result cache (default <repo>/target/oracle-cache)
   --timeout SECS  per process (default 10)
   --cc-arg ARG    extra argument for COMPILER (repeatable)
+  --numbers       fuzz: floats, 128-bit integers, methods of numbers, atomics (minigen's profile `numbers`)
   --batch K       fuzz: put K programs in one executable; failing batches are split (default 8; 1 with --panics)
   --tmp DIR       work directory (default <repo>/target/difftest-tmp)
   -v              also list passing tests";
@@ -306,7 +307,7 @@ fn main() {
         timeout: Duration::from_secs(10),
         verbose: false,
     };
-    let (mut jobs, mut fuzz, mut seed, mut lines, mut panics, mut batch) = (6usize, 0usize, 1u64, 300usize, false, None);
+    let (mut jobs, mut fuzz, mut seed, mut lines, mut panics, mut numbers, mut batch) = (6usize, 0usize, 1u64, 300usize, false, false, None);
     let mut files: Vec<PathBuf> = vec![];
     let mut args = std::env::args().skip(1);
     let die = |m: &str| -> ! {
@@ -329,6 +330,7 @@ fn main() {
             "--tmp" => cfg.tmp = val().into(),
             "--timeout" => cfg.timeout = Duration::from_secs(num!()),
             "--fuzz" => fuzz = num!(),
+            "--numbers" => numbers = true,
             "--seed" => seed = num!(),
             "--lines" => lines = num!(),
             "--batch" => batch = Some(num!()),
@@ -387,15 +389,16 @@ fn main() {
         });
     }
     if fuzz > 0 {
+        let one = |s| if numbers { minigen::numbers::program(s, lines) } else { minigen::fuzz(s, lines, panics) };
         let keep = repo_root().join("target/fuzz-failures");
         let k = batch.unwrap_or(if panics { 1 } else { 8 }).max(1);
         let id = AtomicUsize::new(1_000_000);
         let one = |seeds: &[u64]| -> (Verdict, String) {
             let n = id.fetch_add(1, Relaxed);
             let text = if seeds.len() == 1 {
-                minigen::fuzz(seeds[0], lines, panics)
+                one(seeds[0])
             } else {
-                minigen::fuzz_batch(seeds, lines, panics)
+                minigen::fuzz_batch(seeds, one)
             };
             let p = cfg.tmp.join(format!("fuzz-{}-{n}.rs", std::process::id()));
             fs::write(&p, &text).unwrap();

@@ -90,6 +90,8 @@ pub trait Emit: Sized {
     fn trap(&mut self) -> u32;
     fn patch(&mut self, at: usize, to: u32);
     fn check(&mut self, b: &Ir, ins: Inst);
+    /// `op::FENCE`.
+    fn fence(&mut self, loads: bool);
     fn enter(&mut self);
     fn leave(&mut self);
     /// Offset from the frame of parameter `i`, which is on the stack.
@@ -178,7 +180,6 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
-        debug_assert!(b.params.iter().all(|p| *p != PARAMT));
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.cap { fail(0, "program too large"); }
         let mut cap = 0; self.out = 0;
@@ -485,6 +486,12 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if ins.op == op::ACONST { self.movi(d, g.kinsts[v as usize].val); } else { let o = crate::ceval::obj(g, v); self.objaddr(d, o); }
                     self.fin(b, i, d);
                 } },
+                op::PICK => {
+                    let k = b.insts[ri(ins.a)];
+                    let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0;
+                    let (x, y) = (self.reg(b, ins.a, Self::A), self.reg(b, ins.b, Self::B));
+                    let d = self.dst(b, i); self.mov(d, if own { y } else { x }); self.fin(b, i, d);
+                }
                 op::FNADDR => if ins.uses != 0 {
                     let target = RADDR | g.code_of(res(g, b.ltres, ins.b), self.depth + 1);
                     let d = self.dst(b, i);
@@ -526,9 +533,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),
                 op::CHKIDX | op::CHKLE => self.check(b, *ins),
+                op::FENCE => self.fence(ins.a != 0),
                 _ => {
                     // Pure or trapping value producers.
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ISVAR | op::DISC | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }
                     else if ins.x != FUSED { if ins.op == op::ISVAR || ins.op == op::DISC { self.variant_op(g, b, i); } else { self.value(g, b, i); } }
                 }
             }
@@ -570,7 +578,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } Layout::unpack(g.lay.read(t)).kind }
     /// The instruction's operands are not needed after all.
-    pub fn drop_ops(&mut self, b: &Ir, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::UMULH | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+    pub fn drop_ops(&mut self, b: &Ir, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::UMULH | op::PICK | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
     pub fn drop1(&mut self, b: &Ir, r: Ref) { if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && self.uses[ri(r)] > 0 { self.done(ri(r)); } }
     #[inline]
     pub fn clob(&mut self, i: usize, h: u32) { if self.lazy >> h & 1 != 0 { self.unlazy(i, h); } }

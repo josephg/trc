@@ -181,26 +181,6 @@ pub mod default {
     impl Default for () { #[inline] fn default() {} }
     impl Default for &str { #[inline] fn default() -> Self { "" } }
 }
-pub mod num {
-    #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
-    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromIntError(IntErrorKind);
-    impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
-    macro_rules! tries { ($($k:ident: $s:ident => $($d:ident)*;)*) => { $($( impl TryFrom<$s> for $d { type Error = TryFromIntError; #[inline] fn try_from(u: $s) -> Result<$d, TryFromIntError> { tries!(@ $k u $s $d) } } )*)* };
-        (@ all $u:ident $s:ident $d:ident) => { Ok($u as $d) };
-        (@ low $u:ident $s:ident $d:ident) => { if $u >= 0 { Ok($u as $d) } else { Err(TryFromIntError(IntErrorKind::NegOverflow)) } };
-        (@ up $u:ident $s:ident $d:ident) => { if $u > $d::MAX as $s { Err(TryFromIntError(IntErrorKind::PosOverflow)) } else { Ok($u as $d) } };
-        (@ both $u:ident $s:ident $d:ident) => { if $u < $d::MIN as $s { Err(TryFromIntError(IntErrorKind::NegOverflow)) } else if $u > $d::MAX as $s { Err(TryFromIntError(IntErrorKind::PosOverflow)) } else { Ok($u as $d) } } }
-    // Those that `From` does not have; by bounds as in the real core.
-    tries! { up: u8 => i8; up: u16 => u8 i8 i16; up: u32 => u8 u16 i8 i16 i32; up: u64 => u8 u16 u32 i8 i16 i32 i64; up: u128 => u8 u16 u32 u64 i8 i16 i32 i64 i128;
-        both: i16 => i8 u8; both: i32 => i8 i16 u8 u16; both: i64 => i8 i16 i32 u8 u16 u32; both: i128 => i8 i16 i32 i64 u8 u16 u32 u64;
-        low: i8 => u8 u16 u32 u64 u128; low: i16 => u16 u32 u64 u128; low: i32 => u32 u64 u128; low: i64 => u64 u128; low: i128 => u128; up: usize => isize; low: isize => usize; }
-    #[cfg(target_pointer_width = "32")] tries! { up: usize => u8 u16 i8 i16 i32; all: usize => u32 u64 u128 i64 i128; both: isize => u8 u16 i8 i16; low: isize => u32 u64 u128; all: isize => i32 i64 i128;
-        all: u32 => usize; up: u64 => usize isize; up: u128 => usize isize; low: i8 => usize; low: i16 => usize; low: i32 => usize; both: i64 => usize isize; both: i128 => usize isize; all: u16 => isize; up: u32 => isize; all: i32 => isize; }
-    #[cfg(target_pointer_width = "64")] tries! { up: usize => u8 u16 u32 i8 i16 i32 i64; all: usize => u64 u128 i128; both: isize => u8 u16 u32 i8 i16 i32; low: isize => u64 u128; all: isize => i64 i128;
-        all: u32 => usize isize; all: u64 => usize; up: u128 => usize isize; low: i8 => usize; low: i16 => usize; low: i32 => usize; low: i64 => usize; both: i128 => usize isize; all: u16 => isize; up: u64 => isize; all: i32 => isize; all: i64 => isize; }
-    macro_rules! bools { ($($t:ident)*) => { $( impl TryFrom<$t> for bool { type Error = TryFromIntError; #[inline] fn try_from(i: $t) -> Result<bool, TryFromIntError> { match i { 0 => Ok(false), 1 => Ok(true), _ => Err(TryFromIntError(if i > 0 { IntErrorKind::PosOverflow } else { IntErrorKind::NegOverflow })) } } } )* } }
-    bools! { u128 u64 u32 u16 u8 i128 i64 i32 i16 i8 }
-}
 pub mod char {
     #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct CharTryFromError(());
     #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromCharError(());
@@ -258,35 +238,173 @@ pub mod hash {
 }
 /// What rustc compiles to instructions, under its names. The bodies are for backends that do not know them.
 pub mod intrinsics {
-    pub trait Bits: Copy { fn ctpop(self) -> u32; fn ctlz(self) -> u32; fn cttz(self) -> u32; fn bswap(self) -> Self; fn bitreverse(self) -> Self;
-        fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool); }
-    macro_rules! bits { ($($t:ident $u:ident $n:literal $s:tt)*) => { $( impl Bits for $t {
-        fn ctpop(self) -> u32 { let mut x = self as $u; let mut n = 0; while x != 0 { x &= x - 1; n += 1; } n }
-        fn ctlz(self) -> u32 { let mut x = self as $u; let mut n = $n; let mut c = $n / 2; while c != 0 { let y = x >> c; if y != 0 { n -= c; x = y; } c >>= 1; } n - x as u32 }
-        fn cttz(self) -> u32 { let x = self as $u; if x == 0 { $n } else { ((x & x.wrapping_neg()) - 1).ctpop() } }
-        fn bswap(self) -> $t { let mut x = self as $u; let mut r: $u = 0; let mut i = 0; while i < $n { r = r << 4 << 4 | x & 255; x = x >> 4 >> 4; i += 8; } r as $t }
-        fn bitreverse(self) -> $t { let mut x = self as $u; let mut r: $u = 0; let mut i = 0; while i < $n { r = r << 1 | x & 1; x >>= 1; i += 1; } r as $t }
-        bits! { $s $t }
-    } )* };
-    (u $t:ident) => {
-        #[inline] fn add_with_overflow(self, y: $t) -> ($t, bool) { let r = self.wrapping_add(y); (r, r < self) }
-        #[inline] fn sub_with_overflow(self, y: $t) -> ($t, bool) { (self.wrapping_sub(y), self < y) }
-        fn mul_with_overflow(self, y: $t) -> ($t, bool) { let r = self.wrapping_mul(y); (r, self != 0 && r / self != y) } };
-    (i $t:ident) => {
-        #[inline] fn add_with_overflow(self, y: $t) -> ($t, bool) { let r = self.wrapping_add(y); (r, (self ^ r) & (y ^ r) < 0) }
-        #[inline] fn sub_with_overflow(self, y: $t) -> ($t, bool) { let r = self.wrapping_sub(y); (r, (self ^ y) & (self ^ r) < 0) }
-        fn mul_with_overflow(self, y: $t) -> ($t, bool) { let r = self.wrapping_mul(y); (r, if self == -1 { y == $t::MIN } else { self != 0 && r / self != y }) } } }
-    bits! { i8 u8 8 i i16 u16 16 i i32 u32 32 i i64 u64 64 i u8 u8 8 u u16 u16 16 u u32 u32 32 u u64 u64 64 u }
-    #[cfg(target_pointer_width = "64")] bits! { isize usize 64 i usize usize 64 u }
-    #[cfg(target_pointer_width = "32")] bits! { isize usize 32 i usize usize 32 u }
-    #[inline] pub const fn ctpop<T: Bits>(x: T) -> u32 { x.ctpop() }
-    #[inline] pub const fn ctlz<T: Bits>(x: T) -> u32 { x.ctlz() }
-    #[inline] pub const fn cttz<T: Bits>(x: T) -> u32 { x.cttz() }
-    #[inline] pub const fn bswap<T: Bits>(x: T) -> T { x.bswap() }
-    #[inline] pub const fn bitreverse<T: Bits>(x: T) -> T { x.bitreverse() }
-    #[inline] pub const fn add_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.add_with_overflow(y) }
-    #[inline] pub const fn sub_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.sub_with_overflow(y) }
-    #[inline] pub const fn mul_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.mul_with_overflow(y) }
+    /// Integers. Up to 64 bits the calls in here are instructions.
+    pub trait Bits: Copy { fn ctpop(self) -> u32; fn ctlz(self) -> u32; fn cttz(self) -> u32; fn bswap(self) -> Self; fn bitreverse(self) -> Self; fn rol(self, n: u32) -> Self; fn ror(self, n: u32) -> Self;
+        fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool);
+        fn wadd(self, y: Self) -> Self; fn wsub(self, y: Self) -> Self; fn wmul(self, y: Self) -> Self; fn sadd(self, y: Self) -> Self; fn ssub(self, y: Self) -> Self; fn div(self, y: Self) -> Self; fn rem(self, y: Self) -> Self;
+        fn or(self, y: Self) -> Self; fn shl(self, n: u32) -> Self; fn shr(self, n: u32) -> Self; fn u32(self) -> u32; fn three_way(self, y: Self) -> super::cmp::Ordering; }
+    macro_rules! plain { ($t:ident) => {
+        #[inline] fn wadd(self, y: $t) -> $t { self.wrapping_add(y) } #[inline] fn wsub(self, y: $t) -> $t { self.wrapping_sub(y) } #[inline] fn wmul(self, y: $t) -> $t { self.wrapping_mul(y) } #[inline] fn sadd(self, y: $t) -> $t { self.saturating_add(y) } #[inline] fn ssub(self, y: $t) -> $t { self.saturating_sub(y) }
+        #[inline] fn div(self, y: $t) -> $t { self / y } #[inline] fn rem(self, y: $t) -> $t { self % y } #[inline] fn or(self, y: $t) -> $t { self | y } #[inline] fn shl(self, n: u32) -> $t { self << n } #[inline] fn shr(self, n: u32) -> $t { self >> n } #[inline] fn u32(self) -> u32 { self as u32 }
+        #[inline] fn three_way(self, y: $t) -> super::cmp::Ordering { if self < y { super::cmp::Ordering::Less } else if self == y { super::cmp::Ordering::Equal } else { super::cmp::Ordering::Greater } }
+    } }
+    macro_rules! bits { ($($t:ident)*) => { $( impl Bits for $t {
+        plain! { $t }
+        #[inline] fn ctpop(self) -> u32 { ctpop(self) } #[inline] fn ctlz(self) -> u32 { ctlz(self) } #[inline] fn cttz(self) -> u32 { cttz(self) }
+        #[inline] fn bswap(self) -> $t { bswap(self) } #[inline] fn bitreverse(self) -> $t { bitreverse(self) } #[inline] fn rol(self, n: u32) -> $t { rotate_left(self, n) } #[inline] fn ror(self, n: u32) -> $t { rotate_right(self, n) }
+        #[inline] fn add_with_overflow(self, y: $t) -> ($t, bool) { add_with_overflow(self, y) } #[inline] fn sub_with_overflow(self, y: $t) -> ($t, bool) { sub_with_overflow(self, y) } #[inline] fn mul_with_overflow(self, y: $t) -> ($t, bool) { mul_with_overflow(self, y) }
+    } )* } }
+    bits! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+    macro_rules! wide { ($t:ident $($m:tt)*) => { impl Bits for $t {
+        plain! { $t }
+        fn ctpop(self) -> u32 { ctpop(self as u64) + ctpop((self as u128 >> 64) as u64) }
+        fn ctlz(self) -> u32 { let h = (self as u128 >> 64) as u64; if h != 0 { ctlz(h) } else { 64 + ctlz(self as u64) } }
+        fn cttz(self) -> u32 { let l = self as u64; if l != 0 { cttz(l) } else { 64 + cttz((self as u128 >> 64) as u64) } }
+        fn bswap(self) -> $t { ((bswap(self as u64) as u128) << 64 | bswap((self as u128 >> 64) as u64) as u128) as $t }
+        fn bitreverse(self) -> $t { ((bitreverse(self as u64) as u128) << 64 | bitreverse((self as u128 >> 64) as u64) as u128) as $t }
+        fn rol(self, n: u32) -> $t { let n = n & 127; if n == 0 { self } else { let x = self as u128; (x << n | x >> 128 - n) as $t } }
+        fn ror(self, n: u32) -> $t { self.rol(0u32.wrapping_sub(n)) }
+        $($m)*
+    } } }
+    wide! { u128
+        fn add_with_overflow(self, y: u128) -> (u128, bool) { let r = self.wrapping_add(y); (r, r < self) }
+        fn sub_with_overflow(self, y: u128) -> (u128, bool) { (self.wrapping_sub(y), self < y) }
+        fn mul_with_overflow(self, y: u128) -> (u128, bool) { let r = self.wrapping_mul(y); (r, (self | y) >> 64 != 0 && self != 0 && r / self != y) } }
+    wide! { i128
+        fn add_with_overflow(self, y: i128) -> (i128, bool) { let r = self.wrapping_add(y); (r, (self ^ r) & (y ^ r) < 0) }
+        fn sub_with_overflow(self, y: i128) -> (i128, bool) { let r = self.wrapping_sub(y); (r, (self ^ y) & (self ^ r) < 0) }
+        fn mul_with_overflow(self, y: i128) -> (i128, bool) { let r = self.wrapping_mul(y); (r, if self == -1 { y == i128::MIN } else { self != 0 && r / self != y }) } }
+    pub trait Float: Copy { fn sqrt(self) -> Self; fn fabs(self) -> Self; fn floor(self) -> Self; fn ceil(self) -> Self; fn trunc(self) -> Self; fn rint(self) -> Self; fn round(self) -> Self; fn fma(self, b: Self, c: Self) -> Self; fn muladd(self, b: Self, c: Self) -> Self; fn copysign(self, y: Self) -> Self; fn min_number(self, y: Self) -> Self; fn max_number(self, y: Self) -> Self; }
+    macro_rules! floats { ($($t:ident $f:ident)*) => { $( impl Float for $t {
+        #[inline] fn sqrt(self) -> $t { sqrt(self) } #[inline] fn fabs(self) -> $t { fabs(self) } #[inline] fn floor(self) -> $t { floor(self) } #[inline] fn ceil(self) -> $t { ceil(self) } #[inline] fn trunc(self) -> $t { trunc(self) }
+        #[inline] fn rint(self) -> $t { round_ties_even(self) } #[inline] fn round(self) -> $t { round(self) } fn fma(self, b: $t, c: $t) -> $t { $f(self, b, c) }
+        #[inline] fn muladd(self, b: $t, c: $t) -> $t { self * b + c } #[inline] fn copysign(self, y: $t) -> $t { self.copysign(y) }
+        #[inline] fn min_number(self, y: $t) -> $t { if self < y || y != y { self } else { y } } #[inline] fn max_number(self, y: $t) -> $t { if self > y || y != y { self } else { y } }
+    } )* } }
+    floats! { f32 fmaf f64 fma64 }
+    #[rustc_intrinsic] #[inline] pub const fn ctpop<T: Bits>(x: T) -> u32 { x.ctpop() }
+    #[rustc_intrinsic] #[inline] pub const fn ctlz<T: Bits>(x: T) -> u32 { x.ctlz() }
+    #[rustc_intrinsic] #[inline] pub const fn cttz<T: Bits>(x: T) -> u32 { x.cttz() }
+    #[inline] pub const unsafe fn ctlz_nonzero<T: Bits>(x: T) -> u32 { x.ctlz() }
+    #[inline] pub const unsafe fn cttz_nonzero<T: Bits>(x: T) -> u32 { x.cttz() }
+    #[rustc_intrinsic] #[inline] pub const fn bswap<T: Bits>(x: T) -> T { x.bswap() }
+    #[rustc_intrinsic] #[inline] pub const fn bitreverse<T: Bits>(x: T) -> T { x.bitreverse() }
+    #[rustc_intrinsic] #[inline] pub const fn rotate_left<T: Bits>(x: T, shift: u32) -> T { x.rol(shift) }
+    #[rustc_intrinsic] #[inline] pub const fn rotate_right<T: Bits>(x: T, shift: u32) -> T { x.ror(shift) }
+    #[rustc_intrinsic] #[inline] pub const fn add_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.add_with_overflow(y) }
+    #[rustc_intrinsic] #[inline] pub const fn sub_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.sub_with_overflow(y) }
+    #[rustc_intrinsic] #[inline] pub const fn mul_with_overflow<T: Bits>(x: T, y: T) -> (T, bool) { x.mul_with_overflow(y) }
+    #[inline] pub const fn wrapping_add<T: Bits>(x: T, y: T) -> T { x.wadd(y) }
+    #[inline] pub const fn wrapping_sub<T: Bits>(x: T, y: T) -> T { x.wsub(y) }
+    #[inline] pub const fn wrapping_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
+    #[inline] pub const fn saturating_add<T: Bits>(x: T, y: T) -> T { x.sadd(y) }
+    #[inline] pub const fn saturating_sub<T: Bits>(x: T, y: T) -> T { x.ssub(y) }
+    #[inline] pub const unsafe fn unchecked_add<T: Bits>(x: T, y: T) -> T { x.wadd(y) }
+    #[inline] pub const unsafe fn unchecked_sub<T: Bits>(x: T, y: T) -> T { x.wsub(y) }
+    #[inline] pub const unsafe fn unchecked_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
+    #[inline] pub const unsafe fn unchecked_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
+    #[inline] pub const unsafe fn unchecked_rem<T: Bits>(x: T, y: T) -> T { x.rem(y) }
+    #[inline] pub const unsafe fn exact_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
+    #[inline] pub const unsafe fn disjoint_bitor<T: Bits>(x: T, y: T) -> T { x.or(y) }
+    #[inline] pub const unsafe fn unchecked_shl<T: Bits, U: Bits>(x: T, y: U) -> T { x.shl(y.u32()) }
+    #[inline] pub const unsafe fn unchecked_shr<T: Bits, U: Bits>(x: T, y: U) -> T { x.shr(y.u32()) }
+    #[inline] pub const fn three_way_compare<T: Bits>(lhs: T, rhs: T) -> super::cmp::Ordering { lhs.three_way(rhs) }
+    #[inline] pub const unsafe fn assume(b: bool) {}
+    #[inline] pub const fn cold_path() {}
+    #[inline] pub const fn likely(b: bool) -> bool { b }
+    #[inline] pub const fn unlikely(b: bool) -> bool { b }
+    #[inline] pub const fn select_unpredictable<T>(b: bool, true_val: T, false_val: T) -> T { if b { true_val } else { false_val } }
+    #[inline] pub unsafe fn volatile_load<T>(src: *const T) -> T { super::ptr::read_volatile(src) }
+    #[inline] pub unsafe fn volatile_store<T>(dst: *mut T, val: T) { super::ptr::write_volatile(dst, val) }
+    #[inline] pub const fn fma<T: Float>(a: T, b: T, c: T) -> T { a.fma(b, c) }
+    /// May round twice.
+    #[inline] pub const fn fmuladd<T: Float>(a: T, b: T, c: T) -> T { a.muladd(b, c) }
+    #[inline] pub const fn copysign<T: Float>(x: T, y: T) -> T { x.copysign(y) }
+    #[inline] pub const fn minimum_number_nsz<T: Float>(x: T, y: T) -> T { x.min_number(y) }
+    #[inline] pub const fn maximum_number_nsz<T: Float>(x: T, y: T) -> T { x.max_number(y) }
+    #[rustc_intrinsic] #[inline] pub const fn sqrt<T: Float>(x: T) -> T { x.sqrt() }
+    #[rustc_intrinsic] #[inline] pub const fn fabs<T: Float>(x: T) -> T { x.fabs() }
+    #[rustc_intrinsic] #[inline] pub const fn floor<T: Float>(x: T) -> T { x.floor() }
+    #[rustc_intrinsic] #[inline] pub const fn ceil<T: Float>(x: T) -> T { x.ceil() }
+    #[rustc_intrinsic] #[inline] pub const fn trunc<T: Float>(x: T) -> T { x.trunc() }
+    #[rustc_intrinsic] #[inline] pub const fn round_ties_even<T: Float>(x: T) -> T { x.rint() }
+    #[rustc_intrinsic] #[inline] pub const fn round<T: Float>(x: T) -> T { x.round() }
+    /// The product is exact as `f64`; the sum gets an odd last bit if it is not, so that rounding it again is right.
+    const fn fmaf(a: f32, b: f32, c: f32) -> f32 {
+        let (p, z) = (a as f64 * b as f64, c as f64);
+        let s = p + z;
+        if !s.is_finite() { return s as f32; }
+        let v = s - p; let e = (p - (s - v)) + (z - v);
+        let b = s.to_bits();
+        if e != 0.0 && b & 1 == 0 { f64::from_bits(if (e > 0.0) == (s > 0.0) { b + 1 } else { b - 1 }) as f32 } else { s as f32 }
+    }
+    /// The digits of a number that is not 0, as 53 bits, and what the last one counts.
+    const fn digits(x: f64) -> (u64, i32) { let b = x.to_bits(); let (m, e) = (b & (1 << 52) - 1, (b >> 52 & 2047) as i32); if e != 0 { (m | 1 << 52, e - 1075) } else { let n = ctlz(m) - 11; (m << n, -1074 - n as i32) } }
+    const fn sticky(x: u128, n: i32) -> u128 { if n == 0 { x } else if n > 127 { (x != 0) as u128 } else { x >> n | (x << 128 - n != 0) as u128 } }
+    const fn fma64(a: f64, b: f64, c: f64) -> f64 {
+        if !a.is_finite() || !b.is_finite() || a == 0.0 || b == 0.0 { return a * b + c; }
+        if !c.is_finite() { return c + c; }
+        if c == 0.0 { return a * b; }
+        let ((ma, ea), (mb, eb), (mc, ec)) = (digits(a), digits(b), digits(c));
+        // Both as numbers of the same last digit; what does not fit counts as more than nothing.
+        let (mut p, mut e) = ((ma as u128 * mb as u128) << 20, ea + eb - 20);
+        let z; let d = ec - e;
+        if d > 73 { z = (mc as u128) << 73; p = sticky(p, d - 73); e = ec - 73; } else if d >= 0 { z = (mc as u128) << d; } else { z = sticky(mc as u128, -d); }
+        let (np, nz) = ((a < 0.0) != (b < 0.0), c < 0.0);
+        let (r, neg) = if np == nz { (p + z, np) } else if p > z { (p - z, np) } else if p < z { (z - p, nz) } else { return 0.0; };
+        let mut n = 128 - ctlz(r) as i32 - 53;
+        if e + n < -1074 { n = -1074 - e; }
+        let mut m = if n <= 0 { (r << -n) as u64 } else { let q = sticky(r, n - 1); if n == 1 { (q >> 1) as u64 + (q & 1) as u64 * (q >> 1 & 1) as u64 } else { let q = sticky(r, n - 2); (q >> 2) as u64 + (q & 3 == 3 || q & 7 == 6) as u64 } };
+        let x = e + n + 1074;
+        m = if x >= 2046 { 2047 << 52 } else { m + ((x as u64) << 52) };
+        f64::from_bits(if neg { m | 1 << 63 } else { m })
+    }
+    /// The orderings of atomic operations, as last type argument. rustc has const parameters for them.
+    pub mod ord { pub struct Relaxed; pub struct Release; pub struct Acquire; pub struct AcqRel; pub struct SeqCst; }
+    /// Integers in memory that others change too. What a machine has no instruction for is tried until nobody interferes; without threads nobody does.
+    pub trait Atom: Copy { unsafe fn load(p: *const Self) -> Self; unsafe fn store(p: *mut Self, v: Self); unsafe fn xchg(p: *mut Self, v: Self) -> Self; unsafe fn cxchg(p: *mut Self, old: Self, v: Self) -> (Self, bool); unsafe fn xadd(p: *mut Self, v: Self) -> Self;
+        unsafe fn and(p: *mut Self, v: Self) -> Self; unsafe fn nand(p: *mut Self, v: Self) -> Self; unsafe fn or(p: *mut Self, v: Self) -> Self; unsafe fn xor(p: *mut Self, v: Self) -> Self; unsafe fn max(p: *mut Self, v: Self) -> Self; unsafe fn min(p: *mut Self, v: Self) -> Self; }
+    macro_rules! retry { ($p:ident $old:ident $new:expr) => { { let mut $old = Atom::load($p as *const Self); loop { let (x, ok) = Atom::cxchg($p, $old, $new); if ok { return x; } $old = x; } } } }
+    macro_rules! atoms { ($($t:ident)*) => { $( impl Atom for $t {
+        #[cfg(target_arch = "wasm32")] #[inline] unsafe fn load(p: *const $t) -> $t { *p }
+        #[cfg(target_arch = "wasm32")] #[inline] unsafe fn store(p: *mut $t, v: $t) { *p = v }
+        #[cfg(target_arch = "wasm32")] #[inline] unsafe fn xchg(p: *mut $t, v: $t) -> $t { let old = *p; *p = v; old }
+        #[cfg(target_arch = "wasm32")] #[inline] unsafe fn cxchg(p: *mut $t, old: $t, v: $t) -> ($t, bool) { let x = *p; if x == old { *p = v; } (x, x == old) }
+        #[cfg(target_arch = "wasm32")] #[inline] unsafe fn xadd(p: *mut $t, v: $t) -> $t { let old = *p; *p = old.wrapping_add(v); old }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn load(p: *const $t) -> $t { atomic_load::<$t, ord::SeqCst>(p) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn store(p: *mut $t, v: $t) { atomic_store::<$t, ord::SeqCst>(p, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn xchg(p: *mut $t, v: $t) -> $t { atomic_xchg::<$t, ord::SeqCst>(p, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn cxchg(p: *mut $t, old: $t, v: $t) -> ($t, bool) { atomic_cxchg::<$t, ord::SeqCst, ord::SeqCst>(p, old, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn xadd(p: *mut $t, v: $t) -> $t { atomic_xadd::<$t, $t, ord::SeqCst>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn and(p: *mut $t, v: $t) -> $t { atomic_and::<$t, $t, ord::SeqCst>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn or(p: *mut $t, v: $t) -> $t { atomic_or::<$t, $t, ord::SeqCst>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn xor(p: *mut $t, v: $t) -> $t { atomic_xor::<$t, $t, ord::SeqCst>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn max(p: *mut $t, v: $t) -> $t { atomic_max::<$t, ord::SeqCst>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn min(p: *mut $t, v: $t) -> $t { atomic_min::<$t, ord::SeqCst>(p, v) }
+        #[cfg(not(target_arch = "aarch64"))] unsafe fn and(p: *mut $t, v: $t) -> $t { retry!(p old old & v) }
+        #[cfg(not(target_arch = "aarch64"))] unsafe fn or(p: *mut $t, v: $t) -> $t { retry!(p old old | v) }
+        #[cfg(not(target_arch = "aarch64"))] unsafe fn xor(p: *mut $t, v: $t) -> $t { retry!(p old old ^ v) }
+        #[cfg(not(target_arch = "aarch64"))] unsafe fn max(p: *mut $t, v: $t) -> $t { retry!(p old if old > v { old } else { v }) }
+        #[cfg(not(target_arch = "aarch64"))] unsafe fn min(p: *mut $t, v: $t) -> $t { retry!(p old if old < v { old } else { v }) }
+        unsafe fn nand(p: *mut $t, v: $t) -> $t { retry!(p old !(old & v)) }
+    } )* } }
+    atoms! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_load<T: Atom, O>(src: *const T) -> T { T::load(src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_store<T: Atom, O>(dst: *mut T, val: T) { T::store(dst, val) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_xchg<T: Atom, O>(dst: *mut T, src: T) -> T { T::xchg(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_cxchg<T: Atom, S, F>(dst: *mut T, old: T, src: T) -> (T, bool) { T::cxchg(dst, old, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_cxchgweak<T: Atom, S, F>(dst: *mut T, old: T, src: T) -> (T, bool) { T::cxchg(dst, old, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_xadd<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::xadd(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_and<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::and(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_or<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::or(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_xor<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::xor(dst, src) }
+    #[inline] pub unsafe fn atomic_nand<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::nand(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_max<T: Atom, O>(dst: *mut T, src: T) -> T { T::max(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_min<T: Atom, O>(dst: *mut T, src: T) -> T { T::min(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_umax<T: Atom, O>(dst: *mut T, src: T) -> T { T::max(dst, src) }
+    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_umin<T: Atom, O>(dst: *mut T, src: T) -> T { T::min(dst, src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_fence<O>() { atomic_fence::<O>() }
+    #[rustc_intrinsic] pub unsafe fn atomic_singlethreadfence<O>() { atomic_singlethreadfence::<O>() }
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
@@ -344,7 +462,7 @@ pub mod mem {
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
     #[inline] pub fn drop<T>(_x: T) {}
     #[inline] pub const fn forget<T>(t: T) { let _x = MaybeUninit::new(t); }
-    #[inline] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { intrinsics::same_size::<Src, Dst>(); transmute_copy(&MaybeUninit::new(src)) }
+    #[rustc_intrinsic] #[inline] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { intrinsics::same_size::<Src, Dst>(); transmute_copy(&MaybeUninit::new(src)) }
     #[inline] pub const unsafe fn transmute_copy<Src, Dst>(src: &Src) -> Dst { (src as *const Src as *const Dst).read() }
     #[inline] pub const unsafe fn zeroed<T>() -> T { MaybeUninit::zeroed().assume_init() }
     // A union in the real one: what is in it is never dropped, and need not be there.
@@ -791,6 +909,295 @@ floats! {
     f32 [MANTISSA_DIGITS u32 = 24; DIGITS u32 = 6; EPSILON f32 = 1.19209290e-07; MIN f32 = -3.40282347e+38; MIN_POSITIVE f32 = 1.17549435e-38; MAX f32 = 3.40282347e+38; MIN_EXP i32 = -125; MAX_EXP i32 = 128; MIN_10_EXP i32 = -37; MAX_10_EXP i32 = 38;]
     f64 [MANTISSA_DIGITS u32 = 53; DIGITS u32 = 15; EPSILON f64 = 2.2204460492503131e-16; MIN f64 = -1.7976931348623157e+308; MIN_POSITIVE f64 = 2.2250738585072014e-308; MAX f64 = 1.7976931348623157e+308; MIN_EXP i32 = -1021; MAX_EXP i32 = 1024; MIN_10_EXP i32 = -307; MAX_10_EXP i32 = 308;]
 }
+pub mod num {
+    use super::{cmp::Ordering, intrinsics, mem::transmute};
+    #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromIntError(IntErrorKind);
+    impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
+    macro_rules! tries { ($($k:ident: $s:ident => $($d:ident)*;)*) => { $($( impl TryFrom<$s> for $d { type Error = TryFromIntError; #[inline] fn try_from(u: $s) -> Result<$d, TryFromIntError> { tries!(@ $k u $s $d) } } )*)* };
+        (@ all $u:ident $s:ident $d:ident) => { Ok($u as $d) };
+        (@ low $u:ident $s:ident $d:ident) => { if $u >= 0 { Ok($u as $d) } else { Err(TryFromIntError(IntErrorKind::NegOverflow)) } };
+        (@ up $u:ident $s:ident $d:ident) => { if $u > $d::MAX as $s { Err(TryFromIntError(IntErrorKind::PosOverflow)) } else { Ok($u as $d) } };
+        (@ both $u:ident $s:ident $d:ident) => { if $u < $d::MIN as $s { Err(TryFromIntError(IntErrorKind::NegOverflow)) } else if $u > $d::MAX as $s { Err(TryFromIntError(IntErrorKind::PosOverflow)) } else { Ok($u as $d) } } }
+    // Those that `From` does not have; by bounds as in the real core.
+    tries! { up: u8 => i8; up: u16 => u8 i8 i16; up: u32 => u8 u16 i8 i16 i32; up: u64 => u8 u16 u32 i8 i16 i32 i64; up: u128 => u8 u16 u32 u64 i8 i16 i32 i64 i128;
+        both: i16 => i8 u8; both: i32 => i8 i16 u8 u16; both: i64 => i8 i16 i32 u8 u16 u32; both: i128 => i8 i16 i32 i64 u8 u16 u32 u64;
+        low: i8 => u8 u16 u32 u64 u128; low: i16 => u16 u32 u64 u128; low: i32 => u32 u64 u128; low: i64 => u64 u128; low: i128 => u128; up: usize => isize; low: isize => usize; }
+    #[cfg(target_pointer_width = "32")] tries! { up: usize => u8 u16 i8 i16 i32; all: usize => u32 u64 u128 i64 i128; both: isize => u8 u16 i8 i16; low: isize => u32 u64 u128; all: isize => i32 i64 i128;
+        all: u32 => usize; up: u64 => usize isize; up: u128 => usize isize; low: i8 => usize; low: i16 => usize; low: i32 => usize; both: i64 => usize isize; both: i128 => usize isize; all: u16 => isize; up: u32 => isize; all: i32 => isize; }
+    #[cfg(target_pointer_width = "64")] tries! { up: usize => u8 u16 u32 i8 i16 i32 i64; all: usize => u64 u128 i128; both: isize => u8 u16 u32 i8 i16 i32; low: isize => u64 u128; all: isize => i64 i128;
+        all: u32 => usize isize; all: u64 => usize; up: u128 => usize isize; low: i8 => usize; low: i16 => usize; low: i32 => usize; low: i64 => usize; both: i128 => usize isize; all: u16 => isize; up: u64 => isize; all: i32 => isize; all: i64 => isize; }
+    macro_rules! bools { ($($t:ident)*) => { $( impl TryFrom<$t> for bool { type Error = TryFromIntError; #[inline] fn try_from(i: $t) -> Result<bool, TryFromIntError> { match i { 0 => Ok(false), 1 => Ok(true), _ => Err(TryFromIntError(if i > 0 { IntErrorKind::PosOverflow } else { IntErrorKind::NegOverflow })) } } } )* } }
+    bools! { u128 u64 u32 u16 u8 i128 i64 i32 i16 i8 }
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)] pub enum FpCategory { Nan, Infinite, Zero, Subnormal, Normal }
+    pub trait FloatToInt<Int> { unsafe fn to_int_unchecked(self) -> Int; }
+    macro_rules! to_int { ($($t:ident)*) => { $( impl FloatToInt<$t> for f32 { #[inline] unsafe fn to_int_unchecked(self) -> $t { self as $t } } impl FloatToInt<$t> for f64 { #[inline] unsafe fn to_int_unchecked(self) -> $t { self as $t } } )* } }
+    to_int! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
+    macro_rules! float { ($t:ident $u:ident $i:ident $n:literal $m:literal $e:literal) => { impl $t {
+        const SIGN: $u = 1 << $n * 8 - 1; const MAN: $u = (1 << $m) - 1; const EXP: $u = $e << $m;
+        #[inline] pub const fn to_bits(self) -> $u { unsafe { transmute(self) } }
+        #[inline] pub const fn from_bits(v: $u) -> $t { unsafe { transmute(v) } }
+        #[inline] pub const fn to_be_bytes(self) -> [u8; $n] { self.to_bits().to_be_bytes() }
+        #[inline] pub const fn to_le_bytes(self) -> [u8; $n] { self.to_bits().to_le_bytes() }
+        #[inline] pub const fn to_ne_bytes(self) -> [u8; $n] { self.to_bits().to_ne_bytes() }
+        #[inline] pub const fn from_be_bytes(bytes: [u8; $n]) -> $t { $t::from_bits($u::from_be_bytes(bytes)) }
+        #[inline] pub const fn from_le_bytes(bytes: [u8; $n]) -> $t { $t::from_bits($u::from_le_bytes(bytes)) }
+        #[inline] pub const fn from_ne_bytes(bytes: [u8; $n]) -> $t { $t::from_bits($u::from_ne_bytes(bytes)) }
+        #[inline] pub const fn is_nan(self) -> bool { self != self }
+        #[inline] pub const fn is_infinite(self) -> bool { self == $t::INFINITY || self == $t::NEG_INFINITY }
+        #[inline] pub const fn is_finite(self) -> bool { self.abs() < $t::INFINITY }
+        #[inline] pub const fn is_subnormal(self) -> bool { let b = self.to_bits(); b & $t::EXP == 0 && b & $t::MAN != 0 }
+        #[inline] pub const fn is_normal(self) -> bool { let e = self.to_bits() & $t::EXP; e != 0 && e != $t::EXP }
+        pub const fn classify(self) -> FpCategory { let b = self.to_bits(); let (m, e) = (b & $t::MAN, b & $t::EXP); if e == $t::EXP { if m == 0 { FpCategory::Infinite } else { FpCategory::Nan } } else if e == 0 { if m == 0 { FpCategory::Zero } else { FpCategory::Subnormal } } else { FpCategory::Normal } }
+        #[inline] pub const fn is_sign_negative(self) -> bool { self.to_bits() & $t::SIGN != 0 }
+        #[inline] pub const fn is_sign_positive(self) -> bool { !self.is_sign_negative() }
+        pub const fn next_up(self) -> $t { let b = self.to_bits(); if self.is_nan() || b == $t::EXP { return self; } let a = b & !$t::SIGN; $t::from_bits(if a == 0 { 1 } else if b == a { b + 1 } else { b - 1 }) }
+        pub const fn next_down(self) -> $t { -(-self).next_up() }
+        #[inline] pub const fn recip(self) -> $t { 1.0 / self }
+        #[inline] pub const fn max(self, other: $t) -> $t { if self != self || other >= self { other } else { self } }
+        #[inline] pub const fn min(self, other: $t) -> $t { if self != self || other <= self { other } else { self } }
+        #[inline] pub unsafe fn to_int_unchecked<Int>(self) -> Int where $t: FloatToInt<Int> { FloatToInt::to_int_unchecked(self) }
+        pub const fn total_cmp(&self, other: &$t) -> Ordering { let mut l = self.to_bits() as $i; let mut r = other.to_bits() as $i; l ^= ((l >> $n * 8 - 1) as $u >> 1) as $i; r ^= ((r >> $n * 8 - 1) as $u >> 1) as $i; if l < r { Ordering::Less } else if l == r { Ordering::Equal } else { Ordering::Greater } }
+        pub const fn clamp(self, min: $t, max: $t) -> $t { assert!(min <= max, "min > max, or either was NaN"); if self < min { min } else if self > max { max } else { self } }
+        #[inline] pub const fn abs(self) -> $t { intrinsics::fabs(self) }
+        #[inline] pub const fn signum(self) -> $t { if self != self { $t::NAN } else { $t::copysign(1.0, self) } }
+        #[inline] pub const fn copysign(self, sign: $t) -> $t { $t::from_bits(self.to_bits() & !$t::SIGN | sign.to_bits() & $t::SIGN) }
+        #[inline] pub const fn floor(self) -> $t { intrinsics::floor(self) }
+        #[inline] pub const fn ceil(self) -> $t { intrinsics::ceil(self) }
+        #[inline] pub const fn trunc(self) -> $t { intrinsics::trunc(self) }
+        #[inline] pub const fn round(self) -> $t { intrinsics::round(self) }
+        #[inline] pub const fn round_ties_even(self) -> $t { intrinsics::round_ties_even(self) }
+        #[inline] pub const fn fract(self) -> $t { self - self.trunc() }
+        #[inline] pub fn sqrt(self) -> $t { intrinsics::sqrt(self) }
+        #[inline] pub const fn mul_add(self, a: $t, b: $t) -> $t { intrinsics::fma(self, a, b) }
+        pub fn powi(self, n: i32) -> $t { let (mut a, mut b, mut r) = (self, n, 1.0); loop { if b & 1 != 0 { r *= a; } b /= 2; if b == 0 { break; } a *= a; } if n < 0 { 1.0 / r } else { r } }
+        pub fn div_euclid(self, rhs: $t) -> $t { let q = (self / rhs).trunc(); if self % rhs < 0.0 { return if rhs > 0.0 { q - 1.0 } else { q + 1.0 }; } q }
+        pub fn rem_euclid(self, rhs: $t) -> $t { let r = self % rhs; if r < 0.0 { r + rhs.abs() } else { r } }
+    } } }
+    float! { f32 u32 i32 4 23 255 }
+    float! { f64 u64 i64 8 52 2047 }
+    impl f32 {
+        #[inline] pub const fn midpoint(self, other: f32) -> f32 { ((self as f64 + other as f64) / 2.0) as f32 }
+        #[inline] pub const fn to_degrees(self) -> f32 { self * 57.2957795130823208767981548141051703 }
+        #[inline] pub const fn to_radians(self) -> f32 { self * (super::f32::consts::PI / 180.0) }
+    }
+    impl f64 {
+        pub const fn midpoint(self, other: f64) -> f64 { let s = self + other; if s.is_finite() { s * 0.5 } else { self * 0.5 + other * 0.5 } }
+        #[inline] pub const fn to_degrees(self) -> f64 { self * (180.0 / super::f64::consts::PI) }
+        #[inline] pub const fn to_radians(self) -> f64 { self * (super::f64::consts::PI / 180.0) }
+    }
+    // `$u`, `$i`: the unsigned and the signed type of this size, `$n` its bytes.
+    macro_rules! ints { ($($t:ident $u:ident $i:ident $n:literal $k:tt)*) => { $( impl $t {
+        #[inline] pub const fn min_value() -> $t { $t::MIN } #[inline] pub const fn max_value() -> $t { $t::MAX }
+        #[inline] pub const fn count_ones(self) -> u32 { intrinsics::ctpop(self) }
+        #[inline] pub const fn count_zeros(self) -> u32 { intrinsics::ctpop(!self) }
+        #[inline] pub const fn leading_zeros(self) -> u32 { intrinsics::ctlz(self) }
+        #[inline] pub const fn trailing_zeros(self) -> u32 { intrinsics::cttz(self) }
+        #[inline] pub const fn leading_ones(self) -> u32 { intrinsics::ctlz(!self) }
+        #[inline] pub const fn trailing_ones(self) -> u32 { intrinsics::cttz(!self) }
+        #[inline] pub const fn rotate_left(self, n: u32) -> $t { intrinsics::rotate_left(self, n) }
+        #[inline] pub const fn rotate_right(self, n: u32) -> $t { intrinsics::rotate_right(self, n) }
+        #[inline] pub const fn swap_bytes(self) -> $t { intrinsics::bswap(self) }
+        #[inline] pub const fn reverse_bits(self) -> $t { intrinsics::bitreverse(self) }
+        #[inline] pub const fn from_be(x: $t) -> $t { intrinsics::bswap(x) } #[inline] pub const fn from_le(x: $t) -> $t { x }
+        #[inline] pub const fn to_be(self) -> $t { intrinsics::bswap(self) } #[inline] pub const fn to_le(self) -> $t { self }
+        #[inline] pub const fn to_be_bytes(self) -> [u8; $n] { unsafe { transmute(self.to_be()) } }
+        #[inline] pub const fn to_le_bytes(self) -> [u8; $n] { unsafe { transmute(self) } }
+        #[inline] pub const fn to_ne_bytes(self) -> [u8; $n] { unsafe { transmute(self) } }
+        #[inline] pub const fn from_be_bytes(bytes: [u8; $n]) -> $t { $t::from_be($t::from_ne_bytes(bytes)) }
+        #[inline] pub const fn from_le_bytes(bytes: [u8; $n]) -> $t { $t::from_ne_bytes(bytes) }
+        #[inline] pub const fn from_ne_bytes(bytes: [u8; $n]) -> $t { unsafe { transmute(bytes) } }
+        #[inline] pub const fn overflowing_add(self, rhs: $t) -> ($t, bool) { intrinsics::add_with_overflow(self, rhs) }
+        #[inline] pub const fn overflowing_sub(self, rhs: $t) -> ($t, bool) { intrinsics::sub_with_overflow(self, rhs) }
+        #[inline] pub const fn overflowing_mul(self, rhs: $t) -> ($t, bool) { intrinsics::mul_with_overflow(self, rhs) }
+        #[inline] pub const fn overflowing_shl(self, rhs: u32) -> ($t, bool) { (self << (rhs & $n * 8 - 1), rhs >= $n * 8) }
+        #[inline] pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) { (self >> (rhs & $n * 8 - 1), rhs >= $n * 8) }
+        #[inline] pub const fn checked_add(self, rhs: $t) -> Option<$t> { let (r, o) = intrinsics::add_with_overflow(self, rhs); if o { None } else { Some(r) } }
+        #[inline] pub const fn checked_sub(self, rhs: $t) -> Option<$t> { let (r, o) = intrinsics::sub_with_overflow(self, rhs); if o { None } else { Some(r) } }
+        #[inline] pub const fn checked_mul(self, rhs: $t) -> Option<$t> { let (r, o) = intrinsics::mul_with_overflow(self, rhs); if o { None } else { Some(r) } }
+        #[inline] pub const fn checked_shl(self, rhs: u32) -> Option<$t> { if rhs < $n * 8 { Some(self << rhs) } else { None } }
+        #[inline] pub const fn checked_shr(self, rhs: u32) -> Option<$t> { if rhs < $n * 8 { Some(self >> rhs) } else { None } }
+        #[inline] pub const fn wrapping_add(self, rhs: $t) -> $t { self.wrapping_add(rhs) }
+        #[inline] pub const fn wrapping_sub(self, rhs: $t) -> $t { self.wrapping_sub(rhs) }
+        #[inline] pub const fn wrapping_mul(self, rhs: $t) -> $t { self.wrapping_mul(rhs) }
+        #[inline] pub const fn wrapping_neg(self) -> $t { self.wrapping_neg() }
+        #[inline] pub const fn wrapping_shl(self, rhs: u32) -> $t { self << (rhs & $n * 8 - 1) }
+        #[inline] pub const fn wrapping_shr(self, rhs: u32) -> $t { self >> (rhs & $n * 8 - 1) }
+        #[inline] pub const unsafe fn unchecked_add(self, rhs: $t) -> $t { self.wrapping_add(rhs) }
+        #[inline] pub const unsafe fn unchecked_sub(self, rhs: $t) -> $t { self.wrapping_sub(rhs) }
+        #[inline] pub const unsafe fn unchecked_mul(self, rhs: $t) -> $t { self.wrapping_mul(rhs) }
+        #[inline] pub const fn saturating_add(self, rhs: $t) -> $t { let (r, o) = intrinsics::add_with_overflow(self, rhs); if !o { r } else { ints!(@ $k self < 0, $t::MIN, $t::MAX, $t::MAX) } }
+        #[inline] pub const fn saturating_sub(self, rhs: $t) -> $t { let (r, o) = intrinsics::sub_with_overflow(self, rhs); if !o { r } else { ints!(@ $k self < 0, $t::MIN, $t::MAX, 0) } }
+        #[inline] pub const fn saturating_mul(self, rhs: $t) -> $t { let (r, o) = intrinsics::mul_with_overflow(self, rhs); if !o { r } else { ints!(@ $k (self < 0) != (rhs < 0), $t::MIN, $t::MAX, $t::MAX) } }
+        pub const fn pow(self, exp: u32) -> $t { let (mut b, mut n, mut r) = (self, exp, 1); if n == 0 { return 1; } while n > 1 { if n & 1 != 0 { r = r * b; } n >>= 1; b = b * b; } r * b }
+        pub const fn wrapping_pow(self, exp: u32) -> $t { self.overflowing_pow(exp).0 }
+        pub const fn overflowing_pow(self, exp: u32) -> ($t, bool) { let (mut b, mut n, mut r, mut o) = (self, exp, 1, false); if n == 0 { return (1, false); } while n > 1 { if n & 1 != 0 { let x = b.overflowing_mul(r); r = x.0; o |= x.1; } n >>= 1; let x = b.overflowing_mul(b); b = x.0; o |= x.1; } let x = b.overflowing_mul(r); (x.0, o | x.1) }
+        pub const fn checked_pow(self, exp: u32) -> Option<$t> { let (r, o) = self.overflowing_pow(exp); if o { None } else { Some(r) } }
+        pub const fn saturating_pow(self, exp: u32) -> $t { let (r, o) = self.overflowing_pow(exp); if !o { r } else { ints!(@ $k self < 0 && exp & 1 != 0, $t::MIN, $t::MAX, $t::MAX) } }
+        pub const fn isqrt(self) -> $t { if ints!(@ $k self < 0, true, false, false) { panic!("argument of integer square root cannot be negative"); } let (mut x, mut r) = (self as $u, 0 as $u); if x == 0 { return 0; } let mut b = (1 as $u) << (($n * 8 - 1 - x.leading_zeros()) & !1); while b != 0 { if x >= r + b { x -= r + b; r = (r >> 1) + b; } else { r >>= 1; } b >>= 2; } r as $t }
+        pub const fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some($n * 8 - 1 - self.leading_zeros()) } }
+        pub const fn ilog2(self) -> u32 { assert!(self > 0, "argument of integer logarithm must be positive"); $n * 8 - 1 - self.leading_zeros() }
+        pub const fn checked_ilog(self, base: $t) -> Option<u32> { if self <= 0 || base <= 1 { return None; } let (mut x, mut n) = (self, 0); while x >= base { x /= base; n += 1; } Some(n) }
+        pub const fn ilog(self, base: $t) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); match self.checked_ilog(base) { Some(n) => n, None => panic!("argument of integer logarithm must be positive") } }
+        pub const fn checked_ilog10(self) -> Option<u32> { self.checked_ilog(10) }
+        pub const fn ilog10(self) -> u32 { match self.checked_ilog(10) { Some(n) => n, None => panic!("argument of integer logarithm must be positive") } }
+        ints! { $k $t $u $i $n }
+    } )* };
+    (@ s $c:expr, $a:expr, $b:expr, $d:expr) => { if $c { $a } else { $b } };
+    (@ u $c:expr, $a:expr, $b:expr, $d:expr) => { $d };
+    (u $t:ident $u:ident $i:ident $n:literal) => {
+        #[inline] pub const fn checked_div(self, rhs: $t) -> Option<$t> { if rhs == 0 { None } else { Some(self / rhs) } }
+        #[inline] pub const fn checked_rem(self, rhs: $t) -> Option<$t> { if rhs == 0 { None } else { Some(self % rhs) } }
+        #[inline] pub const fn checked_div_euclid(self, rhs: $t) -> Option<$t> { self.checked_div(rhs) }
+        #[inline] pub const fn checked_rem_euclid(self, rhs: $t) -> Option<$t> { self.checked_rem(rhs) }
+        #[inline] pub const fn wrapping_div(self, rhs: $t) -> $t { self / rhs } #[inline] pub const fn wrapping_rem(self, rhs: $t) -> $t { self % rhs }
+        #[inline] pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) { (self / rhs, false) } #[inline] pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) { (self % rhs, false) }
+        #[inline] pub const fn saturating_div(self, rhs: $t) -> $t { self / rhs }
+        #[inline] pub const fn div_euclid(self, rhs: $t) -> $t { self / rhs } #[inline] pub const fn rem_euclid(self, rhs: $t) -> $t { self % rhs }
+        #[inline] pub const fn checked_neg(self) -> Option<$t> { if self == 0 { Some(0) } else { None } }
+        #[inline] pub const fn overflowing_neg(self) -> ($t, bool) { (self.wrapping_neg(), self != 0) }
+        #[inline] pub const fn abs_diff(self, other: $t) -> $t { if self < other { other - self } else { self - other } }
+        #[inline] pub const fn is_power_of_two(self) -> bool { intrinsics::ctpop(self) == 1 }
+        pub const fn checked_next_power_of_two(self) -> Option<$t> { if self <= 1 { return Some(1); } let n = (self - 1).leading_zeros(); if n == 0 { None } else { Some(1 << $n * 8 - n) } }
+        pub const fn next_power_of_two(self) -> $t { match self.checked_next_power_of_two() { Some(x) => x, None => panic!("attempt to add with overflow") } }
+        pub const fn div_ceil(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+        #[inline] pub const fn is_multiple_of(self, rhs: $t) -> bool { if rhs == 0 { self == 0 } else { self % rhs == 0 } }
+        pub const fn next_multiple_of(self, rhs: $t) -> $t { match self % rhs { 0 => self, r => self + (rhs - r) } }
+        pub const fn checked_next_multiple_of(self, rhs: $t) -> Option<$t> { if rhs == 0 { return None; } match self % rhs { 0 => Some(self), r => self.checked_add(rhs - r) } }
+        #[inline] pub const fn midpoint(self, rhs: $t) -> $t { ((self ^ rhs) >> 1) + (self & rhs) }
+        #[inline] pub const fn cast_signed(self) -> $i { self as $i }
+        #[inline] pub const fn wrapping_add_signed(self, rhs: $i) -> $t { self.wrapping_add(rhs as $t) }
+        #[inline] pub const fn overflowing_add_signed(self, rhs: $i) -> ($t, bool) { let (r, o) = self.overflowing_add(rhs as $t); (r, o != (rhs < 0)) }
+        #[inline] pub const fn checked_add_signed(self, rhs: $i) -> Option<$t> { let (r, o) = self.overflowing_add_signed(rhs); if o { None } else { Some(r) } }
+        #[inline] pub const fn saturating_add_signed(self, rhs: $i) -> $t { let (r, o) = self.overflowing_add_signed(rhs); if !o { r } else if rhs < 0 { 0 } else { $t::MAX } }
+        #[inline] pub const fn checked_signed_diff(self, rhs: $t) -> Option<$i> { let r = self.wrapping_sub(rhs) as $i; if (self >= rhs) == (r < 0) { None } else { Some(r) } }
+        #[inline] pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) { let (a, x) = self.overflowing_add(rhs); let (r, y) = a.overflowing_add(carry as $t); (r, x | y) }
+        #[inline] pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) { let (a, x) = self.overflowing_sub(rhs); let (r, y) = a.overflowing_sub(borrow as $t); (r, x | y) }
+    };
+    (s $t:ident $u:ident $i:ident $n:literal) => {
+        #[inline] pub const fn checked_div(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self / rhs) } }
+        #[inline] pub const fn checked_rem(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self % rhs) } }
+        #[inline] pub const fn checked_div_euclid(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self.div_euclid(rhs)) } }
+        #[inline] pub const fn checked_rem_euclid(self, rhs: $t) -> Option<$t> { if rhs == 0 || rhs == -1 && self == $t::MIN { None } else { Some(self.rem_euclid(rhs)) } }
+        #[inline] pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) { if rhs == -1 && self == $t::MIN { (self, true) } else { (self / rhs, false) } }
+        #[inline] pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) { if rhs == -1 { (0, self == $t::MIN) } else { (self % rhs, false) } }
+        #[inline] pub const fn wrapping_div(self, rhs: $t) -> $t { self.overflowing_div(rhs).0 } #[inline] pub const fn wrapping_rem(self, rhs: $t) -> $t { if rhs == -1 { 0 } else { self % rhs } }
+        #[inline] pub const fn saturating_div(self, rhs: $t) -> $t { if rhs == -1 && self == $t::MIN { $t::MAX } else { self / rhs } }
+        pub const fn div_euclid(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs < 0 { if rhs > 0 { q - 1 } else { q + 1 } } else { q } }
+        pub const fn rem_euclid(self, rhs: $t) -> $t { let r = self % rhs; if r < 0 { r.wrapping_add(rhs.wrapping_abs()) } else { r } }
+        #[inline] pub const fn abs(self) -> $t { if self < 0 { -self } else { self } }
+        #[inline] pub const fn wrapping_abs(self) -> $t { if self < 0 { self.wrapping_neg() } else { self } }
+        #[inline] pub const fn unsigned_abs(self) -> $u { self.wrapping_abs() as $u }
+        #[inline] pub const fn overflowing_abs(self) -> ($t, bool) { (self.wrapping_abs(), self == $t::MIN) }
+        #[inline] pub const fn checked_abs(self) -> Option<$t> { if self == $t::MIN { None } else { Some(self.wrapping_abs()) } }
+        #[inline] pub const fn saturating_abs(self) -> $t { if self == $t::MIN { $t::MAX } else { self.wrapping_abs() } }
+        #[inline] pub const fn overflowing_neg(self) -> ($t, bool) { (self.wrapping_neg(), self == $t::MIN) }
+        #[inline] pub const fn checked_neg(self) -> Option<$t> { if self == $t::MIN { None } else { Some(-self) } }
+        #[inline] pub const fn saturating_neg(self) -> $t { if self == $t::MIN { $t::MAX } else { -self } }
+        #[inline] pub const fn signum(self) -> $t { (self > 0) as $t - (self < 0) as $t }
+        #[inline] pub const fn is_positive(self) -> bool { self > 0 } #[inline] pub const fn is_negative(self) -> bool { self < 0 }
+        #[inline] pub const fn abs_diff(self, other: $t) -> $u { if self < other { (other as $u).wrapping_sub(self as $u) } else { (self as $u).wrapping_sub(other as $u) } }
+        pub const fn checked_isqrt(self) -> Option<$t> { if self < 0 { None } else { Some(self.isqrt()) } }
+        #[inline] pub const fn midpoint(self, rhs: $t) -> $t { let f = ((self ^ rhs) >> 1) + (self & rhs); f + (f < 0 && (self ^ rhs) & 1 != 0) as $t }
+        #[inline] pub const fn cast_unsigned(self) -> $u { self as $u }
+        #[inline] pub const fn wrapping_add_unsigned(self, rhs: $u) -> $t { self.wrapping_add(rhs as $t) }
+        #[inline] pub const fn wrapping_sub_unsigned(self, rhs: $u) -> $t { self.wrapping_sub(rhs as $t) }
+        #[inline] pub const fn overflowing_add_unsigned(self, rhs: $u) -> ($t, bool) { let r = rhs as $t; let (x, o) = self.overflowing_add(r); (x, o != (r < 0)) }
+        #[inline] pub const fn overflowing_sub_unsigned(self, rhs: $u) -> ($t, bool) { let r = rhs as $t; let (x, o) = self.overflowing_sub(r); (x, o != (r < 0)) }
+        #[inline] pub const fn checked_add_unsigned(self, rhs: $u) -> Option<$t> { let (r, o) = self.overflowing_add_unsigned(rhs); if o { None } else { Some(r) } }
+        #[inline] pub const fn checked_sub_unsigned(self, rhs: $u) -> Option<$t> { let (r, o) = self.overflowing_sub_unsigned(rhs); if o { None } else { Some(r) } }
+        #[inline] pub const fn saturating_add_unsigned(self, rhs: $u) -> $t { let (r, o) = self.overflowing_add_unsigned(rhs); if o { $t::MAX } else { r } }
+        #[inline] pub const fn saturating_sub_unsigned(self, rhs: $u) -> $t { let (r, o) = self.overflowing_sub_unsigned(rhs); if o { $t::MIN } else { r } }
+    } }
+    ints! { i8 u8 i8 1 s i16 u16 i16 2 s i32 u32 i32 4 s i64 u64 i64 8 s i128 u128 i128 16 s u8 u8 i8 1 u u16 u16 i16 2 u u32 u32 i32 4 u u64 u64 i64 8 u u128 u128 i128 16 u }
+    #[cfg(target_pointer_width = "64")] ints! { isize usize isize 8 s usize usize isize 8 u }
+    #[cfg(target_pointer_width = "32")] ints! { isize usize isize 4 s usize usize isize 4 u }
+}
+pub mod sync { pub mod atomic {
+    use super::super::{cell::UnsafeCell, marker::{Send, Sync}, intrinsics::{self, ord, Atom}};
+    #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)] pub enum Ordering { Relaxed, Release, Acquire, AcqRel, SeqCst }
+    pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<ord::Release>(), Ordering::Acquire => intrinsics::atomic_fence::<ord::Acquire>(), Ordering::AcqRel => intrinsics::atomic_fence::<ord::AcqRel>(), Ordering::SeqCst => intrinsics::atomic_fence::<ord::SeqCst>() } } }
+    pub fn compiler_fence(order: Ordering) { if let Ordering::Relaxed = order { panic!("there is no such thing as a relaxed compiler fence"); } unsafe { intrinsics::atomic_singlethreadfence::<ord::SeqCst>() } }
+    fn check(success: Ordering, failure: Ordering) { match failure { Ordering::Release => panic!("there is no such thing as a release failure ordering"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release failure ordering"), _ => {} } }
+    fn strongest(order: Ordering) -> Ordering { match order { Ordering::Release | Ordering::Relaxed => Ordering::Relaxed, Ordering::SeqCst => Ordering::SeqCst, _ => Ordering::Acquire } }
+    macro_rules! access { ($t:ident) => {
+        unsafe fn load(p: *const $t, order: Ordering) -> $t { match order { Ordering::Relaxed => intrinsics::atomic_load::<$t, ord::Relaxed>(p), Ordering::Acquire => intrinsics::atomic_load::<$t, ord::Acquire>(p), Ordering::SeqCst => intrinsics::atomic_load::<$t, ord::SeqCst>(p), Ordering::Release => panic!("there is no such thing as a release load"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release load") } }
+        unsafe fn store(p: *mut $t, v: $t, order: Ordering) { match order { Ordering::Relaxed => intrinsics::atomic_store::<$t, ord::Relaxed>(p, v), Ordering::Release => intrinsics::atomic_store::<$t, ord::Release>(p, v), Ordering::SeqCst => intrinsics::atomic_store::<$t, ord::SeqCst>(p, v), Ordering::Acquire => panic!("there is no such thing as an acquire store"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release store") } }
+    } }
+    // `$v`: the type of the value, `$t` of the integer that stands for it. Changes are always sequentially consistent.
+    macro_rules! common { ($v:ty, $t:ident) => {
+        #[inline] pub const fn new(v: $v) -> Self { Self { v: UnsafeCell::new(v) } }
+        #[inline] pub const unsafe fn from_ptr<'a>(ptr: *mut $v) -> &'a Self { &*(ptr as *mut Self) }
+        #[inline] pub const fn as_ptr(&self) -> *mut $v { self.v.get() }
+        #[inline] pub fn get_mut(&mut self) -> &mut $v { unsafe { &mut *self.v.get() } }
+        #[inline] pub const fn into_inner(self) -> $v { unsafe { (&self as *const Self as *const $v).read() } }
+        #[inline] pub fn compare_exchange_weak(&self, current: $v, new: $v, success: Ordering, failure: Ordering) -> Result<$v, $v> { self.compare_exchange(current, new, success, failure) }
+        #[inline] pub fn compare_and_swap(&self, current: $v, new: $v, order: Ordering) -> $v { match self.compare_exchange(current, new, order, strongest(order)) { Ok(x) => x, Err(x) => x } }
+        pub fn fetch_update<F: FnMut($v) -> Option<$v>>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<$v, $v> { let mut f = f; let mut prev = self.load(fetch_order); while let Some(next) = f(prev) { match self.compare_exchange_weak(prev, next, set_order, fetch_order) { Ok(x) => return Ok(x), Err(x) => prev = x } } Err(prev) }
+        #[inline] pub fn try_update<F: FnMut($v) -> Option<$v>>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> Result<$v, $v> { self.fetch_update(set_order, fetch_order, f) }
+        pub fn update<F: FnMut($v) -> $v>(&self, set_order: Ordering, fetch_order: Ordering, f: F) -> $v { let mut f = f; let mut prev = self.load(fetch_order); loop { match self.compare_exchange_weak(prev, f(prev), set_order, fetch_order) { Ok(x) => return x, Err(x) => prev = x } } }
+    } }
+    macro_rules! ints { ($($A:ident $t:ident $n:literal $i:ident $max:ident $min:ident)*) => { $(
+        #[repr(C, align($n))] pub struct $A { v: UnsafeCell<$t> }
+        mod $i { use super::*; access! { $t } pub(super) unsafe fn get(p: *const $t, order: Ordering) -> $t { load(p, order) } pub(super) unsafe fn put(p: *mut $t, v: $t, order: Ordering) { store(p, v, order) } }
+        impl $A {
+            common! { $t, $t }
+            #[inline] pub fn load(&self, order: Ordering) -> $t { unsafe { $i::get(self.v.get(), order) } }
+            #[inline] pub fn store(&self, val: $t, order: Ordering) { unsafe { $i::put(self.v.get(), val, order) } }
+            #[inline] pub fn swap(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xchg::<$t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn compare_exchange(&self, current: $t, new: $t, success: Ordering, failure: Ordering) -> Result<$t, $t> { check(success, failure); let (x, ok) = unsafe { intrinsics::atomic_cxchg::<$t, ord::SeqCst, ord::SeqCst>(self.v.get(), current, new) }; if ok { Ok(x) } else { Err(x) } }
+            #[inline] pub fn fetch_add(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn fetch_sub(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, ord::SeqCst>(self.v.get(), val.wrapping_neg()) } }
+            #[inline] pub fn fetch_and(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_and::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn fetch_nand(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_nand::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn fetch_or(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_or::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn fetch_xor(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xor::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn fetch_max(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$max::<$t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn fetch_min(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$min::<$t, ord::SeqCst>(self.v.get(), val) } }
+        }
+        unsafe impl Sync for $A {}
+        impl Default for $A { fn default() -> $A { $A::new(0) } } impl From<$t> for $A { fn from(v: $t) -> $A { $A::new(v) } } impl super::super::fmt::Debug for $A {}
+    )* } }
+    ints! { AtomicI8 i8 1 i8_ atomic_max atomic_min AtomicU8 u8 1 u8_ atomic_umax atomic_umin AtomicI16 i16 2 i16_ atomic_max atomic_min AtomicU16 u16 2 u16_ atomic_umax atomic_umin
+        AtomicI32 i32 4 i32_ atomic_max atomic_min AtomicU32 u32 4 u32_ atomic_umax atomic_umin AtomicI64 i64 8 i64_ atomic_max atomic_min AtomicU64 u64 8 u64_ atomic_umax atomic_umin }
+    #[cfg(target_pointer_width = "64")] ints! { AtomicIsize isize 8 isize_ atomic_max atomic_min AtomicUsize usize 8 usize_ atomic_umax atomic_umin }
+    #[cfg(target_pointer_width = "32")] ints! { AtomicIsize isize 4 isize_ atomic_max atomic_min AtomicUsize usize 4 usize_ atomic_umax atomic_umin }
+    #[repr(C, align(1))] pub struct AtomicBool { v: UnsafeCell<bool> }
+    impl AtomicBool {
+        common! { bool, u8 }
+        #[inline] fn int(&self) -> &AtomicU8 { unsafe { &*(self as *const AtomicBool as *const AtomicU8) } }
+        #[inline] pub fn load(&self, order: Ordering) -> bool { self.int().load(order) != 0 }
+        #[inline] pub fn store(&self, val: bool, order: Ordering) { self.int().store(val as u8, order) }
+        #[inline] pub fn swap(&self, val: bool, order: Ordering) -> bool { self.int().swap(val as u8, order) != 0 }
+        #[inline] pub fn compare_exchange(&self, current: bool, new: bool, success: Ordering, failure: Ordering) -> Result<bool, bool> { match self.int().compare_exchange(current as u8, new as u8, success, failure) { Ok(x) => Ok(x != 0), Err(x) => Err(x != 0) } }
+        #[inline] pub fn fetch_and(&self, val: bool, order: Ordering) -> bool { self.int().fetch_and(val as u8, order) != 0 }
+        #[inline] pub fn fetch_nand(&self, val: bool, order: Ordering) -> bool { if val { self.fetch_xor(true, order) } else { self.swap(true, order) } }
+        #[inline] pub fn fetch_or(&self, val: bool, order: Ordering) -> bool { self.int().fetch_or(val as u8, order) != 0 }
+        #[inline] pub fn fetch_xor(&self, val: bool, order: Ordering) -> bool { self.int().fetch_xor(val as u8, order) != 0 }
+        #[inline] pub fn fetch_not(&self, order: Ordering) -> bool { self.fetch_xor(true, order) }
+    }
+    unsafe impl Sync for AtomicBool {}
+    impl Default for AtomicBool { fn default() -> AtomicBool { AtomicBool::new(false) } } impl From<bool> for AtomicBool { fn from(v: bool) -> AtomicBool { AtomicBool::new(v) } } impl super::super::fmt::Debug for AtomicBool {}
+    #[repr(transparent)] pub struct AtomicPtr<T> { v: UnsafeCell<*mut T> }
+    impl<T> AtomicPtr<T> {
+        common! { *mut T, usize }
+        #[inline] fn int(&self) -> &AtomicUsize { unsafe { &*(self as *const AtomicPtr<T> as *const AtomicUsize) } }
+        #[inline] pub const fn null() -> AtomicPtr<T> { AtomicPtr::new(0 as *mut T) }
+        #[inline] pub fn load(&self, order: Ordering) -> *mut T { self.int().load(order) as *mut T }
+        #[inline] pub fn store(&self, ptr: *mut T, order: Ordering) { self.int().store(ptr as usize, order) }
+        #[inline] pub fn swap(&self, ptr: *mut T, order: Ordering) -> *mut T { self.int().swap(ptr as usize, order) as *mut T }
+        #[inline] pub fn compare_exchange(&self, current: *mut T, new: *mut T, success: Ordering, failure: Ordering) -> Result<*mut T, *mut T> { match self.int().compare_exchange(current as usize, new as usize, success, failure) { Ok(x) => Ok(x as *mut T), Err(x) => Err(x as *mut T) } }
+        #[inline] pub fn fetch_byte_add(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_add(val, order) as *mut T }
+        #[inline] pub fn fetch_byte_sub(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_sub(val, order) as *mut T }
+        #[inline] pub fn fetch_ptr_add(&self, val: usize, order: Ordering) -> *mut T { self.fetch_byte_add(val.wrapping_mul(super::super::mem::size_of::<T>()), order) }
+        #[inline] pub fn fetch_ptr_sub(&self, val: usize, order: Ordering) -> *mut T { self.fetch_byte_sub(val.wrapping_mul(super::super::mem::size_of::<T>()), order) }
+        #[inline] pub fn fetch_or(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_or(val, order) as *mut T }
+        #[inline] pub fn fetch_and(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_and(val, order) as *mut T }
+        #[inline] pub fn fetch_xor(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_xor(val, order) as *mut T }
+    }
+    unsafe impl<T> Send for AtomicPtr<T> {} unsafe impl<T> Sync for AtomicPtr<T> {}
+    impl<T> Default for AtomicPtr<T> { fn default() -> AtomicPtr<T> { AtomicPtr::null() } } impl<T> From<*mut T> for AtomicPtr<T> { fn from(p: *mut T) -> AtomicPtr<T> { AtomicPtr::new(p) } } impl<T> super::super::fmt::Debug for AtomicPtr<T> {}
+} }
 mod tuple {
     use super::{cmp::Ordering::{self, Equal}, default::Default, fmt::Debug, hash::{Hash, Hasher}};
     macro_rules! tuples {

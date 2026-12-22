@@ -112,7 +112,12 @@ impl Cg<X64> {
         let ins = b.insts[i];
         let f = fp(k);
         if ins.op == op::FCONST { let v = b.cval(if k == KF32 { ins.b } else { ins.a }).unwrap(); let d = self.fdst(b, i); self.movi(d, v); return self.ffin(b, i, d); }
+        if ins.op == op::BITS { let n = self.ireg(b, ins.a, A); let d = self.fdst(b, i); self.rr(P16 | (k & 3 == 3) as u32 * W, 0x6e0f, d & 31, n); return self.ffin(b, i, d); }
         let n = self.freg(b, ins.a, XA);
+        if ins.op == op::UN {
+            if ins.b == un::SQRT { let d = self.fdst(b, i); self.vv(f, 0x510f, d, n); return self.ffin(b, i, d); }
+            self.movi(XB, i64::MAX >> if k == KF32 { 32 } else { 0 }); let d = self.fdst(b, i); self.mov(d, n); self.vv(0, 0x540f, d, XB); return self.ffin(b, i, d);
+        }
         if ins.op == op::NEG { self.movi(XB, 1 << ((8 << (k & 3)) - 1)); let d = self.fdst(b, i); self.mov(d, n); self.vv(0, 0x570f, d, XB); return self.ffin(b, i, d); }
         let m = self.freg(b, ins.b, XB);
         if (op::EQ..=op::GE).contains(&ins.op) {
@@ -192,6 +197,14 @@ impl Cg<X64> {
         if to & 3 != 3 { self.rr(0, 0x89, A, d); } else { self.mov(d, A); }
         self.fin(b, i, d);
     }
+    /// Shifts rax, in the way `o`, by the low bits of register `m`.
+    fn by_cl(&mut self, o: u32, k: u8, m: u32) {
+        if m == RCX { self.rr(wd(k), 0xd3, o, A); }
+        else if m == B { self.rr(W, 0x87, RCX, B); self.rr(wd(k), 0xd3, o, A); self.rr(W, 0x87, RCX, B); }
+        else { self.mov(B, RCX); self.mov(RCX, m); self.rr(wd(k), 0xd3, o, A); self.mov(RCX, B); }
+    }
+    /// Prefix and step to the opcode for bytes, for register `r` of kind `k`.
+    fn locked(k: u8, r: u32) -> (u32, u32) { match k & 3 { 0 => (if r > 3 { P8 } else { 0 }, 1), 1 => (P16, 0), s => (s as u32 & 1, 0) } }
     fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
     fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
     /// Jump to a label, short if it is known to be near. `cc` 16: always.
@@ -338,6 +351,7 @@ impl Emit for Cg<X64> {
     fn jump_cold(&mut self) { self.trap(); }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
+    fn fence(&mut self, _: bool) { self.e(0xf0ae0f, 3); } // mfence
     fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, KPTR, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
     fn enter(&mut self) {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
@@ -423,6 +437,43 @@ impl Emit for Cg<X64> {
                 if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
+            op::ASTORE | op::AXCHG | op::AADD => {
+                let m = self.reg(b, y, A); self.mov(A, m);
+                let (n, off) = self.base(b, x, B);
+                let (f, byte) = Self::locked(k, A);
+                // `xchg` always locks.
+                if ins.op == op::AADD { self.e(0xf0, 1); self.rm(f, 0xc10f - (byte << 8), A, n, off); } else { self.rm(f, 0x87 - byte, A, n, off); }
+                if ins.op != op::ASTORE { let d = self.dst(b, i); if small { self.ext(d, A, k); } else { self.mov(d, A); } self.fin(b, i, d); }
+            }
+            op::ACAS => {
+                let (n, off) = self.base(b, x, B); self.addi(B, n, off as i64);
+                let mut m = self.reg(b, b.extra[y as usize + 1], A);
+                let lost = m == A;
+                if lost { self.mov(XB, A); }
+                let o = self.reg(b, b.extra[y as usize], A); self.mov(A, o);
+                let save = lost && self.used(RDX);
+                if lost { if save { self.push(RDX); } self.mov(RDX, XB); m = RDX; }
+                let (f, byte) = Self::locked(k, m);
+                self.e(0xf0, 1); self.rm(f, 0xb10f - (byte << 8), m, B, 0);
+                if save { self.pop(RDX); }
+                let d = self.dst(b, i); if small { self.ext(d, A, k); } else { self.mov(d, A); } self.fin(b, i, d);
+            }
+            op::UN => {
+                let n = self.reg(b, x, A); let f = wd(k);
+                match y {
+                    un::BSWAP => { let d = self.dst(b, i); self.mov(d, n); self.e((0x40 | f / W * 8 | d >> 3 | 0x0f << 8 | (0xc8 | d & 7) << 16) as u64, 3); self.fin(b, i, d); }
+                    // bsr, bsf: of 0 they give nothing.
+                    _ => { let w = 8 << (k & 3); self.movi(B, if y == un::CLZ { 2 * w - 1 } else { w }); self.rr(f, if y == un::CLZ { 0xbd0f } else { 0xbc0f }, A, n); self.rr(0, 0x440f, A, B); if y == un::CLZ { self.alu(6, 10, false, A, Src::I(w as i32 - 1)); } let d = self.dst(b, i); self.mov(d, A); self.fin(b, i, d); }
+                }
+            }
+            op::ROR => {
+                let n = self.reg(b, x, A);
+                if let Some(v) = b.cval(y) { let d = self.dst(b, i); self.mov(d, n); self.rr(wd(k), 0xc1, 1, d); self.e(v as u64, 1); return self.fin(b, i, d); }
+                let m = self.reg(b, y, B);
+                self.mov(A, n); self.by_cl(1, k, m);
+                let d = self.dst(b, i); self.mov(d, A); self.fin(b, i, d);
+            }
+            op::BITS => { let n = self.freg(b, x, XA); let d = self.dst(b, i); self.rr(P16 | wd(k), 0x7e0f, n & 31, d); self.fin(b, i, d); }
             op::UMULH => {
                 let n = self.reg(b, x, A); let mut m = self.reg(b, y, B);
                 self.mov(A, n);
@@ -480,10 +531,7 @@ impl Emit for Cg<X64> {
                         let m = self.reg(b, y, B);
                         // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
                         self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS);
-                        self.mov(A, n);
-                        if m == RCX { self.rr(wd(k), 0xd3, o, A); }
-                        else if m == B { self.rr(W, 0x87, RCX, B); self.rr(wd(k), 0xd3, o, A); self.rr(W, 0x87, RCX, B); }
-                        else { self.mov(B, RCX); self.mov(RCX, m); self.rr(wd(k), 0xd3, o, A); self.mov(RCX, B); }
+                        self.mov(A, n); self.by_cl(o, k, m);
                         if small && o == 4 { self.ext(A, A, k); }
                         let d = self.dst(b, i); self.mov(d, A);
                         self.fin(b, i, d);

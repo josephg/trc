@@ -7,7 +7,7 @@ pub struct IConst { pub c: u32, pub ty: Ty, pub tok: u32, pub body: Body, /// No
 
 impl Fx<'_> {
     /// The cursor is at `const`.
-    pub(super) fn inline_const(&mut self, want: Ty) -> E { self.p += 1; let e = self.apart(want, false); if let L(..) = e.v() { self.pre(e) } else { e } }
+    pub(super) fn inline_const(&mut self, want: Ty) -> E { self.p += 1; let e = self.apart(want, false); if let L(..) = e.v() { self.const_use(e, 3) } else { e } }
     /// `&expr`, the cursor at `expr`, where that is constant: rustc makes it a static of its own, so that the reference lives on.
     #[inline(never)]
     pub(super) fn promoted(&mut self, want: Ty) -> E {
@@ -87,7 +87,7 @@ impl Fx<'_> {
                 let (q, u) = (self.p, g.tok(self.p));
                 let td = if u & 63 == k::LC && !self.nostruct { self.unalias(td) } else { 0 };
                 let adt = match dk(vd) {
-                    d::CONST => { let c = &g.consts[di(vd)]; return (c.kind == 0 && (if num { c.ty < t::NPRIM } else { c.ty != 0 && !self.nd(c.ty) })).then_some(q); }
+                    d::CONST => { let c = &g.consts[di(vd)]; return (c.kind == 0 && (if num { c.ty < t::NPRIM } else { c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && { crate::ceval::need(g, di(vd)); !c.scalar && c.holds == 0 }) })).then_some(q); }
                     _ if num => return None,
                     d::VARIANT => g.variants[di(vd)].adt,
                     d::CTOR => di(vd) as u32,
@@ -149,7 +149,7 @@ impl Fx<'_> {
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
-        let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
+        let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);
