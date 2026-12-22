@@ -2,7 +2,8 @@
 # mirpaths.py OUT : how operators, indexing, `for`, `?`, derefs and tiny calls of real crates are resolved, from rustc's MIR (generic, before
 # optimisation). Calls rustc on crates that need neither a build script nor a proc macro, so nothing of them is run.
 import os, re, subprocess, sys, glob, collections, concurrent.futures as cf
-OUT = sys.argv[1]; os.makedirs(OUT, exist_ok=True)
+OUT = sys.argv[1] if __name__ == '__main__' else ''
+if OUT: os.makedirs(OUT, exist_ok=True)
 REG = glob.glob(os.path.expanduser('~/.cargo/registry/src/*/'))[0]
 # crate: (dependencies, features)
 C = {
