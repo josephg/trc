@@ -119,7 +119,9 @@ pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
 /// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
 pub const FDROP: u32 = 3;
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
-pub const FRT: u32 = 4; pub const NBF: u32 = FRT + crate::routines::N;
+/// The same for a value at an address that is not aligned for it, in or as a field of something packed: moves it to one that is.
+pub const FMOVED: u32 = 4;
+pub const FRT: u32 = 5; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
@@ -740,13 +742,19 @@ impl G {
             if let Tk::Array(e, n) = self.tys[u as usize] { if n == 1 { u = e; continue; } break NONE; }
             let l = self.drop_fields(u);
             if let Some(a) = self.adt(u).filter(|a| a.drop != 0) { break if l.is_empty() { self.own_drop(a, u, depth) } else { NONE }; }
-            if l.len() != 1 || l[0].0 != NONE { break NONE; }
+            if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).align > self.packed_to(u) { break NONE; }
             off += self.field_off(u, l[0].1) as u32; u = l[0].2;
         };
         let r = if r == NONE { RINST | self.instance(FDROP, u, depth) } else { r };
         self.dtarget.publish(t as usize, (r as u64) << 32 | (off + 1) as u64);
         (r, off)
     }
+    /// The most that fields of `t` are aligned to.
+    #[inline]
+    pub fn packed_to(&self, t: Ty) -> u8 { self.adt(t).map_or(u8::MAX, |a| self.field_align(u8::MAX, a.repr)) }
+    /// `drop_target` for a value of which it is only known that it is aligned to `al`.
+    #[inline]
+    pub fn drop_at(&self, t: Ty, al: u8, depth: u32) -> (u32, u32) { if self.layout(t).align <= al { self.drop_target(t, depth) } else { (RINST | self.instance(FMOVED, t, depth), 0) } }
     /// Does a closure occur in this (global) type?
     #[inline]
     pub fn hasc(&self, t: Ty) -> bool { self.gp(t & BASE) & 64 != 0 }
@@ -850,7 +858,8 @@ impl G {
         let r = match self.tys[t as usize] {
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> HAND != 0 => (COPY..=CLONE).map(|i| (self.holds(i, t, 0) as u8) << i).sum(),
             Tk::Struct(a) | Tk::Enum(a) => self.adts[a as usize].derive,
-            Tk::App(d, a, n) => self.adts[d as usize].derive & list(a, n),
+            // Of something packed, copies of the fields are cloned.
+            Tk::App(d, a, n) => { let l = list(a, n); let x = &self.adts[d as usize]; x.derive & if x.repr & attr::PACKED != 0 { (l & 1) * 3 } else { l } }
             Tk::Tuple(a, n) => list(a, n),
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect(); self.builtin(COPY, self.intern_tuple(&l)) as u8 | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1 }
             Tk::FnDef(..) | Tk::FnPtr(_) => 3,
