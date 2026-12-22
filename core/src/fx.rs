@@ -1813,6 +1813,7 @@ impl<'g> Fx<'g> {
     }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
     #[inline]
+    #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
         let g = self.g;
         let fun = &g.fns[f];
