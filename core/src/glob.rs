@@ -56,7 +56,16 @@ impl Layout {
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
-const ACTIVE: Layout = Layout { size: u32::MAX, align: 1, kind: 0 };
+thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
+/// A type whose layout this thread is computing.
+struct Inside;
+impl Inside {
+    fn enter(g: &G, t: Ty, a: &Adt) -> Self {
+        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(a.tok, format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
+        Inside
+    }
+}
+impl Drop for Inside { fn drop(&mut self) { LAYING.with_borrow_mut(|l| l.pop()); } }
 
 #[inline]
 pub fn mods(t: Ty) -> u32 { t >> 24 }
@@ -1148,6 +1157,7 @@ impl G {
         (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
     }
     fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.align, x.un, x.niche) }
+    /// Any worker may do this; those that race write equal values.
     #[cold]
     #[inline(never)]
     fn compute_layout(&self, ty: Ty) -> Layout {
@@ -1176,8 +1186,7 @@ impl G {
             Tk::Struct(a) | Tk::Enum(a) => {
                 crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
-                if Layout::unpack(self.lay.read(ty)).align == 1 { fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
-                self.lay.publish(i, ACTIVE.pack());
+                let _in = Inside::enter(self, ty, &ad);
                 if ad.np != 0 { fail(ad.tok, format!("missing generic arguments for `{}`", self.name(ad.name))); }
                 let p: Vec<Part> = self.fields.slice(ad.f0 as usize, ad.nf as usize).iter().map(|f| self.part(f.ty)).collect();
                 let l; (l, x) = self.lay_adt(a, &p, &mut of);
@@ -1185,18 +1194,13 @@ impl G {
                 l
             }
             Tk::App(a, s, n) => {
-                // Computed on demand by any worker; racing workers write equal values. There is no
-                // ACTIVE marker (another thread's would look like recursion), only a depth limit.
-                thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
                 crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
-                if DEPTH.get() > 200 { DEPTH.set(0); fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
-                DEPTH.set(DEPTH.get() + 1);
+                let _in = Inside::enter(self, ty, &ad);
                 let args = self.tylist.slice(s as usize, n as usize);
                 let p: Vec<Part> = self.fields.slice(ad.f0 as usize, ad.nf as usize).iter().map(|f| self.part(self.subst(f.ty, args))).collect();
                 let l; (l, x) = self.lay_adt(a, &p, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
-                DEPTH.set(DEPTH.get() - 1);
                 l
             }
             _ => fail(0, "type has no size"),

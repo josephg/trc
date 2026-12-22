@@ -1028,7 +1028,10 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }
     subt("discs");
-    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; placed(a.tok, || if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.discs(i as u32); }); }
+    // Those of a library go to its file, so their order matters.
+    let (b, n) = (g.base.adts as usize, g.adts.len() - g.base.adts as usize);
+    let l = par::map(if lib { 1 } else { threads.min(n / 512 + 1) }, n.div_ceil(128), |_| (), |_, k| guard(|| for i in b + k * 128..b + n.min((k + 1) * 128) { let a = &g.adts[i]; placed(a.tok, || if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.discs(i as u32); }) }));
+    for r in l { if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); } }
     subt("layouts");
     *g.ready.get_mut() = 3;
     for i in 0..g.adts.len() { if g.adts[i].repr & attr::TRANSPARENT != 0 { attr::thin(g, &g.adts[i]); } }
