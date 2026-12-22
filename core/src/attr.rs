@@ -15,7 +15,7 @@ pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "do_not_recommend", "forbid",
-    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_clean", "rustc_const_stable",
+    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_allow_const_fn_unstable", "rustc_allowed_through_unstable_modules", "rustc_clean", "rustc_const_stable", "rustc_const_stable_indirect", "rustc_intrinsic_const_stable_indirect", "rustc_no_writable", "rustc_nounwind",
     "rustc_const_unstable", "rustc_deprecated_safe_2024", "rustc_diagnostic_item", "rustc_dummy", "rustc_no_mir_inline", "rustc_on_unimplemented", "rustc_promotable", "sanitize",
     "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "used", "windows_subsystem"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
@@ -115,7 +115,8 @@ pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
 }
 /// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
 /// integer type for the discriminant, or 0.
-pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64;
+pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64; /// Not from an attribute: it is a union.
+pub const UNION: u32 = 128;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {

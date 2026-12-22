@@ -108,7 +108,7 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 pub const OFF: u32 = 1 << 5;
 /// Traits to derive.
 const DERIVED: u32 = 1 << COPY | 1 << CLONE | 127 << 8;
-const NODERIVE: &str = "`derive` may only be applied to `struct`s and `enum`s";
+const NODERIVE: &str = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
 /// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
 pub fn attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1, 0) }
 /// The same before a variant, where there may be `#[default]`.
@@ -138,7 +138,13 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => *r |= USED,
         s::MACRO_EXPORT => *r |= EXPORTED,
-        s::DERIVE => for q in p + 2..end - 1 { let t = g.tok(q); if t == tok(k::IDENT, s::CLONE) { *r |= 1 << CLONE; } else if t == tok(k::IDENT, s::COPY) { *r |= 1 << COPY; } else if t != k::COMMA && *r & OFF == 0 { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => *r |= 1 << (8 + i), None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => {} _ => fail(q, "unsupported derive") } } }
+        s::DERIVE => for q in p + 2..end - 1 {
+            let t = g.tok(q);
+            if t == k::COMMA || *r & OFF != 0 { continue; }
+            let bit = if t == tok(k::IDENT, s::CLONE) { CLONE } else if t == tok(k::IDENT, s::COPY) { COPY } else { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => 8 + i as u32, None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue, _ => fail(q, "unsupported derive") } };
+            if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
+            *r |= 1 << bit;
+        }
         s::CFG | s::CFG_ATTR => {
             if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
             let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
@@ -243,6 +249,9 @@ impl<'g> Collect<'g> {
         if uns { self.p += 1; t = self.t(); }
         let auto = t == tok(k::IDENT, s::AUTO) && g.tok(self.p + 1) == kw(s::TRAIT);
         if auto { self.p += 1; t = self.t(); }
+        // A union is a struct, the fields of which are all in the same place.
+        let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
+        if uni { t = kw(s::STRUCT); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
@@ -251,7 +260,7 @@ impl<'g> Collect<'g> {
         if konst { self.p += 1; t = self.t(); }
         self.p += 1;
         let at = self.p;
-        if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs and enums"); }
+        if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs, enums and unions"); }
         match t >> 6 {
             s::EXTERN if self.t() == kw(s::CRATE) => self.extern_crate(first, start, vis, flags),
             s::MOD => {
@@ -276,7 +285,7 @@ impl<'g> Collect<'g> {
                 if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
                 if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e, t == kw(s::UNSAFE))); }
             }
-            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(0); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
+            s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(if flags & attr::INTR != 0 { 3 } else { 0 }); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
@@ -310,11 +319,16 @@ impl<'g> Collect<'g> {
                     let vs = &self.o.variants[a.variants as usize..];
                     if vs.iter().any(|v| v.kind != 2) && a.repr >> 8 == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
                 } else {
+                    if uni {
+                        if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }
+                        if a.der & !2 != 0 { fail(start, "this trait cannot be derived for unions"); }
+                    }
                     a.kind = match self.t() & 63 { k::LC => 0, k::LP => 1, _ => 2 };
                     if a.kind != 2 { self.skip_group(); }
                     self.skip_where();
                     if a.kind != 0 { self.want(k::SEMI, "`;`"); }
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
+                    if uni { if a.repr & attr::TRANSPARENT != 0 { fail(start, "transparent unions are unstable"); } a.repr |= attr::UNION; g.unions.store(true, Relaxed); }
                 }
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
                 self.o.hc |= flags & 3 == 1 << COPY;
@@ -661,14 +675,14 @@ impl<'g> Collect<'g> {
         let q = self.p; self.skip_to_semi(); self.body(q, 0);
         (name, mkdef(d::CONST, self.o.consts.len() as u32 - 1))
     }
-    /// `kind`: 0 with a body, 1 extern, 2 in a trait.
+    /// `kind`: 0 with a body, 1 extern, 2 in a trait, 3 an intrinsic: these may be without.
     fn func(&mut self, kind: u32) -> (u32, Def) {
         let at = self.p; let name = self.ident(); let (gt, np) = self.skip_generics();
         if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
-            loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
+            loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind >= 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
         self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: 0 });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
@@ -883,6 +897,23 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     g.mac.made.get_mut().sort_unstable();
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
+/// `#[rustc_intrinsic] fn name(..);`: such a name means the intrinsic of core that has a body or, in core itself, the fn of that name in
+/// `crate::intrinsics_`. What then still has none can be called only where the compiler makes instructions of the call.
+fn intrinsics(g: &G) {
+    let l = std::mem::take(&mut *g.bare.lock().unwrap());
+    if l.is_empty() { return; }
+    g.owned.store(true, Relaxed);
+    for f in l {
+        let x = g.fns.at(f as usize);
+        // Nothing for the linker.
+        (x.import, x.cabi) = (attr::OWN, false);
+        if x.intr == 0 { x.intr = intr::OTHER; }
+        let m = if !g.in_core(x.module) { *g.intrm } else { match g.syms.find("intrinsics_").map(|s| g.names.get(*g.root, s).ty) { Some(d) if dk(d) == d::MOD => di(d) as u32, _ => NONE } };
+        if m == NONE { continue; }
+        let t = g.names.get(m, x.name).val;
+        if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
+    }
+}
 /// May the call of the macro named at `q` make items, going by its name or its arguments?
 fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q)) }
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.items.get((t >> 6) as usize) == Some(&true) }
@@ -1043,6 +1074,7 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
     let bad: Vec<(u32, u32)> = r.into_iter().flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)))).collect();
     if !bad.is_empty() { twice(g, list, &bases, mods, &bad); }
     if g.core.0 == *g.root { adopt(g, bases[0].traits, t0); }
+    intrinsics(g);
     // The lists of trait items by name.
     for i in t0..b.titems { let x = g.titems.at(i as usize); let n = std::mem::replace(&mut x.next, 0) as usize; x.next = g.tsym.raw_get(n as u32); g.tsym.set(n, i + 1); }
     list.iter().filter_map(|p| p.1.hole.filter(|_| p.0 + 1 == mods.len()).map(|h| Hole { order: NONE, ..h })).collect()
@@ -1085,6 +1117,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE));
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, unsaf: x.tr & UNSAFE != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, anon: false, opaques: 0, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
+    if p.fns.iter().any(|x| x.tr & (INTRF | CDEF) == INTRF && x.body == 0) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| p.fns[i].tr & (INTRF | CDEF) == INTRF && p.fns[i].body == 0).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);

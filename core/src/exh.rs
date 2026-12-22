@@ -154,7 +154,8 @@ impl Cx<'_> {
     /// The places of the fields of a struct, a tuple or variant `v`.
     fn fields(&self, c: Col, v: u32) -> Vec<Col> {
         let g = self.g;
-        let col = |ty: Ty| Col { ty, valid: c.valid, top: false };
+        // What is in a union need not be a value of its type.
+        let col = |ty: Ty| Col { ty, valid: c.valid && !g.is_union(c.ty), top: false };
         let (a, args): (u32, &[Ty]) = match g.tys[c.ty as usize] {
             Tk::Tuple(a, n) => return g.tylist.slice(a as usize, n as usize).iter().map(|t| col(*t)).collect(),
             Tk::App(a, s, n) => (a, g.tylist.slice(s as usize, n as usize)),
@@ -190,6 +191,7 @@ impl Cx<'_> {
             _ => return false,
         };
         crate::ceval::fields(g, a);
+        if g.is_union(c.ty) { return false; }
         let (f, n) = if v == NONE { let a = &g.adts[a as usize]; (a.fields, a.nfields) } else { let v = &g.variants[v as usize]; (v.fields, v.nfields) };
         (f..f + n).any(|i| { let x = &g.fields[i as usize]; (v != NONE || g.sees(x.vis & !LEAK, self.module)) && self.empty(g.subst(x.ty, args), depth + 1) })
     }
