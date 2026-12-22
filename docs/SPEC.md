@@ -132,7 +132,7 @@ TypePath  = ( PathSeg | "Self" ) GenericArgs? ( "::" PathSeg GenericArgs? )*
 GenericArgs = "<" LIFETIME,* ">"                (* extended in 11.1 *)
 ```
 
-`str` is lexically an identifier. Lifetimes are parsed and discarded everywhere. They exist because rustc requires them,
+`str` is lexically an identifier. Lifetimes are parsed and discarded everywhere (after bodies and headers are read, `life.rs` checks their names). They exist because rustc requires them,
 for example on `fn pick<'a>(a: &'a T, b: &'a T) -> &'a T` and `struct P<'a> { s: &'a str }`.
 
 ### 3.3 Patterns
@@ -277,8 +277,8 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: `bin`, `lib`, `rlib`;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
-- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. Structs are always laid out in declaration order, so `C` says nothing new of them.
-  An enum has the smallest tag that holds its discriminants, with an integer type that one, with `C` at least an `int`; fields follow the tag, with `C` all variants at one offset. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
+- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
+  The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates.
@@ -310,11 +310,10 @@ name may occur once in a pattern, and once in a parameter list.
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
 - `!` occurs only as a fn return type; it is also the type of diverging expressions.
-- Layout of `repr(Rust)` types: field order and padding are the implementation's choice, but what Rust guarantees must hold:
+- Layout of `repr(Rust)` types (docs/design/layout.md): field order and padding are the implementation's choice, but what Rust guarantees must hold:
   `Option<T>` (and any enum of the same shape) of `&T`, `&mut T`, fn pointers, and later `Box`, `NonNull` and `NonZero*` has the size,
-  alignment and C ABI of `T`, with `None` all zero. Goal beyond that: the sizes of rustc (fields ordered by alignment, invalid values
+  alignment and C ABI of `T`, with `None` all zero. Beyond that sizes and offsets are those of rustc 1.100 (fields ordered by alignment, invalid values
   of `bool`, `char`, references and enums hold the tag, also through several levels), because programs and upstream tests assert them.
-  TODO on main 7bfe82c: neither is there yet; `Option<&u8>` has 16 bytes, fields are in the order of declaration.
 - A type containing itself without indirection is an error and must be detected, not looped on. Same for cycles among
   type aliases and among consts.
 - Enum discriminants count up from 0, or from the previous explicit `= constant` plus 1. Explicit discriminants are
@@ -464,6 +463,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
   pointers and need relocations: `static T: &[&str] = &["a", "bc"];`.
 - Overflow, division by zero or out-of-bounds indexing during constant evaluation is an error.
 - Static promotion: `&` before a constant expression in a body refers to a static of its own (`return &5;`, `&[N, 1]`, `&None`). The expression may consist of literals, consts, constructors and operators on numbers
+  The same holds where such an expression is borrowed without `&`: by a method (`[1, 2].iter()`) or by a `ref` in the pattern of a `let`, `if let` or `match`. Not yet: an operator without parentheses before `ref` (`let ref x = 1 + 2;`).
   (`/` and `%` only by a literal that is not 0), not of statics, calls or anything with `Drop`. `&mut` only extends the life of a temporary.
 - `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
 - A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.
@@ -565,10 +565,10 @@ with status 1. Recovery and message quality are out of scope.
 ## 10. Accepted but not checked
 
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
-- Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
+- Borrow rules and what lifetimes mean (that they are declared, and there where they cannot be left out, is checked, see `life.rs`, but not in macros in place of a type), use after move, `Copy`-ness, use before
   initialisation, mutability.
 - Reachability of patterns.
-- `derive(Copy)` with non-`Copy` fields; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
+- Literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
   `&` to a cell in the final value of a const or static, if it is not a static's (E0492). What counts is the value: `&None` is fine, and so is a cell that was overwritten with `None`,
   which rustc rejects. Of `*const T` and in constants with type parameters it is not checked. Fns of `core::intrinsics` need `core_intrinsics` named somewhere;

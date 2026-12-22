@@ -5,10 +5,12 @@ Code: `core/src/layout.rs`.
 
 ## Rules, from `compiler/rustc_abi/src/layout.rs`
 - *Niche*: a scalar in a type with bit patterns that no value has: (offset, kind, range of valid values, which may wrap). `bool`, `char`, references, fn pointers and
-  tags have one, integers and raw pointers none. Of a struct, tuple or closure it is the largest one of its fields, of an array none, of an `UnsafeCell` none.
+  tags have one, integers and raw pointers none. Of a struct, tuple or closure it is the largest one of its fields, of an array that of its element unless its length is 0; `UnsafeCell` hides it, `MaybeUninit` has none,
+  `NonNull` one (`lang = "non_null"`).
 - *Fields* are sorted by alignment, where a larger size that is a multiple of a higher power of two counts as such, then the field with the largest niche comes first. If its niche is then
   neither at the start nor at the end, the order that puts it last is tried too. Behind a tag the order is ascending. `repr(C)`, `packed`, and enums with `repr(int)` have rules of
-  their own; an unsized (or `?Sized`) last field stays last.
+  their own; an unsized (or `?Sized`) last field stays last
+  (`Adt.tail`, decided by the definition and not by the arguments, so that `S<[u8; 4]>` can be seen as `S<[u8]>`). The size of a type without one is the offset of that field.
 - *Enums*. A variant that holds something uninhabited and has no size is absent. With one variant left the enum is laid out as a struct and has no tag. Else two layouts compete, and the smaller one
   wins, then the one with the larger niche left, then the tagged one:
   *tagged*: tag at 0, as wide as the alignment behind it allows; *niche*: the largest variant keeps its place, all others fit before or after its niche, which holds their number.
@@ -18,17 +20,20 @@ Code: `core/src/layout.rs`.
 knows there are three IR operations that the backends resolve like `FIELD`.**
 
 1. *Tables.* `Layout` stays one word. A second table by type, `lx`, has what only layouts and enums need: niche, "uninhabited", and for enums the encoding
-   `Enc { off, kind, big, lo, n, start }`: variant `v` other than `big` is `start + (v - lo)` in the scalar of `kind` at `off`; anything else there means `big`. A tagged enum holds discriminants there.
+   `Enc { off, kind, big, from, n, start, .. }`: variant `v` other than `big` is `start + (v - from)` in the scalar of `kind` at `off`; anything else there means `big`. A tagged enum holds discriminants there.
    Both are written before the layout is published, so whoever sees the layout sees them.
 2. *Offsets.* Tuples get offsets in `offs` as `App` and closures have, no longer computed on the fly.
 3. *IR.* `ISVAR` (is the enum at `a` of variant `b`), `DISC` (its discriminant), `SETVAR`. Used where `conc` does not hold. `ceval` evaluates them as well.
-4. *One place each.* `Fx::tag`, `Fx::test_var`, `Fx::disc_of` in the front end, `Cg::unless_variant` in the backends (drop glue, clone glue, partly moved values).
-   Nothing else may look at `Adt::tag`.
+4. *One place each.* `Fx::tag`, `Fx::has`, `Fx::disc_at` in the front end, `Cg::unless` and `on_variant` in the backends (drop glue, clone glue, partly moved values), all from `G::says`, `is_variant` and `variant_of`.
+   `Adt` has no tag any more. A tuple literal whose type is not known yet gets `FIELD`s for its elements, as the last one may change where the first is.
 5. *C ABI.* The parts of an enum with a niche are those of its largest variant, so `Option<fn()>` and `Option<&T>` travel as pointers.
 
 ## What must hold
 - A variant is written before its fields, and writing `big` writes nothing: its field brings the niche. So a value may be recognised only when all of it is there. Where a tag was enough up to now
   (partly built values in unwinding-free code have no reader) nothing changes.
+- With unwinding this needs another look: glue that runs over an enum whose `big` field is not written yet would take what was in memory before for its variant. Whatever drops a value half built must go by drop flags,
+  never by the variant.
+- References, fns, and the addresses of what has no size are never 0 (run_bugs/niche_zero.rs); a zero would silently turn `Some` into `None`. In constants an address is no number, but known not to be 0 (`variant_of`).
 - A reference into the payload can only store valid values, so it cannot change the variant.
 - Copies of a whole value copy its padding; copies of a field only the field. No niche is in padding, but fields of small variants can be: fields are stored with their own size.
 - Moving out of a part of `big` leaves its bits, so drop glue of what is left still sees the variant.

@@ -480,12 +480,13 @@ pub mod mem {
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
-    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T> { value: T }
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T: ?Sized> { value: T }
     impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value }
         #[inline] pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T { (&slot.value as *const T).read() }
-        #[inline] pub unsafe fn drop(slot: &mut ManuallyDrop<T>) { super::ptr::drop_in_place(&mut slot.value) } }
-    impl<T> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
-    impl<T> super::ops::DerefMut for ManuallyDrop<T> { #[inline] fn deref_mut(&mut self) -> &mut T { &mut self.value } }
+    }
+    impl<T: ?Sized> ManuallyDrop<T> { #[inline] pub unsafe fn drop(slot: &mut ManuallyDrop<T>) { super::ptr::drop_in_place(&mut slot.value) } }
+    impl<T: ?Sized> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
+    impl<T: ?Sized> super::ops::DerefMut for ManuallyDrop<T> { #[inline] fn deref_mut(&mut self) -> &mut T { &mut self.value } }
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
     #[inline] pub fn drop<T>(_x: T) {}
     #[inline] pub const fn forget<T>(t: T) { let _x = MaybeUninit::new(t); }
@@ -610,7 +611,7 @@ pub mod ptr {
         impl<T> super::hash::Hash for $P { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { state.write_usize(*self as usize) } }
     )* } }
     raw! { *const T; *mut T; }
-    #[repr(transparent)] pub struct NonNull<T: ?Sized> { pointer: *const T }
+    #[lang = "non_null"] #[repr(transparent)] pub struct NonNull<T: ?Sized> { pointer: *const T }
     impl<T: ?Sized> !Send for NonNull<T> {} impl<T: ?Sized> !Sync for NonNull<T> {}
     impl<T: ?Sized> Copy for NonNull<T> {}
     impl<T: ?Sized> Clone for NonNull<T> { #[inline] fn clone(&self) -> Self { *self } }
@@ -927,7 +928,7 @@ pub mod iter {
     impl<I: Iterator> Iterator for Peekable<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { match self.peeked.take() { Some(x) => x, None => self.iter.next() } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = match self.peeked { Some(None) => return (0, Some(0)), Some(Some(_)) => 1, None => 0 }; let (a, x) = self.iter.size_hint(); (a.saturating_add(n), match x { Some(x) => x.checked_add(n), None => None }) } }
     impl<I: DoubleEndedIterator> DoubleEndedIterator for Peekable<I> { fn next_back(&mut self) -> Option<I::Item> { match self.peeked { Some(None) => None, Some(Some(_)) => match self.iter.next_back() { None => match self.peeked.take() { Some(x) => x, None => None }, x => x }, None => self.iter.next_back() } } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Peekable<I> {}
-    #[derive(Clone)] pub struct Copied<I> { it: I }
+    #[derive(Clone, Debug)] pub struct Copied<I> { it: I }
     impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(*x), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.it.size_hint() } }
     impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Copy> DoubleEndedIterator for Copied<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.it.next_back() { Some(x) => Some(*x), None => None } } }
     impl<'a, I: ExactSizeIterator<Item = &'a T>, T: Copy> ExactSizeIterator for Copied<I> { #[inline] fn len(&self) -> usize { self.it.len() } }

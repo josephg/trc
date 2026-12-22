@@ -200,7 +200,7 @@ impl Fx<'_> {
     pub(super) fn ctor_body(&mut self, x: Def, ty: Ty, ptys: &[Ty], pls: &[V]) {
         let fields = if dk(x) == d::VARIANT { self.g.variants[di(x)].fields } else { self.g.adts[di(x)].fields };
         let (ds, r) = self.aggdst(ty, self.rdst);
-        self.tag(x, ds);
+        self.tag(x, ds, ty);
         for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
         self.ret_(E::new(ty, r));
     }
@@ -300,7 +300,7 @@ impl Fx<'_> {
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
-            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E::new(ty, S(v)), to); }
+            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let (v, ty) = self.disc_at(from, p, o); return self.cast(E::new(ty, S(v)), to); }
         }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty()), e.v()) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E::new(to, S(self.e1(op::CAST, to, r, t::USIZE))); } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E::new(to, S(r)); } }
@@ -391,7 +391,7 @@ impl Fx<'_> {
                 let at = self.arg_starts(ps.len() - i);
                 if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at); }
             }
-            self.arg(pt);
+            self.arg(pt, (NONE, NONE));
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
     }
@@ -413,7 +413,7 @@ impl Fx<'_> {
                 k::LP | k::LB | k::LC | k::NTO => { q += (t >> 6) + 1; due = false; continue; }
                 k::RP | k::EOF => { if l.last() != Some(&q) || l.len() == n + 1 { l.push(q); } l.truncate(n + 1); if l.len() == n + 1 { l[n] = q; } return l; }
                 k::COMMA => { l.push(q + 1); due = true; }
-                k::OR if due => { q += 1; while g.tok(q) != k::OR { match g.tok(q) & 63 { k::LP | k::LB | k::LC => q += g.tok(q) >> 6, k::RP | k::EOF => break, k::LT => { q = g.skip_angles(q); continue; } _ => {} } q += 1; } }
+                k::OR if due => { q += 1; while g.tok(q) != k::OR { match g.tok(q) & 63 { k::OROR => {} k::LP | k::LB | k::LC => q += g.tok(q) >> 6, k::RP | k::EOF => break, k::LT => { q = g.skip_angles(q); continue; } _ => {} } q += 1; } }
                 k::OROR if due => {}
                 k::ARROW => { while g.tok(q) & 63 != k::LC && g.tok(q) & 63 != k::EOF { q += 1; } continue; } // of a closure: a block follows
                 k::PATH if matches!(g.tok(q + 1), k::LT | k::SHL) => { q = g.skip_angles(q + 1); due = false; continue; }
@@ -450,7 +450,7 @@ impl Fx<'_> {
                 ends[i].0 = self.pos();
                 self.bind(lab[i]);
                 self.p = at[i];
-                self.arg(ps[i]);
+                self.arg(ps[i], (NONE, NONE));
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }
                 // Later code comes earlier in the IR: registers are not kept for it.
@@ -482,12 +482,14 @@ impl Fx<'_> {
         let eps = eps.map(|p| self.elems(p));
         let mut pats = vec![];
         let mut tys = vec![];
-        if !self.eat(k::OROR) {
-            self.want(k::OR, "`|`");
+        let mut half = false;
+        if self.half_or == self.p || !self.eat(k::OROR) {
+            if self.half_or == self.p { self.p += 1; } else { self.want(k::OR, "`|`"); }
             while !self.eat(k::OR) {
+                if self.t() == k::OROR && !pats.is_empty() { half = true; break; }
                 if self.t() == k::HASH { self.elem(); }
                 pats.push(self.p);
-                loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB | k::OROR => self.err("expected `|`"), _ => self.p += 1 } }
+                loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR | k::OROR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB => self.err("expected `|`"), _ => self.p += 1 } }
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());
                 let t = if self.eat(k::COLON) {
                     let t = self.ty();
@@ -496,20 +498,21 @@ impl Fx<'_> {
                 } else { match e { Some(e) => self.sh(e), None => self.newvar(false) } };
                 if self.unsized_(t) { self.err("the size of a parameter of a closure must be known"); }
                 tys.push(t);
-                if !self.eat(k::COMMA) && self.t() != k::OR { self.err("expected `,` or `|`"); }
+                if !self.eat(k::COMMA) && !matches!(self.t(), k::OR | k::OROR) { self.err("expected `,` or `|`"); }
             }
         }
         let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
         let ptys = tys.clone();
         self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             let body = s.p;
+            if half { s.half_or = body; }
             let first = s.undo.len();
             for (i, &q) in pats.iter().enumerate() {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) & 1 == 0 { let n = s.bsym(q, nt >> 6); s.push_var(n, ptys[i], vals[i]); }
-                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR | k::OROR) && g.patsym.raw_get(nt >> 6) & 1 == 0 { let n = s.bsym(q, nt >> 6); s.push_var(n, ptys[i], vals[i]); }
+                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E::new(ptys[i], vals[i]), 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR | k::OROR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;
@@ -530,7 +533,7 @@ impl Fx<'_> {
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
-        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, (NOREF, 0, NOREF));
+        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
@@ -706,6 +709,8 @@ impl Fx<'_> {
                 }
                 op::ELEM => { let m = at!(ins.a); if m.0 != 0 { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Elem }), 0, m.2); } val!(ins.b); }
                 op::DROP => { let m = at!(ins.a); if m.0 != 0 { used!(m, ins.ty, WRITE); } }
+                op::ISVAR | op::DISC => { let m = at!(ins.a); if m.0 != 0 { used!(m, ins.ty, READ); } }
+                op::SETVAR => { let m = at!(ins.a); if m.0 != 0 { used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE); } }
                 op::STORE => { let m = at!(ins.a); if m.0 != 0 { used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE); } val!(ins.b); }
                 op::COPY | op::FILL => {
                     let x = [0, 1, 2, 3].map(|j| b.extra[ins.a as usize + j]);
