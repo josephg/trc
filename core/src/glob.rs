@@ -215,7 +215,7 @@ pub struct G {
     pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,
     pub lang: Phase<[u32; LANGS.len()]>,
-    /// The first fn that a `derive` of this crate made, see `Func::derived`.
+    /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
@@ -246,6 +246,8 @@ pub struct G {
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
+    /// See `ctor_fn`.
+    pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
     pub globs: VArr<Glob>,
     pub fields: VArr<Field>,
@@ -1258,6 +1260,18 @@ impl G {
     /// The root of the crate that module `m` is in.
     #[inline]
     pub fn crate_of(&self, mut m: u32) -> u32 { let r = *self.root; if m >= r { return r; } while m != 0 && self.modules[m as usize].parent != 0 { m = self.modules[m as usize].parent; } m }
+    /// The fn that a tuple struct or variant is, made when it is first used as a value. It has no text: `derived`, with `import` 2 and what it makes in `igt`.
+    #[cold]
+    pub fn ctor_fn(&self, x: Def) -> u32 {
+        *self.ctors.lock().unwrap_or_else(|e| e.into_inner()).entry(x).or_insert_with(|| {
+            let ai = if dk(x) == d::VARIANT { self.variants[di(x)].adt } else { di(x) as u32 };
+            let a = self.adts[ai as usize];
+            let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
+            let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
+            let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vis: 0 })
+        })
+    }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
     #[inline]
     pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 { self.dep_fn(f) } else { f } }
