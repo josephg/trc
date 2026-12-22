@@ -51,13 +51,16 @@ pub struct Macro {
     ctxs: Vec<u32>,
     /// Outside of fns: where it comes in the order of the source, see `X::until`. Is there a `macro_rules` in its rules, and what other macros?
     pub order: AtomicU32, rules: bool, calls: Vec<u32>,
+    /// Can it be seen in its rules that they make items?
+    pub items: bool,
     /// Its opening bracket. The symbol that `$crate` becomes: that of the crate it is in.
     pub open: u32, dollar: u32,
 }
 impl Macro {
-    fn new(name: u32, native: Native, depth: u32, at: u32) -> Self { Macro { name, arms: vec![], native, depth, exported: false, at, ctxs: vec![], order: 0.into(), rules: false, calls: vec![], open: 0, dollar: 0 } }
+    fn new(name: u32, native: Native, depth: u32, at: u32) -> Self { Macro { name, arms: vec![], native, depth, exported: false, at, ctxs: vec![], order: 0.into(), rules: false, items: false, calls: vec![], open: 0, dollar: 0 } }
     /// Can it be seen in the rules that expansions define macros? `known`: names of macros that do.
     pub fn makes(&self, known: &[bool]) -> bool { self.rules || self.calls.iter().any(|c| known[*c as usize]) }
+    pub fn makes_items(&self, known: &[bool]) -> bool { self.items || self.calls.iter().any(|c| known[*c as usize]) }
 }
 /// How `Out::Var` puts its fragment: within the arguments of another macro (then it stays recognisable), no brackets needed,
 /// where a statement may start, always in brackets.
@@ -124,18 +127,22 @@ pub struct Shared {
     /// From which token position on which scope (index + 1 in `scopes`) holds, until the next entry or the end of that expansion.
     /// Sorted once all items are collected.
     pub log: Phase<Vec<(u32, u32)>>,
+    /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
+    pub items: Phase<Vec<bool>>,
+    /// Calls in bodies that were expanded to find the items they make: position, first token, end. Sorted once all items are collected.
+    pub made: Phase<Vec<(u32, u32, u32)>>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<u8>,
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), made: Phase::new(vec![]), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
 }
 /// A macro as it is in an image.
 #[derive(Clone, Copy)]
-pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub native: Native }
-impl Macro { pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at, depth: self.depth, exported: self.exported, native: self.native } } }
+pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub items: bool, pub native: Native }
+impl Macro { pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at, depth: self.depth, exported: self.exported, items: self.items, native: self.native } } }
 impl G {
     /// Macro `i` outside of fns.
     #[inline]
@@ -744,7 +751,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         m.arms.push(d.arm);
         p = e + 1;
         if p < end { if g.tok(p) != k::SEMI { fail(p, "expected `;` between macro rules"); } p += 1; }
-        for q in b + 1..e { let t = g.tok(q); if t & 63 == k::MACID { if t >> 6 == s::MACRO_RULES { m.rules = true; } else if !m.calls.contains(&(t >> 6)) { m.calls.push(t >> 6); } } }
+        for q in b + 1..e { let t = g.tok(q); if g.item_kw(q) { m.items = true; } if t & 63 == k::MACID { if t >> 6 == s::MACRO_RULES { m.rules = true; } else if !m.calls.contains(&(t >> 6)) { m.calls.push(t >> 6); } } }
         if e >= X0 { for q in b + 1..e { let w = g.ctx(q); if !m.ctxs.contains(&w) { m.ctxs.push(w); } } }
     }
     if m.ctxs.is_empty() { m.ctxs.push(0); }
@@ -898,6 +905,8 @@ impl<'g> X<'g> {
         let (m, q, open) = self.find(p);
         if m.is_null() { self.missing(q); }
         if self.depth >= self.g.mac.limit.load(Relaxed) { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
+        // Those that made items are read as they are.
+        if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) { let x = self.g.mac.made[i]; return (x.1, x.2, open + (self.g.tok(open) >> 6) + 1); } }
         // Neither the list of macros nor their boxes change while one is expanded.
         let (a, b) = self.expand(unsafe { &*m }, q, open);
         (a, b, open + (self.g.tok(open) >> 6) + 1)

@@ -95,6 +95,11 @@ impl G {
             _ => false,
         }
     }
+    /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?
+    pub fn item_kw(&self, q: u32) -> bool {
+        let t = self.tok(q);
+        t & 63 == k::KW && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP }
+    }
     /// Is the `const` at `q` that of a fn?
     #[inline]
     pub fn const_fn(&self, q: u32) -> bool { self.tok(q) == kw(s::CONST) && matches!(self.tok(q + 1), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) }

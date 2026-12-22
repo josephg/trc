@@ -242,6 +242,9 @@ pub mod mem {
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
     #[inline] pub fn min_align_of<T>() -> usize { align_of::<T>() }
+    // For a type with a size as a fn value; calls look at what the pointer carries.
+    #[rustc_intrinsic] pub const fn size_of_val<T: ?Sized>(val: &T) -> usize { size_of::<T>() }
+    #[rustc_intrinsic] pub const fn align_of_val<T: ?Sized>(val: &T) -> usize { align_of::<T>() }
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
@@ -268,6 +271,8 @@ pub mod mem {
         #[inline] pub const unsafe fn assume_init_mut(&mut self) -> &mut T { &mut *self.as_mut_ptr() }
     }
 }
+#[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
+#[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
     use super::{cmp::Ordering, intrinsics};
     #[inline] pub const fn null<T>() -> *const T { 0 as *const T }
@@ -280,6 +285,9 @@ pub mod ptr {
     #[inline] pub fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
     #[inline] pub const fn from_ref<T: ?Sized>(r: &T) -> *const T { r }
     #[inline] pub const fn from_mut<T: ?Sized>(r: &mut T) -> *mut T { r }
+    #[rustc_intrinsic] pub const fn slice_from_raw_parts<T>(data: *const T, len: usize) -> *const [T] { slice_from_raw_parts(data, len) }
+    #[rustc_intrinsic] pub const fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize) -> *mut [T] { slice_from_raw_parts_mut(data, len) }
+    pub use super::__addr_of as addr_of; pub use super::__addr_of_mut as addr_of_mut;
     #[inline] pub const unsafe fn read<T>(src: *const T) -> T { src.read() }
     #[inline] pub const unsafe fn read_unaligned<T>(src: *const T) -> T { src.read() }
     #[inline] pub unsafe fn read_volatile<T>(src: *const T) -> T { src.read() }
@@ -485,6 +493,10 @@ pub mod slice {
         pub fn fill(&mut self, v: T) where T: Clone { for i in 0..self.len() { self[i] = v.clone(); } }
         pub fn cmp(&self, o: &[T]) -> super::cmp::Ordering where T: Ord { let n = if self.len() < o.len() { self.len() } else { o.len() }; for i in 0..n { match self[i].cmp(&o[i]) { super::cmp::Ordering::Equal => {} x => return x } } self.len().cmp(&o.len()) }
     }
+    #[inline] pub const unsafe fn from_raw_parts<'a, T>(data: *const T, len: usize) -> &'a [T] { &*super::ptr::slice_from_raw_parts(data, len) }
+    #[inline] pub const unsafe fn from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T] { &mut *super::ptr::slice_from_raw_parts_mut(data, len) }
+    #[inline] pub const fn from_ref<T>(s: &T) -> &[T] { unsafe { from_raw_parts(s, 1) } }
+    #[inline] pub const fn from_mut<T>(s: &mut T) -> &mut [T] { unsafe { from_raw_parts_mut(s, 1) } }
     pub struct Iter<'a, T> { p: *const T, n: usize }
     pub struct IterMut<'a, T> { p: *mut T, n: usize }
     impl<'a, T> Clone for Iter<'a, T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n } } }
@@ -597,5 +609,5 @@ pub mod prelude {
     pub use super::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
     pub use super::option::Option::{self, None, Some};
     pub use super::result::Result::{self, Err, Ok};
-    pub use super::mem::{align_of, drop, size_of};
+    pub use super::mem::{align_of, align_of_val, drop, size_of, size_of_val};
 }
