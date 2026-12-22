@@ -406,3 +406,12 @@ pub fn int_lit(src: &[u8], off: usize) -> Option<(u64, u32)> {
     if suf.is_empty() { return Some((v, 0)); }
     (s::I8..=s::USIZE).find(|&i| PRE[i as usize].as_bytes() == suf).map(|i| (v, i))
 }
+
+#[test]
+fn classify_matches_the_class_table() {
+    for c in 0..=255u8 { for at in 0..64 { for fill in [b' ', b'a', 0, 255] {
+        let mut b = [fill; 64]; b[at] = c;
+        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
+        assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| (1..=32).contains(&x)), bits(|x| x == b'\n')), "byte {c} at {at}");
+    } } }
+}
