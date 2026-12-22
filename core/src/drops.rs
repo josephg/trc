@@ -196,6 +196,19 @@ impl Fx<'_> {
     pub(super) fn take_args(&mut self, base: usize) {
         for i in base..self.args.len() { let a = self.args[i].0; if let Some(k) = self.d.sch.iter().rposition(|s| s.own == Own::Part && s.p == a && s.off == 0) { self.d.sch.remove(k); } }
     }
+    /// A place for an argument that is compiled later than those after it, though evaluated before them.
+    pub(super) fn reserve(&mut self, ty: Ty) -> (Ref, u32) { let p = self.memlocal(ty).p; let q = self.root(p, ty, 0); self.ev(op::MOVEP, q, NONE); (p, q) }
+    /// From here on the argument may be there.
+    pub(super) fn await_(&mut self, ty: Ty, (p, path): (Ref, u32)) { self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false }); }
+    /// The last argument queued is the one.
+    pub(super) fn arrive(&mut self, (p, path): (Ref, u32)) {
+        let (a, _) = *self.args.last().unwrap();
+        let Some(k) = self.d.sch.iter().rposition(|s| s.own == Own::Part && s.p == a && s.off == 0) else { return };
+        let ty = self.d.sch.remove(k).ty;
+        self.copy(ty, p, 0, a, 0);
+        self.ev(op::INITP, path, 0);
+        self.args.last_mut().unwrap().0 = p;
+    }
     /// Would building a value at `d` overwrite one in flight, which an exit from here on has yet to drop?
     pub(super) fn clash(&self, d: Dst, m: usize) -> bool { d.p != NOREF && self.d.sch[m.min(self.due())..].iter().any(|s| s.own == Own::Part && s.p == d.p) }
     /// Makes an rvalue a temporary: a place, whose value is dropped at the end of the statement, or with the variables of the block.

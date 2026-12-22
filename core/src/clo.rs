@@ -324,6 +324,8 @@ impl Fx<'_> {
         self.loopstack.push(id);
         let lab: Vec<u32> = (0..=n).map(|_| self.label()).collect();
         let mut dead = self.dead;
+        // Where the closures will be, should a later argument leave.
+        let held: Vec<(Ref, u32)> = if self.dr { (0..n).map(|i| if self.at_clo_in(at[i]) { self.reserve(ps[i]) } else { (NOREF, NONE) }).collect() } else { vec![] };
         self.jmp(lab[0]);
         let base = self.args.len();
         let mut got: Vec<Vec<(Ref, u32)>> = vec![vec![]; n];
@@ -331,7 +333,7 @@ impl Fx<'_> {
         for clo in [false, true] {
             if clo && !self.pending.is_empty() { self.poll(true); }
             for i in 0..n {
-                if self.at_clo_in(at[i]) != clo { continue; }
+                if self.at_clo_in(at[i]) != clo { if !clo && self.dr { self.await_(ps[i], held[i]); } continue; }
                 self.b.labels[lab[i] as usize].refs += 1;
                 self.bind(lab[i]);
                 self.p = at[i];
@@ -339,6 +341,7 @@ impl Fx<'_> {
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }
                 // Later code comes earlier in the IR: registers are not kept for it.
+                if clo && self.dr && self.args.len() == base + 1 { self.arrive(held[i]); }
                 if clo { for j in base..self.args.len() { let (r, _) = self.args[j]; if matches!(rk(r), TMP | LOC) { let d = self.memlocal(t::USIZE); self.store(t::USIZE, d.p, 0, r); kept.push(d.p); self.args[j].0 = d.p; } } }
                 got[i] = self.args.split_off(base);
                 dead |= self.dead;
