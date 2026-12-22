@@ -685,7 +685,7 @@ impl<'g> Fx<'g> {
         }
         true
     }
-    /// Most bounds are about a known type, or are literally one of those in scope.
+    /// Most bounds are about a known type, or are literally one of those in scope. `tr >> 7` moves `BIND` to where `LOCAL` is: not for those either.
     #[inline]
     fn plainly(&self, tr: u32, a: Ty) -> bool { (a | tr >> 7) & LOCAL == 0 && !self.g.hasj(a) && if self.g.hasp(a) { self.env.iter().any(|b| (b.tr, b.args) == (tr, a)) } else { self.g.holds(tr, a, 0) } }
     fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { let args = self.sh(args); if !self.plainly(tr, args) && !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
