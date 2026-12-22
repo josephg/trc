@@ -691,7 +691,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         match g.tys[t as usize] {
             Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r)); } self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
-            Tk::Dyn(..) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if g.is_dyn(t) || g.is_box(t) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
@@ -729,7 +729,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
+        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
         let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;

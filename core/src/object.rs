@@ -298,8 +298,8 @@ impl G {
         }
         None
     }
-    /// The slot for calls of `dyn` type `t`, by reference.
-    pub fn call_slot(&self, t: Ty) -> u32 { self.slots(self.dyn_ref(t, t).unwrap()).iter().position(|s| matches!(s, Slot::Call(FNMUT, _))).unwrap() as u32 + 3 }
+    /// The slot for calls of `dyn` type `t`, by reference; those of `dyn FnOnce`, which only a box can hold, drop it too.
+    pub fn call_slot(&self, t: Ty) -> u32 { let l = self.slots(self.dyn_ref(t, t).unwrap()); let at = |w| l.iter().position(|s| matches!(s, Slot::Call(tr, _) if *tr == w)); at(FNMUT).or_else(|| at(FNONCE)).unwrap() as u32 + 3 }
     /// The code to call a value of type `t` by its address, and if `once` to drop it.
     fn shared(&self, t: Ty, once: bool, depth: u32) -> u32 {
         let direct = mods(t) == 0 && matches!(self.tys[t as usize], Tk::Closure(c, _) if { let c = &self.clos[c as usize]; c.ncaps != 0 && (!once || c.kind == 1 || !self.needs_drop(t)) });
@@ -561,7 +561,7 @@ impl Fx<'_> {
     /// Is there a pointer in `f` that gets other metadata where it is to become `w`?
     #[cold]
     #[inline(never)]
-    fn differs(&mut self, w: Ty, f: Ty) -> bool {
+    pub(super) fn differs(&mut self, w: Ty, f: Ty) -> bool {
         let (w, f) = (self.sh(w), self.sh(f));
         if mods(w) != 0 && mods(f) != 0 {
             let (w, f) = (self.der(w).1, self.der(f).1);
@@ -637,13 +637,17 @@ impl Fx<'_> {
         let me = mk(LOC, me);
         // Through references as far as they go; the last step finds the object, if it is one.
         let (mut at, mut u) = (E::new(t, L(me, 0)), t);
-        while mods(u) != 0 { at = self.deref(at); u = g.deref(u).1; }
+        // A box whose call drops what is in it is left with memory to free.
+        let eaten = g.is_box(t) && g.consumed(t);
+        loop {
+            if mods(u) != 0 { at = self.deref(at); u = g.deref(u).1; } else if g.is_box(u) { at = self.unbox(at, u); u = g.boxed(u); if eaten { break; } } else { break; }
+        }
         let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
         self.pass_args(&l[1..], &pls[1..]);
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
-        if once { self.drop_callee(t, me); }
+        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let b = g.intern_app(g.lang[La::BOX as usize], &[i]); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()

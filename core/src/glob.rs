@@ -731,9 +731,12 @@ impl G {
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi || f.unsaf { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             Tk::Dyn(..) => self.dyn_call(t),
+            Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
             _ => None,
         }
     }
+    /// Does a call of a value of type `t` also drop it?
+    pub fn consumed(&self, t: Ty) -> bool { mods(t) == 0 && match self.tys[t as usize] { Tk::Closure(c, _) => self.clos[c as usize].kind == 1, Tk::App(..) => self.is_box(t) && self.callable(t).is_some_and(|x| x.0 == 1), _ => false } }
     /// The code of a fn item or closure type without captures: `Reloc::target`.
     pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
         match self.tys[t as usize] {

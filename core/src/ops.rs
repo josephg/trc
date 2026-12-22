@@ -140,7 +140,7 @@ impl<'g> Fx<'g> {
     }
     /// The place in the box `e`, of type `t`. It can be moved out of.
     #[cold]
-    fn unbox(&mut self, e: E, t: Ty) -> E {
+    pub(super) fn unbox(&mut self, e: E, t: Ty) -> E {
         let (p, off) = self.place(e);
         // It begins with the pointer. As a reference, for the sake of closures.
         let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };

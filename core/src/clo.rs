@@ -82,6 +82,8 @@ impl Fx<'_> {
         match self.lk(t) {
             Lt::FnPtr(l) => { let l = self.elems(l); let n = marks(&l).0; Some((3, self.tuple(&l[..n]), l[n])) }
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
+            // Alloc has impls for this, which need values without a known size.
+            Lt::App(a, ..) if a == self.g.lang[La::BOX as usize] => { let Lt::App(_, s, _) = self.lk(t) else { unreachable!() }; let i = self.telem(t, s, 0); self.callable(i) }
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { if self.pclos.is_empty() { return self.g.callable(t); } let c = self.clo_of(t); Some((c.kind, c.params, c.ret)) }
             _ => None,
         }

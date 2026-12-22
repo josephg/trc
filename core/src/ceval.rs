@@ -262,10 +262,11 @@ fn read_fields(g: &G, adt: u32) {
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { fx.self_ty });
             let ty = fx.ty_unsized();
             // What a struct of another type ends in is known with its fields.
-            let last = a.kind != 3 && (fx.p >= end || fx.p + 1 >= end);
+            let last = a.kind != 3 && a.repr & crate::attr::UNION == 0 && (fx.p >= end || fx.p + 1 >= end);
             if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (ty >= t::NPRIM && ty & LOCAL == 0, mods(ty), if mods(ty) == 0 && ty & LOCAL == 0 { g.tys[ty as usize] } else { Tk::Prim }) { if g.adts[d as usize].state == 0 && g.adts[d as usize].kind != 3 { self::fields(g, d); } }
             if !last && fx.unsized_(ty) { fx.no_size(ty, p); }
-            if ty.wrapping_sub(t::PARAM0) < t::NPARAM && (a.kind == 3 || fx.p + 1 < end) && fx.relaxed(adt, ty - t::PARAM0) && !g.asks_size(ty, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
+            let e = if !last && ty >= t::NPRIM && mods(ty) == 0 && ty & LOCAL == 0 && g.tail(ty) == OPEN_TAIL { g.tail_type(ty) } else { ty };
+            if e.wrapping_sub(t::PARAM0) < t::NPARAM && !last && fx.relaxed(adt, e - t::PARAM0) && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
             l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });

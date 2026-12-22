@@ -2712,7 +2712,9 @@ impl<'g> Fx<'g> {
     /// `by`: the type of the result of the call, and the one expected, if they may tell more.
     fn arg(&mut self, pt: Ty, by: (Ty, Ty)) {
         if self.is_var(pt) {
-            let w = if self.has_clo() { pt } else { NONE };
+            let clo = self.has_clo();
+            let x = if by.1 != NONE && (clo || self.g.has_dyn()) { self.expected_in(pt, by) } else { NONE };
+            let w = if x != NONE && (clo || !self.unsized_(x)) { x } else if clo { pt } else { NONE };
             let e = self.expr(w, ND);
             let e = if by.1 != NONE && e.ty() >= t::NPRIM { self.as_expected(e, pt, by) } else { e };
             let e = self.coerce(e, pt);
@@ -2730,22 +2732,30 @@ impl<'g> Fx<'g> {
             self.push_mem(d.p, pt);
         } else { let e = self.expr(pt, ND); let e = self.coerce(e, pt); let e = self.rv(e); self.push_arg(e); }
     }
-    /// A fn or closure for a parameter of open type `pt` becomes a fn pointer where the expected type of the result says so, before `pt` is known: `expected_inputs_for_expected_output`.
-    fn as_expected(&mut self, e: E, pt: Ty, (ret, want): (Ty, Ty)) -> E {
+    /// An argument for a parameter of open type `pt` is coerced to what the expected type of the result asks for, before `pt` is known: `expected_inputs_for_expected_output`.
+    fn as_expected(&mut self, e: E, pt: Ty, by: (Ty, Ty)) -> E {
         let t = self.sh(e.ty());
-        if mods(t) != 0 || t < t::NPRIM || !(matches!(self.lk_any(t), Lt::FnDef(..)) || t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..))) { return e; }
+        if t < t::NPRIM || self.is_var(t) { return e; }
+        let code = mods(t) == 0 && (matches!(self.lk_any(t), Lt::FnDef(..)) || t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)));
+        if !code && (!self.g.has_dyn() || mods(t) == 0 && !self.convertible(t)) { return e; }
+        let w = self.expected_in(pt, by);
+        if w != NONE && if code { mods(w) == 0 && matches!(self.lk_any(w), Lt::FnPtr(_)) } else { self.differs(w, t) } { self.coerce(e, w) } else { e }
+    }
+    /// What the open type `pt` is where `ret` is `want`, or `NONE`.
+    #[inline(never)]
+    fn expected_in(&mut self, pt: Ty, (ret, want): (Ty, Ty)) -> Ty {
         let pt = self.sh(pt);
         let mut l = vec![(ret, want)];
         while let Some((r, w)) = l.pop() {
             let (r, w) = (self.sh(r), self.sh(w));
-            if r == pt { return if mods(w) == 0 && w >= t::NPRIM && !self.is_var(w) && matches!(self.lk_any(w), Lt::FnPtr(_)) { self.coerce(e, w) } else { e }; }
+            if r == pt { return if w < t::NPRIM || self.is_var(w) { NONE } else { w }; }
             if r < LOCAL || self.is_var(w) || self.is_var(r) { continue; }
             if mods(r) != 0 { if mods(w) != 0 { l.push((self.der(r).1, self.der(w).1)); } continue; }
             if mods(w) != 0 { continue; }
             let (a, n) = match (self.lk_any(r), self.lk_any(w)) { (Lt::App(a, x, n), Lt::App(b, y, _)) if a == b => ((x, y), n), (Lt::Tuple(x, n), Lt::Tuple(y, m)) if n == m => ((x, y), n), _ => continue };
             for i in 0..n { l.push((self.telem(r, a.0, i), self.telem(w, a.1, i))); }
         }
-        e
+        NONE
     }
     /// Queues an argument passed by address, or a value of open type living at `p`.
     fn push_mem(&mut self, p: Ref, ty: Ty) { if self.dr { self.part(ty, p, 0); } let t = if self.is_open(ty) { ARGT | self.sh(ty) } else { NONE }; self.args.push((p, t)); }
