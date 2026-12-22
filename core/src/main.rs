@@ -6,7 +6,7 @@ use load::X0;
 use par::par;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::time::Instant;
 use util::*;
 
@@ -54,32 +54,38 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
     if let Some(p) = &o.base { open(p)?; }
     for (n, p) in &o.externs { externs.push((n.clone(), open(p)?)); }
     // Mostly the others have it.
-    if o.core && !l.iter().any(|m| m.crates()[0].name == "core") { l.push(core_image(o.target)?); }
+    if o.core && !l.iter().any(|m| m.row()[0].krate().name == "core") { l.push(core_image(o.target)?); }
     if l.is_empty() { return Ok((None, vec![])); }
-    let mut externs: Vec<(String, u64)> = externs.into_iter().map(|(n, i)| (n, l[i].crates().last().unwrap().id)).collect();
-    if o.base.is_some() { for c in l[0].crates() { if !externs.iter().any(|e| e.0 == c.name) { externs.push((c.name.clone(), c.id)); } } }
+    let mut externs: Vec<(String, u64)> = externs.into_iter().map(|(n, i)| (n, l[i].krate().id)).collect();
+    if o.base.is_some() { for m in l[0].row() { let c = m.krate(); if !externs.iter().any(|e| e.0 == c.name) { externs.push((c.name.clone(), c.id)); } } }
     // In an order in which each comes after what it needs.
-    let mut all: Vec<(&Crate, &Image, usize)> = vec![];
-    for m in &l { for (i, c) in m.crates().iter().enumerate() { match all.iter().find(|x| x.0.name == c.name && x.0.metadata == c.metadata) {
-        None => all.push((c, m, i)),
-        Some(x) if x.0.id != c.id => return Err(format!("found different versions of crate `{}` in `{}` and `{}`: compile what depends on it again", c.name, x.1.path, m.path)),
-        _ => {}
-    } } }
-    let mut cur = l.iter().max_by_key(|m| m.crates().len()).unwrap().clone();
-    if cur.crates().len() == all.len() { return Ok((Some(cur), externs)); }
+    let mut all: Vec<(&Image, &Image)> = vec![];
+    let (mut seen, mut at) = (std::collections::HashSet::new(), HashMap::new());
+    for m in &l { for x in m.row() {
+        if !seen.insert(x as *const Image) { continue; }
+        let c = x.krate();
+        match at.entry((&c.name, &c.metadata)) {
+            Entry::Vacant(e) => { e.insert(all.len()); all.push((x, m)); }
+            Entry::Occupied(e) => { let y = all[*e.get()]; if y.0.krate().id != c.id { return Err(format!("found different versions of crate `{}` in `{}` and `{}`: compile what depends on it again", c.name, y.1.path, m.path)); } }
+        }
+    } }
+    let mut cur = l.iter().max_by_key(|m| m.count()).unwrap().clone();
+    if cur.count() == all.len() { return Ok((Some(cur), externs)); }
     let dir = std::path::Path::new(&cur.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned());
-    for (c, m, i) in &all {
-        if cur.crates().iter().any(|x| x.id == c.id) { continue; }
-        let mut ids: Vec<u8> = cur.crates().iter().flat_map(|c| c.id.to_le_bytes()).collect();
-        ids.extend(c.id.to_le_bytes());
+    let mut names: Vec<String> = cur.row().iter().map(|m| format!("{} {}\n", m.krate().name, m.krate().metadata)).collect();
+    let mut ids: std::collections::HashSet<u64> = cur.row().iter().map(|m| m.krate().id).collect();
+    for (m, _) in &all {
+        let c = m.krate();
+        if !ids.insert(c.id) { continue; }
+        names.push(format!("{} {}\n", c.name, c.metadata));
         // An older one, of crates with these names, is replaced.
-        let name = format!("derust-set-{:016x}.img", image::hash(cur.crates().iter().chain([*c]).map(|c| format!("{} {}\n", c.name, c.metadata)).collect::<String>().as_bytes()));
-        let good = |p: &std::path::Path| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.crates().iter().flat_map(|c| c.id.to_le_bytes()).eq(ids.iter().copied()));
+        let name = format!("derust-set-{:016x}.img", image::hash(names.concat().as_bytes()));
+        let good = |p: &std::path::Path| image::open(&p.to_string_lossy(), o.target).ok().filter(|x| x.krate().id == c.id && x.is_on(&cur));
         let mut found = None;
         for p in places(&dir, &name) {
             found = good(&p);
             if found.is_some() { break; }
-            let (input, given) = m.sources(*i);
+            let (input, given) = m.sources();
             let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
             if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given) }) == 0 { found = good(&p); }
             if found.is_some() { break; }
@@ -278,8 +284,12 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     // Read.
     let (src, len) = match match &given { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
     let more = threads == 0;
-    let mut threads = if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
-    par::start(threads); // they can start while the tables are set up
+    // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
+    // make again must fit what stands on them.
+    let one = trusted || o.repro && o.lib;
+    let wanted = if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
+    let mut threads = if one { 1 } else { wanted };
+    par::start(wanted); // they can start while the tables are set up
     mark!("read");
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind those of the root file is room for other files, the macros of `core` and expansions.
@@ -317,13 +327,13 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, files: (0, 0) });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
     });
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("setup");
-    let r = guard(|| load::load(g, at, len, if o.lib { "" } else { wasmlink::runtime(target) }, &mut threads, more));
+    let r = guard(|| load::load(g, at, len, if o.lib { "" } else { wasmlink::runtime(target) }, &mut threads, more && !one));
     mark!("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
@@ -353,19 +363,17 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let r = guard(|| signatures(g, threads, o.lib));
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("sigs");
+    if one { threads = wanted; }
     let mut lib: &mut [u8] = &mut [];
     if o.lib && (trusted || !(o.rlib.is_empty() && o.rmeta.is_empty())) {
         if let Err(e) = guard(|| {
             let files = g.files.list(g.base.cuts);
             let c = g.crates.get_mut().last_mut().unwrap();
-            // As `image::save` numbers them.
-            let count = |own: bool| g.files.all().iter().filter(|c| own || c.base < g.base.tok).map(|c| c.file as *const _ as usize).collect::<std::collections::HashSet<_>>().len() as u32;
-            c.files = (count(false), count(true));
             c.id = crate_id(g, c, &files);
-            lib = image::save(g, threads);
+            lib = image::save(g, base.as_ref(), threads);
         }) { report(g, &e); return 1; }
         mark!("image");
-        if trusted { return match image::write(&o.rlib, lib) { Ok(()) => 0, Err(_) => 1 }; }
+        if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
     }
     // Without a program to write, bodies are only checked.
     let check = o.bin.is_empty();
@@ -463,11 +471,11 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
     if !o.dep.is_empty() && !one(&o.dep, "dep-info", std::fs::write(&o.dep, load::dep_info(g, &o.about))) { return 1; }
-    if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
+    if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
     if !o.rlib.is_empty() {
         // Both files are the same.
         let _ = std::fs::remove_file(&o.rlib);
-        if !one(&o.rlib, "link", if o.rmeta.is_empty() || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib) } else { Ok(()) }) { return 1; }
+        if !one(&o.rlib, "link", if o.rmeta.is_empty() || std::fs::hard_link(&o.rmeta, &o.rlib).is_err() { image::write(&o.rlib, lib, o.repro) } else { Ok(()) }) { return 1; }
     }
     if !o.bin.is_empty() {
         let _ = std::fs::remove_file(&o.bin);
