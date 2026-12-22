@@ -629,7 +629,7 @@ impl Def_<'_> {
             let mut m2 = mode;
             if a & !BEFORE == 0 && b & !BEHIND == 0 { m2 |= SAFE; }
             if a & START != 0 { m2 |= STMT; }
-            if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && b & m(&[k::LT, k::SHL, k::PATH]) != 0, fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
+            if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
             if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if self.g.tok(s + n - 1) == kw(s::UNSAFE)) || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
@@ -1066,7 +1066,7 @@ impl<'g> X<'g> {
             if t & 63 == k::NTO {
                 let kind = g.tok(c) >> 6;
                 let u = g.tok(c + 1);
-                let mode = if match kind { fr::TY | fr::PATH => matches!(u, k::LT | k::SHL | k::PATH), fr::PAT => q > s && matches!(g.tok(q - 1), k::AND | k::ANDAND | k::AT), _ => matches!(u & 63, k::DOT | k::LP | k::LB) } { WRAP } else { 0 };
+                let mode = if match kind { fr::TY | fr::PATH => matches!(u, k::LT | k::SHL | k::PATH) || u & 63 == k::LC && !(q > s && matches!(g.tok(q - 1) & 63, k::SEMI | k::LC | k::RC)), fr::PAT => q > s && matches!(g.tok(q - 1), k::AND | k::ANDAND | k::AT), _ => matches!(u & 63, k::DOT | k::LP | k::LB) } { WRAP } else { 0 };
                 if !self.needs(q + 1, c, kind, mode) { self.flat(q + 1, c, m); q = c + 1; continue; }
             } else if q >= s + 2 && g.tok(q - 1) == k::BANG && g.tok(q - 2) & 63 == k::MACID && m.is_none() { self.copy(q, c + 1); q = c + 1; continue; }
             let at = self.pos - self.start;

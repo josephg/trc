@@ -134,10 +134,34 @@ impl Fx<'_> {
         if f as u32 == FCLONE {
             // It has no code: `|x| x.clone()`.
             let (t, u) = (l[0], self.g.ptr_to(l[0], REF));
-            return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t) });
+            return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
         }
         let a = self.tuple(&l);
         E { ty: self.mkfndef(f as u32, a), v: Unit }
+    }
+    /// A builtin method as a fn, which has no code: `|a, b| a.name(b)`.
+    #[cold]
+    pub(super) fn method_value(&mut self, ty: Ty, name: u32, tk: u32) -> E {
+        let ty = self.sh(ty);
+        let (ps, ret) = match name {
+            s::WNEG => (vec![ty], ty),
+            s::LEN => (vec![self.g.ptr_to(ty, REF)], t::USIZE),
+            s::AS_BYTES => (vec![t::STR | REF << 24], self.intern(Tk::Slice(t::U8)) | REF << 24),
+            s::IS_NULL => (vec![ty], t::BOOL),
+            _ => (vec![ty, ty], ty),
+        };
+        self.closure_with(tk, false, &ps, ret, ND, |s, v| {
+            let a = s.rv(E { ty: ps[0], v: v[0] });
+            match (name, a.v) {
+                (s::LEN | s::AS_BYTES, F(p, n)) => E { ty: ret, v: if name == s::LEN { S(n) } else { F(p, n) } },
+                (_, S(a)) => {
+                    let z = s.imm(0);
+                    let b = if ps.len() == 2 { let b = s.rv(E { ty, v: v[1] }); s.s(b) } else { z };
+                    E { ty: ret, v: S(match name { s::WNEG => s.bin(op::WSUB, ty, z, a), s::IS_NULL => s.bin(op::EQ, t::USIZE, a, z), s::WADD => s.bin(op::WADD, ty, a, b), s::WSUB => s.bin(op::WSUB, ty, a, b), _ => s.bin(op::WMUL, ty, a, b) }) }
+                }
+                _ => unreachable!(),
+            }
+        })
     }
     /// A tuple struct or variant as a fn: `|a, b| x(a, b)`.
     pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: u32, n: u32, tk: u32) -> E {
@@ -191,7 +215,7 @@ impl Fx<'_> {
         let (x, y) = (self.sh(l[0]), self.sh(l[1]));
         let shift = o == op::SHL || o == op::SHR;
         if self.is_var(x) { return false; }
-        if x == t::NEVER { return true; }
+
         if x & LOCAL != 0 && matches!(self.lk_any(x), Lt::IntVar) && (shift || !is_int(y)) { return false; }
         if shift && self.is_var(y) { return false; }
         let fits = if shift { is_int(y) || matches!(self.lk_any(y), Lt::IntVar) } else { self.unify(x, y) };
@@ -199,7 +223,7 @@ impl Fx<'_> {
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
         let ptr = mods(x) != 0 && self.g.deref(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
-        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
+        if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
         true
     }
@@ -219,7 +243,7 @@ impl Fx<'_> {
         let mut e = self.autoderef(e);
         if self.learn(e.ty) { e = self.autoderef(e); }
         let ty = self.sh(e.ty);
-        if ty == t::NEVER { self.group_skip(); return e; }
+
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.cmode { fail(tk, "calls are not allowed in constants"); }
         let base = self.args.len();
@@ -373,7 +397,7 @@ impl Fx<'_> {
                 loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB | k::OROR => self.err("expected `|`"), _ => self.p += 1 } }
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());
                 let t = if self.eat(k::COLON) {
-                    let t = if self.eat(kw(s::UNDERSCORE)) { self.newvar(false) } else { self.ty() };
+                    let t = self.ty();
                     if let Some(e) = e { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } }
                     t
                 } else { match e { Some(e) => self.sh(e), None => self.newvar(false) } };
@@ -382,7 +406,7 @@ impl Fx<'_> {
                 if !self.eat(k::COMMA) && self.t() != k::OR { self.err("expected `,` or `|`"); }
             }
         }
-        let ret = if self.eat(k::ARROW) { let t = if self.eat(kw(s::UNDERSCORE)) { self.newvar(false) } else { self.ty() }; if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
+        let ret = if self.eat(k::ARROW) { let t = self.ty(); if self.t() & 63 != k::LC { self.err("expected `{`"); } if let Some(e) = eret { if (t | self.norm(e, true)) & LOCAL != 0 { self.unify(t, e); } } t } else { eret.unwrap_or_else(|| self.newvar(false)) };
         let ptys = tys.clone();
         self.closure_with(tk, mv, &tys, ret, dst, |s, vals| {
             let body = s.p;
@@ -408,11 +432,11 @@ impl Fx<'_> {
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         let outer = replace(&mut self.b, inner);
-        let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base);
+        let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
-        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, (NOREF, 0, NOREF));
+        (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
@@ -428,8 +452,7 @@ impl Fx<'_> {
             vals.push(v);
         }
         let e = f(self, &vals);
-        if !self.dead { self.ret_(e); }
-        if self.is_var(ret) && self.sh(ret) == ret { self.divs.push(ret); }
+        if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
         let id = g.clos.extend(&[Clo { tok: tk, caps: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null() }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
@@ -442,7 +465,7 @@ impl Fx<'_> {
         // Back in the enclosing body.
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);

@@ -138,7 +138,7 @@ RangeEnd  = "-"? INT | CHAR | BYTE | PathExpr
 ```ebnf
 Block     = "{" Stmt* Expr? "}"
 Stmt      = ";"
-          | "let" PatNoAlt ( ":" Type )? ( "=" Expr )? ";"
+          | "let" PatNoAlt ( ":" Type )? ( "=" Expr ( "else" Block )? )? ";"   (* `else`: the pattern may fail; the block has type `!` *)
           | BlockLike                           (* no ";" needed *)
           | Expr ";"
 BlockLike = Block | "unsafe" Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
@@ -185,6 +185,7 @@ Primary   = INT | CHAR | BYTE | STRING | BYTESTRING | "true" | "false"
 StructBody = FieldInit,* | ( FieldInit "," )* ".." Expr
 FieldInit = IDENT ( ":" Expr )? | INT ":" Expr
 PathExpr  = ( PathSeg | "Self" ) ( "::" PathSeg )* ( "::" "<" Type ">" )?   (* turbofish: size_of only *)
+Assignee  = "_" | "(" Assignee,* ")" | "[" Assignee,* "]" | PathExpr "(" Assignee,* ")" | PathExpr "{" .. "}" | ".." | Expr   (* left of `=` *)
 Postfix   = Primary ( "." ( IDENT | INT ) | "." IDENT "(" Expr,* ")" | "(" Expr,* ")" | "[" Index "]" )*
 Index     = Expr | Expr? ".." Expr? | Expr? "..=" Expr
 If        = "if" Cond Block ( "else" ( If | Block ) )?
@@ -240,7 +241,8 @@ and `Copy`. Any other attribute, including `cfg`, is an error, since ignoring it
 An identifier pattern without `ref`, `mut` or `@` that resolves in the value namespace (§4.3 steps 2–3) to a const, unit
 struct or unit variant is a path pattern, not a binding. So each such identifier costs one module-scope lookup. A
 binding may shadow a fn. Shadowing a static or tuple struct is an error (unchecked). `let` bindings are in scope from
-the *end* of the `let` statement. All alternatives of an or-pattern bind the same names with the same types.
+the *end* of the `let` statement. All alternatives of an or-pattern bind the same names with the same types. Otherwise a
+name may occur once in a pattern, and once in a parameter list.
 
 ## 5. Types and layout
 
@@ -274,13 +276,23 @@ One forward pass over the body in source order with unification suffices:
   (base), calling. `let x = 5; x.wrapping_add(1)` is therefore an error, as in rustc.
 - At the end of the body, unresolved integer variables become `i32`. Unresolved general variables: error.
 - Checks that depend on final types are deferred to the end: cast validity, and negation of unsigned (error).
+- A general variable that only values of type `!` were given to becomes `!` (rustc 1.100.1, all editions).
+- `_` in a type written in a body is a fresh variable; in signatures, fields, consts and aliases it is an error.
+- The right side of an arithmetic operator does not get its type from the left one if it is a general variable: something
+  else must settle it, else error (`1u8 + x.conv()`). Comparisons do pass it on.
 - `let x;` with later assignment is allowed. (`tests/run/11_inference.rs` covers all of this.)
 
 ### 6.2 Expression types
 - `if` without `else`: `()`. `if`/`match` arms: a common type; diverging arms are ignored.
 - `loop`: type of its `break` values (`()` for a bare `break`, `!` if there is none). `while`, `for`, `=`, `op=`: `()`.
-- `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block whose end is unreachable
-  and which has no tail expression has type `!`.
+- `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block in which an expression of type
+  `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
+  of `&&` and `||` and the body of `while` and `for` do not count (also of `while true`), an `if` or `match` only if its head or
+  all arms diverge, a `loop` only if it has no `break`, even one that is never reached.
+- `let p = e else { .. };`: `e` must not end in `}` nor be a `&&` or `||`. If `p` does not match, the temporaries and then the value (unless `e` is a
+  place) are dropped before the block runs, in which the names of `p` are not known.
+- `_ = e` evaluates `e` and drops it at once, unless it is a place, which is not touched. `(a, s.x, _) = e` evaluates `e`, takes it
+  apart as `let` would, then assigns to the places from left to right, evaluating each just before.
 - `[e; N]`: `e` is a constant or has a `Copy` type; `N` is a constant expression.
 - Fn names and tuple constructors appear only in call position (or as patterns); they are not values in Tier 0.
 - Struct update `S { a: e, ..base }`: `base` has the same type `S`; remaining fields are copied from it.
@@ -396,7 +408,7 @@ All of these are exercised by `tests/run/12_eval_order.rs`.
 9. The `match`/`if let` scrutinee, if a place, is matched in place, not copied first.
 
 `for i in a..b` binds a fresh `i` per iteration; `a..=b` must terminate when `b` is the type's maximum. Whether a guard
-on an or-pattern arm runs once per matching alternative is unspecified.
+on an or-pattern arm runs once per matching alternative is unspecified. (`core` does as rustc: once for each, also for alternatives inside a pattern.)
 
 ### 8.2 Values and process
 Passing, assigning and returning copy bytes. Without `Drop`, move and copy are the same operation. The 8 MiB main-thread
@@ -464,7 +476,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
   initialisation, mutability, `unsafe`, visibility (except §4.5).
 - Exhaustiveness and reachability of patterns; refutable patterns where irrefutable ones are required.
-- `derive(Copy)` without `Clone` or with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
+- `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range for their type;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
@@ -522,8 +534,9 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   imported `as _`). The scope rule cannot be skipped, since an out-of-scope trait must not cause ambiguity.
 - Builtin traits: `Copy` (a bound; holds structurally for primitives, `&T`, raw pointers, fn items/pointers and
   tuples/arrays/closures of `Copy`; via `derive` for nominal types if the type arguments are `Copy`); `Clone`
-  (`clone(&self)`, bitwise for `Copy` types, field-wise when derived); `Drop`; `Fn*`. User impls of `Copy`, `Clone`,
-  `Fn*` are excluded.
+  (`clone(&self)`, bitwise for `Copy` types, field-wise when derived, except that deriving both on a type without parameters
+  copies the bits); `Drop`; `Fn*`. `Copy` and `Clone` may be implemented by hand for structs and enums; a type that is `Copy`
+  must be `Clone`, have no `Drop`, and only `Copy` fields (the last is not checked when derived). User impls of `Fn*` are excluded.
 - Raw pointers gain `read(self) -> T` and `write(self, T)`: bitwise, no drop of the old value.
 
 ### 11.4 Closures and fn values
@@ -581,12 +594,12 @@ macros that define macros, and calls as expressions, statements, patterns, types
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;
-- `$p { .. }` in an expression with a `path` fragment `$p`; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
+- `$p { .. }` in an expression with a `path` fragment `$p` that came through `tt` fragments, or with a `ty` fragment; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
 - an import of a macro that clashes with an exported macro of the root (E0255), a name that is both in textual scope and in a module (E0659), `#[macro_use(name)]`.
 
 Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines. Doc comments are not `#[doc]` attributes.
 
-Rejected, though rustc accepts it: what Mini lacks anyway (floats, `let .. else`, labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
+Rejected, though rustc accepts it: what Mini lacks anyway (floats, labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ## 12. Left out, and why
@@ -598,7 +611,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking, exhaustiveness checking | Per-fn analyses on an IR that parallelise trivially. They will add time to a real compiler; benchmark conclusions should allow for that. |
-| Items in fn bodies, `const fn`, `let … else`, let chains, slice patterns, string patterns, exclusive range patterns, nested-tuple assignment | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
+| Items in fn bodies, `const fn`, let chains, slice patterns, string patterns, exclusive range patterns | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Multiple files and crates, incremental builds, debug info | Concern the driver, not the core. Splitting the file at top-level `mod` boundaries simulates multiple files. |
 
 ## 13. Representativeness
