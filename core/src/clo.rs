@@ -256,7 +256,7 @@ impl Fx<'_> {
     // ------------------------------------------------------------ arguments
     /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
     #[inline]
-    pub(super) fn has_clo(&self) -> bool { self.t() & 63 == k::LC || self.at_clo() }
+    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if t & 63 == k::LP { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// The same for the token at `q`, in any number of parentheses.
@@ -299,7 +299,7 @@ impl Fx<'_> {
         loop {
             let t = g.tok(q);
             match t & 63 {
-                k::LP | k::LB | k::LC => { q += (t >> 6) + 1; due = false; continue; }
+                k::LP | k::LB | k::LC | k::NTO => { q += (t >> 6) + 1; due = false; continue; }
                 k::RP | k::EOF => { if l.last() != Some(&q) || l.len() == n + 1 { l.push(q); } l.truncate(n + 1); if l.len() == n + 1 { l[n] = q; } return l; }
                 k::COMMA => { l.push(q + 1); due = true; }
                 k::OR if due => { q += 1; while g.tok(q) != k::OR { match g.tok(q) & 63 { k::LP | k::LB | k::LC => q += g.tok(q) >> 6, k::RP | k::EOF => break, k::LT => { q = g.skip_angles(q); continue; } _ => {} } q += 1; } }
@@ -391,7 +391,7 @@ impl Fx<'_> {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { s.push_var(nt >> 6, ptys[i], vals[i]); }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { let n = s.bsym(q); s.push_var(n, ptys[i], vals[i]); }
                 else { s.bind_base = s.undo.len(); s.p = pats[i]; let b0 = s.pends(); s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
