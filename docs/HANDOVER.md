@@ -36,7 +36,7 @@ Checks at the stopping point, all on the current build:
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `glob.rs` types, names, item pass; `fx.rs` fused parse + check + IR
   pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `par.rs` worker threads;
-  `heap.rs` allocator for short lists; `main.rs` driver.
+  `heap.rs` allocator for short lists; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
 - `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
   run against rustc.
@@ -79,10 +79,11 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Last measured serial phases at 8T on m1: item walk ~8 ms, imports ~4, impls ~2.4, discriminants ~2.5, consts ~2.3.
 
 ## Known gaps and bugs
-- Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md.
+- Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - Found while testing `Drop`, all older: the type arguments of `Opt::None::<P>` are ignored; a `T` that only `return` or an endless loop could settle is
   an error (rustc takes `()`); a pattern that takes apart a value of type `!` is rejected; `_ = x;` is rejected.
 - `tools/dropfuzz.py --cc COMPILER -n N -s SEED` writes random programs about moves and drops and compares with rustc. A tenth are rejected by rustc and skipped.
+- Macros: differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - `_` inside a written type (`(i64, _)`, `P<_>`) is not supported. Two bindings of one name in a pattern or in the parameters of a
   `fn` are accepted (E0415, E0416); closures check their parameters.
 - Two inherent impls of one generic type for different arguments cannot share a method name (reported as a duplicate).
