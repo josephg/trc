@@ -21,6 +21,7 @@ pub struct Notes {
     /// Reads that move nothing, whatever the type.
     peeks: Vec<u32>,
 }
+impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty), Elem }
@@ -33,6 +34,11 @@ struct Place { node: u32, off: u32, size: u64, ty: Ty }
 #[derive(Clone, Copy)]
 struct Item { var: u32, at: Place, val: bool, mode: u8, reborrow: bool }
 struct Use { acc: u32, it: Item }
+type Addr = (u32, u32, u32);
+/// Buffers of `captures`, kept from closure to closure.
+#[derive(Default)]
+pub struct Scratch { im: Vec<Addr>, lm: Vec<Addr>, nset: Vec<u8>, peek: Vec<bool>, taken: Vec<bool>, uses: Vec<Use>, of: Vec<u32> }
+fn blank<T: Clone>(v: &mut Vec<T>, n: usize, x: T) { v.clear(); v.resize(n, x); }
 const INF: u64 = 1 << 40;
 
 impl Fx<'_> {
@@ -388,7 +394,7 @@ impl Fx<'_> {
         inner.clear();
         let outer = replace(&mut self.b, inner);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base);
-        let up = (self.incl, self.slow, self.vbase, take(&mut self.notes));
+        let up = (self.incl, self.slow, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
         (self.incl, self.slow, self.vbase) = (true, true, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, (NOREF, 0, NOREF));
@@ -419,7 +425,9 @@ impl Fx<'_> {
         // Back in the enclosing body.
         let body = replace(&mut self.b, outer);
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
-        (self.incl, self.slow, self.vbase, self.notes) = up;
+        let used = replace(&mut self.notes, up.3);
+        self.npool.push(used);
+        (self.incl, self.slow, self.vbase) = (up.0, up.1, up.2);
         let params = self.tuple(tys);
         let mut caps = Vec::with_capacity(items.len());
         let mut v = Unit;
@@ -504,26 +512,25 @@ impl Fx<'_> {
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// The rules are those of edition 2021.
     fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
-        let notes = std::mem::take(&mut self.notes);
-        if notes.roots.is_empty() { return (vec![], vec![], 3); }
+        if self.notes.roots.is_empty() { self.notes.clear(); return (vec![], vec![], 3); }
+        let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
+        let Scratch { mut im, mut lm, mut nset, mut peek, mut taken, mut uses, mut of } = std::mem::take(&mut self.scratch);
         let n = b.insts.len();
         // For each instruction whose value is an address in a captured variable: node + 1, offset, access + 1.
-        let mut im = vec![(0u32, 0u32, 0u32); n];
-        let mut lm = vec![(0u32, 0u32, 0u32); b.locals.len()];
-        let mut nset = vec![0u8; b.locals.len()];
+        blank(&mut im, n, (0, 0, 0)); blank(&mut lm, b.locals.len(), (0, 0, 0)); blank(&mut nset, b.locals.len(), 0);
         for i in &b.insts { if i.op == op::SET { let x = &mut nset[i.a as usize]; *x = x.saturating_add(1); } }
         for (x, l) in nset.iter_mut().zip(&b.locals) { if l.flags & MEM != 0 { *x = 9; } }
         let mut nodes: Vec<Node> = vec![];
-        let mut uses: Vec<Use> = vec![];
+        uses.clear();
         let mut kind = 3;
         let add = |nodes: &mut Vec<Node>, x: Node| nodes.iter().position(|y| *y == x).unwrap_or_else(|| { nodes.push(x); nodes.len() - 1 }) as u32 + 1;
         for (a, &(i, v)) in notes.roots.iter().enumerate() { im[i as usize] = (add(&mut nodes, Node { par: NONE, off: 0, step: Step::Var(v) }), 0, a as u32 + 1); }
         macro_rules! used { ($m:expr, $ty:expr, $mode:expr) => { { let m = $m; let (k, it) = self.use_of(mv, &nodes, m.0 - 1, m.1, $ty, $mode); kind = kind.min(k); uses.push(Use { acc: m.2 - 1, it }); } }; }
         macro_rules! at { ($r:expr) => { { let r = $r; match rk(r) { TMP => im[ri(r)], LOC => lm[ri(r)], _ => (0, 0, 0) } } }; }
-        let mut peek = vec![false; n];
+        blank(&mut peek, n, false);
         for i in &notes.peeks { if (*i as usize) < n { peek[*i as usize] = true; } }
-        let mut taken = vec![false; n];
+        blank(&mut taken, n, false);
         for x in &notes.taken { taken[*x as usize] = true; }
         for i in 0..n {
             let ins = b.insts[i];
@@ -569,14 +576,15 @@ impl Fx<'_> {
         for &(r, off, mode, ty) in &notes.uses { let m = at!(r); if m.0 != 0 { used!((m.0, m.1 + off, m.2), ty, mode); } }
         // One variable at a time, in the order in which they first occur.
         let mut items: Vec<Item> = vec![];
-        let mut of: Vec<u32> = vec![NONE; notes.roots.len()];
-        for r in 0..notes.roots.len() {
-            let v = notes.roots[r].1;
-            if notes.roots[..r].iter().any(|x| x.1 == v) { continue; }
-            let us: Vec<&Use> = uses.iter().filter(|u| u.it.var == v).collect();
+        blank(&mut of, notes.roots.len(), NONE);
+        let mut vars: Vec<u32> = vec![];
+        for r in &notes.roots { if !vars.contains(&r.1) { vars.push(r.1); } }
+        if vars.len() > 1 { uses.sort_by_key(|u| vars.iter().position(|v| *v == u.it.var)); }
+        for us in uses.chunk_by(|x, y| x.it.var == y.it.var) {
+            let v = us[0].it.var;
             let k0 = items.len();
-            items.extend(Self::merge_uses(&us, &nodes));
-            for u in &us { let k = items[k0..].iter().position(|i| Self::holds(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
+            for u in us { Self::merge_use(&mut items, k0, u.it, &nodes); }
+            for u in us { let k = items[k0..].iter().position(|i| Self::holds(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
             if us.iter().any(|u| of[u.acc as usize] == NONE - 1) {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
@@ -590,50 +598,55 @@ impl Fx<'_> {
             // A reference to all that one points to is a copy of that one.
             if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }, val: true, reborrow: true, ..*it }; }
         }
-        // Rewrite the accesses.
+        // Rewrite the accesses. The captured part stands alone in the closure: steps to it lead nowhere.
         for (a, &(r, _)) in notes.roots.iter().enumerate() {
             let r = r as usize;
-            let mine = |i: usize| im[i].2 == a as u32 + 1;
-            let Some(it) = items.get(of[a] as usize) else {
-                // Not really used.
-                for i in r - 1..n { if i <= r || mine(i) && b.insts[i].op == op::LOAD { (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD, 0, 0); } }
-                continue;
-            };
+            let Some(it) = items.get(of[a] as usize) else { for i in [r - 1, r] { (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD, 0, 0); } continue };
             (b.insts[r - 1].ty, b.insts[r - 1].b) = (clo, of[a]);
-            let base = if it.val { 0u32.wrapping_sub(it.at.off) } else { 0 };
-            let mut path = vec![it.at.node];
-            loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
-            // The captured part stands alone in the closure: steps to it lead nowhere.
-            if it.val { (b.insts[r].op, b.insts[r].ty, b.insts[r].b) = (op::PADD, 0, if path.len() == 1 { base } else { 0 }); }
-            if path.len() == 1 { continue; }
-            for i in r + 1..n {
-                let (node, ..) = im[i];
-                if node == 0 || !mine(i) || !path.contains(&(node - 1)) { continue; }
-                let last = node - 1 == it.at.node;
-                let x = b.insts[i];
-                let step = at!(x.a).0 != node;
-                if !last || step { b.insts[i] = Inst { op: op::PADD, ty: 0, b: if last { base } else { 0 }, ..x }; }
-            }
+            if it.val { (b.insts[r].op, b.insts[r].ty, b.insts[r].b) = (op::PADD, 0, if nodes[it.at.node as usize].par == NONE { 0u32.wrapping_sub(it.at.off) } else { 0 }); }
         }
+        for i in 0..n {
+            let (node, _, a) = im[i];
+            if a == 0 || notes.roots[a as usize - 1].0 == i as u32 { continue; }
+            let x = &mut b.insts[i];
+            // Not really used?
+            let Some(it) = items.get(of[a as usize - 1] as usize) else { if x.op == op::LOAD { (x.op, x.ty, x.b) = (op::PADD, 0, 0); } continue };
+            if node == 0 { continue; }
+            let mut q = it.at.node;
+            while q != node - 1 && q != NONE { q = nodes[q as usize].par; }
+            if q == NONE { continue; }
+            let last = q == it.at.node;
+            if last && at!(x.a).0 == node { continue; }
+            (x.op, x.ty, x.b) = (op::PADD, 0, if last && it.val { 0u32.wrapping_sub(it.at.off) } else { 0 });
+        }
+        notes.clear();
+        self.notes = notes;
+        self.scratch = Scratch { im, lm, nset, peek, taken, uses, of };
         self.b = b;
         (nodes, items, kind)
     }
     /// What the use `mode` of a place alone would capture, and which `Fn` trait it leaves (3 `Fn`, 2 `FnMut`, 1 `FnOnce`).
     fn use_of(&self, mv: bool, nodes: &[Node], node: u32, off: u32, ty: Ty, mode: u8) -> (u8, Item) {
-        let mut path = vec![node];
-        loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
-        let Step::Var(var) = nodes[*path.last().unwrap() as usize].step else { unreachable!() };
+        // The innermost and outermost dereference outside any array.
+        let (mut var, mut elem, mut inner, mut outer) = (node, NONE, NONE, NONE);
+        loop {
+            let x = nodes[var as usize];
+            match x.step { Step::Elem => (elem, inner, outer) = (var, NONE, NONE), Step::Deref(_) => { if inner == NONE { inner = var; } outer = var; } _ => {} }
+            if x.par == NONE { break; }
+            var = x.par;
+        }
+        let Step::Var(var) = nodes[var as usize].step else { unreachable!() };
         let mode = if mode == MOVE_ && self.builtin(COPY, ty) != 0 { READ } else { mode };
         let kind = 3 - mode;
         let val = mv || mode == MOVE_;
         // A slice is part of an array that is noted too, or all that a reference points to.
         let mut at = if ty != NONE && self.unsized_(ty) { Place { node, off, size: 1, ty: NONE } } else { Place { node, off, size: self.size_of(ty), ty } };
         // Arrays are captured whole, which a use of its own says.
-        if let Some(&n) = path.iter().rev().find(|n| nodes[**n as usize].step == Step::Elem) { let x = nodes[n as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; path.drain(..=path.iter().position(|p| *p == n).unwrap()); }
-        let mut derefs = path.iter().filter(|n| matches!(nodes[**n as usize].step, Step::Deref(_)));
+        if elem != NONE { let x = nodes[elem as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; }
         if val {
-            if let Some(&n) = derefs.next_back() { let Node { par, off, step: Step::Deref(t) } = nodes[n as usize] else { unreachable!() }; at = Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }; }
-        } else if let Some(&n) = derefs.next() {
+            if outer != NONE { let Node { par, off, step: Step::Deref(t) } = nodes[outer as usize] else { unreachable!() }; at = Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }; }
+        } else if inner != NONE {
+            let n = inner;
             let Step::Deref(t) = nodes[n as usize].step else { unreachable!() };
             let (k, inner) = self.g.deref(t);
             if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
@@ -657,25 +670,19 @@ impl Fx<'_> {
         // Different steps from one node.
         0
     }
-    /// The places that hold all that is used of one variable.
-    fn merge_uses(us: &[&Use], nodes: &[Node]) -> Vec<Item> {
-        let mut l: Vec<Item> = vec![];
-        for u in us {
-            let mut u = u.it;
-            let mut i = 0;
-            while i < l.len() {
-                let e = l[i];
-                let (d, r) = (Self::holds(nodes, e.at, u.at), Self::holds(nodes, u.at, e.at));
-                if d != 2 && r != 2 { i += 1; continue; }
-                let mut at = if d == 2 { e.at } else { u.at };
-                // Of a value and its only part, the value counts.
-                if d == r && (at.ty == NONE || u.at.ty != NONE && u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM) { at.ty = u.at.ty; }
-                u = Item { at, val: e.val | u.val, mode: e.mode.max(u.mode), ..u };
-                l.remove(i);
-            }
-            l.push(u);
+    /// Adds what a use captures to the captures of its variable, which start at `i`: places that hold each other become one.
+    fn merge_use(l: &mut Vec<Item>, mut i: usize, mut u: Item, nodes: &[Node]) {
+        while i < l.len() {
+            let e = l[i];
+            let (d, r) = (Self::holds(nodes, e.at, u.at), Self::holds(nodes, u.at, e.at));
+            if d != 2 && r != 2 { i += 1; continue; }
+            let mut at = if d == 2 { e.at } else { u.at };
+            // Of a value and its only part, the value counts.
+            if d == r && (at.ty == NONE || u.at.ty != NONE && u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM) { at.ty = u.at.ty; }
+            u = Item { at, val: e.val | u.val, mode: e.mode.max(u.mode), ..u };
+            l.remove(i);
         }
-        l
+        l.push(u);
     }
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node]) -> Ty {
