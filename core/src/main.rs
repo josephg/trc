@@ -421,8 +421,9 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
 }
 /// The bounds of an impl of `Drop` must follow from those of the type.
 fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
-    for a in 0..g.adts.len() {
-        let a = &g.adts[a];
+    for i in 0..g.adts.len() {
+        let a = &g.adts[i];
+        if a.derive >> COPY & 1 != 0 && g.nd(if a.np == 0 { a.ty } else { g.intern_app(i as u32, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<Ty>>()) }) == 2 { fail(a.tok, "the trait `Copy` cannot be implemented for this type: a field needs drop"); }
         if a.drop == 0 { continue; }
         let im = g.timpls[a.drop as usize - 1];
         if im.nb == 0 { continue; }

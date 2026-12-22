@@ -248,7 +248,7 @@ impl Fx<'_> {
     /// The end of the `let` before its variables are declared: its temporaries go, those that live on belong to the block now.
     pub(super) fn end_let(&mut self, m: usize, old: (u32, u32)) {
         self.leave(m);
-        for s in &mut self.d.sch[m..] { if s.lim == m as u32 { s.lim = u32::MAX; } }
+        for s in &mut self.d.sch[m..] { if s.lim == m as u32 { (s.lim, s.tail) = (u32::MAX, u32::MAX); } }
         (self.d.lim, self.d.labs) = old;
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
