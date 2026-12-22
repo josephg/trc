@@ -2882,7 +2882,7 @@ impl<'g> Fx<'g> {
             k::LB => self.array(want, dst),
             k::LC => self.block(want, dst),
             k::OR | k::OROR => self.closure(want, dst),
-            k::LIFE => { self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); self.looplike(l, want, dst) }
+            k::LIFE => { self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE => { self.p += 1; E { ty: t::BOOL, v: S(self.imm((t == kw(s::TRUE)) as i64)) } }
                 s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::NPRE.. => self.path_expr(want, dst),
@@ -2907,16 +2907,9 @@ impl<'g> Fx<'g> {
                     self.p += 1;
                     let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { self.cx.len().checked_sub(1) };
                     let Some(i) = i else { fail(tk, "break or continue outside of a loop") };
+                    if self.cx[i].cont == NONE && (t == kw(s::CONTINUE) || self.g.tok(self.p - 1) & 63 != k::LIFE) { fail(tk, if t == kw(s::CONTINUE) && self.g.tok(self.p - 1) & 63 == k::LIFE { "`continue` pointing to a labeled block" } else { "unlabeled `break` or `continue` inside of a labeled block" }); }
                     if t == kw(s::CONTINUE) { let m = self.cx[i].due; self.exit_to(m); let c = self.cx[i].cont; self.jmp(c); self.div = true; return Self::never(); }
-                    let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, code: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never } };
-                    let mut m = sofar(self);
-                    self.div = false;
-                    let e = if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
-                    let due = self.cx[i].due;
-                    if self.dr && self.clash(m.dst, due) && self.cls(e.ty) == Cls::Agg { let e = self.temp(e); self.exit_to(due); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_to(due); }
-                    self.cx[i].brk = m.out; self.cx[i].res = E { ty: m.ty, v: if m.any { Done } else { Unit } }; self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
-                    let b = self.cx[i].brk; self.jmp(b);
-                    self.cx[i].broken |= !self.div; self.div = true;
+                    self.break_(i, false);
                     Self::never()
                 }
                 s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
@@ -3516,6 +3509,37 @@ impl<'g> Fx<'g> {
         loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => { let inner = self.ambiguous(self.p, q, false); return (alts || inner).then_some((q, inner)); } _ => {} } q += 1; }
     }
     fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) || t == kw(s::CONST) && self.g.tok(p + 1) & 63 == k::LC }
+    /// Leaves loop or block `i` with the value at the cursor, if any; `whole`: a labelled block, with its own value.
+    fn break_(&mut self, i: usize, whole: bool) {
+        let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, code: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never } };
+        let mut m = sofar(self);
+        self.div = false;
+        let e = if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.block(w, d); m = sofar(self); e } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
+        let due = self.cx[i].due;
+        if self.dr && self.clash(m.dst, due) && self.cls(e.ty) == Cls::Agg { let e = self.temp(e); self.exit_to(due); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_to(due); }
+        self.cx[i].brk = m.out; self.cx[i].res = E { ty: m.ty, v: if m.any { Done } else { Unit } }; self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
+        let b = self.cx[i].brk; self.jmp(b);
+        self.cx[i].broken |= !self.div; self.div = true;
+    }
+    /// `'a: { .. }`
+    #[cold]
+    #[inline(never)]
+    fn labelled(&mut self, label: u32, want: Ty, dst: Dst) -> E {
+        let (due, tail, div) = (self.due(), self.d.tail, self.div);
+        self.d.tail = due as u32;
+        let brk = self.label();
+        let m = self.merge(want, dst);
+        self.cx.push(LoopCx { due, broken: false, label, brk, cont: NONE, res: E { ty: t::NEVER, v: Unit }, dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
+        self.break_(self.cx.len() - 1, true);
+        let c = self.cx.pop().unwrap();
+        self.dead = true;
+        self.div = div | !c.broken;
+        self.bind(c.brk);
+        let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never }, dst);
+        self.leave(due);
+        self.d.tail = tail;
+        e
+    }
     fn enter_loop(&mut self, label: u32, want: Ty, dst: Dst, is_loop: bool) -> u32 {
         self.d.tail = u32::MAX;
         let id = self.b.loops.len() as u32;
