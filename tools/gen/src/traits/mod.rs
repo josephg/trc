@@ -18,17 +18,18 @@
 //! Termination: every trait has a level. Bodies of its impls only call things of lower levels, so that dispatch
 //! through a bound can never lead back to the caller, except on smaller types.
 //!
-//! **Assumptions about the mix** (not measured, except where SPEC 13 is named):
-//! - Trait impls outnumber inherent ones (68% in SPEC 13.2), mostly because of a few traits implemented by almost all
-//!   types. Local traits have 1 to 4 impls. There are ~3 per kLOC, against 0.9 in the corpus: on purpose, since a
-//!   program with the real density would hardly measure them.
+//! **Assumptions about the mix** (guesses about ordinary Rust, except where SPEC 13 is named; "here" is measured on
+//! three programs of 20 kLOC per level, without drivers):
+//! - Trait impls outnumber inherent ones (68% of impls in SPEC 13.2, 81% here), mostly because of a few traits
+//!   implemented by almost all types. Local traits have 2 impls in the median and 7 at most. There are ~3 per kLOC,
+//!   against 0.9 in the corpus: on purpose, since a program with the real density would hardly measure them.
 //! - Methods of impls are short: accessors, field-wise folds, forwarding; required methods 1-6 lines, provided ones
 //!   somewhat longer; bodies of free fns and inherent methods follow the line distribution of SPEC 13.2.
-//! - About 45% of the free fns and 15% of the inherent methods have own type parameters, nearly always bounded, mostly
+//! - About 40% of the free fns and 15% of the inherent methods have own type parameters, nearly always bounded, mostly
 //!   by one to three traits; a quarter of the bounds are written as where-clauses.
-//! - Trait methods take `&self` in 65%, `&mut self` in 20% and no receiver in 15% of cases. About a third are provided,
-//!   and a third of the impls override a given one of those.
-//! - Method syntax is used for 85% of the calls with a receiver, paths for the rest.
+//! - Of the methods of local traits, 64% (level 2: 74%) take `&self`, 18% (13%) `&mut self`, 3% (2%) `self`, and 13%
+//!   (9%) have no receiver; 25% (40%) are provided. A third of the impls override a given one of those.
+//! - Calls with a receiver use method syntax in most cases, paths for the rest.
 //! - One trait method in ten shares its name with another trait's or an inherent method (calls then use a path).
 
 mod gen;
