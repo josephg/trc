@@ -34,4 +34,6 @@ fn main() {
     let e: Result<Even, _> = 5.try_into(); num(e.is_err() as u64); num(Even::try_from(8).unwrap_or(Even(1)).0 as u64);
     num(char::try_from(0x41u32).unwrap_or('?') as u64); num(char::try_from(0xD800u32).is_err() as u64); num(char::try_from(65u8).unwrap_or('?') as u64);
     let i: Result<u32, Infallible> = u32::try_from(5u8 as u32); match i { Ok(x) => num(x as u64), Err(e) => match e {} } pc(b'\n');
+    let s = [1u8, 2, 3, 4, 5]; let a: Result<[u8; 4], _> = s[..4].try_into(); num(match a { Ok(a) => a[3] as u64, Err(_) => 0 }); num(<[u8; 4]>::try_from(&s[..]).is_err() as u64);
+    let b: &[u8; 2] = (&s[3..]).try_into().unwrap(); num(b[1] as u64); let mut m = [7u32, 8, 9]; { let r: &mut [u32; 2] = (&mut m[1..]).try_into().unwrap(); r[0] = 1; } num(m[1] as u64); h([1u16, 2]); h([(1u8, 'a')]);
 }

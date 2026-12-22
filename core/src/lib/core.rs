@@ -734,6 +734,12 @@ pub mod array {
     impl<T: PartialOrd, const N: usize> PartialOrd for [T; N] { #[inline] fn partial_cmp(&self, o: &[T; N]) -> Option<Ordering> { let a: &[T] = self; let b: &[T] = o; a.partial_cmp(b) } }
     impl<T: Ord, const N: usize> Ord for [T; N] { #[inline] fn cmp(&self, o: &[T; N]) -> Ordering { let a: &[T] = self; a.cmp(o) } }
     impl<T: Debug, const N: usize> Debug for [T; N] {}
+    #[derive(Debug, Copy, Clone)] pub struct TryFromSliceError(());
+    impl From<super::convert::Infallible> for TryFromSliceError { fn from(x: super::convert::Infallible) -> TryFromSliceError { match x {} } }
+    impl<T: Copy, const N: usize> TryFrom<&[T]> for [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> { if slice.len() == N { Ok(unsafe { *(slice.as_ptr() as *const [T; N]) }) } else { Err(TryFromSliceError(())) } } }
+    impl<T: Copy, const N: usize> TryFrom<&mut [T]> for [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &mut [T]) -> Result<[T; N], TryFromSliceError> { <Self>::try_from(&*slice) } }
+    impl<'a, T, const N: usize> TryFrom<&'a [T]> for &'a [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &'a [T]) -> Result<&'a [T; N], TryFromSliceError> { if slice.len() == N { Ok(unsafe { &*(slice.as_ptr() as *const [T; N]) }) } else { Err(TryFromSliceError(())) } } }
+    impl<'a, T, const N: usize> TryFrom<&'a mut [T]> for &'a mut [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &'a mut [T]) -> Result<&'a mut [T; N], TryFromSliceError> { if slice.len() == N { Ok(unsafe { &mut *(slice.as_mut_ptr() as *mut [T; N]) }) } else { Err(TryFromSliceError(())) } } }
     impl<T: Hash, const N: usize> Hash for [T; N] { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { let a: &[T] = self; a.hash(state) } }
     impl<T> Default for [T; 0] { #[inline] fn default() -> [T; 0] { [] } }
     macro_rules! defaults { ($(($n:literal $($x:tt)*))*) => { $( impl<T: Default> Default for [T; $n] { fn default() -> [T; $n] { [$(defaults!(@ $x)),*] } } )* }; (@ $x:tt) => { T::default() }; }
