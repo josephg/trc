@@ -858,3 +858,15 @@ What went wrong in it, for whoever writes the real one:
 - *Inline every fn up to N instructions*: N = 8 doubles compile time, 40 multiplies it by 4 to 6, programs get 2-4% faster.
 - *Derives as text*: 20% of r100 at the rate of real code.
 - *Error types of `?` taken as equal if unknown*: rejects valid closures.
+
+## 37. Features without library design (branch `surface`)
+Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_surface`, `tests/reject_surface`. Cost: M user instructions at `-j 1`, PGO, leaf, against the commit before.
+
+| Feature | r100 | r1m | k100 | m1 | tests/ui passed (with shim) |
+|---|---|---|---|---|---|
+| before | 261.4 | 2,653 | 207.9 | 2,047 | 4,640 |
+| attributes | +0.2% | +0.2% | +0.2% | +0.2% | 4,963 |
+
+**Attributes.** Those that occur in most files are found by symbol number, all others by text in a cold fn, so the table of predefined symbols does not grow. Positions in bodies cost one compare per element of a list. `feature` accepts nearly every name: a list of what is known would be 600 names of the
+compiler and as many of the library, and what a feature allows is an error of its own where it is used. The exceptions are those that change meaning silently (`never_type_fallback`, `no_core`, two of the patterns of 2024).
+Most of what tests/ui still wants here is `define_opaque` (360 tests, with `type X = impl T`), then attributes of rustc's own.

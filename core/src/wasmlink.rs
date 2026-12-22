@@ -27,21 +27,21 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
     let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
-    let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.name(g.fns[f].name) == n);
-    let ext: Vec<usize> = (NBF as usize..g.fns.len()).filter(|&f| g.fns[f].body == 0 && g.fns[f].tr == 0).collect();
+    let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.link_name(&g.fns[f]) == n);
+    let ext: Vec<usize> = (NBF as usize..g.fns.len()).filter(|&f| g.fns[f].body == 0 && g.fns[f].tr == 0 && g.fns[f].import & crate::attr::OWN == 0).collect();
     let mut fidx = vec![0u32; g.fns.len()];
-    let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.name(g.fns[f].name); find(n).is_none() && !OWN.contains(&n) }).collect();
+    let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); find(n).is_none() && !OWN.contains(&n) }).collect();
     let mut imports: Vec<(&str, usize)> = vec![];
     // Unlike elsewhere, a call only works with the types that the fn has.
     let mut seen: HashMap<&str, Sig> = HashMap::new();
-    let clash: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.name(g.fns[f].name); let s = imported(g, f as u32); s != *seen.entry(n).or_insert_with(|| find(n).map(|f| imported(g, f as u32)).or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i])).unwrap_or(s)) }).collect();
+    let clash: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); let s = imported(g, f as u32); s != *seen.entry(n).or_insert_with(|| find(n).map(|f| imported(g, f as u32)).or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i])).unwrap_or(s)) }).collect();
     if !outside.is_empty() || !clash.is_empty() {
         // Only those that something refers to: a module does not start if one of its imports does not exist.
         let mut used = vec![false; g.fns.len()];
         for b in &all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { let k = r.target >> 30; let t = r.target & 0x3fff_ffff; if (k == 0 || k == 3) && t & RINST == 0 { used[t as usize] = true; } } }
         for x in fnobjs.iter() { if x.1 & RINST == 0 { used[x.1 as usize] = true; } }
-        for &f in &clash { if used[f] { fail(g.fns[f].sig, format!("`{}` has another signature elsewhere, or in the library: not possible on wasm", g.name(g.fns[f].name))); } }
-        for &f in &outside { if used[f] { let n = g.name(g.fns[f].name); let i = imports.iter().position(|x| x.0 == n).unwrap_or_else(|| { imports.push((n, f)); imports.len() - 1 }); fidx[f] = i as u32; } }
+        for &f in &clash { if used[f] { fail(g.fns[f].sig, format!("`{}` has another signature elsewhere, or in the library: not possible on wasm", g.link_name(&g.fns[f]))); } }
+        for &f in &outside { if used[f] { let n = g.link_name(&g.fns[f]); let i = imports.iter().position(|x| x.0 == n).unwrap_or_else(|| { imports.push((n, f)); imports.len() - 1 }); fidx[f] = i as u32; } }
     }
     let base = imports.len() as u32;
     // Fns in the order of the code.
@@ -54,7 +54,12 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
         if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 && !g.is_lazy(f as usize) { fidx[f as usize] = n; n += 1; } } }
         sigs.extend(c.fns[x..y].iter().map(|f| f.1));
     }
-    for &f in &ext { let n = g.name(g.fns[f].name); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
+    for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
+    for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.import & crate::attr::OWN != 0 {
+        let y = x.import & !crate::attr::OWN;
+        if imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
+        fidx[f] = fidx[y as usize];
+    } }
     let help = [base, find(HELP[1]).map_or(0, |f| fidx[f]), find(HELP[2]).map_or(0, |f| fidx[f])];
     let func = |t: u32| if t & RINST != 0 { first[ipos[(t & (RINST - 1)) as usize] as usize] } else { fidx[t as usize] };
     // Fns whose address is taken, in the order of the code; 0 is not a fn.

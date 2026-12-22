@@ -264,8 +264,16 @@ Macros by example have no say in this: a name is checked as seen from the module
 
 `#[cfg]`, `#[cfg_attr]`: docs/design/crates.md. Inner attributes `#![..]` stand before all else in a file, module, block, `impl`, `trait` or `extern` block, elsewhere they are an error.
 `#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
-Accepted and ignored attributes: `allow warn deny expect inline cold must_use repr doc`. `derive(...)` accepts `Clone`
-and `Copy`. Any other attribute is an error, since ignoring it could change meaning.
+Attributes stand before items, fields, variants, statements, expressions, arms, elements of lists (arguments, arrays, tuples but for the first element, fields in literals and patterns), parameters and generic parameters.
+`#[cfg]` that is off removes what follows it, but not an expression that is no element of a list. A name that rustc does not know is an error, also after a tool other than `rustfmt clippy diagnostic miri rust_analyzer`. What it does (`attr.rs`):
+- *nothing*: lints, hints, `deprecated`, `must_use`, `track_caller` (our panics name no place), `non_exhaustive` (no other crates yet), `target_feature`, `no_std` and others, see `IGNORED`;
+- `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep;
+- `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
+- `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: only `bin`;
+- `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
+- all others that rustc knows: "unsupported".
+Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates.
+`extern crate core|std|alloc|self as x;`: the first three do nothing and cannot be renamed yet. An `extern "C" fn` may be in impls and traits too.
 
 ### 4.6 Patterns and locals
 An identifier pattern without `ref`, `mut` or `@` that resolves in the value namespace (§4.3 steps 2–3) to a const, unit

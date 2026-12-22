@@ -87,9 +87,9 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 #[derive(Clone, Copy)]
-pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
+pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */,
@@ -153,7 +153,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
-pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty, pub state: u8, pub self_ty: Ty }
+pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub np: u32 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
 #[derive(Clone, Copy)]
 pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
@@ -207,7 +207,7 @@ pub struct G {
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
     pub atys: VArr<AType>,
-    /// Impls: 0 still being read, 1 headers and bounds known, 2 associated types too.
+    /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
     /// Our core, if it is loaded: its module (or 0) and that of its prelude; what has a `lang` attribute.
     pub core: Phase<u32>,
@@ -239,6 +239,8 @@ pub struct G {
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
+    /// Fns with a name for the linker, see `attr::symbol`.
+    pub exports: Mutex<Vec<(u32, u32)>>,
     pub modules: VArr<Module>,
     pub globs: VArr<Glob>,
     pub fields: VArr<Field>,
@@ -498,7 +500,7 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
-            if depth > 128 { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128.max(self.mac.limit.load(Relaxed)) { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
@@ -593,6 +595,7 @@ impl G {
             Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
             _ => return vec![],
         };
+        crate::ceval::fields(self, a);
         let ad = &self.adts[a as usize];
         let mut l = vec![];
         let mut add = |v: u32, f: u32, n: u32| for i in f..f + n { let t = self.subst(self.fields[i as usize].ty, args); if which(t) { l.push((v, i, t)); } };
@@ -903,6 +906,7 @@ impl G {
             }
             Tk::Array(e, n) => { let f = self.layout(e); self.lay_ok(f.size as u64 * n as u64, f.align) }
             Tk::Struct(a) | Tk::Enum(a) => {
+                crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
                 if Layout::unpack(self.lay.read(ty)).align == 1 { fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
                 self.lay.publish(i, ACTIVE.pack());
@@ -922,7 +926,9 @@ impl G {
                 // Computed on demand by any worker; racing workers write equal values. There is no
                 // ACTIVE marker (another thread's would look like recursion), only a depth limit.
                 thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-                let ad = self.adts[a as usize];
+                crate::ceval::fields(self, a);
+                let mut ad = self.adts[a as usize];
+                if ad.kind == 3 && ad.tag == 0 { ad.tag = self.enum_tag(a); }
                 if DEPTH.get() > 200 { DEPTH.set(0); fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
                 DEPTH.set(DEPTH.get() + 1);
                 let args = self.tylist.slice(s as usize, n as usize);
@@ -944,11 +950,29 @@ impl G {
         self.lay.publish(i, l.pack());
         l
     }
+    /// The discriminant of variant `v`. Those that a constant asks for before all are known are evaluated then.
+    #[inline]
+    pub fn disc(&self, v: usize) -> i64 { let x = &self.variants[v]; if x.state == 2 { x.disc } else { crate::ceval::disc(self, v) } }
+    /// Is `t` an enum without fields, held in a register? May be asked before its layout can be computed.
+    #[inline]
+    pub fn is_cenum(&self, t: Ty) -> bool { let Tk::Enum(a) = self.tys[t as usize] else { return false }; if *self.ready == 3 { self.layout(t).kind != 0 } else { self.unit_only(a) } }
+    #[cold]
+    fn unit_only(&self, a: u32) -> bool {
+        let vs = || { let a = &self.adts[a as usize]; self.variants.slice(a.variants as usize, a.nvariants as usize).iter() };
+        if vs().any(|v| v.kind != 2) { crate::ceval::fields(self, a); }
+        self.adts[a as usize].drop == 0 && self.adts[a as usize].np == 0 && vs().all(|v| v.nfields == 0)
+    }
+    /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
+    #[cold]
+    pub fn early(&self, a: u32) {
+        crate::ceval::fields(self, a);
+        let x = self.adts[a as usize];
+        if x.np != 0 { if x.kind == 3 && x.tag == 0 { self.enum_tag(a); } } else if !self.is_cenum(x.ty) { self.layout(x.ty); }
+    }
     /// Chooses and records the tag type of an enum.
     pub fn enum_tag(&self, a: u32) -> u8 {
         let ad = self.adts[a as usize];
-        let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
-        let (lo, hi) = vs.iter().fold((0, 0), |(l, h), v| (v.disc.min(l), v.disc.max(h)));
+        let (lo, hi) = (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).fold((0, 0), |(l, h), v| (v.min(l), v.max(h)));
         let lg = if lo >= -128 && hi <= 127 || lo >= 0 && hi <= 255 { 0 } else if lo >= -32768 && hi <= 32767 || lo >= 0 && hi <= 65535 { 1 } else if lo >= i32::MIN as i64 && hi <= i32::MAX as i64 || lo >= 0 && hi <= u32::MAX as i64 { 2 } else { 3 };
         let kind = 8 | lg | ((lo < 0) as u8) << 2;
         self.adts.at(a as usize).tag = kind;
@@ -1003,7 +1027,7 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6); n += 1; } _ => {} }
             if q + 1 < end && t != k::LT { head = false; }
             q += 1;
         }
