@@ -550,7 +550,7 @@ impl<'g> Fx<'g> {
         if dk(cur) != d::TRAIT { fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))); }
         let tr = di(cur) as u32;
         let old = self.binds.len();
-        let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.g.syms.find("unboxed_closures").is_none() { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if tr.wrapping_sub(FNONCE) <= FN - FNONCE && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
+        let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.g.syms.find("unboxed_closures").is_none() && !self.g.in_core(self.module) { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if tr.wrapping_sub(FNONCE) <= FN - FNONCE && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
             let a = self.ty_list();
             let r = if self.eat(k::ARROW) { self.ty() } else { t::UNIT };
@@ -621,8 +621,9 @@ impl<'g> Fx<'g> {
                 let part = self.t() & 63 == k::NTO;
                 if part { self.p += 1; }
                 let b = self.trait_ref(me);
+                let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
-                out.push(b);
+                if sized { self.sized |= me == t::PARAM0; } else { out.push(b); }
                 for (sym, ty, own) in std::mem::take(&mut self.binds) {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
                     let a = self.bind_own(it, a, own, tk);
@@ -2381,7 +2382,7 @@ impl<'g> Fx<'g> {
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
-        if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
+        if (f as u32) < NBF || fun.tr == DROP + 1 || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
         if fun.intr != 0 { return self.intrinsic(&fun, base, gv); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(&fun) as u32 } else { 0 };

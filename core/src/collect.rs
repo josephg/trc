@@ -1034,9 +1034,37 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
     let r = par::map(threads, list.len(), |_| (), |_, i| guard(|| put(g, &list[i].1, &bases[i], &mods[list[i].0])));
     let bad: Vec<(u32, u32)> = r.into_iter().flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)))).collect();
     if !bad.is_empty() { twice(g, list, &bases, mods, &bad); }
+    if g.core.0 == *g.root { adopt(g, bases[0].traits, t0); }
     // The lists of trait items by name.
     for i in t0..b.titems { let x = g.titems.at(i as usize); let n = std::mem::replace(&mut x.next, 0) as usize; x.next = g.tsym.raw_get(n as u32); g.tsym.set(n, i + 1); }
     list.iter().filter_map(|p| p.1.hole.filter(|_| p.0 + 1 == mods.len()).map(|h| Hole { order: NONE, ..h })).collect()
+}
+/// Traits of core that the compiler knows by a fixed number take that, with all that belongs to them. What was entered under their own number stays unused.
+/// From trait `i0` and trait item `t0` on, whose `next` is still the name.
+fn adopt(g: &G, i0: u32, t0: u32) {
+    for i in i0..g.traits.len() as u32 {
+        let t = g.traits[i as usize];
+        let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else { continue };
+        let e = g.names.get(t.module, t.name);
+        if e.ty == mkdef(d::TRAIT, i) { g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to)); }
+        g.traits.set(to as usize, Trait { lang: 0, ..t });
+        g.traits.set(i as usize, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, nb: 0, state: 2, ..t });
+        for f in t.f0..t.f0 + t.nf { g.fns.at(f as usize).tr -= i - to; }
+        for a in t.t0..t.t0 + t.nt { g.atys.at(a as usize).tr = to; }
+        g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
+        // `Output` has a fixed number too.
+        if to == FNONCE { let a = g.atys[t.t0 as usize]; g.atys.set(OUTPUT as usize, a); g.traits.at(to as usize).t0 = OUTPUT; }
+        if to == CLONE { g.tsym.set(s::FCLONE as usize, 0); }
+        for k in t0..g.titems.len() as u32 {
+            let x = g.titems.at(k as usize);
+            if x.tr != i { continue; }
+            x.tr = to;
+            if to == FNONCE { x.def = mkdef(d::ATYPE, OUTPUT); }
+            g.names.set(TROWN | to, x.next, (dk(x.def) != d::ATYPE) as usize, x.def);
+            // `drop` is only entered in programs where something has one, see `signatures`.
+            if to == DROP { x.next = s::DERIVE; }
+        }
+    }
 }
 /// Copies a piece into the tables. Returns names (owner, symbol) that were taken.
 fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
