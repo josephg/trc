@@ -16,3 +16,9 @@ pub const TARGET: [(&str, f64); NK] = [
     ("cast", 8.0), ("&& ||", 6.0), ("bit operators, shifts", 6.0), ("for", 5.0), ("while", 1.5), ("loop", 0.5),
     ("other", 0.0),
 ];
+
+/// Targets of profile `real`, in the order of `TARGET`: the measured column of §13.3, with `?` as `match` and `return`.
+pub const TARGET_REAL: [f64; NK] = [
+    345.0, 64.0, 165.0, 45.0, 33.0, 78.0, 45.0, 23.0, 21.0, 17.0, 5.0, 12.0, 10.0, 2.5, 7.0, 20.0, 16.0, 9.0, 8.0, 8.0, 6.0, 5.8, 5.0, 4.4,
+    3.4, 0.8, 0.5, 0.0,
+];

@@ -8,6 +8,7 @@ pub mod fuzz;
 pub mod generics;
 pub mod kinds;
 pub mod names;
+pub mod real;
 pub mod rng;
 pub mod stats;
 pub mod traits;

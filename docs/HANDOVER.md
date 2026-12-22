@@ -42,11 +42,13 @@ Checks at the stopping point, all on the current build:
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
-- `target/bench/`: frozen inputs `k10.rs`, `k100.rs`, `m1.rs`; saved builds `d1`..`d7`; `src_before_generics/`.
+- `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `LEXDBG=1`.
-- Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored, so the frozen inputs are not in git.
+- Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
 
 ## Benchmarking
+**Inputs.** Decide on performance with `r100` and `r1m`: traits and generics at the rates of real Rust (SPEC 13.4). `k100` and `m1` are the trait-free
+control, also needed to compare with older results. The files in `target/bench/traits` are deliberately trait-heavy: a stress test, not a basis for decisions.
 **Compare PGO with PGO.** Release builds are profile-guided, so that is what speed claims and before/after comparisons use, on `leaf`,
 with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; never compare a plain build with a PGO one.
 - One comparison takes about half a minute: PGO builds take 15-17 s on leaf (22-30 s on the M1), several commits at once, then the timing.
@@ -87,12 +89,14 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 
 ## In flight
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
-  - `minigen --lines N --seed S [--profile normal|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
+  - `minigen --lines N --seed S [--profile normal|real|traits|closures|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
+    `--profile real [--instances F]` (traits at real rates; F scales the instances per generic),
     `minigen --fuzz [--panics] --seed S --lines 300 -o F`, `minigen --stats F`. `deep_expr` is not implemented.
   - `difftest --cc PATH files..` or `--fuzz N --seed S [--panics] [--batch K]`; larger K is much faster. It links minigen,
     so rebuild it after changing minigen.
   - Plain and panic fuzz programs were accepted by rustc (2,500 and 500). The 1M file was only type/borrow checked.
-  - The generator misses the spec's 15% tolerance (13.3): ~36% more expression nodes per line than real Rust, too many
+  - `--stats` does not know traits. Measure a mix with the two tools of `experiments/measure` (`measure`, `traits`) on a directory with `src/lib.rs`.
+  - Profile `normal` misses the spec's 15% tolerance (13.3; `real` is closer, 13.4): ~36% more expression nodes per line than real Rust, too many
     literals and casts, too few method calls and matches. Lines/s is therefore probably somewhat pessimistic.
   - `target/workloads/gen_*.rs` were regenerated several times. Timings in the logs used the frozen `target/bench/*.rs`
     copies; `k10/k100/m1.rs` come from an earlier generator, so do not compare across the two sets.
@@ -102,6 +106,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - PGO: approved by the owner on 2026-12-22 and what will ship; built by `tools/pgo.sh` (see Benchmarking). The earlier denied command is history.
 
 ## Ideas not yet tried
+- Add closures, `dyn`, `Drop`, macros and `?` to profile `real` when the compiler gets them; their real rates are in SPEC 13.4.
 - Generic-heavy workload from minigen, to test the 3x prediction; then dedup of instances with equal layouts.
 - Traits next (static dispatch through the same instance mechanism), as the next test of the "extends to Rust" goal.
 - Item pass per lexer chunk while tokens are still in cache (estimated ~5 ms of ~70 at 8T).

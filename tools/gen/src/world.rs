@@ -2,6 +2,7 @@
 
 use crate::ast::{leak, S};
 use crate::names;
+use crate::real;
 use crate::rng::Rng;
 use std::collections::{HashMap, HashSet};
 
@@ -129,6 +130,7 @@ pub struct Adt {
     pub methods: Vec<FnId>,
     pub ctor: FnId,
     pub consts: Vec<ConstId>,
+    pub g: real::Gx,
 }
 impl Adt {
     pub fn fields(&self) -> &[Field] {
@@ -165,6 +167,7 @@ pub struct Func {
     /// Reference parameters and result share an explicit `'a`.
     pub tick_a: bool,
     pub unsafe_: bool,
+    pub x: real::Fx,
 }
 pub struct Const {
     pub name: S,
@@ -189,6 +192,7 @@ pub enum Item {
     Fn(FnId),
     Const(ConstId),
     Mod(ModId),
+    Trait(real::TraitId),
     Variant(AdtId, u16),
     /// Items of the crate root support code.
     Support(S),
@@ -221,6 +225,10 @@ pub struct Mod {
     /// Associated and free fns callable by path: own, then imported.
     pub calls_own: Vec<FnId>,
     pub calls_ext: Vec<FnId>,
+    /// Only in profile `real`.
+    pub traits: Vec<real::TraitId>,
+    pub timpls: Vec<real::TraitImpl>,
+    pub error: AdtId,
 }
 
 #[derive(Clone)]
@@ -228,6 +236,8 @@ pub struct Cfg {
     pub seed: u64,
     pub lines: usize,
     pub profile: S,
+    /// Profile `real`: factor on the instances per generic item; 0 gives each a single one.
+    pub instances: f64,
 }
 
 pub struct World {
@@ -237,6 +247,7 @@ pub struct World {
     pub fns: Vec<Func>,
     pub consts: Vec<Const>,
     pub vocab: Vec<S>,
+    pub r: real::Plan,
 }
 
 const FN_LINES: &[(f64, f64)] = &[
@@ -293,11 +304,21 @@ impl World {
         let mut rng = Rng::stream(cfg.seed, 1);
         let kloc = cfg.lines as f64 / 1000.0;
         let vocab = names::vocabulary(&mut rng, (kloc * 45.0) as usize + 60);
-        let mut w = World { mods: vec![], adts: vec![], fns: vec![], consts: vec![], vocab, cfg };
+        let mut w = World { mods: vec![], adts: vec![], fns: vec![], consts: vec![], vocab, cfg, r: Default::default() };
+        let real = w.real();
         w.modules(&mut rng);
+        if real {
+            w.real_prelude();
+        }
         w.type_shells(&mut rng);
+        if real {
+            w.real_shells(&mut rng);
+        }
         w.imports_types(&mut rng);
         w.fill_types(&mut rng);
+        if real {
+            w.real_views(&mut rng);
+        }
         w.constants(&mut rng);
         w.functions(&mut rng);
         w.imports_values(&mut rng);
@@ -346,12 +367,12 @@ impl World {
     }
 
     /// Turns a rate per kLOC into a count for `lines`, rounding randomly.
-    fn count(rng: &mut Rng, per_kloc: f64, lines: u32) -> usize {
+    pub(crate) fn count(rng: &mut Rng, per_kloc: f64, lines: u32) -> usize {
         let x = per_kloc * lines as f64 / 1000.0;
         x as usize + (rng.f() < x.fract()) as usize
     }
 
-    fn fresh(taken: &mut HashSet<S>, mut f: impl FnMut() -> String) -> S {
+    pub(crate) fn fresh(taken: &mut HashSet<S>, mut f: impl FnMut() -> String) -> S {
         for i in 0.. {
             let mut s = f();
             if i > 8 {
@@ -381,7 +402,7 @@ impl World {
                 let id = self.adts.len() as u32;
                 self.adts.push(Adt {
                     name, module: m as u32, is_enum, variants: vec![], lifetime: false, size: 0, methods: vec![],
-                    ctor: 0, consts: vec![],
+                    ctor: 0, consts: vec![], g: Default::default(),
                 });
                 self.mods[m].adts.push(id);
                 self.mods[m].scope.insert(Item::Adt(id), name);
@@ -439,7 +460,7 @@ impl World {
     }
 
     /// Names defined or explicitly imported in a module, for clash checks.
-    fn taken(&self, m: usize) -> HashSet<S> {
+    pub(crate) fn taken(&self, m: usize) -> HashSet<S> {
         let md = &self.mods[m];
         let mut s: HashSet<S> = md.scope.values().copied().collect();
         s.extend(md.children.iter().map(|&c| self.mods[c as usize].name));
@@ -448,7 +469,7 @@ impl World {
     }
 
     /// Imports `items` of module `t` into `m` with one `use`.
-    fn import(&mut self, rng: &mut Rng, m: usize, t: ModId, items: &[(Item, S)], taken: &mut HashSet<S>) {
+    pub(crate) fn import(&mut self, rng: &mut Rng, m: usize, t: ModId, items: &[(Item, S)], taken: &mut HashSet<S>) {
         let base = self.path_from(rng, m, t);
         let mut parts = vec![];
         for &(it, name) in items {
@@ -507,7 +528,7 @@ impl World {
         for m in 1..self.mods.len() {
             let mut taken = self.taken(m);
             let friends = self.friends(rng, m);
-            let want = Self::count(rng, 16.0, self.mods[m].lines);
+            let want = Self::count(rng, if self.real() { 7.0 } else { 16.0 }, self.mods[m].lines);
             let mut near: Vec<AdtId> = self.mods[m].adts.clone();
             let mut done = 0;
             let mut glob = None;
@@ -579,13 +600,13 @@ impl World {
 
     /// Each module mostly uses a few scalar types, so that values and parameters often match.
     pub fn prim(&self, rng: &mut Rng, m: ModId) -> P {
-        if rng.pct(20) {
+        if rng.pct(if self.real() { 8 } else { 20 }) {
             return rng.pick(SCALARS);
         }
         let mut own = Rng::stream(self.cfg.seed, 900_000 + m as u64);
         let k = rng.below(7);
         let mut p = Bool;
-        for _ in 0..k.min(4) {
+        for _ in 0..k.min(if self.real() { 2 } else { 4 }) {
             p = own.pick(SCALARS);
         }
         p
@@ -625,8 +646,11 @@ impl World {
     fn fill_types(&mut self, rng: &mut Rng) {
         let max_size = if self.cfg.profile == "types" { 1024 } else { 256 };
         for id in 0..self.adts.len() as u32 {
+            if self.adt(id).module == 0 || self.adt(id).g.kind != real::Kind::Item {
+                continue;
+            }
             let is_enum = self.adt(id).is_enum;
-            let lifetime = rng.pct(16);
+            let lifetime = if self.real() { self.may_borrow(id) && rng.pct(60) } else { rng.pct(16) };
             let mut variants = vec![];
             let mut size = 0u32;
             if is_enum {
@@ -687,6 +711,9 @@ impl World {
                     })
                     .collect();
                 variants.push(Variant { name: "", shape, fields, disc: None });
+            }
+            if self.real() {
+                self.real_fields(rng, id, &mut variants, &mut size);
             }
             let a = &mut self.adts[id as usize];
             a.lifetime = variants.iter().any(|v| v.fields.iter().any(|f| f.ty.is_ref()));
@@ -777,14 +804,14 @@ impl World {
                 } else {
                     Ty::Adt(rng.pick(&self.mods[m].adts))
                 };
-                if matches!(ty, Ty::Adt(a) if self.adt(a).lifetime) || self.mods[m].aliases.iter().any(|a| a.ty == ty) {
+                if matches!(ty, Ty::Adt(a) if self.adt(a).lifetime || !self.adt(a).g.params.is_empty()) || self.mods[m].aliases.iter().any(|a| a.ty == ty) {
                     continue;
                 }
                 self.mods[m].aliases.push(Alias { name, ty });
             }
         }
     }
-    fn add_const(&mut self, m: usize, of: Option<AdtId>, name: S, ty: Ty, iv: Iv, init: String, vis: S, is_static: bool, is_mut: bool) -> ConstId {
+    pub(crate) fn add_const(&mut self, m: usize, of: Option<AdtId>, name: S, ty: Ty, iv: Iv, init: String, vis: S, is_static: bool, is_mut: bool) -> ConstId {
         let id = self.consts.len() as u32;
         self.consts.push(Const { name, module: m as u32, of, ty, vis, is_static, is_mut, iv, init: leak(init) });
         if of.is_none() {
@@ -795,7 +822,7 @@ impl World {
     }
 
     /// By-value or by-reference type for a parameter.
-    fn param_ty(&self, rng: &mut Rng, m: usize) -> Ty {
+    pub(crate) fn param_ty(&self, rng: &mut Rng, m: usize) -> Ty {
         let near = &self.mods[m].adts_near;
         match rng.below(100) {
             0..=44 => Ty::P(self.prim(rng, m as ModId)),
@@ -817,7 +844,7 @@ impl World {
         }
     }
 
-    fn ret_ty(&self, rng: &mut Rng, m: usize) -> Ty {
+    pub(crate) fn ret_ty(&self, rng: &mut Rng, m: usize) -> Ty {
         let near = &self.mods[m].adts_near;
         match rng.below(100) {
             0..=16 => Ty::P(Bool),
@@ -842,6 +869,9 @@ impl World {
         // Constructors first, because their cost and existence is assumed everywhere.
         for id in 0..self.adts.len() as u32 {
             let m = self.adt(id).module as usize;
+            if m == 0 || self.adt(id).g.kind != real::Kind::Item {
+                continue;
+            }
             let fid = self.fns.len() as u32;
             let mut taken = HashSet::new();
             let mut params = vec![];
@@ -852,6 +882,11 @@ impl World {
                 let v = &self.vocab;
                 params.push(Param { name: Self::fresh(&mut taken, || v[rng.zipf(v.len())].to_string()), ty });
             }
+            for (i, &p) in self.adt(id).g.params.iter().enumerate() {
+                let v = &self.vocab;
+                let name = Self::fresh(&mut taken, || v[rng.zipf(v.len())].to_string());
+                params.insert(is_enum as usize + i, Param { name, ty: Ty::Adt(p) });
+            }
             let name = match rng.below(10) {
                 0..=6 => "new",
                 7 => "create",
@@ -860,19 +895,22 @@ impl World {
             };
             self.fns.push(Func {
                 name, module: m as u32, of: Some(id), recv: Recv::None, params, ret: Ty::Adt(id), level: 0, lines: 0,
-                vis: "pub ", ctor: true, tick_a: false, unsafe_: false,
+                vis: "pub ", ctor: true, tick_a: false, unsafe_: false, x: Default::default(),
             });
             let a = &mut self.adts[id as usize];
             a.ctor = fid;
             a.methods.push(fid);
             self.mods[m].impls.push(ImplBlock { adt: id, consts: vec![], fns: vec![fid] });
         }
+        if self.real() {
+            self.real_traits(rng);
+        }
         let tiny = self.cfg.profile == "tiny_fns";
         for m in 1..nm {
             let lines = self.mods[m].lines;
             // The driver and the constructors are part of the count.
             let total = Self::count(rng, if tiny { 230.0 } else { 63.0 }, lines);
-            let n = total.saturating_sub(self.mods[m].adts.len()).max(1);
+            let n = total.saturating_sub(self.mods[m].adts.len() + self.real_count(m)).max(1);
             let mut taken = self.taken(m);
             for _ in 0..n {
                 let mut size = rng.quantile(FN_LINES).round().min(lines as f64 * 0.7).max(1.0) as u32;
@@ -895,7 +933,7 @@ impl World {
                 if !free {
                     // An existing impl block, or a new one; some for imported types.
                     let own = self.mods[m].impls.len();
-                    host = if own > 0 && rng.pct(84) {
+                    host = if own > 0 && rng.pct(if self.real() { 94 } else { 84 }) {
                         rng.zipf(own)
                     } else {
                         let own_adts = &self.mods[m].adts;
@@ -905,6 +943,7 @@ impl World {
                         } else {
                             rng.pick(own_adts)
                         };
+                        let a = self.real_host(a);
                         self.mods[m].impls.push(ImplBlock { adt: a, consts: vec![], fns: vec![] });
                         own
                     };
@@ -930,6 +969,10 @@ impl World {
                     })
                     .collect();
                 let mut ret = if rng.pct(if recv == Recv::Mut { 65 } else { 97 }) { self.ret_ty(rng, m) } else { Ty::Unit };
+                if self.real() {
+                    self.real_sig(rng, m, of, recv, &mut params, &mut ret);
+                }
+                let v = &self.vocab;
                 let mut tick_a = false;
                 if matches!(recv, Recv::Ref | Recv::Mut) {
                     // Accessors return what the type contains, often by reference.
@@ -988,8 +1031,11 @@ impl World {
                 self.fns.push(Func {
                     name, module: m as u32, of, recv, params, ret, level, lines: size,
                     vis: rng.pick(&["", "", "", "pub ", "pub ", "pub ", "pub(crate) ", "pub(crate) "]),
-                    ctor: false, tick_a, unsafe_: false,
+                    ctor: false, tick_a, unsafe_: false, x: Default::default(),
                 });
+                if self.real() {
+                    self.real_generic(rng, fid);
+                }
                 match of {
                     None => {
                         self.mods[m].free.push(fid);
@@ -1016,9 +1062,12 @@ impl World {
                 self.mods[m].impls[i].consts.push(id);
             }
         }
+        if self.real() {
+            self.real_finish(rng);
+        }
         // Scale the sizes so that the total comes out right. Constructors, items and imports take the rest.
-        let fixed: f64 = self.adts.iter().map(|a| a.variants.iter().map(|v| v.fields.len().min(3) + 1).sum::<usize>() as f64 * 1.6 + 9.0).sum::<f64>()
-            + self.cfg.lines as f64 * 0.105;
+        let fixed: f64 = self.adts.iter().filter(|a| a.module > 0 && a.g.kind == real::Kind::Item).map(|a| a.variants.iter().map(|v| v.fields.len().min(3) + 1).sum::<usize>() as f64 * 1.6 + 9.0).sum::<f64>()
+            + self.cfg.lines as f64 * if self.real() { 0.29 } else { 0.105 };
         let want = (self.cfg.lines as f64 - fixed).max(self.cfg.lines as f64 * 0.3);
         let have: f64 = self.fns.iter().map(|f| f.lines as f64).sum();
         let k = (want / have).clamp(0.5, 2.5);
@@ -1040,7 +1089,7 @@ impl World {
         for m in 1..self.mods.len() {
             let mut taken = self.taken(m);
             let friends = self.friends(rng, m);
-            let want = Self::count(rng, 9.0, self.mods[m].lines);
+            let want = Self::count(rng, if self.real() { 5.0 } else { 9.0 }, self.mods[m].lines);
             for _ in 0..want {
                 if friends.is_empty() {
                     break;
@@ -1127,6 +1176,10 @@ impl World {
                     }
                 }
             }
+            if self.real() {
+                self.real_calls(&mut own);
+                self.real_calls(&mut ext);
+            }
             self.mods[m].calls_own = own;
             self.mods[m].calls_ext = ext;
         }
@@ -1134,6 +1187,7 @@ impl World {
 
     /// Path of an item as written in module `m`.
     pub fn path(&self, m: ModId, it: Item) -> S {
+        let it = self.canon(it);
         let md = &self.mods[m as usize];
         if let Some(s) = md.scope.get(&it) {
             return s;
@@ -1142,6 +1196,7 @@ impl World {
             Item::Adt(a) => (self.adt(a).module, self.adt(a).name),
             Item::Fn(f) => (self.func(f).module, self.func(f).name),
             Item::Const(c) => (self.konst(c).module, self.konst(c).name),
+            Item::Trait(t) => (self.r.traits[t as usize].module, self.r.traits[t as usize].name),
             Item::Mod(x) => return self.mods[x as usize].path,
             Item::Variant(a, i) => return leak(format!("{}::{}", self.path(m, Item::Adt(a)), self.adt(a).variants[i as usize].name)),
             Item::Support(s) => return leak(format!("crate::{s}")),
