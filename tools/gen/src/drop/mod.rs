@@ -30,8 +30,8 @@
 //! | moves of such values, in MIR | 117 | 105 |
 //! | Drop impls | 0.24 (SPEC) | 0.8 |
 //!
-//! Not measured, so guesses: which types (a quarter lists, a quarter texts), what is done with the values, that one fn in
-//! six is generic (SPEC 13.4: 30%), and that one type in 14 implements Drop itself.
+//! Not measured, so guesses: which types (of the owning fields 30% texts, 22% lists), what is done with the values, that
+//! one fn in seven is generic (methods of generic types included), and that one type in 14 implements Drop itself.
 //!
 //! Not generated, but tested by `tests/spec_drop`: variables initialised on some paths only, temporaries in tail
 //! expressions, and closures that own something.
