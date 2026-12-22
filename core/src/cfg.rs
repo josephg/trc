@@ -97,6 +97,7 @@ impl G {
             s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE | s::EXTERN => true,
             s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
+            s::MACRO => n & 63 == k::IDENT,
             s::UNSAFE => n & 63 != k::LC,
             _ => false,
         }
@@ -109,6 +110,15 @@ impl G {
     /// Is the `const` at `q` that of a fn?
     #[inline]
     pub fn const_fn(&self, q: u32) -> bool { self.tok(q) == kw(s::CONST) && matches!(self.tok(q + 1), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) }
+    /// Is it that of a trait or an impl: `const unsafe trait`?
+    #[inline]
+    pub fn const_trait(&self, q: u32) -> bool {
+        if self.tok(q) != kw(s::CONST) { return false; }
+        let mut n = q + 1;
+        if self.tok(n) == kw(s::UNSAFE) { n += 1; }
+        if self.tok(n) == tok(k::IDENT, s::AUTO) { n += 1; }
+        self.tok(n) == kw(s::TRAIT) || self.tok(n) == kw(s::IMPL)
+    }
     pub fn skip_item(&self, mut q: u32) -> u32 {
         self.attributed(q, NONE);
         // `d`: depth of `<`. Braces in there are arguments.

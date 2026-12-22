@@ -1,10 +1,10 @@
 # Handover (2026-12-22)
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
-- numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; open: orderings as const parameters (what the real core passes).
+- numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; next: C string literals once `CStr` can be written (a last field without a size), `str`, slices, `char` and `ascii` from the real files.
 - surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union` -> trait checks still missing (E0276, bounds of associated types) -> variadic extern fns, `try {}` -> specialization.
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
-- crates: performance round -> macros 2.0, builtin macros as items, "read over" list -> real files of core one by one in place of ours.
+- crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
 
 ## What the user asked for
@@ -150,7 +150,10 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   `t as fn(_, _) -> _`; an alias with `_` that nothing uses. Rejected, though rustc accepts it: `[T; _]`, `&&_` where the inner type is still
   open, `clone_from`, moving some elements out of an array that is a variable (`[a, _] = v`), and an unsafe builtin method as a fn value (`<*const u8>::add`).
 - `tools/dropfuzz.py --cc COMPILER -n N -s SEED` writes random programs about moves and drops and compares with rustc. A tenth are rejected by rustc and skipped.
-- Macros: differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
+- Const traits (`const trait`, `const impl`; unstable): **bounds in a `const fn` are not checked for `[const]`**. `const fn f<T: A>(x: T) { x.a() }` is accepted, and so is `[const]` where it is not allowed;
+  rustc rejects both. A constant that really calls a fn of an impl that is not `const` is rejected when it is evaluated. Closures do not run in constants. About 20 upstream tests in traits/const-traits.
+- `impl(self) trait` and `final fn` are checked only for traits of the same crate; paths in `impl(in ..)` only if there is an impl.
+- Macros: names of items that a `macro` writes itself are not hygienic (two calls clash, others can see them): docs/design/macros.md. Other differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
 - `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field.
