@@ -193,7 +193,7 @@ impl Fx<'_> {
     fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) { let f = &self.g.fns[f as usize]; let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI); }
+        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) { let f = &self.g.fns[f as usize]; if f.vari { self.err("unsupported: pointer to a C-variadic function"); } let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI); }
         let l = self.tuple(&l);
         E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
     }

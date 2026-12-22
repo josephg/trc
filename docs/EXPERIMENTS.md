@@ -1020,6 +1020,9 @@ is no keyword, is one more comparison there. `u.a = x` is safe and `u.a += 1` is
 `tools/abifuzz.py` makes unions too: no difference to clang on arm64 (400 programs) and wasm (400). On x86-64 (500) the programs that differ from clang 18 are those in which rustc does too, but for one; that one (seed 9469) is clang 18
 putting an integer on the stack behind an `i128` that did not fit, though a register is left; rustc and we use the register, and rustc's program only happens to find the right bit there. **Derived `Copy` and `Clone`** now need fields that have them.
 
+**Variadic extern fns.** The extra arguments go with a call like type arguments, so calls of other fns look as before; how they are passed is decided with the rest of the C ABI, in `cabi.rs`. `tools/abifuzz.py`
+now also calls variadic fns with up to 14 of them: 300 programs on wasm without a difference to clang, on arm64 macOS `snprintf` in 100.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

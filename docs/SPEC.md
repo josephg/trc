@@ -37,7 +37,11 @@ derust must produce programs for all of these. A program accepted for one target
 
 A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
-`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures, ABIs other than C's, and variadic fns are errors.
+`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures and ABIs other than C's are errors.
+
+Declared fns may be **variadic**, `fn printf(f: *const c_char, ...) -> c_int;`. Behind the parameters a call passes any number of integers of 32 or 64 bits, `char`s, `f64`s, enums like C's, thin pointers and references;
+`f32`, `bool`, integers of 8 and 16 bits and fn items are errors as in rustc (E0617), which wants casts, not promotions. Unsupported, though valid: other types there (128 bits, aggregates), pointers to variadic fns, and
+defining them (unstable in rustc).
 
 ```rust
 extern "C" {
@@ -527,8 +531,7 @@ because rustc also materialises a location per site, and it keeps code size hone
 be merged.
 
 ### 8.4 Foreign functions
-C ABI, not variadic. Rustc handles variadics, but arm64 macOS passes variadic arguments on the stack, so `printf`
-declared non-variadic prints garbage; Mini excludes them. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
+C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which passes variadic arguments on the stack. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
 pointers, structs, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
 arguments are packed at natural alignment. The internal calling convention between Mini fns is free.
 

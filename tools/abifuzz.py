@@ -2,7 +2,8 @@
 """abifuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [-t TARGET] [--tmp DIR] [--keep]
 Random signatures with structs, unions, arrays and many arguments, called in both directions between a program and C compiled by clang: directly, through fn
 pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. Needs clang; for wasm32-wasip1 also
-rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`."""
+rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`.
+Variadic C fns too; on macOS that is `snprintf`."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
@@ -13,6 +14,7 @@ class Gen:
         s.r, s.pw, s.structs, s.fl = random.Random(seed), 8 if wide else 4, [], [0, .3, .5, .8][seed % 4]
         for i in range(12): s.structs.append(s.struct(i))
         s.fns = [s.fn(i) for i in range(16)]
+        s.vs = [s.vari(i) for i in range(8)]
     def scalar(s, small=False):
         t = T(); t.k, (t.rs, t.c, z) = 'int', s.r.choice([x for x in INTS if not small or x[2] in (1, 2)] if s.r.random() >= s.fl else FLOATS); t.size = t.al = z or s.pw; return t
     def field(s, room, small):
@@ -34,6 +36,13 @@ class Gen:
     def fn(s, i):
         f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16]))], s.ty() if s.r.random() < .85 else None
         f.pv, f.rv = [s.val(t) for t in f.p], f.ret and s.val(f.ret); f.how = s.r.choice(['plain', 'open', 'fwd']); return f
+    def vari(s, i):
+        f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([1, 1, 2, 3, 5, 8, 10]))], s.ty() if s.r.random() < .8 else None; f.x = []
+        n = s.r.choice([0, 1, 2, 3, 6, 9, 14])
+        while len(f.x) < n:
+            t = s.scalar()
+            if t.size in (4, 8) and t.rs != 'f32': f.x.append(t)
+        f.pv, f.xv, f.rv = [s.val(t) for t in f.p], [s.val(t) for t in f.x], f.ret and s.val(f.ret); return f
     def val(s, t):
         if t.k == 'st': return [s.val(f) for _, f in t.f]
         # Of a union one field is set and looked at.
@@ -58,7 +67,7 @@ class Gen:
     def body(s, l, i): return ' '.join(x.replace('@', str(i)) for x in l)
     def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
     def c(s):
-        o = ['#include <stdint.h>\n#include <stddef.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
+        o = ['#include <stdint.h>\n#include <stddef.h>\n#include <stdarg.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
         for t in s.structs: o.append(f'typedef {"union" if t.k == "un" else "struct"} {{ ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
         for f in s.fns:
             r, ps = f.ret.c if f.ret else 'void', ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)) or 'void'
@@ -67,6 +76,10 @@ class Gen:
             o.append(f'{r} c_{f.i}({ps}) {{ {ck} {spoil} {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
             call, a = f'{r} (*p)({ps})', ', '.join(s.lit(t, v, 0) for t, v in zip(f.p, f.pv))
             o.append(f'void c_cb{f.i}({call}) {{ {f"{r} x = p({a});" if f.ret else f"p({a});"} {s.body(s.checks(f.ret, f.rv, "x", 0), 2000 + f.i) if f.ret else ""} }}')
+        for f in s.vs:
+            ps = ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)); ck = s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) for c in s.checks(t, v, f'a{j}', 0)], 6000 + f.i)
+            ck += ''.join(f' {{ {t.c} x = va_arg(l, {t.c}); {s.body(s.checks(t, v, "x", 0), 7000 + f.i)} }}' for t, v in zip(f.x, f.xv))
+            o.append(f'{f.ret.c if f.ret else "void"} c_v{f.i}({ps}, ...) {{ va_list l; va_start(l, a{len(f.p) - 1}); {ck} va_end(l); {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
         return '\n'.join(o) + '\n'
     def rs(s, dl):
         o = ['#![allow(warnings)]\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
@@ -94,6 +107,16 @@ class Gen:
             how = [f'c_{i}({args})', f'{me}({args})', f'{{ let p: {ty} = {me}; p({args}) }}']
             if g: how.append(f'o_{i}({me}, {args})'); how += [f'o_{i}(c_{i}, {args})'] if dl else []
             for k, h in enumerate(how): m.append(f'let x = {h}; ' + (s.body(s.checks(f.ret, f.rv, 'x', 1), 4000 + 100 * k + i) if f.ret else ''))
+        for f in s.vs:
+            x = ''.join(f', {s.lit(t, v, 1)}{"" if t.rs[0] in "*f" else t.rs}' for t, v in zip(f.x, f.xv))
+            if dl:
+                fmt = ''.join(('%.2f' if t.rs == 'f64' else '%#llx' if t.size == 8 else '%d' if t.rs == 'i32' else '%u') + ' ' for t in f.x)
+                want = ''.join((f'{v:.2f}' if t.rs == 'f64' else (f'{v & (1 << 64) - 1:#x}' if v else '0') if t.size == 8 else str(v)) + ' ' for t, v in zip(f.x, f.xv))
+                m.append(f'{{ let mut b = [1u8; 600]; let n = snprintf(&mut b as *mut u8, 600, b"{fmt}\\0" as *const u8{x}); let w = b"{want}\\0"; if n != {len(want)} {{ bad({6000 + f.i}); }} let mut i = 0; while i < {len(want) + 1} {{ if b[i] != w[i] {{ bad({7000 + f.i}); }} i += 1; }} }}')
+            else:
+                d.append(f'fn c_v{f.i}({", ".join(f"a{j}: {t.rs}" for j, t in enumerate(f.p))}, ...){" -> " + f.ret.rs if f.ret else ""};')
+                m.append(f'let x = c_v{f.i}({", ".join(s.lit(t, v, 1) for t, v in zip(f.p, f.pv))}{x}); ' + (s.body(s.checks(f.ret, f.rv, 'x', 1), 8000 + f.i) if f.ret else ''))
+        if dl: o.append('extern "C" { fn snprintf(p: *mut u8, n: usize, f: *const u8, ...) -> i32; }')
         seen, looks = set(), []
         for f in s.fns:
             if f.how == 'open' and f.p and f.p[0].rs[0] != '*' and f.p[0].rs not in seen: seen.add(f.p[0].rs); looks.append(f'impl Look for {f.p[0].rs} {{ fn look(&self) {{ let x = *self; {s.body(s.checks(f.p[0], f.pv[0], "x", 1), 5000 + f.i) if sum(q.how == "open" and bool(q.p) and q.p[0].rs == f.p[0].rs for q in s.fns) == 1 else ""} }} }}')
