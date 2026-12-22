@@ -124,7 +124,7 @@ fn lang_items(g: &G) {
         if f.intr != 0 { continue; }
         f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
             ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
-            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("intrinsics", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
         };
     }
     let l = g.lang.get_mut();
@@ -376,7 +376,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(), ctors: Default::default(),
+        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),

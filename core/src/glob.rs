@@ -297,6 +297,8 @@ pub struct G {
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
+    /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
+    pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
@@ -506,6 +508,8 @@ impl Entry<'_> {
     pub fn define(self, ns: usize, x: Def, vis: u32) -> bool { self.update(ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some(x as u64 | (vis as u64) << 32) } else { None }) }
     /// Enters `x`, or makes it visible within `vis` too if it is there.
     pub fn widen(self, g: &G, ns: usize, x: Def, vis: u32) { self.update(ns, |w| if w == 0 || g.is_visible(vis, (w >> 32) as u32) { Some(x as u64 | (vis as u64) << 32) } else { None }); }
+    /// Another definition for the same name.
+    pub fn mean(self, ns: usize, x: Def) { self.update(ns, |w| Some(w >> 32 << 32 | x as u64)); }
     /// Notes that an import may define the name.
     #[inline]
     pub fn hold(self, ns: usize) { self.update(ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some((w | mkdef(d::IMPORT, 0) as u64) + (1 << 32)) } else { None }); }
