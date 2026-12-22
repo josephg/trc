@@ -25,6 +25,8 @@ unsafe impl Sync for Img {}
 
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
 /// `fnpos[f]` holds (batch, word offset) for compiled functions.
+/// Room for the Mach-O header in front of the code.
+pub const HDR: usize = 0x400;
 pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     // Imports and stubs, in declaration order.
     let mut imps: Vec<u32> = vec![];
@@ -55,7 +57,6 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     }
     let batches = &all[..];
     // Text layout.
-    const HDR: usize = 0x400;
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = HDR;
     for b in batches { bases.push(at); at += (b.end - b.start) as usize * 4; }
@@ -109,7 +110,11 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     const ID: &[u8] = b"mini\0";
     let hoff = 20 + 88 + ID.len();
     let total = sig + hoff + nslots * 32;
-    let img = Img(reserve(total));
+    // Code that is already contiguous and in order (one worker) stays where it was generated: the image is
+    // built around it, in the room `Code` keeps in front of its buffer and after it.
+    let c0 = &cgs[batches[0].worker as usize].code;
+    let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
+    let img = Img(if inplace { c0.clear_tail(); unsafe { (c0.p as *mut u8).sub(HDR) } } else { reserve(total) });
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
@@ -151,7 +156,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
         let n = (b.end - b.start) as usize;
-        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]) as *mut u32; std::ptr::copy_nonoverlapping(c.code.p.add(b.start as usize), o, n); o };
+        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]) as *mut u32; if !inplace { std::ptr::copy_nonoverlapping(c.code.p.add(b.start as usize), o, n); } o };
         for r in &c.relocs[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let pc = bases[i] + w * 4;

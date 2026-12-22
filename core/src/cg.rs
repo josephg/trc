@@ -7,11 +7,15 @@
 use crate::{glob::*, ir::*};
 
 /// Growable raw code buffer in reserved memory.
-pub struct Code { pub p: *mut u32, pub n: usize, cap: usize }
+pub struct Code { pub p: *mut u32, pub n: usize, cap: usize, hi: usize } // hi: words before this may be nonzero
 unsafe impl Send for Code {}
 unsafe impl Sync for Code {}
 impl Code {
-    pub fn new(cap: usize) -> Self { Code { p: crate::util::reserve(cap * 4) as *mut u32, n: 0, cap } }
+    /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
+    pub fn new(cap: usize) -> Self { Code { p: unsafe { crate::util::reserve(crate::macho::HDR + cap * 4).add(crate::macho::HDR) } as *mut u32, n: 0, cap, hi: 0 } }
+    pub fn bytes(&self) -> usize { self.cap * 4 }
+    /// Erases what abandoned attempts left after the end.
+    pub fn clear_tail(&self) { if self.hi > self.n { unsafe { std::ptr::write_bytes(self.p.add(self.n), 0, self.hi - self.n) } } }
     #[inline(always)]
     fn w(&mut self, x: u32) { unsafe { *self.p.add(self.n) = x; } self.n += 1; }
     #[inline(always)]
@@ -237,7 +241,7 @@ impl Cg {
             if cap == 0 { self.go(g, b, is_main); } else { let saved = std::mem::take(&mut self.use_backup); for (i, u) in b.insts.iter_mut().zip(&saved) { i.uses = *u; } self.use_backup = saved; self.go(g, b, is_main); }
             if !self.overflow { break; }
             cap = self.nspill + 8;
-            self.code.n = n0; self.relocs.truncate(r0);
+            self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         self.stats.insts += b.insts.len(); self.stats.words += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
