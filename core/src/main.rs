@@ -887,7 +887,12 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx) {
         let t = g.traits[m.tr as usize];
         fx.enter_wf(m.b0, m.nb, None);
         for t in g.trargs(m.tr, &m.args) { let t = fx.nz(*t); fx.wf(t, m.tok); }
-        for v in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize) { let t = fx.nz(*v - 1); fx.wf(t, m.tok); }
+        for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
+            let it = t.t0 + k as u32;
+            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None); fx.gat_impl(i as u32, &m, it); }
+            let t = fx.nz(*v - 1); fx.wf(t, m.tok);
+            if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None); }
+        }
     }
 }
 
