@@ -360,6 +360,13 @@ pub mod intrinsics {
         f64::from_bits(if neg { m | 1 << 63 } else { m })
     }
     /// The orderings of atomic operations, as last type argument. rustc has const parameters for them.
+    /// Those that need a libm.
+    pub trait Libm: Copy { fn sin(self) -> Self; fn cos(self) -> Self; fn exp(self) -> Self; fn exp2(self) -> Self; fn log(self) -> Self; fn log2(self) -> Self; fn log10(self) -> Self; fn powf(self, y: Self) -> Self; }
+    macro_rules! libm { ($t:ident $($n:ident $f:ident)*) => { impl Libm for $t { $( #[inline] fn $n(self) -> $t { unsafe { super::cmath::$f(self) } } )* #[inline] fn powf(self, y: $t) -> $t { libm!(@ $t self, y) } } };
+        (@ f32 $x:expr, $y:expr) => { unsafe { super::cmath::powf($x, $y) } }; (@ f64 $x:expr, $y:expr) => { unsafe { super::cmath::pow($x, $y) } } }
+    libm! { f32 sin sinf cos cosf exp expf exp2 exp2f log logf log2 log2f log10 log10f } libm! { f64 sin sin cos cos exp exp exp2 exp2 log log log2 log2 log10 log10 }
+    #[inline] pub fn sin<T: Libm>(x: T) -> T { x.sin() } #[inline] pub fn cos<T: Libm>(x: T) -> T { x.cos() } #[inline] pub fn exp<T: Libm>(x: T) -> T { x.exp() } #[inline] pub fn exp2<T: Libm>(x: T) -> T { x.exp2() } #[inline] pub fn log<T: Libm>(x: T) -> T { x.log() } #[inline] pub fn log2<T: Libm>(x: T) -> T { x.log2() } #[inline] pub fn log10<T: Libm>(x: T) -> T { x.log10() }
+    #[inline] pub fn powf<T: Libm>(a: T, x: T) -> T { a.powf(x) }
     pub mod ord { pub struct Relaxed; pub struct Release; pub struct Acquire; pub struct AcqRel; pub struct SeqCst; }
     /// Integers in memory that others change too. What a machine has no instruction for is tried until nobody interferes; without threads nobody does.
     pub trait Atom: Copy { unsafe fn load(p: *const Self) -> Self; unsafe fn store(p: *mut Self, v: Self); unsafe fn xchg(p: *mut Self, v: Self) -> Self; unsafe fn cxchg(p: *mut Self, old: Self, v: Self) -> (Self, bool); unsafe fn xadd(p: *mut Self, v: Self) -> Self;
@@ -909,6 +916,17 @@ floats! {
     f32 [MANTISSA_DIGITS u32 = 24; DIGITS u32 = 6; EPSILON f32 = 1.19209290e-07; MIN f32 = -3.40282347e+38; MIN_POSITIVE f32 = 1.17549435e-38; MAX f32 = 3.40282347e+38; MIN_EXP i32 = -125; MAX_EXP i32 = 128; MIN_10_EXP i32 = -37; MAX_10_EXP i32 = 38;]
     f64 [MANTISSA_DIGITS u32 = 53; DIGITS u32 = 15; EPSILON f64 = 2.2204460492503131e-16; MIN f64 = -1.7976931348623157e+308; MIN_POSITIVE f64 = 2.2250738585072014e-308; MAX f64 = 1.7976931348623157e+308; MIN_EXP i32 = -1021; MAX_EXP i32 = 1024; MIN_10_EXP i32 = -307; MAX_10_EXP i32 = 308;]
 }
+/// Functions on floats that the target has in its libm, or that are in here where it has none.
+#[cfg(not(target_arch = "wasm32"))]
+mod cmath {
+    #[cfg(target_vendor = "apple")] extern "C" { pub fn cbrt(x: f64) -> f64; pub fn cbrtf(x: f32) -> f32; }
+    #[cfg(not(target_vendor = "apple"))] pub(crate) use crate::libm::{cbrt, cbrtf};
+    extern "C" {
+    pub fn acos(x: f64) -> f64; pub fn acosh(x: f64) -> f64; pub fn asin(x: f64) -> f64; pub fn asinh(x: f64) -> f64; pub fn atan(x: f64) -> f64; pub fn cosh(x: f64) -> f64; pub fn expm1(x: f64) -> f64; pub fn log1p(x: f64) -> f64; pub fn sinh(x: f64) -> f64; pub fn tan(x: f64) -> f64; pub fn tanh(x: f64) -> f64; pub fn sin(x: f64) -> f64; pub fn cos(x: f64) -> f64; pub fn exp(x: f64) -> f64; pub fn exp2(x: f64) -> f64; pub fn log(x: f64) -> f64; pub fn log2(x: f64) -> f64; pub fn log10(x: f64) -> f64; pub fn atan2(x: f64, y: f64) -> f64; pub fn hypot(x: f64, y: f64) -> f64; pub fn pow(x: f64, y: f64) -> f64;
+    pub fn acosf(x: f32) -> f32; pub fn acoshf(x: f32) -> f32; pub fn asinf(x: f32) -> f32; pub fn asinhf(x: f32) -> f32; pub fn atanf(x: f32) -> f32; pub fn coshf(x: f32) -> f32; pub fn expm1f(x: f32) -> f32; pub fn log1pf(x: f32) -> f32; pub fn sinhf(x: f32) -> f32; pub fn tanf(x: f32) -> f32; pub fn tanhf(x: f32) -> f32; pub fn sinf(x: f32) -> f32; pub fn cosf(x: f32) -> f32; pub fn expf(x: f32) -> f32; pub fn exp2f(x: f32) -> f32; pub fn logf(x: f32) -> f32; pub fn log2f(x: f32) -> f32; pub fn log10f(x: f32) -> f32; pub fn atan2f(x: f32, y: f32) -> f32; pub fn hypotf(x: f32, y: f32) -> f32; pub fn powf(x: f32, y: f32) -> f32;
+} }
+#[cfg(target_arch = "wasm32")]
+mod cmath { pub use crate::libm::*; }
 pub mod num {
     use super::{cmp::Ordering, intrinsics, mem::transmute};
     #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
@@ -986,6 +1004,16 @@ pub mod num {
         #[inline] pub const fn to_degrees(self) -> f64 { self * (180.0 / super::f64::consts::PI) }
         #[inline] pub const fn to_radians(self) -> f64 { self * (super::f64::consts::PI / 180.0) }
     }
+    macro_rules! math { ($t:ident $hypot:ident $atan2:ident $($n:ident $f:ident)*) => { impl $t {
+        #[inline] pub fn exp(self) -> $t { intrinsics::exp(self) } #[inline] pub fn exp2(self) -> $t { intrinsics::exp2(self) } #[inline] pub fn ln(self) -> $t { intrinsics::log(self) } #[inline] pub fn log2(self) -> $t { intrinsics::log2(self) } #[inline] pub fn log10(self) -> $t { intrinsics::log10(self) } #[inline] pub fn sin(self) -> $t { intrinsics::sin(self) } #[inline] pub fn cos(self) -> $t { intrinsics::cos(self) }
+        #[inline] pub fn powf(self, n: $t) -> $t { intrinsics::powf(self, n) } #[inline] pub fn log(self, base: $t) -> $t { self.ln() / base.ln() } #[inline] pub fn sin_cos(self) -> ($t, $t) { (self.sin(), self.cos()) }
+        $( #[inline] pub fn $n(self) -> $t { unsafe { super::cmath::$f(self) } } )*
+        #[inline] pub fn hypot(self, other: $t) -> $t { unsafe { super::cmath::$hypot(self, other) } } #[inline] pub fn atan2(self, other: $t) -> $t { unsafe { super::cmath::$atan2(self, other) } }
+        pub fn atanh(self) -> $t { 0.5 * ((2.0 * self) / (1.0 - self)).ln_1p() }
+        pub fn abs_sub(self, other: $t) -> $t { if self != self || other != other { self + other } else if self > other { self - other } else { 0.0 } }
+    } } }
+    math! { f32 hypotf atan2f cbrt cbrtf tan tanf asin asinf acos acosf atan atanf exp_m1 expm1f ln_1p log1pf sinh sinhf cosh coshf tanh tanhf asinh asinhf acosh acoshf }
+    math! { f64 hypot atan2 cbrt cbrt tan tan asin asin acos acos atan atan exp_m1 expm1 ln_1p log1p sinh sinh cosh cosh tanh tanh asinh asinh acosh acosh }
     // `$u`, `$i`: the unsigned and the signed type of this size, `$n` its bytes.
     macro_rules! ints { ($($t:ident $u:ident $i:ident $n:literal $k:tt)*) => { $( impl $t {
         #[inline] pub const fn min_value() -> $t { $t::MIN } #[inline] pub const fn max_value() -> $t { $t::MAX }
