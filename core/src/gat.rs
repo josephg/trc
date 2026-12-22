@@ -134,7 +134,9 @@ impl Fx<'_> {
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((0..x.np).map(|i| t::PARAM0 + im.np + i));
         let w: Vec<Bound> = g.bounds.slice(x.w0 as usize, x.nw as usize).iter().map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) }).collect();
-        // Of the impl itself they must hold, whatever the parameters are.
+        // What does not depend on its parameters must hold of the impl, the rest is up to who names it.
+        let but: Vec<Ty> = (0..im.np + x.np).map(|i| if i < im.np { t::PARAM0 + i } else { t::UNIT }).collect();
+        for b in &w { if g.subst(b.args, &but) == b.args { self.oblige(b.tr, b.args, im.tok); } }
         self.assume_all(&w);
         let own: Vec<Bound> = g.wheres.lock().unwrap().iter().filter(|w| (w.0, w.1) == (id, it)).flat_map(|w| w.2.clone()).collect();
         for b in own { self.prove(b.tr, b.args, im.tok); }

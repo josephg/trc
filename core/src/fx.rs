@@ -564,8 +564,11 @@ impl<'g> Fx<'g> {
         if self.binds.len() != old && old != 0 { fail(start, "unsupported: nested associated type constraints"); }
         b
     }
+    /// Is the lifetime at the cursor written `'r#name`? The lexer does not say.
+    #[cold]
+    fn raw_life(&self) -> bool { let q = self.g.srcpos(self.p); self.g.src[self.g.offset(q)..].starts_with(b"'r#") }
     /// Skips `for<'a>`: lifetimes are not checked.
-    fn for_lifetimes(&mut self) { if self.t() == kw(s::FOR) && self.at_lt(1) { self.p = self.g.skip_angles(self.p + 1); } }
+    fn for_lifetimes(&mut self) -> bool { let r = self.t() == kw(s::FOR) && self.at_lt(1); if r { self.p = self.g.skip_angles(self.p + 1); } r }
     /// `(T, U)`, as a list.
     fn ty_list(&mut self) -> Vec<Ty> {
         let end = self.p + (self.t() >> 6);
@@ -609,7 +612,7 @@ impl<'g> Fx<'g> {
     fn bound_list(&mut self, me: Ty, out: &mut Vec<Bound>) {
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
-            self.for_lifetimes();
+            let (mut hr, n) = (self.for_lifetimes(), out.len());
             match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::LP => {
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
@@ -623,6 +626,8 @@ impl<'g> Fx<'g> {
                 let part = self.t() & 63 == k::NTO;
                 if part { self.p += 1; }
                 let b = self.trait_ref(me);
+                // `Fn(&T)` has a `for<'a>` that is not written.
+                if b.tr.wrapping_sub(FNONCE) <= FN - FNONCE { hr |= (tk..self.p).any(|q| matches!(self.g.tok(q) & 63, k::AND | k::ANDAND | k::LIFE)); }
                 let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
                 if sized { self.sized |= me == t::PARAM0; } else { out.push(b); }
@@ -632,6 +637,7 @@ impl<'g> Fx<'g> {
                     let args = self.tuple(&[a, ty]); out.push(Bound { tr: BIND | it, args });
                 }
             } _ => return }
+            if hr { self.g.binders.lock().unwrap().extend(&out[n..]); }
             if self.t() == k::ADDEQ { self.eqp = self.p; return; }
             if !self.eat(k::PLUS) { return; }
         }
@@ -659,7 +665,7 @@ impl<'g> Fx<'g> {
     pub fn where_bounds(&mut self, out: &mut Vec<Bound>) {
         if !self.eat(kw(s::WHERE)) { return; }
         while !matches!(self.t() & 63, k::LC | k::SEMI) {
-            if self.t() & 63 == k::LIFE { while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.p += 1; } } else { self.for_lifetimes(); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); }
+            if self.t() & 63 == k::LIFE { while matches!(self.t() & 63, k::LIFE | k::COLON | k::PLUS) { self.p += 1; } } else { let (hr, n) = (self.for_lifetimes(), out.len()); let me = self.ty_unsized(); self.want(k::COLON, "`:`"); self.bound_list(me, out); if hr { self.g.binders.lock().unwrap().extend(&out[n..]); } }
             if !self.eat(k::COMMA) { if !matches!(self.t() & 63, k::LC | k::SEMI) { self.err("expected `,` or `{`"); } break; }
         }
     }
@@ -886,11 +892,37 @@ impl<'g> Fx<'g> {
         let gv = self.app_args(t);
         for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); }
     }
+    /// Requires what the traits in bounds require besides their supertraits, which the bounds imply, and that all their types are well-formed.
+    pub fn wf_bounds(&mut self, b0: u32, nb: u32, tk: u32) {
+        let g = self.g;
+        for b in g.bounds.slice(b0 as usize, nb as usize) {
+            // As in rustc, nothing is asked of those with `for<'a>`.
+            if g.binders.lock().unwrap().contains(b) { continue; }
+            let a = self.nz(b.args);
+            self.wf(a, tk);
+            if b.tr & BIND != 0 || a & LOCAL != 0 { continue; }
+            let t = &g.traits[b.tr as usize];
+            let me = if t.ns != t.nb { self.identity(b.tr) } else { NONE };
+            for r in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
+                // What a trait says of its own associated types is implied too.
+                if let Tk::Proj(it, a) = g.tys[(g.bself(r) & BASE) as usize] { if g.atys[it as usize].tr == b.tr && self.own_split(it, a).0 == me { continue; } }
+                let x = g.subst(r.args, g.trargs(b.tr, &a)); self.oblige(r.tr, x, tk);
+            }
+        }
+    }
+    /// `Self: Tr` in trait `tr` itself. Its supertraits may name associated types of its parameters.
+    pub fn assume_self(&mut self, tr: u32) {
+        let g = self.g;
+        let t = &g.traits[tr as usize];
+        let l = g.bounds.slice(t.b0 as usize, t.nb as usize);
+        if t.np > 1 && l[..t.ns as usize].iter().any(|b| g.hasj(b.args)) { for b in &l[t.ns as usize..] { if !g.hasj(b.args) { self.assume(*b); } } }
+        let args = self.identity(tr); self.assume(Bound { tr, args });
+    }
     /// The bounds a fn may rely on.
     fn assume_fn(&mut self, f: &Func) {
         let g = self.g;
         self.scope_item(f.tr);
-        if let Some(tr) = f.of_trait() { let args = self.identity(tr); self.assume(Bound { tr, args }); }
+        if let Some(tr) = f.of_trait() { self.assume_self(tr); }
         self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
     }
     /// What item belongs to: `Func::tr`.
@@ -1189,7 +1221,12 @@ impl<'g> Fx<'g> {
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if g.atys[t.t0 as usize + i].np == 0 { self.nz(*v - 1); } }
-        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) { self.prove(b.tr, g.subst(b.args, g.trargs(im.tr, &im.args)), im.tok); }
+        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
+            let a = g.subst(b.args, g.trargs(im.tr, &im.args));
+            self.prove(b.tr, a, im.tok);
+            // Those of the supertraits too: an impl of one may lean on this one.
+            if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 { self.supers(b.tr, a, im.tok, 0); }
+        }
         for it in t.t0..t.t0 + t.nt {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
@@ -1199,8 +1236,18 @@ impl<'g> Fx<'g> {
             self.env.truncate(e); self.seenp.truncate(s);
         }
     }
+    #[cold]
+    fn supers(&mut self, tr: u32, a: Ty, tk: u32, depth: u32) {
+        let g = self.g;
+        let t = &g.traits[tr as usize];
+        for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
+            let a = self.nz(g.subst(b.args, g.trargs(tr, &a)));
+            self.oblige(b.tr, a, tk);
+            if b.tr & BIND == 0 && depth < 16 { self.supers(b.tr, a, tk, depth + 1); }
+        }
+    }
     /// The scope of a type outside bodies that must be well-formed, see `wf`.
-    pub fn enter_wf(&mut self, b0: u32, nb: u32, f: Option<&Func>) { self.reset(); self.inbody = true; if let Some(f) = f { self.assume_fn(f); } else { self.assume_all(self.g.bounds.slice(b0 as usize, nb as usize)); } }
+    pub fn enter_wf(&mut self, b0: u32, nb: u32, f: Option<&Func>, tk: u32) { self.reset(); self.inbody = true; self.p = tk + 1; if let Some(f) = f { self.assume_fn(f); } else { self.assume_all(self.g.bounds.slice(b0 as usize, nb as usize)); } }
     /// Fails unless `args: tr` follows from the bounds in scope.
     pub fn demand(&mut self, tr: u32, args: Ty, tk: u32) { self.oblige(tr, args, tk); }
     /// Item `sym` of a trait that `ty` implements, by a bound or a trait in scope.
@@ -2976,7 +3023,7 @@ impl<'g> Fx<'g> {
             k::LB => self.array(want, dst),
             k::LC => self.block(want, dst),
             k::OR | k::OROR => self.closure(want, dst),
-            k::LIFE => { if t >> 6 <= s::UNDERSCORE { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
+            k::LIFE => { if t >> 6 <= s::UNDERSCORE && !self.raw_life() { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE => { self.p += 1; E { ty: t::BOOL, v: S(self.imm((t == kw(s::TRUE)) as i64)) } }
                 s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::NPRE.. => self.path_expr(want, dst),
@@ -3115,7 +3162,7 @@ impl<'g> Fx<'g> {
                 if matches!(e.v, M(..)) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
             _ if self.t() == k::HASH && self.p == tk + 1 && self.g.name(self.g.tok(tk) >> 6) == "builtin" => self.offset_of(),
-            _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))),
+            _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name({ let t = self.g.tok(self.p - 1); if matches!(t & 63, k::IDENT | k::KW) { t } else { self.g.tok(tk) } } >> 6))),
         }
     }
     /// Evaluates an expression straight into a field or element.
@@ -3489,7 +3536,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn let_chain_on(&mut self, start: u32, guard: bool, m: usize, mut l: Vec<(u32, usize)>) -> u32 {
         if self.t() == k::ANDAND {
-            if !guard && !self.g.since2024() { self.err("let chains are only allowed in Rust 2024 or later"); }
+            if !guard && !self.g.since2024() { let mut q = start; if self.g.tok(q) != kw(s::LET) { q = self.p; while self.g.tok(q) != kw(s::LET) { q += 1; } } fail(q, "let chains are only allowed in Rust 2024 or later"); }
             let mut q = start; while q < self.p { let t = self.g.tok(q); if t == k::OROR { fail(q, "`||` operators are not supported in let chain conditions"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
         }
         let div = self.div;
@@ -4200,7 +4247,13 @@ impl<'g> Fx<'g> {
         ty
     }
     /// Alias `a` with arguments `l`. `open`: they may be left out, and are inferred then.
-    fn applied_alias(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
+    fn applied_alias(&mut self, a: usize, l: Vec<Ty>, tk: u32, open: bool) -> Ty {
+        let t = self.applied_alias1(a, l, tk, open);
+        // The bounds of an alias are not checked, but those of the type it stands for are.
+        if self.inbody && *self.g.adtb { self.wf(t, tk); }
+        t
+    }
+    fn applied_alias1(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
         let np = self.g.aliases[a].np;
         if np == 0 && l.is_empty() { return ty; }
