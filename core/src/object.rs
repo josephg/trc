@@ -710,7 +710,20 @@ impl Fx<'_> {
         self.by_kind(ty, |s| if s.dynamic(ty) { s.load(t::USIZE, m, 2 * pw) } else { let e = s.meta_call(FALIGN, ty, &[m], t::USIZE); s.s(e) }, |s| s.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0))
     }
     /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is known of it.
-    pub(super) fn end_at(&mut self, ty: Ty, p: Ref, m: Ref) -> Ref { if self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); self.round(p, al) }
+    /// `pack`: what the struct is packed to.
+    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 1 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
+    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, pack as i64, op::LE) } }
+    /// `a`, if it is so to `b`, or `b`.
+    fn choose(&mut self, a: Ref, b: i64, how: u8) -> Ref {
+        let b = self.imm(b);
+        let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
+        self.set(r, a);
+        let c = self.bin(how, t::USIZE, a, b);
+        self.br(true, c, end);
+        self.set(r, b);
+        self.bind(end);
+        mk(LOC, r)
+    }
     /// Drops the value of type `ty` at `p` with metadata `m`.
     #[cold]
     pub(super) fn drop_with(&mut self, ty: Ty, p: Ref, m: Ref) { if self.nd(ty) { self.meta_call(FDROPM, ty, &[p, m], t::UNIT); } }
@@ -736,24 +749,22 @@ impl Fx<'_> {
     fn dyn_size(&mut self, f: u32, t: Ty, m: Ref) -> Ref {
         let g = self.g;
         let va = self.load(t::USIZE, m, 2 * g.pw);
-        let al = self.imm(g.layout(t).align as i64);
-        if f == FALIGN {
-            // The greater of the two.
-            let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
-            self.set(r, va);
-            let c = self.bin(op::GE, t::USIZE, va, al);
-            self.br(true, c, end);
-            self.set(r, al);
-            self.bind(end);
-            return mk(LOC, r);
-        }
-        // Each struct that is the last field of another is aligned to at least what the object is.
-        let (mut x, mut u) = (self.imm(0), t);
-        while !g.is_dyn(u) { let (i, n) = self.last_field(u); let o = self.imm(g.field_off(u, i) as i64); x = self.e2(op::WADD, t::USIZE, x, o); x = self.round(x, va); u = n; }
-        let n = self.load(t::USIZE, m, g.pw);
-        let x = self.e2(op::WADD, t::USIZE, x, n);
-        let x = self.round(x, al);
-        self.round(x, va)
+        let r = self.dyn_layout(t, va, m, f == FSIZE);
+        if f == FALIGN { r.0 } else { r.1 }
+    }
+    /// The alignment and size of a value of type `t`, the object at the end of which is aligned to `va`.
+    fn dyn_layout(&mut self, t: Ty, va: Ref, m: Ref, size: bool) -> (Ref, Ref) {
+        let g = self.g;
+        if g.is_dyn(t) { return (va, if size { self.load(t::USIZE, m, g.pw) } else { NOREF }); }
+        let (i, n) = self.last_field(t);
+        let (al, sz) = self.dyn_layout(n, va, m, size);
+        let end = self.at_most(al, g.packed_to(t));
+        let al = self.choose(end, g.layout(t).align as i64, op::GE);
+        if !size { return (al, NOREF); }
+        let o = self.imm(g.field_off(t, i) as i64);
+        let x = self.round(o, end);
+        let x = self.e2(op::WADD, t::USIZE, x, sz);
+        (al, self.round(x, al))
     }
     fn drop_body(&mut self, t: Ty, p: Ref, m: Ref) {
         let g = self.g;
@@ -809,7 +820,7 @@ impl Fx<'_> {
         for (_, i, ty) in g.drop_fields(t) {
             let o = self.imm(g.field_off(t, i) as i64);
             let q = self.e2(op::WADD, t::USIZE, p, o);
-            if i == last.0 { let q = self.end_at(ty, q, m); self.drop_with(ty, q, m); } else { whole(self, ty, q); }
+            if i == last.0 { let q = self.end_at(ty, g.packed_to(t), q, m); self.drop_with(ty, q, m); } else { whole(self, ty, q); }
         }
     }
 }
