@@ -77,17 +77,16 @@ pub fn disc(g: &G, v: usize) -> i64 {
     // The last one at or before `v` that is known or written.
     let mut i = v;
     while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
-    let ty = if a.repr != 0 { a.repr } else { t::ISIZE };
     let x = g.variants.at(i);
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, a.ty, ty);
+        let (d, p) = anon(g, x.tok, a.module, a.ty, t::ISIZE);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
         x.disc = d;
     }
     x.state = 2;
-    let (mut d, top) = (x.disc, { let l = g.layout(ty); (u64::MAX >> (64 - 8 * l.size + (l.kind >> 2 & 1) as u32)) as i64 });
+    let (mut d, top) = (x.disc, if g.pw == 8 { i64::MAX } else { i32::MAX as i64 });
     for j in i + 1..=v {
         if d == top { fail(a.tok, format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
         d += 1;
