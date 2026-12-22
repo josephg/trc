@@ -197,7 +197,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     for i in g.mac.defs.len()..g.mac.list.len() { g.mac.defs.push(unsafe { (*g.mac.list.read(i as u32)).def() }); }
     plain(unsafe { std::slice::from_raw_parts_mut(g.tys.raw().add(g.base.tys as usize) as *mut Tk, g.tys.len() - g.base.tys as usize) });
     let below = base.map_or(vec![], |b| b.row());
-    let was = |f: fn(&Image) -> usize| below.iter().map(|m| f(m)).sum::<usize>();
     let info = {
         let (mut files, mut cuts): (Vec<(&'static File, (String, u64, u64, u32))>, Vec<[u64; 5]>) = (vec![], vec![]);
         for c in g.files.all().into_iter().filter(|c| c.base >= g.base.tok) {
@@ -206,7 +205,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
         }
         let mut ctors: Vec<_> = g.ctors.lock().unwrap().iter().map(|x| (*x.0, *x.1)).filter(|x| x.1 >= g.base.fns).collect();
         ctors.sort_unstable();
-        Info { below: base.map(|b| (if b.is_core() { String::new() } else { b.path.clone() }, b.head.sum)), krate: g.crates.last().unwrap().clone(), files: files.into_iter().map(|f| f.1).collect(), cuts, log: g.mac.log[was(|m| m.info.log.len())..].to_vec(), exports: g.exports.lock().unwrap()[was(|m| m.info.exports.len())..].to_vec(), ctors, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
+        Info { below: base.map(|b| (if b.is_core() { String::new() } else { b.path.clone() }, b.head.sum)), krate: g.crates.last().unwrap().clone(), files: files.into_iter().map(|f| f.1).collect(), cuts, log: g.mac.log.iter().filter(|x| x.0 >= if x.0 < X0 { g.base.tok } else { g.base.xtok }).copied().collect(), exports: g.exports.lock().unwrap()[below.iter().map(|m| m.info.exports.len()).sum()..].to_vec(), ctors, lang: [g.core.0, if g.core.0 == *g.root { g.modules.len() as u32 - g.core.0 } else { g.core.1 }, *g.prel].into_iter().chain(*g.lang).collect() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -424,6 +423,8 @@ impl Image {
             let files: Vec<&'static File> = i.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
             g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut { s: c[0] as usize, e: c[1] as usize, base: c[2] as u32, n: c[3] as u32, file: files[c[4] as usize], offs: Default::default() }))));
         }
+        // By position: expansions are behind all text.
+        g.mac.log.get_mut().sort_by_key(|x| x.0);
         Ok(())
     }
 }
