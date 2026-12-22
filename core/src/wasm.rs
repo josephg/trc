@@ -10,7 +10,7 @@ use std::sync::Mutex;
 /// Relocation targets beside those of `cg`: types of indirect calls, from `isigs`; `RPANIC` is one of `HELP`.
 pub const RSIG: u32 = RPANIC | 1 << 29;
 /// Fns of the runtime that generated code calls.
-pub const HELP: [&str; 3] = ["panic", "umul", "smul"];
+pub const HELP: [&str; 3] = ["__panic", "__umul", "__smul"];
 const I32: u8 = 0; const I64: u8 = 1;
 /// Parameters and results of a function: result (0 none, 1 i32, 2 i64, 3 two i32), number of parameters, then a bit for each: i64.
 /// With more than `SMAX` parameters: `1 << 63` and a place in `MANY`, where that is for the first of them, and the types of the others.
@@ -21,7 +21,7 @@ static MANY: Mutex<Vec<(Sig, Vec<u8>)>> = Mutex::new(vec![]);
 #[inline]
 fn add(s: &mut (Sig, Vec<u8>), i: usize, ty: u8) { if i < SMAX { s.0 = s.0 + 4 | (ty as u64) << (8 + i); } else { s.1.push(ty); } }
 #[inline]
-fn sig(s: (Sig, Vec<u8>)) -> Sig { if s.1.is_empty() { return s.0; } let mut m = MANY.lock().unwrap(); 1 << 63 | m.iter().position(|x| *x == s).unwrap_or_else(|| { m.push(s); m.len() - 1 }) as u64 }
+fn sig(s: (Sig, Vec<u8>)) -> Sig { if s.1.is_empty() { return s.0; } if s.1.len() > 1000 - SMAX { fail(0, "unsupported: more than 1000 parameters on wasm"); } let mut m = MANY.lock().unwrap(); 1 << 63 | m.iter().position(|x| *x == s).unwrap_or_else(|| { m.push(s); m.len() - 1 }) as u64 }
 /// Result, as in `Sig`, and types of the parameters.
 pub fn parts(s: Sig) -> (u64, Vec<u8>) {
     let (s, more) = if s >> 63 != 0 { MANY.lock().unwrap()[(s & !(1 << 63)) as usize].clone() } else { (s, vec![]) };
@@ -266,6 +266,7 @@ impl Wasm {
         if self.cold { self.op(END); self.bl(RPANIC); self.op(0); }
         self.op(END);
         let body = self.code.n - n0 - GAP;
+        if self.nloc > 50_000 || body > 7_600_000 { fail(0, "unsupported: function too large for wasm"); } // for all engines
         self.code.n = n0;
         let groups = std::mem::take(&mut self.groups);
         let size = |v: u32| (32 - (v | 1).leading_zeros()).div_ceil(7) as usize;
@@ -291,8 +292,9 @@ impl Wasm {
     fn order(&mut self, b: &Ir) {
         self.seq.clear();
         if b.hops.is_empty() { return; }
-        let mut i = 0;
-        while i < b.insts.len() { self.seq.push(i as u32); i += 1; if let Some(h) = b.hops.iter().find(|h| h.0 as usize == i) { i = h.1 as usize; } }
+        let (mut hops, mut i) = (b.hops.to_vec(), 0);
+        hops.sort_by_key(|h| h.0);
+        while i < b.insts.len() { let h = hops.get(hops.partition_point(|h| h.0 as usize <= i)); self.seq.extend(i as u32..h.map_or(b.insts.len() as u32, |h| h.0)); i = h.map_or(b.insts.len(), |h| h.1 as usize); }
     }
     fn len(&self, b: &Ir) -> usize { if self.seq.is_empty() { b.insts.len() } else { self.seq.len() } }
     #[inline]
@@ -353,7 +355,7 @@ impl Wasm {
     }
     /// Closes the loops whose last jump is instruction `i`.
     fn loops(&mut self, i: usize) {
-        while let Some(&l) = self.ctrl.last() { if l >= NONE - 1 || self.last[l as usize] != i as u32 + 1 || self.pos[l as usize] > i as u32 { break; } self.ctrl.pop(); self.last[l as usize] = 0; self.op(END); }
+        while let Some(&l) = self.ctrl.last() { if l >= NONE - 1 || self.last[l as usize] != i as u32 + 1 || self.pos[l as usize] > i as u32 { break; } self.spill(0); self.ctrl.pop(); self.last[l as usize] = 0; self.op(END); }
     }
     /// Skips unreachable instructions after a jump.
     fn skip(&mut self, b: &Ir, i: usize, next: &mut usize) -> usize {
@@ -623,8 +625,6 @@ impl Wasm {
                 match b.cval(y) {
                     Some(v) if v != 0 && !(sg && v == -1) => { self.take2(b, x, y, ty); self.num(o, ty); }
                     c => {
-                        let n = self.pending(b, x).then(|| self.st.len());
-                        let _ = n;
                         let m = self.dup(b, y, ty);
                         let n = self.dup(b, x, ty);
                         if c != Some(-1) { self.get(m); self.num(EQZ, ty); self.trap(); }

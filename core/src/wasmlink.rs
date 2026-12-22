@@ -11,7 +11,9 @@ pub fn runtime(t: &crate::target::Target) -> &'static str {
     if t.arch != crate::target::Arch::Wasm32 { return ""; }
     if t.name == "wasm32-wasip1" { RT } else { RT.split_once("//---").unwrap().0 }
 }
-const OWN: [&str; 5] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base"];
+const OWN: [&str; 7] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill"];
+
+const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 2, 1, 1, 3 << 2, 3 << 2];
 
 fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
 /// A constant expression or operand: `i32.const v`.
@@ -31,11 +33,15 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let mut fidx = vec![0u32; g.fns.len()];
     let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.name(g.fns[f].name); find(n).is_none() && !OWN.contains(&n) }).collect();
     let mut imports: Vec<(&str, usize)> = vec![];
-    if !outside.is_empty() {
+    // Unlike elsewhere, a call only works with the types that the fn has.
+    let mut seen: HashMap<&str, Sig> = HashMap::new();
+    let clash: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.name(g.fns[f].name); let s = imported(g, f as u32); s != *seen.entry(n).or_insert_with(|| find(n).map(|f| imported(g, f as u32)).or_else(|| OWN.iter().position(|x| *x == n).map(|i| OWNSIG[i])).unwrap_or(s)) }).collect();
+    if !outside.is_empty() || !clash.is_empty() {
         // Only those that something refers to: a module does not start if one of its imports does not exist.
         let mut used = vec![false; g.fns.len()];
         for b in &all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { let k = r.target >> 30; let t = r.target & 0x3fff_ffff; if (k == 0 || k == 3) && t & RINST == 0 { used[t as usize] = true; } } }
         for x in fnobjs.iter() { if x.1 & RINST == 0 { used[x.1 as usize] = true; } }
+        for &f in &clash { if used[f] { fail(g.fns[f].sig, format!("`{}` has another signature elsewhere, or in the library: not possible on wasm", g.name(g.fns[f].name))); } }
         for &f in &outside { if used[f] { let n = g.name(g.fns[f].name); let i = imports.iter().position(|x| x.0 == n).unwrap_or_else(|| { imports.push((n, f)); imports.len() - 1 }); fidx[f] = i as u32; } }
     }
     let base = imports.len() as u32;
@@ -61,7 +67,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let mut enter = |t: u32| { let f = func(t); *slot.entry(f).or_insert_with(|| { table.push(f); table.len() as u32 }) };
     let imp_ty: Vec<u32> = imports.iter().map(|i| ty(imported(g, i.1 as u32))).collect();
     let mut sec_fn = vec![];
-    for s in [0, 0, 1 | 1 << 2, 1, 1].iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
+    for s in OWNSIG.iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
     let mut oaddr = vec![0u32; g.objs.len()];
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = enter(x.1); } }
     let mut ity: Vec<Vec<u32>> = cgs.iter().map(|c| vec![NONE; c.isigs.len()]).collect();
@@ -106,7 +112,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
         let mut f = vec![0];
-        match i { 0 => { call(&mut f, find("panic")); f.push(0); } 1 => { call(&mut f, Some(*g.main as usize)); call(&mut f, find("flush")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), _ => cons(&mut f, heap) }
+        match i { 0 => { call(&mut f, find("__panic")); f.push(0); } 1 => { call(&mut f, Some(*g.main as usize)); call(&mut f, find("__flush")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();
