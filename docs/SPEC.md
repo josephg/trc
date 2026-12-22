@@ -107,7 +107,8 @@ Impl        = "impl" Generics? Type "{" ( OuterAttr* Vis? ( Fn | Const ) )* "}"
 Const       = "const" IDENT ":" Type "=" Expr ";"
 Static      = "static" "mut"? IDENT ":" Type "=" Expr ";"
 TypeAlias   = "type" IDENT Generics? "=" Type ";"
-ExternBlock = "unsafe"? "extern" STRING? "{" ExternFn* "}"
+ExternBlock = "unsafe"? "extern" STRING? "{" ( ExternFn | ExternStatic )* "}"    // after `unsafe extern`, `safe` or `unsafe` may stand before `fn` and `static`
+ExternStatic = "static" "mut"? IDENT ":" Type ";"
 ExternFn    = OuterAttr* Vis? "fn" IDENT "(" ( ( IDENT | "_" ) ":" Type ),* ")" ( "->" ( Type | "!" ) )? ";"
 Generics    = "<" LIFETIME,* ">"                (* Tier 0: lifetimes only; extended in 11.1 *)
 ```
@@ -400,7 +401,11 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
 - `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
 - `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
-- `static mut` is an ordinary place. Any use but `&raw` of all of it needs `unsafe`. Mutability is unchecked.
+- A static of an `extern` block is the static of this program with that name for the linker (`no_mangle`, `export_name`, `link_name`), else one of a library that is there when the program starts; on wasm that is an error. Constants
+  may take its address, not read it.
+- Imports that only code refers to that `main` does not get to are left out, so they need not exist; not on wasm, where they are imported all the same.
+- An error while a constant is evaluated is reported at the statement of its initialiser that was running.
+- `static mut` is an ordinary place. Any use but `&raw` of all of it needs `unsafe`, and so for statics of `extern` blocks that are not `safe`. Mutability is unchecked.
 
 ### 6.6 Method calls
 To resolve `e.m(args)` with `e: T`, build the candidate types: `T`, then repeatedly strip one `&`/`&mut` (not raw
@@ -452,7 +457,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
 - A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
-- Not checked: `Sync` of statics. Missing: statics in `extern` blocks ("unsupported").
+- Not checked: `Sync` of statics.
 
 ## 8. Evaluation
 

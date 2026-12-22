@@ -146,7 +146,7 @@ impl Fx<'_> {
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if let Some(v) = plain { self.pool.push(body); return E { ty, v: S(self.imm(v)) }; }
         let np = self.psc.len() as u32;
-        let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, val: 0, obj: 0, scalar: false, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
+        let c = g.consts.extend(&[Konst { name: s::UNDERSCORE, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
         let a = self.intern_tuple(&l);

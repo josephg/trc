@@ -1,0 +1,4 @@
+extern "C" { fn putchar(c: i32) -> i32; } fn out(n: i64) { if n > 9 { out(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
+const Z: i64 = 5; mod m { #[macro_export] macro_rules! mk { ($n:ident, $($a:ident)*) => { fn $n<T: Copy>($($a: T),*) -> [T; 0 $(+ { let _ = stringify!($a); 1 })*] { fn z() -> i64 { $crate::Z } let _ = z(); [$($a),*] } } } }
+fn go<T: Copy>(t: T) -> usize { macro_rules! two { ($e:expr) => { { fn len<U>(x: &[U]) -> usize { x.len() + Z as usize } len(&$e) } } } mk!(tri, a b c); two!(tri(t, t, t)) + two!([1u8]) }
+fn main() { out(go(1u8) as i64); let v = 3; macro_rules! cl { ($x:expr) => { (|| { const K: i64 = Z * 2; fn k() -> i64 { K + Z } $x + k() + v })() } } out(cl!(v * 2)); macro_rules! rec { () => { 0 }; ($h:tt $($t:tt)*) => { { fn one() -> i64 { 1 } one() + rec!($($t)*) } } } out(rec!(a b c d e)); }
