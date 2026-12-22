@@ -1,23 +1,24 @@
 #!/bin/bash
 # tools/pgo.sh [OPTIONS] : profile-guided release build. Builds an instrumented compiler, trains it on fixed programs and builds
-# again with the merged profile. Result: target/pgo/core/derust-pgo. `cargo build --release` stays the quick everyday build.
+# again with the merged profile, in about 15 s (leaf) or 25 s (M1). Result: target/pgo/core/derust-pgo.
+#   --release         for shipping: link-time optimisation in the final build too (no faster so far, but 3 s slower to build), and
+#                     check that the result compiles every training program to the same bytes as the instrumented compiler
 #   --src DIR         tree to build (default: this one); the training programs always come from the tree this script is in
 #   --out DIR         working directory and home of the result (default: SRC/target/pgo/CRATE)
 #   --crate baseline  build the control compiler instead of core
-#   --skip A,B,..     leave these training programs out. A program that is rejected, crashes or takes over 10 s fails the build.
-#   --probe           build only the instrumented compiler, and write the programs it rejects to OUT/rejects, for --skip. Builds that
-#                     are to be compared need the same set: probe all, skip the union (tools/leaf.sh does). Crashes still fail.
+#   --skip A,B,..     leave these training programs out. A program that is rejected, crashes or takes over 10 s fails the build; all
+#                     rejected ones are listed, also in OUT/rejects. Builds that are to be compared need the same set, so skip them
+#                     in every one of these builds (tools/leaf.sh does).
 #   --list            print the training set and exit
-#   --lock FILE       hold flock on FILE during each step that loads the machine, and let others in between the steps
 #   --seed N          first minigen seed (default 9000); only for measuring how much the choice of programs matters
 #   --recipe-id       print a hash of the recipe, its programs and the toolchain, for use as a cache key, and exit
 # LLVM_PROFDATA overrides the search for an llvm-profdata of rustc's LLVM version.
 set -euo pipefail
 die() { echo "pgo.sh: $*" >&2; exit 1; }
 trap 'echo "pgo.sh: failed at line $LINENO, no binary was produced" >&2' ERR
-R=$(cd "$(dirname "$0")/.." && pwd) src= out= crate=core skip= probe= list= lock= seed=9000 id=
+R=$(cd "$(dirname "$0")/.." && pwd) src= out= crate=core skip= list= release= seed=9000 id=
 while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; --crate) crate=$2; shift;; --seed) seed=$2; shift;;
-  --skip) skip=$2; shift;; --probe) probe=1;; --list) list=1;; --lock) lock=$2; shift;; --recipe-id) id=1;; *) sed -n 2,14p "$0"; exit 2;; esac; shift; done
+  --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,15p "$0"; exit 2;; esac; shift; done
 
 # --- The recipe. Never train on what the benchmarks measure: k10, k100, m1 and gen-s1..s3 (seeds 1-3) stay out. ---
 TESTS="run panic run_generics"           # directories in tests/ whose programs all compile
@@ -36,7 +37,7 @@ fuzz      --fuzz --lines 600
 fuzz_p    --fuzz --panics --lines 600
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed.
-RUNS="1 4 8"                             # thread counts, one training run each
+RUNS="1 4"                               # thread counts, one training run each
 # ---
 
 if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do cat tests/$d/*.rs; done; cat tools/gen/Cargo.* tools/gen/src/*.rs; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
@@ -62,9 +63,9 @@ if [ -n "${LLVM_PROFDATA:-}" ]; then matches "$LLVM_PROFDATA" || die "$LLVM_PROF
     if [ -x "$p" ] && matches "$p"; then pd=$p; break; fi; done; fi
 [ -n "$pd" ] || die "no llvm-profdata for LLVM $llvm (rustup component llvm-tools, or set LLVM_PROFDATA)"
 
-# The pause lets those who wait for the lock have it; without it the next step would take it straight back.
-hold() { [ -z "$lock" ] || { exec 9>> "$lock"; flock 9; }; }
-release() { [ -z "$lock" ] || { exec 9>&-; sleep 0.3; }; }
+# lap NAME: adds the time since the last lap to NAME in the report.
+now() { perl -MTime::HiRes=time -e 'printf "%d", 1000 * time'; }
+t0=$(now) laps=; lap() { local t; t=$(now); laps="$laps  $1 $(((t - t0) / 1000)).$(((t - t0) % 1000 / 100))"; t0=$t; }
 limited() { perl -e 'alarm 10; exec @ARGV or exit 127' "$@"; } # macOS has no timeout(1)
 flags() { local s= f; for f in "$@"; do s="$s${s:+,}\"$f\""; done; echo "target.$host.rustflags=[$s]"; }
 # The configuration cargo really passes, as rustc sees it, must not differ from a plain build's.
@@ -77,21 +78,20 @@ stage() { # DIR FLAG.. : builds the crate with extra flags
 }
 
 # Both the generator and the instrumented compiler are cheap to keep: cargo rebuilds them when their sources change.
-hold
-(cargo build --release --offline --manifest-path "$R/tools/gen/Cargo.toml" --target-dir "$out/gen" > "$out/gen.log" 2>&1) & gen=$!
+(cargo build --release --offline --manifest-path "$R/tools/gen/Cargo.toml" --target-dir "$R/tools/gen/target" > "$out/gen.log" 2>&1) & gen=$!
 # Exact counters whatever the threads do; no value profiles, which depend on the order of events.
-stage instr "-Cprofile-generate=$out/raw" -Cllvm-args=-instrprof-atomic-counter-update-all -Cllvm-args=-disable-vp=true
-wait $gen || { cat "$out/gen.log" >&2; die "minigen build failed"; }
-release; hold
-
+# No link-time optimisation or debug info: instrumentation happens before, so the profile is the same. They must be set with these
+# flags: cargo's profile settings are part of the symbol names, and with other names the profile would not apply.
+stage instr "-Cprofile-generate=$out/raw" -Cllvm-args=-instrprof-atomic-counter-update-all -Cllvm-args=-disable-vp=true -Cdebuginfo=0 -Clto=off
+lap instr; wait $gen || { cat "$out/gen.log" >&2; die "minigen build failed"; }; lap minigen
 mkdir -p "$out/in"; rm -f "$out"/in/*.rs
 while read -r n opts; do
-  limited "$out/gen/release/minigen" $opts --seed $seed -o "$out/in/$n.rs" > "$out/gen.log" 2>&1 || { cat "$out/gen.log" >&2; die "minigen $opts failed"; }
+  limited "$R/tools/gen/target/release/minigen" $opts --seed $seed -o "$out/in/$n.rs" > "$out/gen.log" 2>&1 || { cat "$out/gen.log" >&2; die "minigen $opts failed"; }
   seed=$((seed + 1))
 done < <(programs)
 file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.rs";; esac; }
 
-raws=() par=() i=0; : > "$out/rejects.new"
+lap programs; raws=() par=() i=0; : > "$out/rejects.new"
 for n in "${names[@]}"; do
   f=$(file "$n") i=$((i + 1)) k=0
   for j in $RUNS; do t="-j $j"; [ $crate = core ] || t= # baseline has no -j
@@ -99,15 +99,15 @@ for n in "${names[@]}"; do
     LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t > /dev/null 2> "$out/run.log" || r=$?
     case $r in 0) ;; 142) die "$n: the instrumented compiler took over 10 s ($t)";;
       1) if grep -q 'internal compiler error' "$out/run.log" || ! grep -q 'error: ' "$out/run.log"; then head -5 "$out/run.log" >&2; die "$n: the instrumented compiler failed ($t)"; fi
-         [ -n "$probe" ] || { head -5 "$out/run.log" >&2; die "$n: rejected by the compiler ($t); see --skip and --probe"; }
-         echo "pgo.sh: $n is rejected: $(head -1 "$out/run.log")"; echo "$n" >> "$out/rejects.new"; break;;
+         echo "pgo.sh: $n is rejected: $(head -1 "$out/run.log")" >&2; echo "$n" >> "$out/rejects.new"; break;;
       *) head -5 "$out/run.log" >&2; die "$n: the instrumented compiler crashed with status $r ($t)";; esac
     [ -s "$raw" ] || die "$n: no profile was written ($t)"
     if [ $k = 0 ]; then raws+=("$raw"); else par+=("$raw"); fi; k=$((k + 1))
   done
 done
-if [ -n "$probe" ]; then mv "$out/rejects.new" "$out/rejects"; echo "probed: $(wc -l < "$out/rejects" | tr -d ' ') of ${#names[@]} programs rejected"; exit; fi
+if [ -s "$out/rejects.new" ]; then mv "$out/rejects.new" "$out/rejects"; die "programs were rejected; for all builds to be compared, use --skip $(paste -sd, "$out/rejects")"; fi
 
+lap train
 # Serial runs give the same counts every time, parallel runs do not, and the smallest difference changes the binary. So parallel
 # runs contribute only the functions that no serial run enters, with counts rounded to a power of two
 # and rare events (lost races) dropped.
@@ -134,15 +134,16 @@ P
 prof=$out/$(git hash-object "$out/new.profdata" | cut -c1-16).profdata # a new name when the content changes, so that cargo sees it
 mv "$out/new.profdata" "$prof"
 nf=$("$pd" show "$prof" | sed -n 's/^Total functions: //p'); [ "${nf:-0}" -gt 100 ] || die "the merged profile covers only ${nf:-0} functions"
-release; hold
-
-stage use "-Cprofile-use=$prof" -Cllvm-args=-disable-vp=true -Cllvm-args=-pgo-warn-missing-function
+lap merge
+opt=(); [ -n "$release" ] || opt=(-Clto=off)
+stage use "-Cprofile-use=$prof" -Cllvm-args=-disable-vp=true -Cllvm-args=-pgo-warn-missing-function ${opt[@]+"${opt[@]}"}
 # LLVM reports a function whose profile is stale or missing. A few unexecuted ones that stage 1 inlined away are normal.
 grep -E '^warning: .*(profil|hash mismatch|prof data)' "$out/use.log" > "$out/warn.log" || true
 bad=$(grep -vc 'no profile data available .* up to 0 count discarded' "$out/warn.log" || true) none=$(($(wc -l < "$out/warn.log") - bad))
 [ "$bad" = 0 ] && [ $none -lt $((nf / 50)) ] || { grep -v ' up to 0 count' "$out/warn.log" | head -5 >&2; die "stale profile: $bad functions do not match, $none of $nf are missing"; }
-i=0
-for n in "${names[@]}"; do i=$((i + 1)) # the optimised compiler must produce what the instrumented one did
+lap build; i=0
+[ -z "$release" ] || for n in "${names[@]}"; do i=$((i + 1)) # the optimised compiler must produce what the instrumented one did
   limited "$out/use/release/$name" "$(file "$n")" -o "$out/exe/pgo" $([ $crate != core ] || echo -j 1) > /dev/null 2>&1 && cmp -s "$out/exe/pgo" "$out/exe/$i" || die "$n: the PGO binary fails or its output differs"; done
+[ -z "$release" ] || lap verify; echo "seconds:$laps"
 cp "$out/use/release/$name" "$out/$name-pgo.new"; mv "$out/$name-pgo.new" "$out/$name-pgo"
 echo "built $out/$name-pgo (trained on ${#names[@]} programs${skip:+, without $skip}, $nf functions, profile $(basename "$prof" .profdata))"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """bench.py [-n RUNS] [-j THREADS,..] [-c CPUS] [-m 1] compiler[,compiler..] file...  : per-phase minimum over runs (ms).
--c pins to a taskset CPU list; on Linux, -j 1 is pinned to CPU 2 by default. -m 1 adds phase medians. Then: median, quartiles, max, ns per token."""
+-c pins to a taskset CPU list; on Linux the default is CPU 2 for -j 1 and 0-7 up to -j 8. -m 1 adds phase medians. Then: median, quartiles, max, ns per token."""
 import subprocess,sys,re,os,tempfile,shutil
 a=sys.argv[1:]; n=15; js=['1','8']; cpus=None; meds=False
 while a and a[0].startswith('-'):
@@ -17,7 +17,7 @@ out=os.path.join(tempfile.gettempdir(),'bench.out')
 for f in a[1:]:
     print(os.path.basename(f))
     for j in js:
-        acc={}; pin=cpus or (j=='1' and shutil.which('taskset') and '2'); pre=['taskset','-c',pin] if pin else []
+        acc={}; pin=cpus or (shutil.which('taskset') and ('2' if j=='1' else '0-7' if int(j)<9 else None)); pre=['taskset','-c',pin] if pin else []
         for r in range(n):            # interleave compilers so that noise hits all of them
             for c in a[0].split(','):
                 e=subprocess.run(pre+[c,f,'-o',out,'-j',j,'--time'],capture_output=True,text=True)
