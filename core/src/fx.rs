@@ -3333,7 +3333,8 @@ impl<'g> Fx<'g> {
                 if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
                 self.want(k::SEMI, "`;`"); self.discard::<DR>(e); continue;
             }
-            if self.macs {
+            // A call, or a path to one: core has macros, so there always are some.
+            if self.macs && (t & 63 == k::MACID || t == k::PATH || self.peek(1) == k::PATH) {
                 match self.mac_stmt(end, up, want, dst) {
                     0 => {}
                     1 => continue,
@@ -3747,7 +3748,7 @@ impl<'g> Fx<'g> {
             let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if fun.cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
-        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); self.derived(f, &l, &pls); self.pls = pls; return self.finish(); }
+        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fun.ret, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
         for i in 0..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             let ty = ptys[i as usize];
