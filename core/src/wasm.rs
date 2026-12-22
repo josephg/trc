@@ -72,7 +72,8 @@ impl Gen for Wasm {
         if self.tmp.len() < b.insts.len() { self.tmp.resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 }); }
         let rt = res(g, b.ltres, b.ret);
         self.order(b);
-        self.nest(b);
+        self.kinds.clear(); self.kinds.extend(b.locals.iter().map(|l| if l.ty == NONE { 0 } else { match g.layout(res(g, b.ltres, l.ty)).kind { 0 => g.pk, k => k } }));
+        self.nest(g, b);
         let sig = self.homes(g, b, rt);
         self.enter(g, b);
         self.ctrl.clear(); self.ctrl.push(NONE);
@@ -273,10 +274,10 @@ impl Wasm {
     fn falls(&self, b: &Ir, p: usize, l: u32) -> bool { p + 1 < self.len(b) && { let x = b.insts[self.sq(p + 1)]; x.op == op::LABEL && root(b, x.a) == l } }
     /// The next label.
     fn after(&self, b: &Ir, p: usize) -> usize { let mut j = p + 1; while j < self.len(b) && b.insts[self.sq(j)].op != op::LABEL { j += 1; } j }
-    /// Which blocks and loops to open where, from the order of the labels. A block ends at its label and begins at the start of the
+    /// Besides the kinds of locals: which blocks and loops to open where, from the order of the labels. A block ends at its label and begins at the start of the
     /// basic block of the first jump to it, a loop spans from its label to the last jump back; where two would cross, the later one
     /// begins earlier.
-    fn nest(&mut self, b: &Ir) {
+    fn nest(&mut self, g: &G, b: &Ir) {
         self.start.clear(); self.evs.clear(); self.top.clear(); self.cold = false;
         let nl = b.labels.len();
         self.first.clear(); self.first.resize(nl, NONE); self.last.clear(); self.last.resize(nl, 0); self.pos.clear(); self.pos.resize(nl, NONE);
@@ -284,8 +285,12 @@ impl Wasm {
         let (n, mut p, mut bb) = (self.len(b), 0, 0u32);
         let jump = |s: &mut Self, l: u32, p: usize, bb: u32| { let l = root(b, l) as usize; if s.pos[l] != NONE { s.last[l] = p as u32 + 1; } else if s.first[l] == NONE { s.first[l] = bb; } s.evs.push((p as u32, l as u32)); };
         while p < n {
-            let ins = b.insts[self.sq(p)];
+            let i = self.sq(p);
+            let ins = b.insts[i];
+            // Locals for values that live longer than temporaries do have no type of their own.
+            if ins.x & CROSS != 0 && ins.uses != 0 { let l = cross(b, i); if self.kinds[l] == 0 { self.kinds[l] = self.made(g, b, i); } }
             match ins.op {
+                op::SET => { let l = ins.a as usize; if self.kinds[l] == 0 { self.kinds[l] = match rk(ins.b) { TMP => self.made(g, b, ri(ins.b)), LOC => self.kinds[ri(ins.b)], _ => 0 }; } }
                 op::LABEL => { let l = root(b, ins.a) as usize; if self.pos[l] == NONE { self.pos[l] = p as u32; } bb = 2 * p as u32 + 1; self.evs.push((p as u32, l as u32)); }
                 op::BRT | op::BRF => { jump(self, ins.b, p, bb); bb = 2 * p as u32 + 2; }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
@@ -337,13 +342,11 @@ impl Wasm {
         let n = b.locals.len();
         self.leaf = b.ncalls == 0;
         self.home.clear(); self.home.resize(n, i32::MAX);
-        self.kinds.clear(); self.kinds.resize(n, 0);
         let (mut mem, mut pair) = (0u32, false);
         for i in 0..n {
             let l = b.locals[i];
             let unused = l.end == 0 && l.weight == 0 && !pair;
             let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
-            self.kinds[i] = if l.ty == NONE { 0 } else if lay.kind != 0 { lay.kind } else { g.pk };
             if unused { continue; }
             if l.flags & DFLAG != 0 { self.kinds[i] = 8; if g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = 0; } }
             else if l.flags & MEM != 0 || pair {
@@ -352,11 +355,6 @@ impl Wasm {
                 self.home[i] = !(mem as i32); mem += sz;
                 pair = l.flags & PAIR != 0;
             } else { self.home[i] = 0; }
-        }
-        // Locals for values that live longer than temporaries do have no type of their own.
-        for (i, ins) in b.insts.iter().enumerate() {
-            let (l, k) = if ins.x & CROSS != 0 && ins.uses != 0 { (cross(b, i), NONE) } else if ins.op == op::SET { (ins.a as usize, ins.b) } else { continue };
-            if self.kinds[l] == 0 { self.kinds[l] = if k == NONE { self.made(g, b, i) } else { match rk(k) { TMP => self.made(g, b, ri(k)), LOC => self.kinds[ri(k)], _ => 0 } }; }
         }
         for k in &mut self.kinds { if *k == 0 { *k = g.pk; } }
         // What has no size needs an address too.
