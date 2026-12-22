@@ -182,7 +182,7 @@ fn begins_type(t: u32) -> bool {
         k::KW => path_kw(t) || matches!(t >> 6, s::UNDERSCORE | s::FOR | s::IMPL | s::FN | s::UNSAFE | s::EXTERN | s::TYPEOF | s::DYN), _ => false }
 }
 /// Does an expression that starts like this end with its block, where a statement may start?
-fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) }
+fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::TRY) }
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
@@ -254,6 +254,7 @@ impl Skim<'_> {
                 s::TRUE | s::FALSE | s::UNDERSCORE => q + 1,
                 s::SELF | s::SELFTY | s::SUPER | s::CRATE | s::NPRE.. => self.path_expr(q, ns),
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
+                s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
                 s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } self.body(q) }
                 s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && self.t(q) & 63 == k::LC) { self.expr(q, ns) } else { q } }

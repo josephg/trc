@@ -169,7 +169,7 @@ Stmt      = ";"
           | "let" PatNoAlt ( ":" Type )? ( "=" Expr ( "else" Block )? )? ";"   (* `else`: the pattern may fail; the block has type `!` *)
           | BlockLike                           (* no ";" needed *)
           | Expr ";"
-BlockLike = Block | "unsafe" Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
+BlockLike = Block | "unsafe" Block | "try" ( "bikeshed" Type )? Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
 ```
 
 **Block-like statement rule.** When a statement starts with a `BlockLike`:
@@ -690,6 +690,8 @@ variant's fields for enums). References and raw pointers never drop.
   `let _ = value();` drops at once.
 - **Labelled blocks**: what the tail of `'a: { .. }` borrows for a `let` lives on as for any block, but not what `break 'a &x()` borrows. Before edition 2024 the other temporaries of the tail live as long as
   those of the statement around the block, also if a `break 'a` in the tail leaves it after they were made; one before that means that they never are.
+- **`try` blocks** (unstable; core uses them): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
+  is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
 - **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot

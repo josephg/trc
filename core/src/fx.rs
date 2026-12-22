@@ -87,6 +87,12 @@ enum Pick { No, Builtin, Env(usize), Impl(u32, u32), Maybe }
 #[derive(Clone, Copy)]
 struct Frame { after: u32, end: u32, want: Ty, dst: Dst, last: bool, semi: bool }
 struct LoopCx { due: usize, broken: bool /* there is a `break`, not counting those whose value diverges */, label: u32, brk: u32, cont: u32, res: E, dst: Dst, slot: u32, want: Ty, hint: Ty, is_loop: bool, mem: bool, never: bool }
+/// `LoopCx::label` of a `try` block, and of one with a type.
+const TRY: u32 = u32::MAX;
+const TRYBIKE: u32 = u32::MAX - 1;
+impl LoopCx {
+    fn sofar(&self) -> Merge { Merge { out: self.brk, back: false, code: false, ty: self.res.ty(), want: self.want, hint: self.hint, dst: self.dst, slot: self.slot, any: self.res.v() != Unit, mem: self.mem, never: self.never } }
+}
 /// A place to go back to (`rewind`).
 struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32 }
 /// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`)
@@ -3102,6 +3108,7 @@ impl<'g> Fx<'g> {
                 s::CONST if self.peek(1) & 63 == k::LC => self.inline_const(want),
                 s::UNSAFE => { self.p += 1; let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
                 s::LOOP | s::WHILE | s::FOR => self.looplike(0, want, dst),
+                s::TRY if self.peek(1) & 63 == k::LC || self.bikeshed(self.p + 1) => self.try_(want, dst),
                 s::RETURN => {
                     if self.cmode { self.err("return statement outside of function body"); }
                     self.p += 1;
@@ -3115,7 +3122,7 @@ impl<'g> Fx<'g> {
                 }
                 s::BREAK | s::CONTINUE => {
                     self.p += 1;
-                    let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { self.cx.len().checked_sub(1) };
+                    let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { self.cx.iter().rposition(|c| c.label < TRYBIKE) };
                     let Some(i) = i else { fail(tk, "break or continue outside of a loop") };
                     if self.cx[i].cont == NONE && (t == kw(s::CONTINUE) || self.g.tok(self.p - 1) & 63 != k::LIFE) { fail(tk, if t == kw(s::CONTINUE) && self.g.tok(self.p - 1) & 63 == k::LIFE { "`continue` pointing to a labeled block" } else { "unlabeled `break` or `continue` inside of a labeled block" }); }
                     if t == kw(s::CONTINUE) { let m = self.cx[i].due; self.exit_to(m); let c = self.cx[i].cont; self.jmp(c); self.div = true; return Self::never(); }
@@ -3550,6 +3557,43 @@ impl<'g> Fx<'g> {
             }
         }
     }
+    /// `try { .. }`, `try bikeshed TYPE { .. }`: a labelled block that `?` leaves.
+    #[cold]
+    #[inline(never)]
+    fn try_(&mut self, want: Ty, dst: Dst) -> E {
+        let tk = self.p;
+        self.p += 1;
+        // Its value goes to a fn that wraps it, so no `let` extends what it borrows.
+        (self.d.ext, self.d.under) = (false, false);
+        let mut want = if want == NONE { self.newvar(false) } else { want };
+        let mut label = TRY;
+        if self.t() & 63 != k::LC { self.p += 1; label = TRYBIKE; want = self.ty(); }
+        if self.kind_of_try(want).is_none() && !self.is_var(want) { fail(tk, "a `try` block must return `Result` or `Option`"); }
+        self.labelled(label, want, dst)
+    }
+    fn bikeshed(&self, q: u32) -> bool { let t = self.g.tok(q); t & 63 == k::IDENT && self.g.name(t >> 6) == "bikeshed" }
+    /// The number of `Option` or `Result` if `t` is one of them.
+    fn kind_of_try(&self, t: Ty) -> Option<u32> { self.adt_of(self.sh(t)).filter(|a| *a == self.lang(La::OPTION) || *a == self.lang(La::RESULT)) }
+    /// The block of the `try` that is entry `i` of `cx`; its value as that of the whole.
+    fn try_tail(&mut self, i: usize) -> E {
+        let (tk, ty, s0) = (self.p, self.cx[i].hint, self.due());
+        let good = |s: &Self| s.kind_of_try(ty).map(|a| { let v = s.g.adts[a as usize].variants + (a == s.lang(La::OPTION)) as u32; (v, s.g.variants[v as usize].fields) });
+        let payload = |s: &mut Self, f: u32| { let gv = s.app_args(ty); let t = s.g.fields[f as usize].ty; s.inst(t, gv) };
+        let w = match good(self) { Some((_, f)) => payload(self, f), None => NONE };
+        let e = self.block(w, ND);
+        if self.sh(e.ty()) == t::NEVER { return e; }
+        let Some((v, f)) = good(self) else { fail(tk, if self.is_var(ty) { "type annotations needed" } else { "a `try` block must return `Result` or `Option`" }) };
+        let fty = payload(self, f);
+        let e = self.coerce(e, fty);
+        let e = self.rv(e);
+        let (ds, r) = self.aggdst(ty, ND);
+        let (_, p, off) = self.fplace(ty, ds.p, ds.off, f);
+        self.put(Dst { p, off }, e);
+        if self.dr { self.part(fty, p, off); }
+        self.tag(mkdef(d::VARIANT, v), ds);
+        self.land(s0);
+        E::new(ty, r)
+    }
     fn merged(&mut self, m: Merge, outer: Dst) -> E {
         if !m.any { return Self::never(); }
         if m.never && self.is_var(m.ty) { self.divs.push(m.ty); }
@@ -3845,13 +3889,16 @@ impl<'g> Fx<'g> {
         let (mut q, mut alts) = (self.p, false);
         loop { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::OR => alts |= q != self.p, k::FATARROW | k::EOF | k::RC => return None, k::KW if t == kw(s::IF) => { let inner = self.ambiguous(self.p, q, false); if (alts || inner) && self.let_ahead(q + 1) { return self.one_of(q, inner); } return (alts || inner).then_some((q, inner)); } _ => {} } q += 1; }
     }
-    fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) || t == kw(s::CONST) && self.g.tok(p + 1) & 63 == k::LC }
+    fn is_blocklike(&self, p: u32) -> bool { let t = self.g.tok(p); t & 63 == k::LC || t & 63 == k::LIFE || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::TRY) || t == kw(s::CONST) && self.g.tok(p + 1) & 63 == k::LC }
     /// Leaves loop or block `i` with the value at the cursor, if any; `whole`: a labelled block, with its own value.
     fn break_(&mut self, i: usize, whole: bool) {
-        let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never } };
-        let mut m = sofar(self);
+        let m = self.cx[i].sofar();
         self.div = false;
-        let e = if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.block(w, d); m = sofar(self); e } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
+        let e = if whole && self.cx[i].label >= TRYBIKE { self.try_tail(i) } else if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.block(w, d) } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } self.expr(w, d) };
+        self.break_with(i, e);
+    }
+    fn break_with(&mut self, i: usize, e: E) {
+        let mut m = self.cx[i].sofar();
         let due = self.cx[i].due;
         if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_cx(due, i); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_cx(due, i); }
         self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
@@ -4138,9 +4185,9 @@ impl<'g> Fx<'g> {
                     k::LP | k::LB | k::NTO => { q += (t >> 6) + 1; due = false; }
                     k::EOF | k::RC => return q,
                     k::KW => match t >> 6 {
-                        s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE | s::CONST => { q = self.stmt_end(q); due = false; }
+                        s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE | s::CONST | s::TRY => { q = self.stmt_end(q); due = false; }
                         s::LET => q = self.pat_end(q, k::EQ),
-                        x => { q += 1; due = !matches!(x, s::TRUE | s::FALSE | s::SELF | s::SELFTY); }
+                        x => { q += 1; due = !matches!(x, s::TRUE | s::FALSE | s::SELF | s::SELFTY | s::UNDERSCORE); }
                     },
                     k::ODD => q += 1,
                     x => { q += 1; due = !(k::IDENT..=k::BSTR).contains(&x); }
