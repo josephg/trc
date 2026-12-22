@@ -98,6 +98,7 @@ impl G {
             s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE | s::EXTERN => true,
             s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
+            s::MACRO => n & 63 == k::IDENT,
             s::UNSAFE => n & 63 != k::LC,
             _ => false,
         }

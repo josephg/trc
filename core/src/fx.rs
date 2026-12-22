@@ -102,6 +102,8 @@ pub struct Fx<'g> {
     /// The last expression in the block read last, or its `}`: for messages.
     tail: u32,
     macs: bool, // are there any?
+    /// Tokens from here on may be of a `macro`: `X0`, or `NONE` if there is none. While a path is read as one there: the module that the code is in, else `NONE`.
+    sited: u32, home: u32,
     #[allow(clippy::box_collection)] // to keep this struct small
     up: Box<Vec<Frame>>,
     pub module: u32,
@@ -275,7 +277,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             asked: Default::default(), fatv: vec![], pk: false, jl: vec![(0, 0)], unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
@@ -357,7 +359,7 @@ impl<'g> Fx<'g> {
     fn see_field(&self, f: &Field, tk: u32) { if !self.g.open(f.vis) && f.vis != self.module { self.see_field1(f, tk); } }
     #[cold]
     fn see_field1(&self, f: &Field, tk: u32) {
-        if !self.g.sees(f.vis & !LEAK, self.module) { fail(tk, format!("field `{}` is private", if f.name < NKW { f.name.to_string() } else { self.g.name(f.name).to_string() })); }
+        if !self.sees_at(f.vis & !LEAK, tk) { fail(tk, format!("field `{}` is private", if f.name < NKW { f.name.to_string() } else { self.g.name(f.name).to_string() })); }
         self.see_ty(f.ty, tk);
     }
     /// The module around `x`, for `super`.
@@ -2706,7 +2708,22 @@ impl<'g> Fx<'g> {
     fn close(&mut self, end: u32, e: E) -> E { if self.p != end { self.err("expected `)`"); } self.p += 1; e }
 
     // ---- paths
-    fn path(&mut self) -> P {
+    fn path(&mut self) -> P { if self.p >= self.sited { return self.at_site(|s| s.path1()); } self.path1() }
+    /// Reads the path at the cursor, which is in an expansion, with `f`: names in it may be those that a `macro` sees.
+    #[cold]
+    fn at_site<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let old = (self.module, self.home);
+        let m = if self.home == NONE { self.module } else { self.home };
+        let s = self.g.near(self.p, m, self.t() >> 6);
+        (self.module, self.home) = (s, if s == m { NONE } else { m });
+        let r = f(self);
+        (self.module, self.home) = old;
+        r
+    }
+    /// Can what is visible in `vis` be seen from the token at `tk`?
+    #[cold]
+    fn sees_at(&self, vis: u32, tk: u32) -> bool { let m = if self.home == NONE { self.module } else { self.home }; self.g.sees(vis, if tk >= self.sited { self.g.site(tk, m) } else { m }) }
+    fn path1(&mut self) -> P {
         let t = self.t();
         let sym = t >> 6;
         let start = self.p;
@@ -3125,12 +3142,14 @@ impl<'g> Fx<'g> {
     }
     /// Evaluates an expression straight into a field or element.
     fn init(&mut self, ty: Ty, d: Dst) { let e = self.expr(ty, d); let e = self.coerce(e, ty); self.put(d, e); }
+    /// The name of the field whose value or pattern is at the cursor, or if it has none, what is before that: who wrote it may use the field.
+    pub(super) fn field_tok(&self) -> u32 { if self.g.tok(self.p - 1) == k::COLON { self.p - 2 } else if self.p >= self.sited { self.p - 1 } else { self.p } }
     /// Same for field `fi` of a value of type `ty` being built at `ds`.
     fn finit(&mut self, ty: Ty, ds: Dst, fi: u32) {
-        if self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].np == 0) { let f = self.g.fields[fi as usize]; self.see_field(&f, self.p); self.init(f.ty, Dst { p: ds.p, off: ds.off + f.off }); if self.dr { self.part(f.ty, ds.p, ds.off + f.off); } return; }
+        if self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].np == 0) { let f = self.g.fields[fi as usize]; self.see_field(&f, self.field_tok()); self.init(f.ty, Dst { p: ds.p, off: ds.off + f.off }); if self.dr { self.part(f.ty, ds.p, ds.off + f.off); } return; }
         // The offset may depend on what this very expression infers, so evaluate first.
         let f = self.g.fields[fi as usize];
-        self.see_field(&f, self.p);
+        self.see_field(&f, self.field_tok());
         let fty = if ty & LOCAL == 0 && self.g.canon(ty) { self.nz(f.ty) } else { let gv = self.app_args(ty); self.inst(f.ty, gv) };
         let e = self.expr(fty, ND);
         let e = self.coerce(e, fty);
@@ -4279,7 +4298,8 @@ impl<'g> Fx<'g> {
                     if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 == 0 || !matches!(dk(self.first(self.module, sym, 0)), d::TYPE | d::ALIAS)) { if x.2 != 0 { if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) { fail(start, format!("expected type, found const parameter `{}`", self.g.name(sym))); } self.cargs = true; } return x.1; } }
                     if sym == s::SELFTY && self.self_ty != NONE { return self.self_ty; }
                     if sym != s::SELFTY && !self.at_lt(0) {
-                        let cur = self.first(self.module, sym, 0);
+                        let m = if start >= self.sited { self.g.near(start, if self.home == NONE { self.module } else { self.home }, sym) } else { self.module };
+                        let cur = self.first(m, sym, 0);
                         if dk(cur) == d::TYPE { return if di(cur) < t::NPRIM as usize { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &[]) }; }
                     }
                 } else {
@@ -4296,7 +4316,8 @@ impl<'g> Fx<'g> {
     }
 
     /// Rest of a path to a type or trait whose first token `t` was consumed.
-    fn tpath(&mut self, t: u32) -> Def {
+    fn tpath(&mut self, t: u32) -> Def { if self.p > self.sited { self.p -= 1; return self.at_site(|s| { s.p += 1; s.tpath1(t) }); } self.tpath1(t) }
+    fn tpath1(&mut self, t: u32) -> Def {
         let sym = t >> 6;
         let mut cur = if t == k::PATH { let n = self.ident(); self.g.outside(self.module, n) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
         let mut sup = t == kw(s::SUPER) || t == kw(s::SELF);

@@ -24,10 +24,10 @@ macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel
 syms! { NPRE:
   // The first 16: those that items begin with, and rare ones; see `itemlike`
   CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type"
-  USE "use" ABSTRACT "abstract" BECOME "become" BOX "box" DO "do" FINAL "final"
+  USE "use" MACRO "macro" BECOME "become" BOX "box" DO "do" FINAL "final"
   AS "as" ASYNC "async" AWAIT "await" BREAK "break" CONTINUE "continue" CRATE "crate" DYN "dyn" ELSE "else" FALSE "false" FOR "for" IF "if"
   IN "in" LET "let" LOOP "loop" MATCH "match" MOVE "move" MUT "mut" PUB "pub" REF "ref" RETURN "return" SELFTY "Self" SELF "self"
-  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" MACRO "macro" OVERRIDE "override" PRIV "priv" TRY "try"
+  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract" OVERRIDE "override" PRIV "priv" TRY "try"
   TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_"
   BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
@@ -44,7 +44,7 @@ syms! { NPRE:
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" }
 /// Keywords that items begin with, as bits.
-pub const ITEMS: u64 = 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
+pub const ITEMS: u64 = 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
 /// Is `t` one of the first 16 keywords, as all in `ITEMS` are? For many tokens at once.
 #[inline]
 pub const fn itemlike(t: u32) -> bool { t.wrapping_sub(k::KW) & !(15 << 6) == 0 }
