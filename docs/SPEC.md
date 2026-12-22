@@ -649,6 +649,9 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   implements all of it coerce to it, `dyn B` to `dyn A` if `A` is a supertrait, structs by their last field, and auto traits can be dropped. `dyn A` has the methods of `A` and its supertraits
   without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. `self` may have another type if it
   leads to `Self` by `Deref` through pointers, `Pin` and other types with `LegacyReceiver` (E0307, E0658); in an object it must be one that converts. A fn with `self` by value makes no trait unfit, but it cannot be called on an object (E0161).
+  An object has its trait only if its associated types satisfy the bounds that the trait has for them.
+- **Casts between raw pointers of two words**: if the one does not coerce to the other, both must end in the same kind of type: `str` or a slice, the same parameter, or objects of the same trait
+  with the same arguments, where the target has no auto trait that the source lacks (E0606, E0607, E0804). To a pointer of one word always.
 - **Coercion of structs**: `S<T>` to `S<U>` with an impl of `CoerceUnsized`: the one field that differs is coerced, the others are copied.
 - No higher-ranked bounds except in `dyn` and `Fn`, no specialisation.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
