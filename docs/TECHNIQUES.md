@@ -23,7 +23,7 @@ Contents: 1 Summary. 2 Concepts. 3 Architecture. 4 Techniques. 5 What did not wo
 derust is a compiler written from scratch in Rust, about 5,100 lines, with no dependencies outside the standard library. With traits, closures and `Drop` it is about 8,900.
 
 - **Input:** one UTF-8 file in "Mini", a strict subset of Rust 2021. A valid Mini program is also accepted by `rustc` and behaves the same.
-- **Output:** a complete, ad-hoc signed arm64 Mach-O executable for macOS. No assembler, linker or signing tool runs. On x86-64 Linux the compiler is a cross-compiler that writes the same arm64 file, byte for byte.
+- **Output:** a complete, ad-hoc signed arm64 Mach-O executable for macOS. No assembler, linker or signing tool runs. On x86-64 Linux the compiler is a cross-compiler that writes the same arm64 file, byte for byte. (Since then it also writes ELF executables for x86-64 Linux and FreeBSD, and wasm modules, all from every host: docs/design/targets.md.)
 - **Implemented language:** modules, `use` with groups, globs and re-exports, visibility for globs; all integer types, `bool`, `char`, `str`, references, raw pointers, slices, arrays, tuples; structs, enums with payloads, inherent impls, associated consts; local type inference with integer variables; Rust's coercions for this subset; patterns with default binding modes, alternatives, guards, ranges and `@`; loops with labels and `break` values; consts and statics with compile-time evaluation; checked arithmetic, bounds checks and shift checks that exit with status 101; `extern "C"` calls to libc; generic functions, structs, enums and inherent impls with turbofish; and, in `730a98b`, traits with static dispatch, closures, function pointers and `Drop`.
 
 ### 1.2 What the compiler does not do

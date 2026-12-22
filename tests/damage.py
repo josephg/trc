@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as T:
     w('copy', good)
     if run('main.rs', '--extern', 'a=copy', '-o', 'ok2')[0] != 0 or open(f'{T}/ok', 'rb').read() != open(f'{T}/ok2', 'rb').read(): bad.append('a copy is not as good')
     rejected('no such file', 'main.rs', '--extern', 'a=nothing', say='cannot read'); rejected('source', 'main.rs', '--extern', 'a=a.rs', say='not a library'); rejected('a directory', 'main.rs', '--extern', 'a=.')
-    for t in 'x86_64-unknown-linux-gnu', 'wasm32-wasip1', 'aarch64-apple-darwin':
+    for t in 'x86_64-unknown-linux-gnu', 'x86_64-unknown-freebsd', 'wasm32-wasip1', 'aarch64-apple-darwin':
         assert lib('a', '--target', t)[0] == 0
         u = 'wasm32-unknown-unknown' if 'wasm' in t else 'wasm32-wasip1'
         rejected('for ' + t, 'main.rs', '--target', u, '--extern', 'a=liba', say='it is for the target')
