@@ -113,6 +113,7 @@ fn lex_all(g: &G, len: usize, threads: usize) -> Result<Vec<collect::Chunk>, Com
         let res = par::map(threads, g.chunks.len(), |_| (), |_, i| {
             let (s, e, _) = g.chunks[i];
             let (base, mut l) = (s + i, lex::Loose::default());
+            if g.chunks.len() > 1 { soon_used(unsafe { (tp as *mut u32).add(base) } as *mut u8, (e - s) / 2); }
             let n = lex::lex(g.src, s, e, unsafe { (tp as *mut u32).add(base) }, &g.syms, None, Some(&mut l)).map_err(|e| Some(e))?;
             if g.syms.full.load(Relaxed) || l.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != lex::kw(lex::s::MOD)) { return Err(None); }
             Ok((n, l, guard(|| collect::walk(g, base as u32, (base + n) as u32))))
@@ -149,7 +150,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let x0 = ptok + mac::PTOKS;
     if x0 >= lex::XMAX / 2 { eprintln!("error: {input}: file too large"); return 1; }
     let more = (2 * lex::XMAX - ptok) * 4;
-    let toks = if threads > 1 && len < 4 << 20 { reserve(ptok * 4 + more) } else { reserve_more(ptok * 4, len / 2, more) } as *mut u32;
+    let toks = if threads > 1 { reserve(ptok * 4 + more) } else { reserve_more(ptok * 4, len / 2, more) } as *mut u32;
     let cap = len + (1 << 22); // a token has at least a byte; macros make more than there is in the source
     let g = G {
         src, toks, syms: Phase::new(lex::Syms::new(len, 1, threads == 1)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
