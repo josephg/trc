@@ -2872,14 +2872,16 @@ impl<'g> Fx<'g> {
         let old = std::mem::replace(&mut self.cmode, true);
         let dr = std::mem::replace(&mut self.dr, false);
         let holes = std::mem::replace(&mut self.holes, true);
-        let p = self.p;
+        let (p, checks) = (self.p, self.chk.len());
         let e = self.expr(t::USIZE, ND);
         let e = self.coerce(e, t::USIZE);
         (self.cmode, self.holes) = (old, holes);
         self.dr = dr;
         let r = self.s(e);
-        // What does not fold on the way is run.
-        let v = self.b.cval(r).unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, self.self_ty, t::USIZE).0);
+        // What does not fold on the way is run; so is what has a pattern to check, which only the end of a body does.
+        let known = self.b.cval(r).filter(|_| self.chk.len() == checks);
+        self.chk.truncate(checks);
+        let v = known.unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, self.self_ty, t::USIZE).0);
         if (0..1 << 31).contains(&v) { v as u32 } else { self.err("expected constant array length") }
     }
 
