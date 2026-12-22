@@ -2375,9 +2375,9 @@ impl<'g> Fx<'g> {
         self.pre(E { ty, v: L(r, 0) })
     }
     fn const_place(&mut self, c: usize) -> E {
-        if self.g.consts[c].state != 2 { crate::ceval::eval(self.g, c); }
+        // Constants only read a static when they are run.
+        if self.g.consts[c].state != 2 { if self.g.consts[c].kind != 0 { crate::ceval::place(self.g, c); } else { crate::ceval::eval(self.g, c); } }
         let c = &self.g.consts[c];
-        if self.cmode && c.kind != 0 { self.err("constants cannot refer to statics"); }
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);
         E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }

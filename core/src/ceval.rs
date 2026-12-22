@@ -22,6 +22,33 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     fx.safe = true; let r = f(fx); fx.safe = false;
     r
 }
+/// The object of a static whose value may not be known yet, and its type.
+#[cold]
+pub fn place(g: &G, c: usize) {
+    let kc = g.consts.at(c);
+    if kc.obj != 0 { return; }
+    let old = kc.state;
+    // `val` tells that the type is known.
+    if kc.val == 0 {
+        if old == 1 { cycle(g, c as u32); }
+        kc.state = 1;
+        let g: &'static G = unsafe { &*(g as *const G) };
+        let mut fx = evaluator(g);
+        kc.ty = head(g, &mut fx, kc);
+        POOL.with(|p| p.borrow_mut().push(fx));
+        (kc.state, kc.val) = (old, 1);
+    }
+    kc.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false, own: c as u32 + 1 });
+}
+/// Before a constant reads from the object `o`: that may be a static.
+fn seen(g: &G, o: u32, tk: u32, cst: bool) -> &Obj {
+    let own = unsafe { (*g.objs[o as usize]).own };
+    if own != 0 {
+        if cst && g.consts[own as usize - 1].kind == 2 { fail(tk, "constant accesses mutable global memory"); }
+        eval(g, own as usize - 1);
+    }
+    unsafe { &*g.objs[o as usize] }
+}
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
     if kc.state == 1 { cycle(g, c as u32); }
@@ -31,6 +58,7 @@ pub fn eval(g: &G, c: usize) {
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
+        kc.val = 1;
         if !fx.at_eq() { fail(fx.p, "expected `=`"); }
         fx.p += 1;
         fx.cmode = true;
@@ -40,14 +68,21 @@ pub fn eval(g: &G, c: usize) {
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
     let kd = g.layout(ty).kind;
-    if v.is_some() && fx.b.ndrops != 0 { fx.store_init(ty); run(g, &fx.b.ir(), kc.tok, false); }
+    let mut o0 = kc.obj;
+    if v.is_some() && works(&fx) { fx.store_init(ty); run(g, &fx.b.ir(), kc.tok, kc.kind == 0); }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
-        if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false }); }
+        if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: 0 }); }
     } else {
         fx.store_init(ty);
         kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0);
     }
+    if o0 == 0 { o0 = kc.obj; } else if kc.obj != o0 {
+        // Something refers to it already.
+        let (old, new) = unsafe { (&mut *g.objs[o0 as usize].cast_mut(), &mut *g.objs[kc.obj as usize].cast_mut()) };
+        (old.bytes, old.relocs, old.align, kc.obj) = (std::mem::take(&mut new.bytes), std::mem::take(&mut new.relocs), new.align, o0);
+    }
+    if kc.kind != 0 { unsafe { (*g.objs[o0 as usize].cast_mut()).own = c as u32 + 1; } }
     kc.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
@@ -56,10 +91,11 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
+    let v = if works(&fx) { None } else { v };
     let v = v.unwrap_or_else(|| {
         fx.finish();
         fx.store_init(ty);
-        let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, false) as usize] };
+        let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, true) as usize] };
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
         let n = 1 << (kd & 3);
         x[..n].copy_from_slice(&o.bytes[..n]);
@@ -235,12 +271,15 @@ pub fn obj(g: &G, i: u32) -> u32 {
     if o.load(Acquire) == 0 {
         let _held = ACTIVE.with(|a| a.borrow().is_empty()).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
         // Only a scalar has none.
-        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true }), Release); }
+        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: 0 }), Release); }
     }
     o.load(Acquire)
 }
 
 /// Interprets the body; local 0 holds the result. Returns the global object.
+/// Does an initialiser whose value is known do more than to compute that?
+fn works(fx: &Fx) -> bool { fx.b.ndrops != 0 || fx.b.insts.iter().any(|i| !matches!(i.op, op::NOP | op::LABEL)) }
+/// `cst`: it is not the value of a static, which could read any other.
 fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
@@ -255,7 +294,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     let lab = |mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } b.insts.iter().position(|i| i.op == op::LABEL && i.a == l).unwrap() };
     let get = |mem: &[Mem], p: Cv, off: usize, n: usize, signed: bool| -> Cv {
         let at = p.v as usize + off;
-        let (bytes, rel) = if p.obj >= GLOB { let o = unsafe { &*g.objs[(p.obj - GLOB) as usize] }; (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
+        let (bytes, rel) = if p.obj >= GLOB { let o = seen(g, p.obj - GLOB, tk, cst); (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
             else if p.obj != 0 { let m = &mem[p.obj as usize - 1]; (&m.bytes, m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1)) } else { fail(tk, "invalid constant expression") };
         if n == g.pw as usize { if let Some(r) = rel { return r; } }
         let mut x = [0u8; 8];
@@ -263,8 +302,9 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
     };
     macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
-    fn putv(mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
+    fn putv(tk: u32, mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
         let at = p.v as usize + off;
+        if p.obj == 0 || p.obj >= GLOB { fail(tk, "constant writes to global memory"); }
         let m = &mut mem[p.obj as usize - 1];
         if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
@@ -289,9 +329,9 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
             op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows")), obj: 0 },
             op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
             op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
-            op::SET => { let v = val!(i.b); let (o, at, n, _) = home[i.a as usize]; if o == 0 { loc[i.a as usize] = v; } else { putv(&mut mem, Cv { v: 0, obj: o }, at, n, v); } }
+            op::SET => { let v = val!(i.b); let (o, at, n, _) = home[i.a as usize]; if o == 0 { loc[i.a as usize] = v; } else { putv(tk, &mut mem, Cv { v: 0, obj: o }, at, n, v); } }
             op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
-            op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
+            op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(tk, &mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
             op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
             op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
             op::SIZEOF => tmp[pc] = Cv { v: g.layout(ty).size as i64, obj: 0 },
@@ -307,10 +347,10 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
                 let src = val!(x[2]);
                 let n = if i.op == op::FILL { x[3] } else { 1 };
                 let so = if i.op == op::FILL { 0 } else { x[3] as usize };
-                if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
+                if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(tk, &mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
                 else {
                     let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align as u32 >= g.pw && l.size as usize - o >= g.pw as usize { g.pw as usize } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
-                    for _ in 0..n { for &(o, st, v) in &words { putv(&mut mem, d, o, st, v); } d.v += l.size as i64; }
+                    for _ in 0..n { for &(o, st, v) in &words { putv(tk, &mut mem, d, o, st, v); } d.v += l.size as i64; }
                 }
             }
             op::CHKIDX => if val!(i.a).v as u64 >= val!(i.b).v as u64 { fail(tk, "index out of bounds in constant"); },
@@ -358,6 +398,6 @@ fn publish(g: &G, mem: &mut [Mem], i: usize, cst: bool) -> u32 {
     let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1, false) }, c.v as u32)).collect();
     relocs.sort_unstable();
     let bytes = std::mem::take(&mut mem[i].bytes);
-    mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), cst });
+    mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), cst, own: 0 });
     mem[i].id
 }
