@@ -62,14 +62,14 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn reset_mac(&mut self) {
         self.x.reset();
-        if self.hy.len() > 1 << 12 { self.hy.clear(); self.scope.truncate(self.g.nsym + 1); }
+        if self.hy.len() > 1 << 12 { self.hy.clear(); self.scope.truncate(*self.g.nsym + 1); }
     }
 
     // ------------------------------------------------------------ calls
     /// Expands the call at the cursor: start and end of the expansion, position after the call.
     pub(super) fn expand(&mut self) -> (u32, u32, u32) {
         self.x.module = self.module;
-        self.x.live = self.scope[self.g.nsym];
+        self.x.live = self.scope[*self.g.nsym];
         self.x.call(self.p)
     }
     /// Reads the expansion of the call at the cursor with `f`.
@@ -126,7 +126,7 @@ impl<'g> Fx<'g> {
     /// Defines the `macro_rules!` at the cursor. It goes out of scope with the variables: `scope` of `G::nsym` is the last macro.
     #[inline(never)]
     pub(super) fn local_mac(&mut self) {
-        let slot = self.g.nsym;
+        let slot = *self.g.nsym;
         self.x.live = self.scope[slot];
         let (l, after) = self.x.local(self.p, self.undo.len() as u32 + 1, self.cx.len() as u32);
         self.undo.push((slot as u32, self.scope[slot]));
@@ -221,7 +221,7 @@ impl<'g> Fx<'g> {
         if self.p < end {
             let tk = self.p;
             let mut text = vec![];
-            self.x.module = self.module; self.x.live = self.scope[self.g.nsym];
+            self.x.module = self.module; self.x.live = self.scope[*self.g.nsym];
             self.p = self.x.piece(tk, false, &mut text);
             let mut args = vec![]; // (name, type)
             while self.p < end {
@@ -266,7 +266,7 @@ impl<'g> Fx<'g> {
                     if !arg.chars().all(|c| c.is_alphanumeric() || c == '_') { fail(tk, "invalid format string"); }
                     // A variable in the string has the context of the string.
                     let mut found = None;
-                    for sym in 0..g.nsym as u32 { if g.name(sym) == arg { found = Some(sym); break; } }
+                    for sym in 0..*g.nsym as u32 { if g.name(sym) == arg { found = Some(sym); break; } }
                     let v = found.map_or(0, |sym| self.scope_named(sym, tk));
                     if v == 0 { if found.is_some_and(|sym| matches!(dk(self.lookup(self.module, sym, 1)), d::CONST)) { continue; } fail(tk, format!("cannot find value `{arg}` in this scope")); }
                     let ty = self.vars[v as usize - 1].ty;
