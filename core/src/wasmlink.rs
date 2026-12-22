@@ -18,14 +18,6 @@ fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v
 fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !(-64..64).contains(&v) { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8 & 127); }
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
-/// The signature of an imported fn.
-fn sig_of(g: &G, f: &Func) -> Sig {
-    let t = |t: Ty| if mods(t) != 0 { 1 } else if t == t::NEVER { 0 } else { match g.layout(t).kind { 0 => 0, k => 1 + (k & 3 == 3) as u64 } };
-    let l = g.tylist.slice(f.params as usize, f.nparams as usize);
-    let mut s = t(f.ret) | (l.len() as u64) << 2;
-    for (i, p) in l.iter().enumerate() { if t(*p) == 2 { s |= 1 << (8 + i); } }
-    s
-}
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let lit = *g.nstr1 as usize;
     let fnobjs = g.fnobjs.lock().unwrap();
@@ -67,7 +59,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let mut tyof: HashMap<Sig, u32> = HashMap::new();
     let mut ty = |s: Sig| *tyof.entry(s).or_insert_with(|| { types.push(s); types.len() as u32 - 1 });
     let mut enter = |t: u32| { let f = func(t); *slot.entry(f).or_insert_with(|| { table.push(f); table.len() as u32 }) };
-    let imp_ty: Vec<u32> = imports.iter().map(|i| ty(sig_of(g, &g.fns[i.1]))).collect();
+    let imp_ty: Vec<u32> = imports.iter().map(|i| ty(imported(g, i.1 as u32))).collect();
     let mut sec_fn = vec![];
     for s in [0, 0, 1 | 1 << 2, 1, 1].iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
     let mut oaddr = vec![0u32; g.objs.len()];
@@ -97,7 +89,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     // Everything in front of the code.
     let mut o = b"\0asm\x01\0\0\0".to_vec();
     let mut s = vec![];
-    for t in &types { s.push(0x60); let n = (t >> 2 & 63) as usize; leb(&mut s, n); for i in 0..n { s.push(0x7f - (t >> (8 + i) & 1) as u8); } s.extend(match t & 3 { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], _ => &[2, 0x7f, 0x7f] }); }
+    for t in &types { s.push(0x60); let (r, p) = parts(*t); leb(&mut s, p.len()); s.extend(p.iter().map(|t| 0x7f - t)); s.extend(match r { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], _ => &[2, 0x7f, 0x7f] }); }
     section(&mut o, 1, types.len(), &s);
     s.clear();
     for (i, t) in imports.iter().zip(&imp_ty) { str(&mut s, if module(i.1) == "__derust_c" { "wasi_snapshot_preview1" } else { "env" }); str(&mut s, i.0); s.push(0); leb(&mut s, *t as usize); }

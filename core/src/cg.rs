@@ -92,6 +92,12 @@ pub trait Emit: Sized {
     fn glue_enter(&mut self, n: u32);
     fn glue_leave(&mut self, n: u32);
     fn ret(&mut self);
+    // For C, see `cabi`.
+    /// r >>= n | d |= s << n; `s` may be lost.
+    fn shr(&mut self, r: u32, n: u32);
+    fn join(&mut self, d: u32, s: u32, n: u32);
+    /// Extends a small integer that comes from C, where that leaves its upper bits open.
+    fn small(&mut self, r: u32, k: u8);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,11 +138,13 @@ pub struct Cg<I> {
     pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
     pub busy: u32, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
+    pub out: u32, // bytes of stack arguments that calls of C fns need
+    pub csig: Option<(Vec<Ty>, Ty)>, // of the C fn being called
     isa: std::marker::PhantomData<I>,
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, isa: std::marker::PhantomData }
+        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
@@ -147,7 +155,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         debug_assert!(b.params.iter().all(|p| *p != PARAMT));
         let (n0, r0) = (self.code.n, self.relocs.len());
         assert!(n0 + b.insts.len() * 96 + 16384 < self.code.cap, "code buffer full");
-        let mut cap = 0;
+        let mut cap = 0; self.out = 0;
         loop {
             self.overflow = false;
             self.spill_cap = cap;
@@ -318,7 +326,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.home.clear(); self.home.resize(n, i32::MAX);
         self.kinds.clear(); self.kinds.resize(n, KPTR);
         self.keys.clear();
-        let mut mem = b.max_args.saturating_sub(Self::NARG as u32) * 8;
+        let mut mem = (b.max_args.saturating_sub(Self::NARG as u32) * 8).max(self.out);
         let mut pair = false;
         for i in 0..n {
             let l = b.locals[i];
@@ -341,9 +349,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut avail = if leaf { Self::ARGS & Self::LEAF | Self::LOCALS } else { Self::LOCALS };
         let mut act: [(u32, u32); 32] = [(0, 0); 32]; // (end, local + 1) per register
         self.saved = 0; self.busy = 0;
-        for (i, &p) in b.params.iter().enumerate() {
+        if b.cabi { avail &= !Self::ARGS; } else { for (i, &p) in b.params.iter().enumerate() {
             if leaf && i < Self::NARG { avail &= !(1 << Self::arg(i)); if p >> 30 == PM_REG && self.home[p as usize] == i32::MAX && b.locals[p as usize].end != 0 { self.home[p as usize] = Self::arg(i) as i32; self.busy |= 1 << Self::arg(i); } }
-        }
+        } }
         for ki in 0..self.keys.len() {
             let (start, i) = self.keys[ki];
             if self.home[i as usize] != i32::MAX { continue; }
@@ -382,7 +390,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.labpos.clear(); self.labpos.resize(b.labels.len(), u32::MAX);
         if self.loc.len() < b.insts.len() { self.loc.resize(b.insts.len() * 2, DEADL); }
         self.enter();
-        self.params(g, b);
+        if b.cabi { self.c_params(g, b); } else { self.params(g, b); }
         if b.ndrops != 0 { self.flags(b); }
         // Body.
         let n = b.insts.len();
@@ -398,6 +406,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::RETG => {
                     let t = res(g, b.ltres, ins.ty);
                     let l = g.layout(t);
+                    if b.cabi && l.kind == 0 && !g.is_unit(t) { self.c_give(g, b, ins, t); returns = true; i = self.skip(b, i); if i < n_ { self.jump_end(); } continue; }
                     let (n, o) = self.base(b, ins.a, Self::A);
                     if mods(t) != 0 && g.is_fat(t) { if Self::R0 == Self::A { self.mem(false, KPTR, Self::R1, n, o + 8); self.mem(false, KPTR, Self::R0, n, o); } else { self.mem(false, KPTR, Self::R0, n, o); self.mem(false, KPTR, Self::R1, n, o + 8); } }
                     else if l.kind != 0 { self.mem(false, l.kind, Self::R0, n, o); }
@@ -529,9 +538,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let ins = b.insts[i];
         let x = ins.b as usize;
         let mut n = (b.extra[x] & !GRET) as usize;
-        let sret = b.extra[x + 1];
+        let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
-        let (mut code, mut ptr, mut more) = (NONE, (NOREF, 0), 0);
+        let (mut code, mut ptr, mut more, mut cres, mut c) = (NONE, (NOREF, 0), 0, None, false);
         let rt = if typed { res(g, b.ltres, ins.ty) } else { 0 };
         if typed {
             self.fl.clear();
@@ -542,6 +551,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, KPTR)); self.fl.push((a, 8, KPTR)); } else { let k = g.layout(t).kind; if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
             }
             if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
+            else if ins.a & GENF == 0 { if g.fns[ins.a as usize].cabi { self.csig = Some(crate::cabi::sig_of(g, ins.a, &[])); } }
+            else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; if g.fns[f as usize].cabi { self.csig = Some(crate::cabi::sig_of(g, f, if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] })); } }
+            if let Some(s) = self.csig.take() { cres = self.c_args(g, b, &s, &mut sret); c = true; }
             n = self.fl.len();
         }
         self.place(b, if typed { NONE } else { x as u32 + 2 }, n, ptr.0, sret);
@@ -552,6 +564,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let target = if ins.a & GENF == 0 { RFN | ins.a } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
         self.free |= Self::ARGS;
+        if let Some(r) = cres { return self.c_result(r); }
+        if c && target == NONE { let k = if rt == t::NEVER { 0 } else { g.layout(rt).kind }; if k != 0 { self.small(Self::R0, k); } }
         if b.extra[x] & GRET != 0 {
             // The result's class was unknown to the body, which expects it in memory.
             let h = !self.home[ri(sret)];
@@ -572,7 +586,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut d = 0;
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         match g.tys[t as usize] {
-            Tk::FnPtr(_) => { self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
+            Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r)); } self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })

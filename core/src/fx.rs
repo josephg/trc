@@ -1796,7 +1796,8 @@ impl<'g> Fx<'g> {
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        self.emit_call(target, fun.ret, base, dst, false)
+        let any = fun.cabi && self.c_open(&fun);
+        self.emit_call(target, fun.ret, base, dst, any)
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
@@ -3456,12 +3457,14 @@ impl<'g> Fx<'g> {
                 if self.t() == k::PATH { self.err("ambiguous associated type"); }
                 r
             }
-            k::KW if t == kw(s::FN) || t == kw(s::FOR) => {
+            k::KW if matches!(t >> 6, s::FN | s::FOR | s::UNSAFE | s::EXTERN) => {
                 self.for_lifetimes();
+                self.eat(kw(s::UNSAFE));
+                let c = self.eat(kw(s::EXTERN)); if c { self.p = self.g.abi(self.p); }
                 self.want(kw(s::FN), "`fn`");
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 let mut l = self.ty_list();
-                l.push(if self.eat(k::ARROW) { self.ty() } else { t::UNIT });
+                l.push(if self.eat(k::ARROW) { self.ty() } else { t::UNIT }); if c { l.push(t::CABI); }
                 let l = self.tuple(&l); self.mkfnptr(l)
             }
             k::IDENT | k::KW => {
@@ -3563,16 +3566,16 @@ impl<'g> Fx<'g> {
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
-        self.b.ret = fun.ret;
+        self.b.ret = fun.ret; self.b.cabi = fun.cabi;
         if self.cls(fun.ret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
-            if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
+            if fun.cabi || self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
         }
         // First give every parameter its registers, then bind patterns.
         let mut pls = std::mem::take(&mut self.pls);
         pls.clear();
         for &ty in ptys {
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if fun.cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         for i in 0..fun.nparams {

@@ -77,7 +77,7 @@ impl Fx<'_> {
             return None;
         }
         match self.lk(t) {
-            Lt::FnPtr(l) => { let mut l = self.elems(l); let r = l.pop().unwrap(); Some((3, self.tuple(&l), r)) }
+            Lt::FnPtr(l) => { let mut l = self.elems(l); if l.last() == Some(&t::CABI) { l.pop(); } let r = l.pop().unwrap(); Some((3, self.tuple(&l), r)) }
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { let c = self.clo_of(t); Some((c.kind, c.params, c.ret)) }
             _ => None,
@@ -88,6 +88,8 @@ impl Fx<'_> {
         let mut x = me;
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
+        // Only fns with Rust's own ABI have the `Fn` traits.
+        if match self.lk_any(x) { Lt::FnPtr(l) => self.elems(l).last() == Some(&t::CABI), Lt::FnDef(f, _) => self.g.fns[f as usize].cabi, _ => false } { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
     }
@@ -95,7 +97,7 @@ impl Fx<'_> {
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
         let w = self.sh(want);
-        if let Lt::FnPtr(l) = self.lk_any(w) { let mut l = self.elems(l); let r = l.pop(); return (Some(self.tuple(&l)), r); }
+        if let Lt::FnPtr(l) = self.lk_any(w) { let mut l = self.elems(l); let r = l.pop(); return if r == Some(t::CABI) { (None, None) } else { (Some(self.tuple(&l)), r) }; }
         if !self.is_var(w) { return (None, None); }
         let mut todo: Vec<Bound> = self.pending.iter().map(|o| Bound { tr: o.tr, args: o.args }).collect();
         let (mut ps, mut ret) = (None, None);
@@ -128,7 +130,6 @@ impl Fx<'_> {
     /// Fn `f` used as a value: its type arguments are at `ltl[gv..]`.
     pub(super) fn fn_value(&mut self, f: usize, gv: u32, tk: u32) -> E {
         let fun = self.g.fns[f];
-        if fun.body == 0 && fun.tr == 0 { fail(tk, "unsupported: extern fn as a value"); }
         if fun.tr != 0 || fun.nb != 0 { self.oblige_call(f, gv); }
         let l: Vec<Ty> = (gv..gv + fun.np as u32).map(|i| self.norm(self.ltl[i as usize], false)).collect();
         if f as u32 == FCLONE {
@@ -184,6 +185,7 @@ impl Fx<'_> {
     fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty).unwrap();
         let mut l = self.elems(p); l.push(r);
+        if let Lt::FnDef(f, _) = self.lk_any(e.ty) { if self.g.fns[f as usize].cabi { l.push(t::CABI); } }
         let l = self.tuple(&l);
         E { ty: self.mkfnptr(l), v: S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty))) }
     }
@@ -236,6 +238,9 @@ impl Fx<'_> {
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
         self.bad_cast(from, to)
     }
+    /// Do arguments or the result of a C fn go where only its whole signature tells?
+    #[inline(never)]
+    pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
