@@ -294,7 +294,8 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     macro_rules! at { ($i:expr) => { unsafe { *src.get_unchecked($i) } }; }
     macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if POS { if let Some(v) = &mut pos { v.push($s as u32) } } n += 1; }}; }
     macro_rules! pop { () => {{ n -= 1; if POS { if let Some(v) = &mut pos { v.pop(); } } }}; }
-    macro_rules! doc { ($s:expr, $e:expr, $f:expr) => {{ let m = doc(src, (begin, end), ($s, $s + 3, $e, $f), out, n, &open, syms)?; if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; }}; }
+    let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
+    macro_rules! doc { ($s:expr, $e:expr) => {{ let m = doc(src, begin, ($s, $s + 3, $e), out, n, &open, syms)?; if m == NONE { about = (n, $s); } else { if POS { if let Some(v) = &mut pos { v.extend((0..m).map(|_| $s as u32)); } } n += m; } }}; }
     let mut base = begin;
     let mut b;
     // Loads the block at `base`; `$from` is the first position that still counts.
@@ -352,23 +353,24 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             let Some(o) = open.pop() else { return Err(LexErr(st, UNMATCHED)) };
             let ot = unsafe { &mut *out.add(o as usize) };
             if *ot != k::$o { return Err(LexErr(st, "mismatched closing bracket")); }
+            if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
             *ot = tok(k::$o, n as u32 - o); push!(tok(k::$k, 0), st); }}; }
         match c {
             b'(' => { open.push(n as u32); push!(k::LP, st) }
             b')' => close!(RP, LP),
             b'{' => { open.push(n as u32); push!(k::LC, st) }
-            b'}' if open.is_empty() && loose.is_some() => { if let Some(l) = &mut loose { l.close.push(n as u32); } push!(k::RC, st) }
+            b'}' if open.is_empty() && loose.is_some() => { if about.0 == n { return Err(LexErr(about.1, NOTHING)); } if let Some(l) = &mut loose { l.close.push(n as u32); } push!(k::RC, st) }
             b'}' => close!(RC, LC),
             b'[' => { open.push(n as u32); push!(k::LB, st) }
             b']' => close!(RB, LB),
             b'/' if d == b'/' => {
                 let what = at!(st + 2);
-                let about = what == b'/' && at!(st + 3) != b'/' || what == b'!';
+                let is_doc = what == b'/' && at!(st + 3) != b'/' || what == b'!';
                 // Line comment: jump to the next newline bit.
                 let m = b.nl & !0 << off;
                 if m != 0 { let q = m.trailing_zeros(); tail = base + q as usize; b.start &= !0 << q; }
                 else { loop { base += 64; if base >= end { tail = end; b.start = 0; break; } let (_, _, nl) = classify(unsafe { src.as_ptr().add(base) }); if nl != 0 { tail = base + nl.trailing_zeros() as usize; block!(tail); break; } } }
-                if about { doc!(st, tail - (at!(tail) == b'\n' && at!(tail - 1) == b'\r') as usize, tail); }
+                if is_doc { doc!(st, tail - (at!(tail) == b'\n' && at!(tail - 1) == b'\r') as usize); }
             }
             b'/' if d == b'*' => {
                 let (mut depth, mut p) = (1, st + 2);
@@ -376,7 +378,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                     if p >= end { return Err(LexErr(st, "unterminated block comment")); }
                     if at!(p) == b'*' && at!(p + 1) == b'/' { depth -= 1; p += 2; } else if at!(p) == b'/' && at!(p + 1) == b'*' { depth += 1; p += 2; } else { p += 1; }
                 }
-                if at!(st + 2) == b'!' || at!(st + 2) == b'*' && !matches!(at!(st + 3), b'*' | b'/') { doc!(st, p - 2, p); }
+                if at!(st + 2) == b'!' || at!(st + 2) == b'*' && !matches!(at!(st + 3), b'*' | b'/') { doc!(st, p - 2); }
                 tail = p; seek!(p);
             }
             b'/' => if d == b'=' { two!(k::DIVEQ) } else { push!(k::SLASH, st) },
@@ -439,6 +441,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             }
         }
     }
+    if about.0 == n { return Err(LexErr(about.1, NOTHING)); }
     if tail > end { return Err(LexErr(end, "token straddles chunk")); }
     if let Some(l) = loose { l.open = open; } else if let Some(&o) = open.last() {
         let at = pos.map_or(end, |v| v[o as usize] as usize);
@@ -617,13 +620,15 @@ fn raw_name(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
     Ok((sym, e))
 }
 /// The documentation comment at `st`, whose text is `s..e`: checks that it is where one may be. Within the arguments or the rules of a macro it is
-/// an attribute; the tokens for that (6 or 7) go to `out[n..]`. Returns how many.
-#[cold]
+/// an attribute; the tokens for that (6 or 7) go to `out[n..]`. Returns how many, or `NONE` if something must follow that it is about.
 #[inline(never)]
-fn doc(src: &[u8], (begin, end): (usize, usize), (st, s, e, after): (usize, usize, usize, usize), out: *mut u32, n: usize, open: &[u32], syms: &Syms) -> Result<usize, LexErr> {
-    for p in s..e { if src[p] == b'\r' && src[p + 1] != b'\n' { return Err(LexErr(p, "bare CR not allowed in doc-comment")); } }
+fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u32, n: usize, open: &[u32], syms: &Syms) -> Result<usize, LexErr> {
+    // Mostly one step, so that the length of the text does not matter.
+    let (mut q, mut cr) = (s, false);
+    loop { cr |= src[q..q + 64].iter().fold(false, |a, c| a | (*c == b'\r')); q += 64; if q >= e { break; } }
+    if cr { for p in s..e { if src[p] == b'\r' && src[p + 1] != b'\n' { return Err(LexErr(p, "bare CR not allowed in doc-comment")); } } }
     let t = |i: usize| if i < n { unsafe { *out.add(i) } } else { 0 };
-    let (inner, line) = (src[st + 2] == b'!', src[st + 1] == b'/');
+    let inner = src[st + 2] == b'!';
     // `name!(` or `macro_rules! name (`. A bracket from before `begin` never is one.
     if open.iter().any(|o| { let o = *o as usize; o > 1 && (t(o - 1) == k::BANG && t(o - 2) & 63 == k::MACID || o > 2 && t(o - 2) == k::BANG && t(o - 3) == tok(k::MACID, s::MACRO_RULES)) }) {
         if n + 8 > st - begin { return Err(LexErr(st, "unsupported: this many documentation comments without text")); }
@@ -655,15 +660,9 @@ fn doc(src: &[u8], (begin, end): (usize, usize), (st, s, e, after): (usize, usiz
         }
     };
     if !ok { return Err(LexErr(st, "a documentation comment is not possible here")); }
-    // There must be something that it is about.
-    let mut p = after;
-    loop {
-        while p < end && CLASS[src[p] as usize] & 8 != 0 { p += 1; }
-        if p >= end || matches!(src[p], b'}' | b')' | b']') { return Err(LexErr(st, "found a documentation comment that doesn't document anything")); }
-        if line && src[p] == b'/' && src[p + 1] == b'/' && !matches!(src[p + 2], b'/' | b'!') { while p < end && src[p] != b'\n' { p += 1; } continue; }
-        return Ok(0);
-    }
+    Ok(NONE)
 }
+const NONE: usize = usize::MAX; const NOTHING: &str = "found a documentation comment that doesn't document anything";
 /// The text of the string literal at the start of `t`, or of a documentation comment.
 fn lit_end(t: &[u8]) -> usize {
     if t[0] == b'/' {
