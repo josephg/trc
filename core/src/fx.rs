@@ -2776,8 +2776,10 @@ impl<'g> Fx<'g> {
         self.close_gt(); self.want(k::PATH, "`::`");
         let sym = self.ident();
         self.targs.clear();
-        if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
-        if self.t() == k::PATH { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
+        // Of a type in the middle of the path they are its own, see `own_args`.
+        let inner = self.t() == k::PATH && (!self.at_lt(1) || self.g.tok(self.g.skip_angles(self.p + 1)) == k::PATH);
+        if !inner && self.t() == k::PATH { self.p += 1; self.targs = self.targ_list(); }
+        if inner { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
         self.pty = ty;
         if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.used = true; self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
         P::Def(0, self.g.names.get(TROWN | b.tr, sym).val)
@@ -2789,8 +2791,10 @@ impl<'g> Fx<'g> {
         let tk = self.p;
         let sym = self.ident();
         self.targs.clear();
-        if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
-        if self.t() == k::PATH { let t = self.assoc_ty(ty, sym, kwself, tk); return self.tyrel(t, false); }
+        // Of a type in the middle of the path they are its own, see `own_args`.
+        let inner = self.t() == k::PATH && (!self.at_lt(1) || self.g.tok(self.g.skip_angles(self.p + 1)) == k::PATH);
+        if !inner && self.t() == k::PATH { self.p += 1; self.targs = self.targ_list(); }
+        if inner { let t = self.assoc_ty(ty, sym, kwself, tk); return self.tyrel(t, false); }
         let ty = self.sh(ty);
         self.pty = ty;
         if mods(ty) == 0 && is_int(ty) && (sym == s::MIN || sym == s::MAX) { return P::MinMax(ty, sym == s::MAX); }
