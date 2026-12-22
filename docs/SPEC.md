@@ -721,7 +721,10 @@ variant's fields for enums). References and raw pointers never drop.
 - **Specialization** (`#![feature(specialization)]` or `min_specialization`, which only allows `default` before fns). Two impls of a trait may overlap if one is for a part of the types of the other, by its header and its bounds
   (`Copy` is part of `Clone`), and not the other way round. For types that both fit, the special one is taken, also while inference is not done, which may settle a variable. What an impl leaves out it has from the impl right above, and so on,
   and last from the trait. It may only replace what the impl right above has itself and marks `default` (E0520). In generic code a `default` associated type or const is not known, as another impl may have another.
-  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported. Not checked: that an impl depends on lifetimes, and what else `min_specialization` forbids.
+  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported.
+  A `const` impl can only be specialized by one that is `const` too. With `min_specialization` alone the special impl must not depend on lifetimes: no `'static` in its head that the other does not have, no
+  parameter twice in what it puts for those of the other, at least one item, and no bounds but those of the other, those its own types ask for, and on traits with `#[rustc_specialization_trait]` (whose
+  impls are held to the same) or, without items, `#[rustc_allow_lifetime_dependent_specialization]`. With `specialization` nothing of this is checked, as in rustc.
 - **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
   is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
