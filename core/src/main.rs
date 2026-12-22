@@ -845,12 +845,13 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
 }
 /// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
 fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
-    let easy = |t: Ty| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM };
-    for i in g.base.adts as usize..g.adts.len() {
-        let a = &g.adts[i];
-        if a.derive & 3 == 0 { continue; }
+    // Most fields, without `Fx`: they derive what is asked for themselves.
+    let easy = |t: Ty, d: u8| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM || matches!(g.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) if g.adts[a as usize].derive & (d | 3 << HAND) == d) };
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        let d = a.derive & 3;
+        if d == 0 { continue; }
         let fs = g.fields.slice(a.f0 as usize, a.nf as usize);
-        if fs.iter().all(|f| easy(f.ty)) { continue; }
+        if fs.iter().all(|f| easy(f.ty, d)) { continue; }
         for tr in [CLONE, COPY] {
             // What a union does is said in `unions`.
             if a.derive >> tr & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 { continue; }
@@ -859,7 +860,7 @@ fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
             let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
             if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
             fx.assume_all(&l);
-            for f in fs { if easy(f.ty) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
+            for f in fs { if easy(f.ty, d) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
         }
     }
 }
