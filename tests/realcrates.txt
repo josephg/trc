@@ -68,7 +68,7 @@ find-msvc-tools 0.1.17 no
 fixedbitset 0.5.9 no
 flagset 0.4.7 no
 fnv 1.0.7 ok
-foldhash 0.2.0 no
+foldhash 0.2.0 ok
 funty 2.0.0 no
 futures-core 0.3.34 no
 futures-io 0.3.34 ok
@@ -84,11 +84,11 @@ httparse 1.10.1 no
 httpdate 1.0.3 no
 humantime 2.4.0 no
 iana-time-zone-haiku 0.1.2 no
-icu_locale_fallback_data 2.4.0 no
-icu_locid_transform_data 1.5.0 no
-icu_normalizer_data 2.4.0 no
-icu_properties_data 2.4.0 no
-icu_segmenter_data 2.4.0 no
+icu_locale_fallback_data 2.4.0 ok
+icu_locid_transform_data 1.5.0 ok
+icu_normalizer_data 2.4.0 ok
+icu_properties_data 2.4.0 ok
+icu_segmenter_data 2.4.0 ok
 id-arena 2.3.0 no
 ident_case 1.0.1 no
 inplace-vec-builder 0.1.1 no
@@ -147,7 +147,7 @@ potential_utf 0.1.6 no
 psm 0.1.32 ok
 quick-error 1.2.3 ok
 r-efi 6.0.0 no
-radium 0.7.0 no
+radium 0.7.0 ok
 rand_core 0.10.1 no
 rangemap 1.5.1 no
 regex-syntax 0.8.12 no
