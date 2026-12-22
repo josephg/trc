@@ -3491,7 +3491,7 @@ impl<'g> Fx<'g> {
             }
             k::KW if t == kw(s::UNDERSCORE) => { if !self.holes { self.err("the placeholder `_` is not allowed here"); } self.p += 1; self.newvar(false) }
             k::STAR => { self.p += 1; let m = if self.eat(kw(s::MUT)) { MPTR } else { self.want(kw(s::CONST), "`const` or `mut`"); CPTR }; let i = self.ty(); self.g.ptr_to(i, m) }
-            k::LB => { self.p += 1; let e = self.ty(); self.want(k::SEMI, "`;`"); let n = self.const_usize(); self.want(k::RB, "`]`"); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { let e = self.norm(e, false); self.newlt(Lt::Array(e, n)) } }
+            k::LB => { self.p += 1; let e = self.ty(); if self.t() == k::RB && self.on() { self.p += 1; return self.mkslice(e); } self.want(k::SEMI, "`;`"); let n = self.const_usize(); self.want(k::RB, "`]`"); if e & LOCAL == 0 { self.intern(Tk::Array(e, n)) } else { let e = self.norm(e, false); self.newlt(Lt::Array(e, n)) } }
             k::LP => {
                 let end = self.p + (t >> 6);
                 self.p += 1;

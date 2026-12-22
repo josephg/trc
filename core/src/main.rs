@@ -594,7 +594,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
         let ty = fx.ty();
-        if ty == t::STR { fail(fx.p - 1, "the size of `str` is not known, as an associated type must be"); }
+        if ty == t::STR && *g.core == 0 { fail(fx.p - 1, "the size of `str` is not known, as an associated type must be"); }
         if g.tok(fx.p) != lex::k::SEMI { fail(fx.p, "expected `;`"); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
     }
