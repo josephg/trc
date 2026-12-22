@@ -7,6 +7,7 @@ Research, December 2026. Labels: **[M]** measured here, **[D]** derived from mea
 - **Our programs take 3.7 times as long as with rustc at `opt-level=2`** [M: x86-64, cycles, geometric mean of 15 small programs]. The range is wide: from 1.06 (following pointers) to 23 (chains of iterators). The median is 4.0. On arm64 it is 3.0 (a rough number, the machine was busy), on wasm 3.6.
 - **Part of that is overflow checks.** We always check, a release build of rustc does not. With checks on both sides we are at 3.1.
 - **Can half a dozen optimisations bring 3x down to 1.5x? Yes, on these programs.** A prototype with six of them brings 3.1 down to 1.43 with checks on both sides, or 3.7 down to 1.70 against a plain release build [M].
+- **It holds on programs the prototype had not seen.** Three more were written after it was finished: 4.08 before, 1.40 after, against a plain release build [M].
 - **For 50% more compile time? Not shown.** The prototype takes 2 to 5.8 times as long on one thread, depending on how much it inlines, and 1.5 to 4 times on eight [M]. It is a first version that goes over everything about ten times. I expect a careful design to cost 25% to 60% [G]. This is the open question, and the first thing to settle.
 - **Two of them are the point: inlining small functions, and splitting structs into registers.** Together they are 1.9x of the 2.2x. Neither does much without the other.
 - **They make programs smaller.** Code of our large benchmarks shrinks to between 0.43 and 0.73 of its size with cautious inlining [M]. That gives some of the compile time back.
@@ -141,6 +142,19 @@ Time relative to rustc 1.100 at `opt-level=2`, one codegen unit, `panic=abort`. 
 - We are a little faster than rustc without optimisation (4.69), and slower than it on code full of small operators (`particles`, `modular`, `trace`, `iter`).
 - At `opt-level=3`, neither 16 codegen units nor link-time optimisation change rustc's mean by more than 1%. `-C target-cpu=native` at `opt-level=2` gives 5%, most of it in `iter`.
 
+### Three programs the prototype had not seen
+
+Written after the prototype was finished, and measured with a separate script: cycles on x86-64, median of 3, relative to rustc at `opt-level=2` [M]. The same script gave 3.67, 1.84 and 1.70 for the 15 programs above.
+
+| Program | Now | Prototype, limit 16 | Limit 40 | rustc, checks on |
+|---|---|---|---|---|
+| `maze`: shortest paths with a queue | 4.75 | 2.04 | 1.59 | 1.16 |
+| `mandel`: complex numbers with operators | 7.59 | 3.82 | 1.12 | 1.01 |
+| `text`: words of a text into a table | 1.88 | 1.65 | 1.56 | 1.05 |
+| **Geometric mean** | 4.08 | 2.34 | 1.40 | 1.07 |
+
+The limit matters more here than on the 15, above all for `mandel`. I did not look into why.
+
 ### What LLVM's passes are worth
 
 This tells what to expect on the same programs without writing the pass. Overflow checks are on, optimisations before LLVM off. First with passes added one after another; instruction selection and register allocation are those of LLVM in all rows. One round of cycles [M].
@@ -203,11 +217,11 @@ The last one fits what we see: optimised IR and a simple backend end up around 1
 
 ## Method and limits
 
-- The programs are in `bench/runtime`: 15, from 33 to 93 lines, written for this. `run.py` runs them interleaved on one core and counts cycles. `ablation.sh` does LLVM's passes, `compile.py` the compile times. Every variant prints the same checksums.
+- The programs are in `bench/runtime` (the three later ones in `unseen`): 15, from 33 to 93 lines, written for this. `run.py` runs them interleaved on one core and counts cycles. `ablation.sh` does LLVM's passes, `compile.py` the compile times. Every variant prints the same checksums.
 - The prototype is on the branch `runtime-perf-proto` (`core/src/inline.rs`, about 800 lines). It is evidence, not code to merge. All 413 programs of the differential tests give the expected output with it on x86-64, at limits 16 and 40.
 - **What the prototype leaves out:** functions with values to drop, `extern "C"`, compare-and-exchange, and wasm. So `Box` and `Vec` code would gain less than these programs show. The effect of each of 3, 4, 5 and 7 was measured by leaving it out of the full prototype, one build before the last bug fixes. That it holds without 1 and 2 is not shown.
 - **Small programs flatter an optimiser.** One hot loop fits what a small pass can do. Expect less in large programs, where time goes to memory and to code that no pass improves. I did not measure a real application.
-- **The prototype was tuned on these same 15 programs.** I read their hot code to decide what to add. Other programs will probably gain less.
+- **The prototype was tuned on these same 15 programs.** I read their hot code to decide what to add. The three programs below are a check of that, but a small one, and small programs too.
 - The ladder of LLVM's passes is one round, without a spread.
 - Where code lies changes the time. `sieve` runs the same instructions in every variant and still differs by up to 20%. Differences below 3% in one program say nothing.
 - Earlier work on inlining in this project (docs/design/core.md, EXPERIMENTS 34) found 14% more compile time for core, closures and derived functions only, and 2% to 4% faster runs of the large generated programs. Those programs do little that inlining helps.
