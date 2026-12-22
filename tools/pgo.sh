@@ -39,6 +39,7 @@ tr1_k1    --profile traits --level 1 --lines 3000 --instances 1
 tr1_k4    --profile traits --level 1 --lines 3000 --instances 4
 tr2_k1    --profile traits --level 2 --lines 3000 --instances 1
 tr2_k4    --profile traits --level 2 --lines 3000 --instances 4
+real      --profile real --lines 6000
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed.
 RUNS="1 4"                               # thread counts, one training run each
