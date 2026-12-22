@@ -128,7 +128,7 @@ impl Fx<'_> {
     }
     /// For `check_impl`: brings into scope what the trait says of the parameters of its associated type `it`, and returns the arguments of that type in the impl.
     #[cold]
-    pub(super) fn gat_impl(&mut self, id: u32, im: &TImpl, it: u32) -> Vec<Ty> {
+    pub fn gat_impl(&mut self, id: u32, im: &TImpl, it: u32) -> Vec<Ty> {
         let g = self.g;
         let x = g.atys[it as usize];
         let mut l = g.trargs(im.tr, &im.args).to_vec();

@@ -183,6 +183,8 @@ pub struct Fx<'g> {
     targs: Vec<Ty>, // set by `path` and `postfix`: turbofish arguments of the last segment
     rdst: Dst, // where an in-memory return value goes
     gret: Ref, // saved sret pointer if the return type is a bare parameter
+    asked: std::cell::RefCell<Vec<u32>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`
+    fatv: Vec<u32>, // type variables that an earlier reading of this body found to stand for `str` or a slice
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
     env: Vec<Bound>,
@@ -249,7 +251,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
+            asked: Default::default(), fatv: vec![], pk: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -366,7 +368,7 @@ impl<'g> Fx<'g> {
     pub fn reset(&mut self) {
         self.dr = *self.g.dr;
         self.opqs = false; self.hid.clear(); self.hidt.clear();
-        self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
+        self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
@@ -493,7 +495,37 @@ impl<'g> Fx<'g> {
     /// may fix. Such values live in memory. Reading one after its type became known loads it (`pre`).
     #[inline]
     fn is_open(&self, t: Ty) -> bool { (t & LOCAL != 0 || self.gener) && (self.is_param(t) || self.is_var(t)) }
-    fn is_fat(&self, t: Ty) -> bool { if t & LOCAL == 0 { return self.g.is_fat(t); } if mods(t) >> 3 != 0 { return false; } let b = self.sh(t & BASE); mods(b) == 0 && (b == t::STR || b & LOCAL != 0 && matches!(self.lt[(b & (LOCAL - 1)) as usize], Lt::Slice(_)) || b & LOCAL == 0 && self.g.is_fat(b | REF << 24)) }
+    fn is_fat(&self, t: Ty) -> bool { if t & LOCAL == 0 { return self.g.is_fat(t); } if mods(t) >> 3 != 0 { return false; } let b = self.sh(t & BASE); mods(b) == 0 && (b == t::STR || b & LOCAL != 0 && match self.lt[(b & (LOCAL - 1)) as usize] { Lt::Slice(_) => true, Lt::Var => self.fat_var(b & (LOCAL - 1)), _ => false } || b & LOCAL == 0 && self.g.is_fat(b | REF << 24)) }
+    /// Are pointers to what variable `v` will stand for fat? The first reading of a body says no, see `late_fat`.
+    #[cold]
+    fn fat_var(&self, v: u32) -> bool { let mut l = self.asked.borrow_mut(); if l.last() != Some(&v) { l.push(v); } self.fatv.contains(&v) }
+    /// Was the answer of `fat_var` wrong for some variable? Then the body, whose variables get the same numbers again, has to be read once more.
+    #[cold]
+    #[inline(never)]
+    fn late_fat(&mut self) -> bool {
+        let mut again = false;
+        for v in std::mem::take(self.asked.get_mut()) {
+            if v as usize >= self.lt.len() { continue; }
+            let t = self.sh(LOCAL | v);
+            let fat = mods(t) == 0 && !self.is_var(t) && self.is_fat(t | REF << 24);
+            if fat != self.fatv.contains(&v) { again = true; if fat { self.fatv.push(v); } else { self.fatv.retain(|x| *x != v); } }
+        }
+        again
+    }
+    pub(crate) fn unfat(&mut self) { self.fatv.clear(); }
+    /// Reads a body again, by `f`, until all pointers in it were taken for what they are.
+    #[inline]
+    pub(crate) fn settle_fat<R>(&mut self, mut r: R, mut f: impl FnMut(&mut Self) -> R) -> R {
+        let mut n = 0;
+        while !self.asked.get_mut().is_empty() && self.late_fat() {
+            n += 1;
+            if n > 8 { fail(self.p.saturating_sub(1), "type annotations needed"); }
+            r = f(self);
+            if self.need_safe && !self.safe { self.safe = true; r = f(self); }
+        }
+        self.fatv.clear();
+        r
+    }
     fn newlt(&mut self, l: Lt) -> Ty { self.lt.push(l); LOCAL | (self.lt.len() as u32 - 1) }
     fn mkfnptr(&mut self, e: Ty) -> Ty { let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::FnPtr(e)) } else { self.newlt(Lt::FnPtr(e)) } }
     fn mkfndef(&mut self, f: u32, e: Ty) -> Ty { let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::FnDef(f, e)) } else { self.newlt(Lt::FnDef(f, e)) } }
@@ -2381,6 +2413,8 @@ impl<'g> Fx<'g> {
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
                 let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
                 let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
+                // Its pointer is fat, but what it is is only known later.
+                if let (Some((n, t1)), NONE, true) = (n, el, what == intr::SIZE as u32) { self.hz(n, t1); let u = self.raw(op::SIZEOF, 0, ty, intr::UNIT as u32, 0); let v = self.e2(op::WMUL, t::USIZE, n, u); return E { ty: fun.ret, v: S(v) }; }
                 match n { Some((n, t1)) if el != NONE && what == intr::SIZE as u32 => { self.hz(n, t1); let v = self.e2(op::WMUL, t::USIZE, n, size); return E { ty: fun.ret, v: S(v) } } _ => return E { ty: fun.ret, v: S(size) } }
             }
             // What it is may not be known yet.
@@ -2742,8 +2776,10 @@ impl<'g> Fx<'g> {
         self.close_gt(); self.want(k::PATH, "`::`");
         let sym = self.ident();
         self.targs.clear();
-        if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
-        if self.t() == k::PATH { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
+        // Of a type in the middle of the path they are its own, see `own_args`.
+        let inner = self.t() == k::PATH && (!self.at_lt(1) || self.g.tok(self.g.skip_angles(self.p + 1)) == k::PATH);
+        if !inner && self.t() == k::PATH { self.p += 1; self.targs = self.targ_list(); }
+        if inner { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
         self.pty = ty;
         if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.used = true; self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
         P::Def(0, self.g.names.get(TROWN | b.tr, sym).val)
@@ -2755,8 +2791,10 @@ impl<'g> Fx<'g> {
         let tk = self.p;
         let sym = self.ident();
         self.targs.clear();
-        if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
-        if self.t() == k::PATH { let t = self.assoc_ty(ty, sym, kwself, tk); return self.tyrel(t, false); }
+        // Of a type in the middle of the path they are its own, see `own_args`.
+        let inner = self.t() == k::PATH && (!self.at_lt(1) || self.g.tok(self.g.skip_angles(self.p + 1)) == k::PATH);
+        if !inner && self.t() == k::PATH { self.p += 1; self.targs = self.targ_list(); }
+        if inner { let t = self.assoc_ty(ty, sym, kwself, tk); return self.tyrel(t, false); }
         let ty = self.sh(ty);
         self.pty = ty;
         if mods(ty) == 0 && is_int(ty) && (sym == s::MIN || sym == s::MAX) { return P::MinMax(ty, sym == s::MAX); }
@@ -4191,9 +4229,12 @@ impl<'g> Fx<'g> {
     fn func_(&mut self, f: usize) {
         self.strict = false;
         self.safe = false;
+        self.fatv.clear();
         self.func1(f);
         if self.guess { let safe = self.need_safe; self.strict = true; self.func1(f); self.strict = false; if !safe { self.func1(f); } self.need_safe |= safe; }
-        if self.need_safe { self.safe = true; self.func1(f); self.safe = false; }
+        if self.need_safe { self.safe = true; self.func1(f); }
+        self.settle_fat((), |s| s.func1(f));
+        self.safe = false;
     }
     fn func1(&mut self, f: usize) {
         self.reset();
