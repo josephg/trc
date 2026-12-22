@@ -1,5 +1,5 @@
 // Statics of `extern` blocks: of the C library, and of this program under a name of its own.
-#[cfg(target_os = "macos")] extern "C" { #[link_name = "__stdoutp"] static mut OUT: *mut u8; }
+#[cfg(any(target_os = "macos", target_os = "freebsd"))] extern "C" { #[link_name = "__stdoutp"] static mut OUT: *mut u8; }
 #[cfg(target_os = "linux")] extern "C" { #[link_name = "stdout"] static mut OUT: *mut u8; }
 extern "C" { fn fputc(c: i32, f: *mut u8) -> i32; fn putchar(c: i32) -> i32; static mut optind: i32; pub static opterr: i32; static UNUSED_AND_NOWHERE: [i64; 3]; }
 fn w(n: i64) { if n > 9 { w(n / 10); } unsafe { fputc(48 + (n % 10) as i32, OUT); } }

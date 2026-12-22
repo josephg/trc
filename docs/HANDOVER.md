@@ -39,7 +39,7 @@ From 3 on, every feature is done when it works on all three targets. The share o
 `core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
-It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Design: docs/design/targets.md.
+It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Also for x86-64 FreeBSD (`x86_64-unknown-freebsd`, 12.0 or later, tested on 15.1; running the compiler there: `cargo check` passes, not tried). Design: docs/design/targets.md.
 
 Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned (EXPERIMENTS 29). M1: the same code, shared machine.
 
@@ -73,9 +73,11 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - About 2% of the time at `-j 1` that core as an image costs small programs is real work, still to be won: names that are new are looked for in the image, methods whose name a trait of core also has take the slow way (`Fx::probe`), macro paths are always on (EXPERIMENTS 36).
 - `Fx`: `E` is two words (`E::new(ty, v)`, `.ty()`, `.v()`, `.typed(ty)`, `.set_v()`). Do not write a struct in small parts and then copy it as a whole: the processor waits (EXPERIMENTS 38). Item keywords must stay among the first 16 (`lex::itemlike`).
 - `tools/upstream.py`, on leaf `tools/upstream_leaf.sh COMMIT --shim`: tests of rustc and others, 15 s; baselines in `tests/upstream/`, `--bugs` for the known bugs. Results and what to do next: docs/research/upstream-tests.md.
+- Every run of `tools/upstream.py` adds a line to `upstream-runs.tsv` (time, commit, counts; in the main checkout of the machine where it runs, not in git). `tools/upstream_log.py` brings these and the baselines in git's history together in docs/upstream-history.tsv, for a chart of tests passing over time: run it with each new baseline and commit the file.
 - `tools/realcore.py COMPILER --out NEWDIR` compiles the real core with what derust cannot read rewritten and what is in error blanked, and counts why (1 min). The list of what is missing, in order: docs/research/real-core.md.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
+- FreeBSD: `REMOTE=HOST tools/freebsd.sh COMPILER` makes the programs of the tests here and runs them on HOST by ssh (15 s); `tests/remote.sh` says how it spares that machine. `check.sh` never does this, it only compares hashes. `run_freebsd` is for this target alone, with its output in the file. `tools/fbsd.py` makes `core/src/fbsd.txt`.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures against clang. `tools/glibc.py` makes `core/src/glibc.txt`.
 - `difftest --fuzz N --numbers`: programs of floats, 128 bits, methods of numbers and atomics (`tools/gen/src/numbers.rs`). rustc fails on some itself (LLVM: "Unable to copy EFLAGS"): INVALID.
 - Numbers against rustc, random, all with `-n N -s SEED`: `tools/litfuzz.py` float literals, `tools/numfuzz.py` arithmetic and casts of all types (`-t TARGET`), `tools/lexfuzz.py` text for the lexer. `tools/unicode.py` makes the tables of `unicode.rs`.
