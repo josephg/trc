@@ -651,6 +651,8 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   constraints may too (`X: Fam<Of<u8> = u16>`). For a type parameter `X`, `X::Of<A>` and `X::Of<B>` are the same type exactly if `A` and `B` are.
   Not checked: that the number of lifetimes agrees, and that `where Self: 'a` is written where rustc asks for it.
 - No `dyn`, no higher-ranked bounds, no specialisation, no operator overloading.
+- **`where` at an associated type**, with or without parameters: must hold of the impl, which may say it again but not ask for more, and wherever the type is named. An item `where Self: Sized`, type or fn,
+  is only there for types with a size: impls for others leave it out, and there nobody can name it.
 - **Well-formed items.** Outside of bodies too, a type that applies a struct or names `<X as Tr>::A` needs what these ask for, and a bound `T: Tr<U>` needs what `Tr` asks for besides its supertraits
   and besides bounds on its own associated types (both follow from the bound). As in rustc, nothing is asked of a bound with `for<'a>`, written or implied by `Fn(&T)`. An impl must prove the supertraits
   of its supertraits too, and an associated type's `where` clauses that do not name its own parameters. Bounds of type aliases are ignored. Not checked: anything about lifetimes (E0195, E0276 for `'a: 'b`,

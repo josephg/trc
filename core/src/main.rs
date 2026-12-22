@@ -365,7 +365,7 @@ fn builtin(g: &G) {
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
     // `trait Drop { fn drop(&mut self); }`
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }));
+    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
     let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, vari: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
@@ -793,10 +793,12 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let nc = if im.neg { items.fill(0); 0 } else { t.nc };
     // Of a crate with specialization `inherit` asks what is missing.
     let spec = g.feat(mac::SPECIAL);
+    // Not what is `where Self: Sized`, perhaps: see `Fx::check_impl`.
+    let may = |mut q: u32| { while !matches!(g.tok(q) & 63, lex::k::SEMI | lex::k::LC | lex::k::EOF) { if g.tok(q) == lex::tok(lex::k::IDENT, s::SIZED) { return true; } q += 1; } false };
     if !im.neg && !spec {
     for i in 0..nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
-    for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
-    for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
+    for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 && g.atys[(t.t0 + i) as usize].name != s::IMPL && !may(g.atys[(t.t0 + i) as usize].tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
+    for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 && !may(f.sig) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
     }
     let mut dfl = false;
     let l0 = if im.neg { vec![] } else { g.dflts.lock().unwrap().clone() };
@@ -1081,7 +1083,7 @@ fn inherit(g: &'static G, l: &[(usize, usize)]) {
             let up = if im.par != 0 { g.climb(im.par, k) } else { (0, 0) };
             let (name, given) = if k < t.nf { let f = &g.fns[(t.f0 + k) as usize]; (f.name, f.body != 0) } else if k < t.nf + t.nc { let c = &g.consts[(t.c0 + k - t.nf) as usize]; (c.name, has_init(g, c.tok)) } else { let n = g.atys[(t.t0 + k - t.nf - t.nc) as usize].name; (n, n == lex::s::IMPL) };
             // What the impl right above leaves out is final as well.
-            if g.iitems[(im.items + k) as usize] == 0 { if !given && up.1 == 0 { fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name))); } }
+            if g.iitems[(im.items + k) as usize] == 0 { if !given && up.1 == 0 && !g.skips(&im, k) { fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(name))); } }
             else if im.par != 0 && !g.is_default(&g.timpls[im.par as usize - 1], k) { let v = g.iitems[(im.items + k) as usize]; fail(if k < t.nf { g.fns[di(v)].sig } else if k < t.nf + t.nc { g.consts[di(v)].tok } else { im.tok }, format!("`{}` specializes an item from a parent `impl`, but that item is not marked `default`", g.name(name))); }
         }
     }
@@ -1106,14 +1108,15 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
     // Hardly any trait asks for something other than its supertraits.
     let more = full || g.traits.slice(0, g.traits.len()).iter().any(|t| t.nb > t.ns);
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
+    let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
-        // A body looks at the types itself.
-        let a = if full { l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && *t & BASE >= t::NPRIM) } else { f.body == 0 && l.iter().chain([&f.ret]).any(j) };
+        // A body looks at the types itself, but not at what associated types ask for.
+        let a = if full { l.iter().chain([&f.ret, &f.self_ty]).any(|t| *t != NONE && *t & BASE >= t::NPRIM) } else { (f.body == 0 || own) && l.iter().chain([&f.ret]).any(j) };
         let b = more && f.nb != 0;
         if !(a || b) { continue; }
-        fx.enter_wf(0, 0, Some(f), f.sig);
+        fx.enter_wf(0, 0, Some(f), f.sig); fx.cur = i as u32;
         if a { for t in l.iter().chain([&f.ret, &f.self_ty]) { if *t != NONE { let t = fx.nz(*t); fx.wf(t, f.sig); } } }
         if b { fx.wf_bounds(f.b0, f.nb as u32, f.sig); }
     }
@@ -1148,7 +1151,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
             let it = t.t0 + k as u32;
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); fx.gat_impl(i as u32, &m, it); }
-            if *v == 0 { continue; } // inherited
+            if *v == 0 { continue; } // inherited, or not needed
             let t = fx.nz(*v - 1); fx.wf(t, m.tok);
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
         }

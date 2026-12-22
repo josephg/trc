@@ -227,7 +227,7 @@ pub struct Fx<'g> {
     /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the parameters in `openp` are
     /// then thin or fat by instance, as values of the type of a parameter are of a class that only the instance knows: such pointers are kept in memory too.
     pub wide: bool,
-    cur: u32, // the fn that is read, or `u32::MAX`
+    pub cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
     pub relaxes: bool, // `?Sized` was read
     mrlx: Option<u64>, // the parameters with `?Sized` of the impl that `mat` compares with
@@ -1020,7 +1020,7 @@ impl<'g> Fx<'g> {
                     // Another impl may say otherwise for some of the types.
                     if g.is_default(&im, k) { self.projd -= 1; let a = self.norm(a, false); return if a & LOCAL != 0 { None } else if self.conc(a) { g.try_proj(it, a) } else { Some(self.opaque(it, a)) }; }
                 }
-                if v == 0 { fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
+                if v == 0 { if g.skips(&im, k) { fail(tk, "the size for values of type `Self` cannot be known: the associated type is `where Self: Sized`"); } fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
                 let gw = if let Some(o) = own { self.with_own(gv, im.np, o) } else { gv };
                 // A parameter that only a bound of the impl settles; first if the type is one of what it stands for.
                 let settle = |f: &mut Self| for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = f.inst(b.args, gv); f.oblige(b.tr, a, tk); } };
@@ -1115,7 +1115,7 @@ impl<'g> Fx<'g> {
             Lt::App(a, s, n) => { self.wf_app(a, t, tk); for i in 0..n { let e = self.telem(t, s, i); self.wf(e, tk); } }
             Lt::Tuple(s, n) => for i in 0..n { let e = self.telem(t, s, i); self.wf(e, tk); },
             Lt::Array(e, _) | Lt::Slice(e) | Lt::FnPtr(e) => self.wf(e, tk),
-            _ => {}
+            _ => if t & LOCAL == 0 && t >= t::NPRIM { if let Tk::Proj(it, a) = self.g.tys[t as usize] { let x = &self.g.atys[it as usize]; if x.sized || x.nw != 0 { self.own_where(it, a, tk); } } }
         }
     }
     #[inline(never)]
@@ -1478,7 +1478,11 @@ impl<'g> Fx<'g> {
     pub fn check_impl(&mut self, id: u32, im: &TImpl) {
         let g = self.g;
         let t = g.traits[im.tr as usize];
-        if t.nb | t.nt == 0 || im.neg { return; }
+        if im.neg { return; }
+        if !g.feat(crate::mac::SPECIAL) { for k in 0..t.nf + t.nc + t.nt { if g.iitems[(im.items + k) as usize] == 0 && (k < t.nf && { let f = &g.fns[(t.f0 + k) as usize]; f.body == 0 && f.sized } || k >= t.nf + t.nc && g.atys[(t.t0 + k - t.nf - t.nc) as usize].sized) && !g.skips(im, k) {
+            fail(im.tok, format!("not all trait items implemented, missing: `{}`", g.name(if k < t.nf { g.fns[(t.f0 + k) as usize].name } else { g.atys[(t.t0 + k - t.nf - t.nc) as usize].name })));
+        } } }
+        if t.nb | t.nt == 0 { return; }
         self.reset(); self.p = im.tok; self.inbody = true;
         self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
         for (i, v) in g.iitems.slice((im.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() { if *v != 0 && g.atys[t.t0 as usize + i].np == 0 { self.nz(*v - 1); } }
@@ -1488,10 +1492,13 @@ impl<'g> Fx<'g> {
             // Those of the supertraits too: an impl of one may lean on this one.
             if b.tr & BIND == 0 && g.traits[b.tr as usize].ns != 0 { self.supers(b.tr, a, im.tok, 0); }
         }
+        // Is there a `where` at a type of this impl?
+        let says = t.nt != 0 && g.wheres.lock().unwrap().iter().any(|w| w.0 == id);
         for it in t.t0..t.t0 + t.nt {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
-            let l = if x.np | x.nw != 0 || x.gt != 0 { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
+            if g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] == 0 && g.skips(im, t.nf + t.nc + it - t.t0) { continue; }
+            let l = if x.np | x.nw != 0 || x.gt != 0 || x.sized || says { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove_item(b.tr, g.subst(b.args, &l), im, it); }
             if x.np != 0 { self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1); }
             self.env.truncate(e); self.seenp.truncate(s);

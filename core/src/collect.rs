@@ -556,7 +556,7 @@ impl<'g> Collect<'g> {
             }
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.eat(kw(s::TYPE)) {
-                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false });
+                nm = self.ident(); let (gt, np) = self.skip_generics(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, gt, np, w0: 0, nw: 0, rlx: false, sized: false });
                 if !matches!(self.t(), k::COLON | k::SEMI) && self.t() != kw(s::WHERE) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
@@ -572,7 +572,7 @@ impl<'g> Collect<'g> {
         loop {
             let t = self.g.tok(q);
             if matches!(t & 63, k::LC | k::SEMI | k::EOF) || t == kw(s::WHERE) { return; }
-            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }); }
+            if t == kw(s::IMPL) { self.o.atys.push(AType { name: s::IMPL, tr: id, tok: q, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }); }
             q += 1;
         }
     }

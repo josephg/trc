@@ -179,7 +179,7 @@ pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pu
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
 /// `hid` the type that the body returns, + 1, once that is checked. Its arguments are the tuple of all parameters of the fn.
 pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32,
-    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */ }
+    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */, pub sized: bool /* `where Self: Sized` */ }
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
@@ -1290,6 +1290,12 @@ impl G {
         };
         unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).store(c, Relaxed); }
         c
+    }
+    /// Does impl `im` not need item `k` of its trait, as that is `where Self: Sized` and its type has no size?
+    #[cold]
+    pub fn skips(&self, im: &TImpl, k: u32) -> bool {
+        let t = &self.traits[im.tr as usize];
+        (if k < t.nf { self.fns[(t.f0 + k) as usize].sized } else if k < t.nf + t.nc { false } else { self.atys[(t.t0 + k - t.nf - t.nc) as usize].sized }) && self.no_size(self.trargs(im.tr, &im.args)[0])
     }
     /// What the last field of the struct `t` ends in, if that may have no size, or `()`.
     pub fn tail_type(&self, t: Ty) -> Ty {
