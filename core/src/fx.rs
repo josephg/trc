@@ -406,7 +406,7 @@ impl<'g> Fx<'g> {
         for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); self.assume(Bound { tr: s.tr, args: a }); }
     }
     /// Those about associated types come after the ones that say what these are.
-    fn assume_all(&mut self, l: &[Bound]) {
+    pub fn assume_all(&mut self, l: &[Bound]) {
         let g = self.g;
         for b in l { if !g.hasj(b.args) { self.assume(*b); } }
         let mut left: Vec<Bound> = l.iter().copied().filter(|b| g.hasj(b.args)).collect();
@@ -661,7 +661,7 @@ impl<'g> Fx<'g> {
             if self.env[i].tr == tr { match self.same(self.env[i].args, args) { 0 => {} 2 => return Pick::Env(i), _ => { n += 1; hit = Pick::Env(i); } } }
         }
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
-        if tr <= FN { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { self.fn_sel(tr, me, args) }; }
+        if tr <= FN && !(tr <= CLONE && *g.hc && self.adt_of(me).is_some_and(|a| g.adts[a as usize].derive >> (HAND + tr) & 1 != 0)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { self.fn_sel(tr, me, args) }; }
         if depth > 128 || self.fuel == 0 { let a = self.norm(args, false); self.err(format!("overflow evaluating the requirement `{}`", g.brname(tr, a))); }
         self.fuel -= 1;
         if args & LOCAL == 0 { return self.select_impl(tr, args, me, depth); }
@@ -716,9 +716,10 @@ impl<'g> Fx<'g> {
         hit
     }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
-    fn builtin(&self, tr: u32, t: Ty) -> u8 {
+    pub fn builtin(&self, tr: u32, t: Ty) -> u8 {
         let t = self.sh(t);
         if mods(t) != 0 { return (self.g.deref(t).0 != MUTREF) as u8 * 2; }
+        if *self.g.hc && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].derive >> (HAND + tr) & 1 != 0) { let t = self.norm(t, false); return if t & LOCAL != 0 { 1 } else { self.g.follows(tr, t, &self.env, 0) as u8 * 2 }; }
         let list = |s: u32, n: u32| (0..n).map(|i| self.builtin(tr, self.telem(t, s, i))).min().unwrap_or(2);
         match self.lk(t) {
             Lt::Var => 1, Lt::IntVar => 2, Lt::Slice(_) => 0,
@@ -1749,7 +1750,7 @@ impl<'g> Fx<'g> {
         self.nostruct = ns;
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
-        if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret); }
+        if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         self.emit_call(target, fun.ret, base, dst, false)
     }
@@ -1783,9 +1784,15 @@ impl<'g> Fx<'g> {
         let v = match c { Cls::Unit => Unit, Cls::Scalar => S(r), Cls::Fat => F(r, self.raw(op::RET2, 0, t::USIZE, r, 0)), Cls::Agg => res };
         E { ty: ret, v }
     }
-    /// `clone` copies the bits: no type can define its own.
+    #[cold]
+    fn flat(&self, t: Ty) -> bool { let t = self.norm(t, false); t & LOCAL == 0 && !self.g.hasp(t) && !self.g.hasc(t) && self.g.flat(t) }
+    /// Calls `clone`, or copies the bits where that is all it does.
     #[inline(never)]
-    fn clone_(&mut self, base: usize, ty: Ty) -> E {
+    fn clone_(&mut self, base: usize, ty: Ty, dst: Dst) -> E {
+        if *self.g.hc && !self.flat(ty) {
+            self.b.gcalls.push((FCLONE, self.b.gargs.len() as u32, 1)); self.b.gargs.push(ty);
+            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ty, base, dst, false);
+        }
         let (p, t0) = self.args[base];
         self.args.truncate(base);
         self.hz(p, t0);

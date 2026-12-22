@@ -826,6 +826,48 @@ impl Cg {
             end(self); self.w(0xd65f03c0);
         } else { fields(self, &l); }
     }
+    /// The code of `clone` for a type that does not define it itself: the bits, then what the fields do.
+    pub fn clone_glue(&mut self, g: &G, t: Ty) {
+        if g.flat(t) {
+            let l = g.layout(t);
+            if g.is_fat(t) { self.mem(false, KPTR, 1, 0, 8); self.mem(false, KPTR, 0, 0, 0); } else if l.kind != 0 { self.mem(false, l.kind, 0, 0, 0); } else if !g.is_unit(t) { self.mov(A, 8); self.copy(A, 0, 0, 0, l.size); }
+            self.w(0xd65f03c0);
+            return;
+        }
+        self.w(0xa9bd7bfd); self.w(0x910003fd); self.w(0xa90153f3); self.w(0xf90013f5); // stp x29,x30,[sp,#-48]!; mov x29,sp; stp x19,x20,[sp,#16]; str x21,[sp,#32]
+        self.mov(19, 0); self.mov(20, 8);
+        let one = |s: &mut Self, t: Ty, o: i64| {
+            let args = g.intern_tuple(&[t]);
+            let target = s.callee(g, FCLONE, args);
+            s.addi(0, 19, o); s.addi(8, 20, o);
+            s.bl(target);
+            let k = g.layout(t).kind;
+            if k != 0 { s.addi(1, 20, o); s.mem(true, k, 0, 1, 0); }
+        };
+        if let Tk::Array(e, n) = g.tys[t as usize] {
+            self.movi(21, n as i64);
+            let top = self.code.n as u32;
+            one(self, e, 0);
+            for r in [19, 20] { self.addi(r, r, g.layout(e).size as i64); }
+            self.w(0xf1000400 | 21 | 21 << 5);
+            self.w(0x54000000 | NE); let at = self.code.n - 1; self.patch(at, top);
+        } else {
+            self.copy(20, 0, 19, 0, g.layout(t).size);
+            for f in g.clone_fields(t).chunk_by(|x, y| x.0 == y.0) {
+                let mut skip = None;
+                if f[0].0 != NONE {
+                    let k = g.adt(t).unwrap().tag;
+                    self.mem(false, k, A, 19, 0);
+                    self.movi(B, g.variants[f[0].0 as usize].disc);
+                    self.w(rrr(0x6b00001f | sf(k), 0, A, B));
+                    skip = Some(self.code.n); self.w(0x54000000 | NE);
+                }
+                for x in f { one(self, x.2, g.field_off(t, x.1) as i64); }
+                if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+            }
+        }
+        self.w(0xf94013f5); self.w(0xa94153f3); self.w(0xa8c37bfd); self.w(0xd65f03c0);
+    }
     fn copy(&mut self, d: u32, mut doff: i32, s: u32, mut soff: i32, size: u32) {
         let mut n = size;
         let (mut d, mut s) = (d, s);

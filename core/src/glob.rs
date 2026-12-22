@@ -78,7 +78,7 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32 }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub derive: u8 /* bit per builtin trait */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */ }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */ }
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
 #[derive(Clone, Copy)]
@@ -88,7 +88,7 @@ pub const IMPLF: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
 pub const BIND: u32 = 1 << 30;
 /// Traits known to the compiler, and `Clone::clone`. Whether a type has them follows from its structure.
-pub const COPY: u32 = 0; pub const CLONE: u32 = 1; pub const FCLONE: u32 = 0;
+pub const COPY: u32 = 0; pub const CLONE: u32 = 1; pub const FCLONE: u32 = 0; pub const HAND: u32 = 2;
 /// `FnOnce<Args>`, `FnMut<Args>` and `Fn<Args>`, with `FnOnce::Output`; the number of such traits.
 pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub const DROP: u32 = 5; pub const NBT: u32 = 6; pub const OUTPUT: u32 = 0;
 /// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or a fn pointer (`FPTR`), and
@@ -177,6 +177,8 @@ pub struct G {
     pub ready: Phase<u8>,
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
+    /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
+    pub hc: Phase<bool>,
     /// Per type: `nd` + 1, or 0 if not known yet. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// Per type, memoised (`publish`): `drop_target` + 1.
@@ -469,20 +471,33 @@ impl G {
         r
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
-    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> {
+    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }
+    fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
         let (a, args): (u32, &[Ty]) = match self.tys[t as usize] {
-            Tk::Tuple(a, n) => return self.tylist.slice(a as usize, n as usize).iter().enumerate().filter(|x| self.nd(*x.1) != 0).map(|(i, t)| (NONE, i as u32, *t)).collect(),
-            Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); return self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).enumerate().filter(|x| self.nd(x.1) != 0).map(|(i, t)| (NONE, i as u32, t)).collect(); }
+            Tk::Tuple(a, n) => return self.tylist.slice(a as usize, n as usize).iter().enumerate().filter(|x| which(*x.1)).map(|(i, t)| (NONE, i as u32, *t)).collect(),
+            Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); return self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).enumerate().filter(|x| which(x.1)).map(|(i, t)| (NONE, i as u32, t)).collect(); }
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
             _ => return vec![],
         };
         let ad = &self.adts[a as usize];
         let mut l = vec![];
-        let mut add = |v: u32, f: u32, n: u32| for i in f..f + n { let t = self.subst(self.fields[i as usize].ty, args); if self.nd(t) != 0 { l.push((v, i, t)); } };
+        let mut add = |v: u32, f: u32, n: u32| for i in f..f + n { let t = self.subst(self.fields[i as usize].ty, args); if which(t) { l.push((v, i, t)); } };
         if ad.kind != 3 { add(NONE, ad.fields, ad.nfields); } else { for v in ad.variants..ad.variants + ad.nvariants { let x = &self.variants[v as usize]; add(v, x.fields, x.nfields); } }
         l
     }
+    /// Does `clone` just copy the bits of concrete type `t`?
+    pub fn flat(&self, t: Ty) -> bool {
+        if mods(t) != 0 || t < t::NPRIM { return true; }
+        match self.tys[t as usize] {
+            Tk::Array(e, n) => n == 0 || self.flat(e),
+            Tk::Struct(a) | Tk::Enum(a) if self.adts[a as usize].derive & 3 == 3 => true, // as rustc's `derive` does it
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> CLONE & 1 == 0 => self.adts[a as usize].derive >> (HAND + CLONE) & 1 == 0,
+            _ => self.clone_fields(t).is_empty(),
+        }
+    }
+    /// The fields whose `clone` does more, as in `drop_fields`.
+    pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| !self.flat(t)) }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
@@ -605,6 +620,7 @@ impl G {
         if b & 4 != 0 { return b >> (3 + tr) & 1 != 0; }
         let list = |a: u32, n: u32| { let (mut c, mut l) = (true, true); for x in self.tylist.slice(a as usize, n as usize) { c &= self.builtin(COPY, *x); l &= self.builtin(CLONE, *x); } c as u8 | (l as u8) << 1 };
         let r = match self.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].derive >> HAND != 0 => (COPY..=CLONE).map(|i| (self.holds(i, t, 0) as u8) << i).sum(),
             Tk::Struct(a) | Tk::Enum(a) => self.adts[a as usize].derive,
             Tk::App(d, a, n) => self.adts[d as usize].derive & list(a, n),
             Tk::Tuple(a, n) => list(a, n),
@@ -616,8 +632,39 @@ impl G {
         self.set_gp(t, b | 4 | r << 3); // racing workers write the same
         r >> tr & 1 != 0
     }
+    /// Does an impl say if `t` has `Copy` or `Clone`?
+    pub fn by_hand(&self, tr: u32, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.derive >> (HAND + tr) & 1 != 0) }
+    /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
+    fn derived(&self, tr: u32, t: Ty) -> bool { self.adt(t).unwrap().derive >> tr & 1 != 0 && if let Tk::App(_, a, n) = self.tys[t as usize] { self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x)) } else { true } }
+    /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
+    pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
+        if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
+        if !self.hasp(args) { return self.holds(tr, args, depth); }
+        if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }
+        if tr <= CLONE && !self.by_hand(tr, args) {
+            let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
+            if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
+            return match self.tys[args as usize] {
+                Tk::App(d, a, n) => self.adts[d as usize].derive >> tr & 1 != 0 && all(a, n),
+                Tk::Tuple(a, n) => all(a, n),
+                Tk::Array(e, _) => self.follows(tr, e, env, depth + 1),
+                Tk::FnDef(..) | Tk::FnPtr(_) => true,
+                _ => false,
+            };
+        }
+        [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
+            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
+            while c != 0 {
+                let im = self.timpls[c as usize - 1];
+                let mut b = vec![NONE; im.np as usize];
+                if self.mat(im.args, args, &mut b) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                c = im.next;
+            }
+            false
+        })
+    }
     /// Is `args: tr` true for concrete types?
-    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if tr & BIND != 0 { let (a, t) = self.pair(args); self.try_proj(tr & !BIND, a) == Some(t) } else if tr <= CLONE { self.builtin(tr, args) } else if tr <= FN { let (f, a) = self.pair(args); self.callable(f).is_some_and(|(k, p, _)| k as u32 > tr - FNONCE && p == a) } else { self.select(tr, args, depth).is_some() } }
+    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if tr & BIND != 0 { let (a, t) = self.pair(args); self.try_proj(tr & !BIND, a) == Some(t) } else if tr <= CLONE && !self.by_hand(tr, args) { if self.adt(args).is_some_and(|a| a.derive >> HAND != 0) { self.derived(tr, args) } else { self.builtin(tr, args) } } else if tr > CLONE && tr <= FN { let (f, a) = self.pair(args); self.callable(f).is_some_and(|(k, p, _)| k as u32 > tr - FNONCE && p == a) } else { self.select(tr, args, depth).is_some() } }
     /// The impl that proves `args: tr` for concrete types, if any.
     pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
         let h = mix((tr as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
@@ -667,6 +714,7 @@ impl G {
         let t = self.traits[tr as usize];
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
+        if f == FCLONE && !self.by_hand(CLONE, ta) { return Err(self.instance(f, ta, depth)); }
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
         let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
         if m == 0 {
@@ -963,6 +1011,7 @@ impl Collect<'_> {
     fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
     fn item(&mut self) {
         let derive = self.attrs();
+        if derive & 3 == 1 << COPY { *self.g.hc.get_mut() = true; }
         let start = self.p;
         let vis = self.vis();
         let g = self.g;

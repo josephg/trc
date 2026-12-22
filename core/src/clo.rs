@@ -134,7 +134,7 @@ impl Fx<'_> {
         if f as u32 == FCLONE {
             // It has no code: `|x| x.clone()`.
             let (t, u) = (l[0], self.g.ptr_to(l[0], REF));
-            return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t) });
+            return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
         }
         let a = self.tuple(&l);
         E { ty: self.mkfndef(f as u32, a), v: Unit }
