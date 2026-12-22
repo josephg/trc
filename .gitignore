@@ -7,3 +7,4 @@ target/
 # agent worktrees
 .claude/worktrees/
 __pycache__/
+/upstream-runs.tsv
