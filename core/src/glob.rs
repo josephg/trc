@@ -121,8 +121,8 @@ pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
-pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place"];
-pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; }
+pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "size_of_val", "align_of_val", "slice_from_raw_parts", "slice_from_raw_parts_mut"];
+pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10; }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }
@@ -492,6 +492,8 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
 impl G {
     #[inline]
     pub fn tok(&self, i: u32) -> u32 { unsafe { *self.toks.add(i as usize) } }
+    #[inline]
+    pub fn toks_at(&self, a: u32, b: u32) -> &[u32] { unsafe { std::slice::from_raw_parts(self.toks.add(a as usize), (b - a) as usize) } }
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);

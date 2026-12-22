@@ -2208,6 +2208,22 @@ impl<'g> Fx<'g> {
                 return Self::unit();
             }
             intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Self::unit(); }
+            intr::SLICE | intr::SLICE_MUT => {
+                let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
+                self.args.truncate(base);
+                self.hz(p, t0); self.hz(n, t1);
+                return E { ty: fun.ret, v: F(p, n) };
+            }
+            intr::SIZE_VAL | intr::ALIGN_VAL => {
+                let (a, n) = (self.args[base], self.args.get(base + 1).copied());
+                self.args.truncate(base);
+                if self.dead { return E { ty: fun.ret, v: self.poison(fun.ret) }; }
+                self.hz(a.0, a.1);
+                let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
+                let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
+                let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
+                match n { Some((n, t1)) if el != NONE && what == intr::SIZE as u32 => { self.hz(n, t1); let v = self.e2(op::WMUL, t::USIZE, n, size); return E { ty: fun.ret, v: S(v) } } _ => return E { ty: fun.ret, v: S(size) } }
+            }
             // What it is may not be known yet.
             what => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
         };
@@ -3497,7 +3513,7 @@ impl<'g> Fx<'g> {
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
-            if t & 63 == k::KW && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
+            if t & 63 == k::KW && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
