@@ -115,7 +115,8 @@ pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
 }
 /// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
 /// integer type for the discriminant, or 0.
-pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64;
+pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64; /// Not from an attribute: it is a union.
+pub const UNION: u32 = 128;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
