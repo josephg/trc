@@ -60,7 +60,7 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                 let k = ((len - i) / (2 * n)).clamp(1, 32);
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
-                        let ins = g.insts[i];
+                        let ins = g.inst_at(i);
                         let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                         let e = guard(|| {
                             if ins.f == FDROP { c.depth = ins.depth; return c.glue(g, ins.args); }

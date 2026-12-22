@@ -163,7 +163,7 @@ pub struct G {
     pub appoff: VArr<u32>,
     pub offs: VArr<u32>,
     pub insts: VArr<Instance>,
-    pub instmap: Ids,
+    pub instmap: Ids<16>,
     pub cands: VArr<Cand>,
     pub traits: VArr<Trait>,
     pub bounds: VArr<Bound>,
@@ -395,8 +395,17 @@ impl G {
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
             if depth > 128 { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
-            self.insts.push(Instance { f, args, depth })
+            let i = self.insts.extend(&[Instance { f, args, depth: 0 }]);
+            self.inst_depth(i as usize).store(depth + 1, Release);
+            i
         })
+    }
+    /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it before.
+    fn inst_depth(&self, i: usize) -> &AtomicU32 { unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.raw().add(i)).depth) } }
+    /// Instance `i < insts.len()`, which another thread may just be adding.
+    pub fn inst_at(&self, i: usize) -> Instance {
+        let d = loop { match self.inst_depth(i).load(Acquire) { 0 => std::hint::spin_loop(), d => break d - 1 } };
+        Instance { depth: d, ..self.insts[i] }
     }
     /// Where fn or closure `f` of an instance is defined.
     pub fn ftok(&self, f: u32) -> u32 { if f & CLOF != 0 { self.clos[(f & !CLOF) as usize].tok } else { self.fns[f as usize].sig } }
