@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::*}};
 
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
-/// Text that is appended to every program for `t`.
+/// Text that every program for `t` gets as one more file, see `load`.
 pub fn runtime(t: &crate::target::Target) -> &'static str {
     if t.arch != crate::target::Arch::Wasm32 { return ""; }
     if t.name == "wasm32-wasip1" { RT } else { RT.split_once("//---").unwrap().0 }
@@ -25,9 +25,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let fnobjs = g.fnobjs.lock().unwrap();
     let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
     let wasi = g.target.name == "wasm32-wasip1";
-    let module = |f: usize| g.name(g.modules[g.fns[f].module as usize].name);
     // Imported fns: those of the runtime, our own, or from outside.
-    let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| module(f).starts_with("__derust")).collect();
+    let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
     let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.name(g.fns[f].name) == n);
     let ext: Vec<usize> = (NBF as usize..g.fns.len()).filter(|&f| g.fns[f].body == 0 && g.fns[f].tr == 0).collect();
     let mut fidx = vec![0u32; g.fns.len()];
@@ -98,7 +97,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     for t in &types { s.push(0x60); let (r, p) = parts(*t); leb(&mut s, p.len()); s.extend(p.iter().map(|t| 0x7f - t)); s.extend(match r { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], 3 => &[1, 0x7d], 4 => &[1, 0x7c], _ => &[2, 0x7f, 0x7f] }); }
     section(&mut o, 1, types.len(), &s);
     s.clear();
-    for (i, t) in imports.iter().zip(&imp_ty) { str(&mut s, if module(i.1) == "__derust_c" { "wasi_snapshot_preview1" } else { "env" }); str(&mut s, i.0); s.push(0); leb(&mut s, *t as usize); }
+    for (i, t) in imports.iter().zip(&imp_ty) { str(&mut s, if rt.contains(&i.1) { "wasi_snapshot_preview1" } else { "env" }); str(&mut s, i.0); s.push(0); leb(&mut s, *t as usize); }
     if !imports.is_empty() { section(&mut o, 2, imports.len(), &s); }
     section(&mut o, 3, OWN.len() + sigs.len(), &sec_fn);
     if !table.is_empty() { s.clear(); s.extend([0x70, 1]); for _ in 0..2 { leb(&mut s, table.len() + 1); } section(&mut o, 4, 1, &s); }

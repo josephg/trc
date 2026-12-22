@@ -23,8 +23,11 @@ piece. That is why errors do not depend on the cuts: they always come from the u
 
 `CHUNK=n` in the environment sets the size of chunks in bytes. `tests/chunks.sh` compiles with sizes from 1 up and compares; `tests/run_chunks` has programs made for it.
 
+A file ends where the chunk that names it is cut too: `mod x;` closes a chunk, the file's chunks follow, and the next begins with the module still open (docs/design/crates.md, "As built").
+A module that is off and not closed in its chunk cannot be skipped, so that file is done in one piece.
+
 ## Names
-`Names` is one open-addressed table, (owner, symbol) -> type and value, each one atomic word (definition, visibility). Before a parallel step `reserve` makes room for all that the step can add, so the
+`Names` is one open-addressed table, (owner, symbol) -> type and value, each one atomic word (definition, visibility). The visibility is the module in which the name is visible, 0 for everywhere: module 0 stands above the root. Before a parallel step `reserve` makes room for all that the step can add, so the
 table never moves while several threads write. An entry is claimed by compare-and-swap on its key and defined by compare-and-swap on the word. Whoever finds the word taken has
 found a duplicate. Which of the two came first is chance, so the message is made afterwards, by one thread, from the lists (`twice`).
 

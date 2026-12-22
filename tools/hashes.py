@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hashes.py COMPILER [-j LIST] FILES.. : for each target one hash over what COMPILER makes of all FILES. The output must be the same for every -j, and
+"""hashes.py COMPILER [-j LIST] FILES.. : for each target one hash over what COMPILER makes of all FILES (or directories with a main.rs). The output must be the same for every -j, and
 the hash on every host. tests/run_libc and run_linux are not for wasm. Fails if a file is missing or rejected, or if the compiler crashes or hangs."""
 import hashlib, os, resource, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +7,7 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_
 cc, *files = sys.argv[1:]; js = '1,2,5,8'
 if files and files[0] == '-j': js, files = files[1], files[2:]
 if not files: sys.exit('hashes: no files')
+files = [f.rstrip('/') + '/main.rs' if os.path.isdir(f) else f for f in files]
 T, bad, js, files = ['aarch64-apple-darwin', 'x86_64-unknown-linux-gnu', 'wasm32-wasip1', 'wasm32-unknown-unknown'], [], js.split(','), sorted(files)
 with tempfile.TemporaryDirectory() as d:
     def one(x):

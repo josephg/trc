@@ -1,0 +1,1 @@
+macro_rules! body { ($t:ident) => { static mut N: i32 = 0; pub struct $t(i32); impl $t { fn v(&self) -> i32 { self.0 } } pub fn add(n: i32) { let x = $t(n); let f = |k| unsafe { N += x.v() * k; }; f(2); } pub fn get() -> i32 { unsafe { N } } pub fn name() -> &'static str { module_path!() } } }
