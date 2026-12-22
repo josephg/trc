@@ -569,7 +569,7 @@ variant's fields for enums). References and raw pointers never drop.
 | Omitted | Why it is safe to omit, or what it costs |
 |---|---|
 | Floats, `i128`/`u128` | Floats add a second register class and more encodings, but no new phase. The register allocator should take the class as a parameter from the start. |
-| Macros | 27 call sites per kLOC, but their arguments are under 3% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
+| Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking, exhaustiveness checking | Per-fn analyses on an IR that parallelise trivially. They will add time to a real compiler; benchmark conclusions should allow for that. |
@@ -800,6 +800,59 @@ indexing, longer paths, function calls and `&` (too many), constructor calls, `m
 About 22% of its lines are drivers that keep everything reachable, against 15% in `normal`; without them there are 1.40 nodes per line and 7.8 casts
 per 1000 nodes, near the real rates, but still too many literals (109) and comparisons (26).
 
-**Left out, because Mini lacks them** (rate in the corpus | in applications; add them when the compiler gets the feature): macro calls 27.3 | 28.3; `?` 28.6 | 35.2; closures 14.1 | 22.6; iterator
+**Left out, because Mini lacks them** (rate in the corpus | in applications; add them when the compiler gets the feature; closures, `Drop` and macros have options, see below): `?` 28.6 | 35.2; closures 14.1 | 22.6; iterator
 calls 13.9 | 15.5; derives other than Clone and Copy 13.7; `.clone()` 5.6; `dyn` 3.5 | 0.6; `impl Trait` 1.7 | 2.6 (arguments become named parameters); `Fn` bounds 1.4; type parameters on methods of trait
 impls 1.2; operator trait impls 1.0 | 0.3; `?Sized` 0.8; `.await` 0.7 | 0.9; async fns 0.4; impls for references 0.4 and primitives 0.3; `Drop` impls 0.24; blanket impls 0.14 (one exists); const generics 0.1.
+
+**Macros.** Counted by `experiments/measure/src/bin/macros.rs`: same corpus and exclusions, by syntax, in the source as written; calls
+inside bodies of `macro_rules!` are not counted, calls inside arguments of other calls are ("nested"). "Apps" are 21 application crates, 126 k code
+lines. `r100m` is `minigen --profile real --seed 1 --lines 76000 --closures --drop --macros`, measured with the same tools. Per 1000 code lines:
+
+| | Corpus = target | Apps | r100m |
+|---|---|---|---|
+| Macro calls | 31.7 | 38.9 | 29.4 |
+| of macros of the crate itself | 10.1 | 5.4 | 9.8 |
+| formatting, writing, logging | 9.6 | 20.0 | 9.0, stand-ins |
+| `assert*!`, `debug_assert*!` | 4.4 | 2.1 | 4.2 |
+| `panic!`, `unreachable!`, `todo!`, `unimplemented!` | 2.4 | 2.7 | 2.3 |
+| `vec!` | 2.1 | 3.0 | 1.8, a stand-in |
+| `matches!` | 1.3 | 0.9 | 1.4 |
+| other macros of std / of other crates | 0.7 / 1.1 | 0.7 / 4.0 | 0.4 / 0.6, a stand-in |
+| as operands / statements | 17.9 / 9.2 | 21.3 / 11.3 | 17.0 / 8.6 |
+| as items / items of impls and traits | 2.4 / 0.58 | 3.2 / 0.07 | 2.1 / 0.46 |
+| as types / patterns / nested in arguments | 0.35 / 0.035 / 1.2 | 0 / 0 / 2.5 | 0.27 / 0 / 1.0 |
+| `macro_rules!` | 0.92 | 0.52 | 0.84 |
+| that make items / are recursive / are defined in fns | 0.39 / 0.085 / 0.115 | 0.29 / 0.03 / 0.07 | 0.30 / 0.081 / **0** |
+| Lines of calls / of definitions | 73 / 27 | 79 / 8.9 | 70 / 21 |
+| Tokens in arguments / in definitions (of 7,037) | 355 / 225 | - | 354 / 176 (of 7,357) |
+
+| Distributions | Corpus | r100m |
+|---|---|---|
+| Tokens of arguments | mean 11.5, p50 3, p90 17, p99 112, max 6,150 | mean 12.5, p50 5, p90 24, p99 145, max 551 |
+| of calls that make items | mean 61, p50 15, p90 93 | mean 68, p50 37, p90 158 |
+| Lines per definition | mean 29, p50 13, p90 50, max 952 | mean 25, p50 9, p90 33, max 181 |
+| Arms per definition | mean 1.9, p90 2, max 101 | mean 1.3, p90 1, max 8 |
+| Calls per macro of the crate | mean 11.9, p50 2, p90 20, max 1,141 | mean **25**, p50 2, p90 51, max 544 (with the stand-ins) |
+| Depth of repetitions, of the definitions | none 47%, one 43%, two 4%, more 6% | none 48%, one 43%, two 8% |
+
+Fragments in the corpus: ident 1.49, tt 0.65, expr 0.53, ty 0.35, meta 0.10, item 0.09, literal 0.09; lifetime, path, vis, block, pat and stmt together 0.08.
+
+*How much code macros make* comes from `rustc -Zmacro-stats` (`experiments/measure/macrostats.py`), for the 34 crates of the corpus that could be built
+offline (syn 2 in place of syn 3). What a nested or recursive macro makes counts again for the outer one, so these are upper bounds, and single crates exceed 100%.
+
+| | Corpus | r100m |
+|---|---|---|
+| Share of the bytes of the expanded source made by calls | 33%, median crate 25% | 23% |
+| made by derives | 13%, median crate 7% | 5% (Clone and Copy only) |
+| Expansion per call: all | 5.6 lines, 236 bytes | 8.6 lines, 303 bytes |
+| assertions and panics / `matches!` | 142 / 128 bytes | 109 / 104 bytes |
+| formatting and logging / `vec!` | 118 / 79 bytes | 85 / 130 bytes, stand-ins |
+
+An average expansion is thus about three times as long as its call. The corpus figures leave out wasmi, whose token-munching macro makes 30 MB,
+14 times the crate; with it calls make 74%.
+
+*Where r100m deviates.* Mini has no formatting, no `Vec` and no other crates: `digest!`, `text!`, `trace!`, `list!` and `largest!` stand for those macros and are ordinary `macro_rules!`,
+while rustc expands `format_args!` itself. None in fns, no `vis`-only, `item`, `stmt`, `block`, `path` or `lifetime` fragments, no macros making macros
+(profile `macros` has these last; the tests have all). Two macros make 1.1 MB, 56% of what calls make; with other seeds (2-5, at 85,000 lines) the share of calls is 12-21%.
+`cfg!`, `line!`, `file!` and `module_path!` do not occur. Assumed, not measured: what the macros do, that 30% of assertions have a message, and that 30% of the definitions
+stand at the root. Turning `--macros` on changes all later random choices: compare times per line, or with `--handwritten`, the same program expanded.

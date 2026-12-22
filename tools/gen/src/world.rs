@@ -242,6 +242,13 @@ pub struct Cfg {
     pub closures: bool,
     /// Profile `real`: mix in owning types.
     pub drops: bool,
+    /// Profile `real`: mix in macros.
+    pub macros: bool,
+}
+impl Cfg {
+    pub fn extras(&self) -> bool {
+        self.closures || self.drops || self.macros
+    }
 }
 
 pub struct World {

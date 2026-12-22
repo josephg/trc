@@ -320,3 +320,81 @@ at `-j 1`; -0.6%, +0.3%, +0.2%, +1.1% at `-j 8`. Against b2e0b12: **k100 +4.9%, 
 Drops against clean-up by hand: k1-s1 14.49 against 13.47 ms (+8%), k8-s1 16.26 against 15.31 (+6%) at `-j 1`, but **6.97 against 5.80 (+20%) and 7.86 against 7.00 (+12%) at
 `-j 8`**: 0.44 ms of that is lexing (1.59 against 1.15, although it is faster on one thread), the rest bodies. Not explained yet.
 r100cd takes 44.5 ms where r100 takes 31.6, for about as many lines, but it also makes 41% more code: 22.6 ns per byte of code in both.
+
+## 25. A workload with macros
+**What there is.** `minigen --profile macros` is a stress test: every module defines 17 macros or more (operands, statements, items, types, patterns, a token muncher, a list
+with callbacks, a macro that makes macros) and calls each `--uses` times. `real --macros` mixes calls and definitions into `real` at measured rates; `r100m` is made with it.
+Rates, sizes and deviations: SPEC 13.4. With `--handwritten` both print the same program with everything expanded, made by a small text expander
+in the generator (`tools/gen/src/macros/expand.rs`) that shares nothing with the compiler. The two forms have the same fns and print the same.
+
+**Checked** with rustc 1.100.1 (debug assertions and overflow checks on): it accepts both forms, both exit with 0 and print the same, and main's compiler, which has no macros, prints the
+same for the expanded form. 170 programs of profile `macros`, 150 of `real --closures --drop --macros`, 40 of `real --macros` with or without closures, seeds 1-3 at full size.
+All other profiles still give the same bytes as before: 141 combinations of profile, options and seed, and the files in `target/bench` for r30, r100, r1m, r100c, r100cd and `drop`.
+
+**What to compare.** The expanded twin bounds the cost of macros from both sides: a compiler that expands for free saves lexing and parsing the longer text. For rustc (metadata only, seconds):
+
+| | code lines | parse | expand | sum | all |
+|---|---|---|---|---|---|
+| r100m | 98,787 | 0.138 | 0.159 | 0.297 | 4.1-4.3 |
+| the same by hand | 135,154 | 0.204 | 0.060 | 0.264 | 4.1-4.4 |
+| macros k8-s1 | 20,991 | 0.023 | 0.105 | 0.128 | 1.17 |
+| the same by hand | 44,059 | 0.061 | 0.018 | 0.079 | 1.11 |
+
+"Expand" includes derives and name resolution of imports, hence the time by hand. So macros at real rates cost rustc 12% more than parsing and expanding the same code written out, 60% in the stress test.
+Main's compiler (M1, built without PGO, minimum of 30 runs, load 10, so only a first orientation) takes for the expanded forms at `-j 1` / `-j 8`: r100m 65.0 / 27.1 ms, k1 8.4-9.1 / 6.2-6.7 ms, k8 13.9-16.0 / 7.9-8.5 ms;
+for r100cd in the same series 58.5 / 24.8 ms.
+
+**A mistake on the way.** `macrostats.py` first skipped rows of rustc's table with averages above 999 (`1_204.5`), which hid exactly the largest macros: the generated program seemed to have 9% of its
+code from macros when it had nearly half. It showed because the expanded file was twice as long as the shares allowed. Check a share against the total it is part of.
+
+## 26. Winning back what traits, closures and Drop had cost
+M1, PGO as shipped, main = af6c4df, old = b2e0b12 (before traits). The machine was shared (load 6-10), so minimum times are good to 2-3%.
+
+**Where the extra time went** (k100 and m1, which use none of these features): bodies +7%, signatures +8% of 1 ms, the rest unchanged. Spread thin over the
+body pass, no single cause: `method`, `path`, `pre`, `field` +0.4 to +0.7 points of the total each, `homes`, `go`, `cval` in codegen +0.5 to +0.8 each. A quarter to a third of it is not
+code but training: trained on the programs that old accepts, main needs +2.6% instructions instead of +3.7%. Rather than take the checks out one by one,
+work was removed that all programs paid for.
+
+| Change | Effect | |
+|---|---|---|
+| Look a name up as a type only before `{` or if there is no such value: it mostly searched all globs in vain | instructions k100 -1.0%, r100 -0.7% (plain) | kept |
+| No 3 KB array per fn, no heap list per search of globs | -2.1%, -1.5% | kept |
+| Lexer: end of chunk checked per block, literal prefixes per string, token positions by a const parameter | -0.4%, -0.3%; r100 -0.3 to -0.7% time | kept |
+| Variables and small numbers straight from `unary`: half of all operands | -3.8%, -2.6%; time -2%, -1.5% | kept |
+| An allocator without locks for short lists (`heap.rs`) | cycles k100 0, r100 -2.4%, r100cd -3.5%; at `-j 8` k10 -10%, r100 -13%, k1-s1 -16% time | kept |
+| Room for 12,288 names from 0.8 MB on, if several threads lex | r30, drop and closures k1-s1 at `-j 2` and 8: -10 to -15% time | kept |
+| The counter of names on a cache line of its own | `-j 8`: lexing -14%, total k100 -3.4%, r100 -2.3% | kept |
+| Worker threads that live as long as the process (`par.rs`) | `-j 8`: k10 -8%, k1-s1 -5%, k100 -3.5%, r100 -1% | kept |
+| Instances added under 16 locks instead of one | `-j 8`: closures k8 -18%, drop k8 -10%, r100cd -9%, r100 -2% | kept |
+| Up to 7 digits read at once | time 0 to +0.5% | dropped |
+| Lists of a finished body without bounds checks | -0.5% instructions, time 0 to +0.5% | dropped |
+| `homes` without a `Layout` per local | -0.2% instructions, time 0 to -0.2% | dropped |
+| `homes` without `Vec::resize` | +0.3% instructions, time -0.1 to -0.4% | dropped |
+| `Func` by reference in `call` | 0 | dropped |
+| Train PGO on programs without traits, closures and Drop only | k100 -0.8%, r100 -0.7% instructions, r100cd +4.5% | dropped |
+| All of `Fx` twice, with and without drops | not built: twice the code for at most 1% that is no longer missing | |
+
+**Drop at `-j 8`** was slow for reasons that have little to do with drops:
+- *Lexing.* Files under 1.64 MB got a table of 4,096 slots, room for 3,072 names. The programs with `Drop` have 3,250 names in 1.35 MB, so several threads found
+  the table full and lexed the file again; the hand-written ones are 1.73 MB and got the next size. The same held for r30, closures and most of `traits/`. Code written by hand has
+  a name per 130 bytes, not 400, so it would have been hit from about 0.4 MB on.
+- *Bodies.* `malloc` on macOS makes new threads wait for each other for about a millisecond, and the body pass allocates more with drops. The rest was the one lock of the
+  instance table, and starting threads.
+
+**Result**, ms, minimum of 40 runs (m1 14, r1m 12), interleaved.
+
+| | k10 | k100 | m1 | r30 | r100 | r1m | r100cd | drop k1-s1 | by hand | drop k8-s1 | by hand | closures k8 | l1-k1 | gen k8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `-j 1` old | 3.10 | 24.65 | 281.9 | | | | | | | | | | | |
+| main | 3.39 | 26.36 | 298.0 | 10.61 | 34.00 | 379.5 | 49.31 | 15.18 | 14.02 | 16.87 | 15.92 | 15.39 | 15.06 | 32.89 |
+| now | 3.14 | 24.55 | 278.8 | 10.05 | 32.85 | 365.9 | 46.67 | 14.15 | 13.60 | 15.85 | 15.46 | 14.37 | 13.87 | 31.00 |
+| `-j 8` old | 1.86 | 9.60 | 78.5 | | | | | | | | | | | |
+| main | 2.03 | 9.61 | 80.6 | 5.52 | 13.43 | 122.8 | 19.60 | 7.27 | 6.10 | 8.30 | 7.28 | 9.64 | 7.08 | 15.94 |
+| now | 1.52 | 8.21 | 72.0 | 3.88 | 10.65 | 109.9 | 14.97 | 4.54 | 4.55 | 5.44 | 5.53 | 6.14 | 4.42 | 10.01 |
+
+Instructions at `-j 1` against old: k100 +3.9% before, -5.5% now; m1 +3.8%, -5.6%. Against main: r100 -8.1%, r1m -6.4%, r100cd -10.4%.
+The features still cost what they did; about as much was saved elsewhere. All output is the same, byte by byte.
+
+**Measuring.** `--reps` keeps threads and memory warm: it hides what a process pays once (threads, `malloc`, faults), which is most of what was found here for `-j 8`.
+Use it to compare code on one thread, and `tools/bench.py` for everything else. A profile limited to one phase of many short runs showed `malloc` at once; total times had pointed to the phase only.
+**To be confirmed on leaf:** all of it. The allocator, the worker threads and the size of the name table have been neither run nor built on Linux.

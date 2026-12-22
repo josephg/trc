@@ -1,0 +1,42 @@
+
+/// Stands for what formatting does: a value from a text and numbers.
+pub fn record(text: &str, values: &[u64]) -> u64 {
+    let mut sum = text.len() as u64;
+    for i in 0..values.len() {
+        sum = mix(sum, values[i]);
+    }
+    sum
+}
+
+/// Stands for `format!` and `write!`.
+macro_rules! digest {
+    ($text:literal $(, $value:expr)* $(,)?) => {
+        $crate::record($text, &[$($value as u64),*])
+    };
+}
+
+/// Stands for logging: nothing listens.
+macro_rules! trace {
+    ($text:literal $(, $value:expr)* $(,)?) => {
+        if $crate::hide(0) > 3 {
+            $crate::record($text, &[$($value as u64),*]);
+        }
+    };
+}
+
+/// Stands for macros of other crates.
+#[macro_export]
+macro_rules! largest {
+    ($first:expr) => {
+        $first as u64
+    };
+    ($first:expr, $($rest:expr),+ $(,)?) => {{
+        let first = $first as u64;
+        let rest = $crate::largest!($($rest),+);
+        if first > rest {
+            first
+        } else {
+            rest
+        }
+    }};
+}

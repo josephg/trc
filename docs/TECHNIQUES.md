@@ -8,7 +8,7 @@ A report for an agent or compiler engineer who has no access to the source and w
 - Every figure names its machine and commit. "Plain" means an optimised build without profile guidance: `opt-level=3`, fat LTO, one codegen unit, line-table debug info. All figures are plain unless they say PGO.
 - The compiler's sources are identical from commit `d555648` to `6f9e954`, the state described here. The report calls this state **current**.
 - **[Inference]** marks a conclusion that no measurement separates from its alternatives. **[Estimate]** marks a number that was not measured.
-- PGO figures and everything in section 4.12 are for commit `23a91b4`, which adds traits to the state above. Traits cost programs without traits about 1% (section 4.12).
+- PGO figures are for commit `23a91b4`, which adds traits to the state above, unless they say otherwise. Sections 3.4 and 4.12 to 4.15 describe `730a98b`, which also has closures, `Drop`, worker threads and an allocator of its own. Section 1.3 has a table for it.
 - Commit hashes and "experiment N" refer to the project's private repository and its experiment log. You do not need either: they only show which figures belong to the same state of the code.
 - "Token" means every token of the input. "Body token" means a token inside a function body. The two denominators differ by a third; check which one a figure uses.
 
@@ -20,19 +20,19 @@ Contents: 1 Summary. 2 Concepts. 3 Architecture. 4 Techniques. 5 What did not wo
 
 ### 1.1 What is compiled
 
-derust is a compiler written from scratch in Rust, about 5,100 lines, with no dependencies outside the standard library. With traits it is about 6,600.
+derust is a compiler written from scratch in Rust, about 5,100 lines, with no dependencies outside the standard library. With traits, closures and `Drop` it is about 8,900.
 
 - **Input:** one UTF-8 file in "Mini", a strict subset of Rust 2021. A valid Mini program is also accepted by `rustc` and behaves the same.
 - **Output:** a complete, ad-hoc signed arm64 Mach-O executable for macOS. No assembler, linker or signing tool runs. On x86-64 Linux the compiler is a cross-compiler that writes the same arm64 file, byte for byte.
-- **Implemented language:** modules, `use` with groups, globs and re-exports, visibility for globs; all integer types, `bool`, `char`, `str`, references, raw pointers, slices, arrays, tuples; structs, enums with payloads, inherent impls, associated consts; local type inference with integer variables; Rust's coercions for this subset; patterns with default binding modes, alternatives, guards, ranges and `@`; loops with labels and `break` values; consts and statics with compile-time evaluation; checked arithmetic, bounds checks and shift checks that exit with status 101; `extern "C"` calls to libc; generic functions, structs, enums and inherent impls with turbofish.
+- **Implemented language:** modules, `use` with groups, globs and re-exports, visibility for globs; all integer types, `bool`, `char`, `str`, references, raw pointers, slices, arrays, tuples; structs, enums with payloads, inherent impls, associated consts; local type inference with integer variables; Rust's coercions for this subset; patterns with default binding modes, alternatives, guards, ranges and `@`; loops with labels and `break` values; consts and statics with compile-time evaluation; checked arithmetic, bounds checks and shift checks that exit with status 101; `extern "C"` calls to libc; generic functions, structs, enums and inherent impls with turbofish; and, in `730a98b`, traits with static dispatch, closures, function pointers and `Drop`.
 
 ### 1.2 What the compiler does not do
 
 Keep this list next to any comparison with another compiler.
 
-- Traits were added after most of these measurements (section 4.12), and no benchmark outside that section uses them. No closures, no `dyn`, no function pointers and no `Drop`.
+- Traits, closures, function pointers and `Drop` were added after most of these measurements (sections 4.12 to 4.14). Unless a figure names one of the inputs `r100`, `r1m` or `r100cd`, its input uses none of them. There is no `dyn`.
 - No macros and no standard library. The program in the benchmark declares the two libc functions it needs.
-- No borrow checking, no exhaustiveness checking, no move checking, no lints. Names, types, arity, missing fields, casts and duplicate definitions are checked.
+- No borrow checking, no exhaustiveness checking, no lints. Only some uses of a moved value are reported. Names, types, arity, missing fields, casts and duplicate definitions are checked.
 - No floats and no 128-bit integers.
 - No optimiser. Codegen does constant folding, compare-and-branch fusion, whole-life register assignment for scalar locals, and lazy addresses. There is no inlining, no common subexpression elimination and no SSA.
 - No debug information, no unwinding tables, no symbol table in the output.
@@ -68,6 +68,17 @@ On one thread, m1 is 34.1 ns per token, 6.35 million lines per second, or 222 MB
 | m1 | 252.1 | **229.5** | 62.4 | **58.9** | 282.2 | **255.3** | 85.8 | **79.6** |
 
 With PGO on one thread, the Ryzen compiles m1 at 6.85 million lines per second. The M1 Pro was shared (load 4-5), so its `-j 8` figures are only indicative.
+
+**With traits, closures and `Drop`.** Did the added language slow the compiler down? M1 Pro, PGO, minimum of 40 interleaved runs (10 for m1), shared machine at load 6-8, so differences under 3% mean nothing:
+
+| | `-j 1` before traits (`b2e0b12`) | after `Drop` | now (`730a98b`) | `-j 8` before traits | after `Drop` | now |
+|---|---|---|---|---|---|---|
+| k100 | 25.14 ms | 26.69 | **25.61** | 9.09 ms | 9.40 | **7.66** |
+| m1 | 280.8 ms | 293.4 | **277.6** | 79.8 ms | 79.4 | **70.4** |
+| r100: traits and generics as often as in real Rust | | 33.96 | **32.41** | | 13.21 | **10.61** |
+| r100cd: closures and `Drop` as well | | 45.45 | **42.77** | | 19.79 | **14.28** |
+
+The features cost programs that do not use them 4-5% on one thread. Removing work that every program paid for won that back (section 4.15). r100 and r100cd have about as many lines as each other, but r100cd compiles to 41% more machine code; the time per byte of output is the same.
 
 ### 1.4 Comparisons
 
@@ -221,13 +232,16 @@ The kernel adds 19 instructions and 26 cycles per token. (The table's columns om
 | Shared structure | Mechanism | How contention is avoided |
 |---|---|---|
 | Symbol table | compare-and-swap per slot | names repeat, so most lookups only read |
-| Type table | one mutex around a hash map | per-worker caches in front |
+| Type table | lock-free lookups, 16 spin locks for adding | per-worker caches in front |
 | Parameter lists | atomic bump of a shared array | one bump per 256 functions |
 | Work distribution | atomic counter over chunks or batches | batches are large |
-| Instance table | one mutex around a hash map | per-worker cache of 256 entries |
+| Instance table | as the type table | per-worker cache of resolved callees |
+| Short heap lists (`heap.rs`) | none: every thread has its own blocks | a freed block stays with the thread that freed it |
 | Lists of errors, finished workers | mutex | touched once per worker or per error |
 
-There is no thread pool. Each parallel region spawns scoped threads with 64 MB stacks and joins them, and the calling thread acts as worker 0. A run has about four to six such regions. With one thread, the function is called directly.
+Workers live as long as the process (`par.rs`). They are started while the file is being mapped, each starting two others, and sleep between the four to six parallel regions of a run. Waking all eight takes about 25 us; starting them anew for each region took 100. The calling thread acts as worker 0. With one thread, the function is called directly.
+
+What a thread writes often must not share a cache line with what others read all the time: the counter of new names next to the address of the symbol table cost 14% of the time of lexing at `-j 8`. An allocator that takes locks costs more than its share of one thread's time: macOS' `malloc` held up eight new threads for a millisecond.
 
 Default thread count: 1 for sources under 32 KB, otherwise `min(8, 1 + len / 32 KB)`.
 
@@ -404,7 +418,7 @@ slot index = (key * 0x9E3779B97F4A7C15) >> 20, masked
 ```
 
 - Insert: compare-and-swap `key` from 0. The winner takes the next id from an atomic counter, stores the source offset in `names[id]`, and publishes `id + 1` with release ordering. A thread that finds the key but no id yet spins briefly.
-- Capacity: `max(4096, source_bytes / 400)` rounded up to a power of two. The table counts as full when an id exceeds `mask / 4 * 3`, a load factor of three quarters.
+- Capacity: `source_bytes / 400`, at least 4096, rounded up to a power of two. With several threads also at least `source_bytes / 50`, up to 16384: files around 1 MB have a name per 400 bytes, and those written by hand one per 130. The table counts as full when an id exceeds `mask / 4 * 3`, a load factor of three quarters.
 - When full: a single lexing thread moves to a table **four times** the size in place, and ids stay valid. With several threads, growing in place is not safe, so the table raises a flag and the whole file is lexed again with a table **eight times** the size.
 - String literals and big integers go through the same table. String keys have the top bit set.
 
@@ -487,7 +501,7 @@ The **scalar kind** is one byte: `log2(size) | signed << 2 | 8`, or 0 for "not a
 
 #### 4.4.2 Interning and per-worker caches
 
-The global table is a mutex around a hash map. Tuples and applied types are keyed by a content hash: probe with the hash, compare the stored list, and add one on a mismatch.
+The global table (`Ids`) is open-addressed, with lookups that take no lock and 16 parts with a spin lock each for adding. Tuples and applied types are keyed by a content hash: probe with the hash, compare the stored list, and add one on a mismatch.
 
 Each worker has 512 direct-mapped entries in front of it: 256 for arrays and slices, 256 for tuples. Pointers need none, thanks to the representation above.
 
@@ -861,14 +875,77 @@ Added last, in `23a91b4`: trait definitions, impls and bounds with static dispat
 
 *Cost for programs without traits.* Ryzen, `-j 1`, PGO, before (`b2e0b12`) and after: m1 225.3 to 227.1 ms, k100 22.16 to 22.22 ms, generic programs 1.2-1.5% faster. Differences of this size are within the noise between builds. Plain builds showed +1.0% to +1.4% on m1 and k100. 100 more impls per trait, or 100 more traits in scope, cost nothing measurable.
 
-*Cost of using traits.* The same program with traits, and expanded by hand into code without traits or generics (1.7 to 3.8 times as many lines). Ryzen, `-j 1`, PGO:
+*Cost of using traits.* The same program with traits, and expanded by hand into code without traits or generics (1.7 to 3.8 times as many lines). Each generic is used with one type, the worst case for sharing. PGO, `-j 1`; the two machines must not be compared:
 
 | | Traits | By hand | Change |
 |---|---|---|---|
-| Basic traits, one type per generic | 14.69 ms | 11.45 ms | +28% |
-| Plus associated types, trait parameters, blanket impls | 16.33 ms | 12.97 ms | +26% |
+| Basic traits, first version (`23a91b4`, Ryzen) | 14.69 ms | 11.45 ms | +28% |
+| Plus associated types, trait parameters, blanket impls (`23a91b4`, Ryzen) | 16.33 ms | 12.97 ms | +26% |
+| Basic traits, now (`730a98b`, M1 Pro) | 13.94 ms | 11.78 ms | +18% |
+| Plus associated types and so on, now (`730a98b`, M1 Pro) | 15.16 ms | 13.11 ms | +16% |
 
-With 8 types per generic the trait form is cheaper than the expanded one: -11% and -14% (plain builds). With one type, about half the extra instructions are in instantiation and half in checking the generic form. Time grows more than instructions do; the reason is under investigation. These programs use traits far more densely than ordinary Rust.
+At `-j 8` the gap is larger, +39% and +33% (4.74 against 3.40 ms, 5.39 against 4.05). These programs use traits far more densely than ordinary Rust.
+
+*Where the time had gone.* Bounds were proved up to three times (method probe, call, codegen), each time from scratch. Type lists were built on the heap. The IR was copied for each instance, and each inference variable of a generic body was substituted again for each instance.
+
+*What helped,* on the basic traits program (instructions, plain, M1 Pro, unless stated):
+- Method probes share the memoised selection, and create no inference variable when `Self` is known: -5%.
+- Type lists of up to 8 live on the stack and are compared by hand: -4%.
+- Bounds that are literally in scope, or on known types, skip general selection: -1.5%.
+- A trait call on a known type goes straight to the impl's function: -1.5%.
+- Instances read the shared IR in place, through a read-only view, instead of copying it: -0.4% time with one type per generic, -1% with eight (Ryzen).
+- Several threads: 16 separately locked parts of the type table took signatures of r1m from 10.5 to 4.3 ms at `-j 8`.
+
+*What did not help.* Copying the finished code of an earlier instance whose types have the same shape: 1-3% fewer cycles with 8 types per trait, but 1.5-3.5% more on other generic programs.
+
+*Part of the gap may be the control.* The expanded program holds three or four near copies of each function, which the branch predictor learns: 0.49 misses per token against 1.08 in ordinary code. **[Inference]** The least that seems reachable is about 7% **[Estimate]**.
+
+*Pitfall: publish shared data as one word.* The size and the alignment of a type's layout were stored separately in a table that others read without a lock. About one parallel compilation in a thousand produced wrong code, only on some inputs. Repeating each input a few times did not show it; thousands of runs did, and ThreadSanitizer reported it in a single run. Pack such a value into one word and store it after everything it refers to.
+
+### 4.13 Closures
+
+*Problem.* A closure's value is created before its body, but what it captures, and how, is known only after the body has been checked: captures are places such as `a.b.0`, and types decide whether a use borrows, copies or moves.
+
+*Solution.* Compile the body at once into an IR buffer of its own, while sharing scopes and inference state with the enclosing function. A use of an outer variable emits a placeholder. Afterwards one walk over the finished IR derives the captured places, their modes and the `Fn` kind, turns the placeholders into loads from the environment, and only then creates the value in the outer body.
+
+- A closure is then treated as an instance of a generic function whose arguments are those of the enclosing function. Closures in generic functions need nothing more, and an unused closure costs no code.
+- Scanning the tokens for captured names first was rejected: names say nothing about modes or fields, so the analysis would still be needed. The scan alone cost 1.0-1.5% of compile time on closure-heavy files; the analysis costs 2.5-2.7%.
+- Closure-heavy code compiles 11% slower than the same program written out by hand (12.57 against 11.31 ms, `730a98b`, M1 Pro, PGO, `-j 1`).
+
+### 4.14 Drop
+
+*Problem.* Whether a value is still there at the end of a scope depends on every path to that point, including loop back edges that have not been read yet. In a generic body it is not even known whether the type needs dropping.
+
+*Solution.*
+1. While reading, a stack records what is due. The end of a scope and every jump out of it emit a `DROP` per entry. Marks without code note where a value is initialised and moved.
+2. Afterwards, a forward dataflow over the finished IR with two bits per value, "may be there" and "may be gone", turns each `DROP` into nothing, a plain drop, a drop behind a flag, or one per field. It runs only for bodies that have both drops and moves.
+3. Codegen decides per instance: dropping a type that needs none is no code. Recursive drops are functions generated on demand, one per type.
+
+- Only values whose two bits differ at some `DROP` get a run-time flag. Flags for everything made 5-10% more code and took 2.5-5% more instructions to compile.
+- All of it is off in a program without `impl Drop`, whose output is unchanged byte for byte.
+- Drop-heavy code compiles 4% slower than with clean-up calls written by hand (14.06 against 13.50 ms, `730a98b`, M1 Pro, PGO, `-j 1`), and equally fast at `-j 8`.
+
+*Pitfall.* Two independent sets of tests and about 5,000 random programs passed while a value moved on only some paths lost its `drop` whenever one of its fields was mentioned. The random programs only moved values. Once they also read, borrowed, matched and assigned to parts, they found this within minutes. Generate every use of a value, not only its creation and end.
+
+### 4.15 Paying for features elsewhere
+
+The features added 3.9% more instructions on k100, spread thinly over the body pass with no single cause. Instead of thinning out the new checks, look for work that every program does. All of this is M1 Pro, against `af6c4df`:
+
+| Change | Effect |
+|---|---|
+| Emit variables and small integer literals directly in the operand parser: they are half of all operands | instructions -3.8% k100, -2.6% r100 |
+| No 3 KB array cleared per function, no heap list per glob search | -2.1%, -1.5% |
+| Look a name up as a type only where a type can matter | -1.0%, -0.7% |
+| Check for the end of a chunk per SIMD block instead of per token | -0.4%, -0.3% |
+| Own allocator without locks for short lists | `-j 8` time: r100 -13%, k10 -10% |
+| Name table large enough for files around 1 MB; before, some were lexed twice | `-j 8` time: -10 to -15% on those files |
+| Counter of new names on a cache line of its own | `-j 8` time: k100 -3.4% |
+| Worker threads that live as long as the process | `-j 8` time: k10 -8%, k100 -3.5%, r100 -1% |
+| Instances added under 16 locks instead of one | `-j 8` time: r100cd -9%, r100 -2% |
+
+Repeating a compilation inside one process hides start-up costs such as threads, `malloc` and page faults, which made up most of what was found at `-j 8`. Measure whole processes.
+
+*Not verified on Linux.* The allocator, the worker threads and the new table size have only been run on macOS.
 
 ---
 
@@ -1015,14 +1092,15 @@ Instructions per token are the best guide, because they depend little on the mac
 **Limits in the current state**
 
 - Tokens: 2^26 per bracket distance and symbol id, not checked in the serial lexer. Functions with more than 1 MB of code are rejected, as are programs with more than 120 MB of text and types over 2 GB.
-- A value whose type is unknown when its instruction is emitted is an error, because the register class must be known. `let x = s.parse(); use_u32(x)` is legal Rust and would fail. The trait version (4.12) handles this case, but still rejects a left operand whose type only a later statement settles.
+- A value whose type is unknown when its instruction is emitted is an error, because the register class must be known. `let x = s.parse(); use_u32(x)` is legal Rust and would fail. The version with traits (4.12) handles this case, but still rejects a left operand whose type only a later statement settles.
+- Some valid programs with moves and unusual control flow are wrongly rejected (between 0.1% and 3% of random ones, depending on the batch), mostly because the type of an expression that never finishes is not inferred as in `rustc` (`730a98b`).
 - Two inherent impls of one generic type for different arguments cannot share a method name.
 - Alternatives nested inside a pattern do not retry after a failed guard; top-level alternatives do.
 - No recovery inside a function body after an error.
 
 **Open questions**
 
-1. **How much will full Rust cost?** Closures, drops, borrow checking and macros are all missing. The figures here bound the core, not a Rust compiler.
+1. **How much will full Rust cost?** Traits, closures and `Drop` cost 4-5% on programs that do not use them, before the savings in section 4.15. Macros, `dyn`, the standard library and borrow checking are still missing, so the figures here bound the core, not a Rust compiler.
 2. **Can a cold build be 2x faster on one thread?** No tested idea supports it.
 3. **Branch prediction.** Branch history is the leading explanation for the gap between warm and new functions, but it has not been measured in isolation.
 4. **Serial phases.** The item walk, imports, impl headers and consts take about a quarter of the time at 8 threads (M1 Pro). Walking items per lexer chunk is untried, estimated to save 5 ms of 70 **[Estimate]**.

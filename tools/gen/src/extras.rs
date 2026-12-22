@@ -90,6 +90,7 @@ pub struct Extra {
     /// `return` is not possible: the result is an owned value.
     no_return: bool,
     pub text: String,
+    macros: Macros,
 }
 
 const ELEMS: [P; 5] = [P::U8, P::U16, P::U32, P::U64, P::Usize];
@@ -111,11 +112,14 @@ impl<'w> Gen<'w> {
     }
     /// Makes the items of the module that the statements use.
     pub fn extra_items(&mut self) {
-        if self.x.ready || !self.w.cfg.closures && !self.w.cfg.drops {
+        if self.x.ready || !self.w.cfg.closures && !self.w.cfg.drops && !self.w.cfg.macros {
             return;
         }
         self.x.ready = true;
         let w = self.w;
+        if w.cfg.macros {
+            self.macro_items();
+        }
         if w.cfg.closures {
             for a in 0..w.adts.len() as AdtId {
                 if let Some((OPT_ID, v)) = w.generic(a) {
@@ -891,6 +895,15 @@ impl<'w> Gen<'w> {
         }
         let lines = self.code_lines as f64 + 20.0;
         let cfg = &self.w.cfg;
+        if cfg.macros {
+            if let Some(k) = self.macro_due(lines) {
+                if self.macro_stmt(k, budget, out).is_some() {
+                    self.x.macros.count[k] += 1.0;
+                    return true;
+                }
+                out.append(&mut self.pre);
+            }
+        }
         if cfg.closures && (self.x.closures as f64) < CLOSURES * lines && self.rng.pct(45) && self.closure_stmt(out).is_some() {
             return true;
         }

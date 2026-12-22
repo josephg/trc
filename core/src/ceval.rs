@@ -5,8 +5,8 @@ use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 thread_local! { static POOL: RefCell<Vec<Fx<'static>>> = const { RefCell::new(Vec::new()) }; }
 
-/// Forgets evaluators that belong to an earlier compilation.
-pub fn reset() { POOL.with(|p| p.borrow_mut().clear()) }
+/// An evaluator; not one that belongs to an earlier compilation.
+fn evaluator(g: &'static G) -> Fx<'static> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Fx::new(g)) }
 
 #[derive(Clone, Copy, Default)]
 struct Cv { v: i64, obj: u32 } // obj: 0 none, else local object + 1; objects >= GLOB are global
@@ -20,7 +20,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.state == 2 { return; }
     kc.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
-    let mut fx = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| Fx::new(g));
+    let mut fx = evaluator(g);
     let ty = head(g, &mut fx, kc);
     kc.ty = ty;
     if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
@@ -53,7 +53,7 @@ pub fn build(g: &G, c: usize) {
     let kc = g.consts.at(c);
     if kc.state != 0 { return; }
     let g: &'static G = unsafe { &*(g as *const G) };
-    let mut fx = POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| Fx::new(g));
+    let mut fx = evaluator(g);
     kc.ty = head(g, &mut fx, kc);
     kc.state = 2;
     if g.tok(fx.p) == k::EQ {

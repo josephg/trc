@@ -35,7 +35,8 @@ Checks at the stopping point, all on the current build:
 - `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `glob.rs` types, names, item pass; `fx.rs` fused parse + check + IR
-  pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `main.rs` driver.
+  pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `par.rs` worker threads;
+  `heap.rs` allocator for short lists; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
 - `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
   run against rustc.
@@ -110,12 +111,12 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - PGO: approved by the owner on 2026-12-22 and what will ship; built by `tools/pgo.sh` (see Benchmarking). The earlier denied command is history.
 
 ## Ideas not yet tried
-- Add closures, `dyn`, `Drop`, macros and `?` to profile `real` when the compiler gets them; their real rates are in SPEC 13.4.
+- Add `dyn` and `?` to profile `real` (closures, `Drop` and macros are options of it) when the compiler gets them; their real rates are in SPEC 13.4.
 - Generic-heavy workload from minigen, to test the 3x prediction; then dedup of instances with equal layouts.
 - Traits next (static dispatch through the same instance mechanism), as the next test of the "extends to Rust" goal.
 - Item pass per lexer chunk while tokens are still in cache (estimated ~5 ms of ~70 at 8T).
 - Forward vs backward codegen; registers vs all-in-memory; in-process `MAP_JIT` run mode (avoids the ~240 ms first-run OS
-  check on new executables); prebuilt std blob; persistent worker threads.
+  check on new executables); prebuilt std blob.
 
 ## Side effects outside the repo
 - Cargo's automatic cache cleanup removed ~550 unpacked crates from `~/.cargo/registry/src` during a sub-agent's work. The

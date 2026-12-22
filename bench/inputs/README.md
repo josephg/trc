@@ -1,5 +1,5 @@
 Frozen benchmark inputs. Unpack with
-`for f in r30 r100 r1m r100c r100cd k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
+`for f in r30 r100 r1m r100c r100cd r100m k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
 
 | File | Role | Code lines | Bytes | SHA-1 |
 |---|---|---|---|---|
@@ -8,6 +8,7 @@ Frozen benchmark inputs. Unpack with
 | `r30` | the same, small | 30,729 | 1447179 | ccd9cde8934757ee1cf88087f228f283e1978ac0 |
 | `r100c` | `r100` plus closures at the rate of real Rust | 101,344 | 4819935 | 6899fd66ffaa0a587a9be0b2b55a5646bd47bf2a |
 | `r100cd` | the same plus owning types with `Drop` impls | 103,944 | 4795734 | ed11831c76e28205d4c5f75804cfc9f5a99d4bb4 |
+| `r100m` | the same plus macros (SPEC 13.4) | 98,787 | 4509135 | a7b4be2141de07cdffeb9d12a85191027d4dc3d6 |
 | `k100`, `m1` | control without traits, and for comparison with older results | 100 k, 1 M | | |
 | `k10` | the same, small | 10 k | | |
 
@@ -21,3 +22,7 @@ generator of commit 5208a89. They differ from `r100` in more than the additions,
 the files with each other. Measured and assumed rates: `tools/gen/src/extras.rs`. The last line of output of `r100cd` is the number of blocks not freed: 0.
 The rule about PGO holds for these too, and for `target/bench/drop` (`minigen --profile drop --lines 20000 --uses 8 --instances 1|8 --seed 1|2|3
 [--handwritten]`, not stored here).
+
+`r100m` is `minigen --profile real --seed 1 --lines 76000 --closures --drop --macros`, generator of commit ed8cd0d; with `--handwritten` it is the same program with all
+macros expanded (135,154 code lines, prints the same; `target/bench/r100m-hand.rs`, not stored here). The last line of output is 0 as for `r100cd`. `target/bench/macros`
+(not stored either) holds `minigen --profile macros --lines 20000 --uses 1|8 --seed 1|2|3 [--handwritten]` as `k1-s1.rs`, `k1-s1-hand.rs` and so on. The rule about PGO holds for all of these.

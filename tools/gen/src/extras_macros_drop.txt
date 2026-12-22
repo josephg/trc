@@ -1,0 +1,25 @@
+
+/// Stands for `vec!`.
+macro_rules! list {
+    ($value:expr; $count:expr) => {{
+        let mut list = $crate::owning::List::of($value);
+        while list.len() < $count {
+            list.push($value);
+        }
+        list
+    }};
+    ($first:expr $(, $value:expr)* $(,)?) => {{
+        let mut list = $crate::owning::List::of($first);
+        $(list.push($value);)*
+        list
+    }};
+}
+
+/// Stands for `format!`.
+macro_rules! text {
+    ($text:literal $(, $value:expr)* $(,)?) => {{
+        let mut text = $crate::owning::Text::from($text);
+        $(text.append($value as u64);)*
+        text
+    }};
+}

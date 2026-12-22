@@ -76,6 +76,7 @@ Instructions at `-j 1`, PGO, M1.
 
 The way from an expression to its operands (`expr1`, `binary_since`, `unary`, `postfix`, `block1`, `let_`) is compiled twice, with and without drops. That took a
 third off the overhead; doing it for all of `Fx` would leave about 0.5% (plain build), for twice the code.
+Not done: cheaper changes won back more than all features had cost (EXPERIMENTS 26).
 
 Time at `-j 1` on the quietest run, against main: r100 +1.5%, r1m +1.2%, k100 +1.7%, m1 +1.2%; against b2e0b12: k100 +4.6%, m1 +3.9%, close to the limit of 5%.
 

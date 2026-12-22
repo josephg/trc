@@ -59,7 +59,8 @@ pub struct Syms {
     slots: AtomicPtr<Slot>, // these two change only in `grow`
     mask: AtomicU64,
     solo: bool,
-    next: AtomicU32,
+    /// Every new name writes this, every name read needs the fields around it.
+    next: Alone<AtomicU32>,
     pub names: VArr<u32>,
     pub full: std::sync::atomic::AtomicBool,
     /// Was there a `MACID`?
@@ -75,12 +76,15 @@ unsafe impl Send for Syms {}
 impl Syms {
     /// `solo`: only one thread will add symbols, so the table can grow in place. Otherwise it reports `full`.
     pub fn new(src_len: usize, scale: usize, solo: bool) -> Self {
-        let cap = (src_len / 400 * scale).max(4096).next_power_of_two();
+        // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
+        // to spare costs a few page faults; too little for several threads means lexing twice.
+        let few = if solo { 4096 } else { (src_len / 50).clamp(4096, 16384) };
+        let cap = ((src_len / 400).max(few) * scale).next_power_of_two();
         let t = Syms {
             slots: AtomicPtr::new(reserve(cap * 16) as *mut Slot),
             mask: AtomicU64::new(cap as u64 - 1),
             solo,
-            next: AtomicU32::new(0),
+            next: Alone(AtomicU32::new(0)),
             names: VArr::new(if solo { src_len + PRE.len() + 2 } else { cap + 1 } + FRESH),
             full: false.into(),
             macs: false.into(),
@@ -93,11 +97,11 @@ impl Syms {
         t
     }
     pub fn count(&self) -> usize {
-        self.next.load(Relaxed) as usize
+        self.next.0.load(Relaxed) as usize
     }
     /// A symbol that is not in the table, for text made by a macro at `off`. The caller knows how many others there are.
     pub fn fresh(&self, off: u32) -> Option<u32> {
-        let id = self.next.fetch_add(1, Relaxed);
+        let id = self.next.0.fetch_add(1, Relaxed);
         if id as usize >= FRESH { return None; }
         self.names.set(id as usize, off);
         Some(id)
@@ -144,7 +148,7 @@ impl Syms {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
                     continue;
                 }
-                let id = self.next.fetch_add(1, Relaxed);
+                let id = self.next.0.fetch_add(1, Relaxed);
                 if id as u64 > mask / 4 * 3 {
                     if self.solo {
                         self.names.set(id as usize, off);
@@ -281,11 +285,15 @@ static PUNCT: [[u8; 4]; 128] = { // without `!`: [single, with '=', doubled, spe
 ///
 /// Works on bitmaps: one bit per token start (identifier runs, and every punctuation byte), so
 /// whitespace costs nothing and identifier lengths come from a count-trailing-zeros.
-pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, mut loose: Option<&mut Loose>) -> Result<usize, LexErr> {
+pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos: Option<&mut Vec<u32>>, loose: Option<&mut Loose>) -> Result<usize, LexErr> {
+    if pos.is_some() { lex1::<true>(src, begin, end, out, syms, pos, loose) } else { lex1::<false>(src, begin, end, out, syms, None, loose) }
+}
+/// `POS`: `pos` is there.
+fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, mut loose: Option<&mut Loose>) -> Result<usize, LexErr> {
     let mut n = 0usize;
     let mut open: Vec<u32> = Vec::with_capacity(64);
     macro_rules! at { ($i:expr) => { unsafe { *src.get_unchecked($i) } }; }
-    macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if let Some(v) = &mut pos { v.push($s as u32) } n += 1; }}; }
+    macro_rules! push { ($t:expr, $s:expr) => {{ let t = $t; unsafe { *out.add(n) = t }; if POS { if let Some(v) = &mut pos { v.push($s as u32) } } n += 1; }}; }
     let mut base = begin;
     let mut b;
     // Loads the block at `base`; `$from` is the first position that still counts.
@@ -294,6 +302,7 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut
         let prev = base > begin && CLASS[at!(base - 1) as usize] & 1 != 0;
         b = Bits { id, start: !ws & !(id & (id << 1 | prev as u64)), nl };
         if $from > base { b.start &= !0 << ($from - base); }
+        if end < base + 64 { b.start &= if end > base { !(!0 << (end - base)) } else { 0 }; }
     }}; }
     // Continues after a token that ended at `$e`, which may lie blocks ahead.
     macro_rules! seek { ($e:expr) => {{ let e = $e; if e - base < 64 { b.start &= !0 << (e - base); } else { base += (e - base) & !63; block!(e); } }}; }
@@ -304,7 +313,6 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut
         if b.start == 0 { break; }
         let off = b.start.trailing_zeros() as usize;
         let st = base + off;
-        if st >= end { break; }
         let c = at!(st);
         if b.id >> off & 1 != 0 {
             // Identifier, keyword or number: the run ends at the next clear bit.
@@ -324,7 +332,6 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut
                 let key = if len <= 8 { rd8(src, st) & (!0u64 >> (64 - 8 * len as u32)) } else { key_of(src, st, len) };
                 let id = syms.intern(key, st as u32);
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
-                if at!(e) == b'"' { return Err(LexErr(st, "unknown literal prefix")); }
             } else {
                 let mut v = 0u64;
                 let mut p = st;
@@ -365,7 +372,10 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut
                 tail = p; seek!(p);
             }
             b'/' => if d == b'=' { two!(k::DIVEQ) } else { push!(k::SLASH, st) },
-            b'"' => { let p = skip_str(src, st)?; push!(tok(k::STR, syms.intern(key_of(src, st, p - st) | 1 << 63, st as u32)), st); tail = p; seek!(p); }
+            b'"' => {
+                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st) { return Err(LexErr(q, "unknown literal prefix")); } }
+                let p = skip_str(src, st)?; push!(tok(k::STR, syms.intern(key_of(src, st, p - st) | 1 << 63, st as u32)), st); tail = p; seek!(p);
+            }
             b'\'' => {
                 let mut p = st + 1;
                 if CLASS[d as usize] & 2 != 0 && at!(st + 2) != b'\'' {
@@ -416,6 +426,13 @@ fn bang(out: *mut u32, n: usize, syms: &Syms) {
 #[cold]
 #[inline(never)]
 fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }) }
+/// The start of the identifier right before the `"` at `q`, which makes the literal an unknown kind.
+#[cold]
+fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {
+    let n = src[begin..q].iter().rev().take_while(|c| CLASS[**c as usize] & 1 != 0).count();
+    // Neither a number nor the name of a lifetime.
+    (src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
+}
 fn skip_str(src: &[u8], open: usize) -> Result<usize, LexErr> {
     let mut p = open + 1;
     loop {
