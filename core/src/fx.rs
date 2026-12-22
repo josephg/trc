@@ -254,6 +254,8 @@ pub struct Fx<'g> {
     hid: Vec<(u32, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool,
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
+    /// Of an operand that `apart` reads: 1 a place behind a pointer in a constant is to be left as its address, 2 it was one.
+    bhd: u8,
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
     pub implied: Vec<Bound>, // those of `binds` on types of the first parameter: in a trait they hold for all that is one
     binds: Vec<(u32, Ty, Ty, u32)>, // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`; of `Item: Bounds` where these are, else 0
@@ -304,7 +306,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, mutp: 0,
+            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
@@ -4844,7 +4846,7 @@ impl<'g> Fx<'g> {
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
         let e = if block { self.primary(ty, d) } else if !one { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
-        let e = if one { self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
+        let e = if one { let e = self.behind(e); self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
         let e = self.rv(e);
         self.leave(0);
         self.cinit = e.v();
