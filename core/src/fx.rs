@@ -697,19 +697,22 @@ impl<'g> Fx<'g> {
                 r
             }
             _ => {
-                let (want, dst) = if dst.p != NOREF || want != NONE { if self.has_postfix() { (NONE, ND) } else { (want, dst) } } else { (want, dst) };
+                let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else { (want, dst) } } else { (want, dst) };
                 let e = self.primary(want, dst);
                 self.postfix(e)
             }
         }
     }
-    /// Is the bracketed primary at the cursor followed by `.` or `[`? Then neither the expected
-    /// type nor the destination of the whole expression applies to it.
-    fn has_postfix(&self) -> bool {
+    /// Does what follows the primary at the cursor (`.`, `[`, `as`, or an operator that a `bool`
+    /// cannot come from) change its type? Then neither the expected type nor the destination of the
+    /// whole expression applies to it.
+    fn reshaped(&self, want: Ty) -> bool {
         let t = self.t();
         let mut q = self.p;
         match t & 63 {
+            k::INT | k::INTBIG => return self.g.tok(q + 1) == kw(s::AS),
             k::LP | k::LB | k::LC => q += (t >> 6) + 1,
+            k::LIFE => q = self.stmt_end(q + 2),
             k::IDENT | k::KW => {
                 if t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::UNSAFE | s::LOOP) { q = self.stmt_end(q); } else {
                     q += 1;
@@ -721,7 +724,7 @@ impl<'g> Fx<'g> {
             _ => return false,
         }
         let u = self.g.tok(q);
-        u == k::DOT || u & 63 == k::LB
+        u == k::DOT || u & 63 == k::LB || u == kw(s::AS) || want == t::BOOL && u < 64 && PREC[u as usize] >= 3
     }
     fn postfix(&mut self, mut e: E) -> E {
         loop {
