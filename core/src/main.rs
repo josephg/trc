@@ -153,9 +153,9 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         g.modules.push(Module { parent: 0, globs: 0 });
         g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false })));
         // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
-        let own = Trait { name: lex::s::COPY, module: 0, gt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, nb: 1, state: 2 };
+        let own = Trait { name: lex::s::COPY, module: 0, gt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, nb: 1, state: 2, sized: true };
         g.traits.push(own); g.traits.push(Trait { name: lex::s::CLONE, nf: 1, ns: 0, nb: 0, ..own });
-        let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true }));
+        let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true }));
         g.names.get_mut().slot(TROWN | CLONE, lex::s::FCLONE).val = x;
         g.tsym.set(lex::s::FCLONE as usize, g.titems.push(TItem { def: x, tr: CLONE, next: 0 }) + 1);
         subt("-");
@@ -315,7 +315,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     let ns = sup.len() as u32;
     sup.extend(rest); fx.param_bounds(t.gt, &mut sup);
     let x = g.traits.at(i);
-    (x.b0, x.ns, x.nb, x.state) = (g.bounds.extend(&sup), ns, sup.len() as u32, 2);
+    (x.b0, x.ns, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, sup.len() as u32, 2, fx.sized);
     let (b0, nb) = (x.b0 + ns, x.nb - ns);
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
     for c in t.c0..t.c0 + t.nc { let c = g.consts.at(c as usize); (c.b0, c.nb) = (b0, nb); }
@@ -348,7 +348,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, NONE);
     let np = if im.gt != 0 { fx.generics(im.gt, 0, false).1 } else { 0 };
     fx.enter_impl(im, NONE, 0);
-    let ty = fx.ty();
+    let ty = fx.ty_unsized();
     fx.self_ty = ty;
     if mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Proj(..)) { fail(im.for_tok + 1, "unsupported: impl for an associated type"); }
     let q = fx.p;
@@ -400,8 +400,21 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
         let ty = fx.ty();
+        if ty == t::STR { fail(fx.p - 1, "the size of `str` is not known, as an associated type must be"); }
         if g.tok(fx.p) != lex::k::SEMI { fail(fx.p, "expected `;`"); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
+    }
+}
+/// Rejects items of traits that need `Self` to be `Sized` where it may not be; for bodies see `Fx::check_unsized`.
+fn self_by_value(g: &G) {
+    for i in CLONE as usize + 1..g.traits.len() {
+        let t = g.traits[i];
+        if g.self_sized(i as u32) { continue; }
+        let no = |tk| fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed");
+        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) { if b.tr & BIND == 0 && g.trargs(b.tr, &b.args)[1..].iter().any(|t| g.holds_self(*t, true)) { no(t.tok - 1); } }
+        for f in g.fns.slice(t.f0 as usize, t.nf as usize) {
+            if !f.sized && g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| g.holds_self(*t, f.body != 0)) { no(f.sig); }
+        }
     }
 }
 /// Rejects impls of one trait that could apply to the same type.
@@ -541,7 +554,7 @@ fn signatures(g: &'static G, threads: usize) {
     subt("layouts");
     fn_signatures(g, &mut fx, threads);
     subt("fnsigs");
-    if tr { overlaps(g, &mut fx); }
+    if tr { self_by_value(g); overlaps(g, &mut fx); }
     for i in 0..g.timpls.len() { fx.check_impl(&g.timpls[i]); }
     if *g.adtb { well_formed(g, &mut fx); }
     let mf = g.fns[*g.main as usize];

@@ -75,7 +75,7 @@ pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub f
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool }
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */ }
 pub const IMPLF: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
 pub const BIND: u32 = 1 << 30;
@@ -88,7 +88,7 @@ impl Func {
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */ }
+pub struct Trait { pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32 }
@@ -415,7 +415,7 @@ impl G {
         if mods(t) != 0 { return self.deref(t).0 != MUTREF; }
         let b = self.gp[t as usize];
         if b & 4 != 0 { return b >> (3 + tr) & 1 != 0; }
-        let list = |a: u32, n: u32| { let (mut c, mut l) = (true, true); for x in self.tylist.slice(a as usize, n as usize) { c &= self.builtin(COPY, *x); l &= self.builtin(CLONE, *x); } (c as u8 | (l as u8) << 1) };
+        let list = |a: u32, n: u32| { let (mut c, mut l) = (true, true); for x in self.tylist.slice(a as usize, n as usize) { c &= self.builtin(COPY, *x); l &= self.builtin(CLONE, *x); } c as u8 | (l as u8) << 1 };
         let r = match self.tys[t as usize] {
             Tk::Struct(a) | Tk::Enum(a) => self.adts[a as usize].derive,
             Tk::App(d, a, n) => self.adts[d as usize].derive & list(a, n),
@@ -462,6 +462,14 @@ impl G {
         match l { [] => n.into(), [s] => format!("{}: {n}", self.tyname(*s)), [s, r @ ..] => format!("{}: {n}<{}>", self.tyname(*s), r.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }
     }
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
+    /// Must what implements `tr` be `Sized`?
+    pub fn self_sized(&self, tr: u32) -> bool { let t = &self.traits[tr as usize]; tr <= CLONE || t.sized || self.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|b| b.tr & BIND == 0 && self.self_sized(b.tr)) }
+    /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
+    pub fn holds_self(&self, t: Ty, top: bool) -> bool {
+        if t == NONE || t & LOCAL != 0 || !self.hasp(t) { return false; }
+        if t & BASE == t::PARAM0 { return top && mods(t) == 0; }
+        match self.tys[(t & BASE) as usize] { Tk::Array(e, _) | Tk::Slice(e) => self.holds_self(e, true), Tk::Ptr(e) => self.holds_self(e, false), Tk::App(_, a, n) | Tk::Tuple(a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|t| self.holds_self(*t, true)), _ => false }
+    }
     pub fn resolve(&self, f: u32, args: Ty, depth: u32) -> Result<u32, u32> {
         let Tk::Tuple(a, n) = self.tys[args as usize] else { unreachable!() };
         let l = self.tylist.slice(a as usize, n as usize);
@@ -827,7 +835,7 @@ impl Collect<'_> {
             s::TRAIT => {
                 let name = self.ident(); let (gt, n) = self.skip_generics();
                 let id = g.traits.len() as u32;
-                let mut a = Trait { name, module: self.m, gt, tok: self.p, np: n + 1, f0: g.fns.len() as u32, nf: 0, c0: g.consts.len() as u32, nc: 0, t0: g.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0 };
+                let mut a = Trait { name, module: self.m, gt, tok: self.p, np: n + 1, f0: g.fns.len() as u32, nf: 0, c0: g.consts.len() as u32, nc: 0, t0: g.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false };
                 while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
                 let end = self.p + (self.t() >> 6); self.p += 1;
                 while self.p < end {
@@ -872,7 +880,7 @@ impl Collect<'_> {
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); b } };
-        let f = self.g.fns.push(Func { name, module: self.m, self_ty: NONE, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, import: 0, igt: 0, gt, tr: 0, b0: 0, nb: 0, nig: 0, np: 0 });
+        let f = self.g.fns.push(Func { name, module: self.m, self_ty: NONE, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, import: 0, igt: 0, gt, tr: 0, b0: 0, nb: 0, nig: 0, np: 0 });
         (name, mkdef(d::FN, f))
     }
     fn use_tree(&mut self, mut path: Vec<(u32, u32)>, vis: u32) {
