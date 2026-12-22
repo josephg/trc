@@ -4,7 +4,7 @@
 //! `Cut`, which knows where its text and where its tokens start. The root file comes first. What its `mod x;` name is read by threads that share a
 //! queue: whoever has walked a file queues what that names. `join` then puts all chunks in the order they would have if each file stood
 //! in the place of its `mod x;`, so numbers and messages depend neither on the schedule nor on what is in which file.
-use crate::{collect::{self, Chunk, Kid}, glob::*, lex::{self, k, kw, s, LexErr}, mac, par::{self, par}, util::{soon_used, Phase}};
+use crate::{collect::{self, Chunk, Kid}, glob::*, lex::{self, k, kw, s, LexErr}, mac, par::{self, par}, util::{soon_used, will_fill, Phase}};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, Mutex, OnceLock};
@@ -15,8 +15,8 @@ pub const X0: u32 = 1 << 27;
 pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one before.
 const GAPS: usize = 1024;
-/// What a thread takes of text and of token space at a time.
-const PIECE: usize = 256 << 10;
+/// What a thread takes of text and of token space at a time, and in a large crate, where that pays for huge pages.
+const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20;
 /// Files within files, as deep as they may be.
 const DEEP: u32 = 256;
 
@@ -33,6 +33,8 @@ pub struct Files {
     /// Sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>, late: Mutex<Vec<&'static Cut>>,
     dirs: Mutex<HashMap<u32, Dir>>,
+    /// Once this much text is taken, the crate is a large one.
+    large: Phase<usize>,
     /// The module with what the target adds to each program, or `NONE`.
     pub rt: Phase<u32>,
 }
@@ -42,9 +44,24 @@ pub struct Files {
 struct Room { s: usize, e: usize, t: usize, te: usize }
 impl Room {
     fn new(g: &G, n: usize) -> Room { let mut r = Room::default(); r.text(g, n); r.toks(g, n); r }
-    fn take(a: &AtomicUsize, n: usize) -> usize { let s = a.fetch_add(n, Relaxed); if s + n > X0 as usize - mac::PTOKS { fail(0, "too much source text"); } s }
-    fn text(&mut self, g: &G, n: usize) { self.s = Room::take(&g.files.text, n); self.e = self.s + n; }
-    fn toks(&mut self, g: &G, n: usize) { self.t = Room::take(&g.files.toks, n); self.te = self.t + n; }
+    /// `n` more, from a multiple of `n` on if that is `BIG`.
+    fn take(a: &AtomicUsize, n: usize) -> usize {
+        let at = |s: usize| if n == BIG { s.next_multiple_of(n) } else { s };
+        let s = at(a.fetch_update(Relaxed, Relaxed, |s| Some(at(s) + n)).unwrap());
+        if s + n > X0 as usize - mac::PTOKS { fail(0, "too much source text"); }
+        s
+    }
+    fn piece(g: &G, n: usize) -> usize { if n > PIECE { n } else if g.files.text.load(Relaxed) > *g.files.large { BIG } else { PIECE } }
+    fn text(&mut self, g: &G, n: usize) {
+        let n = Room::piece(g, n);
+        self.s = Room::take(&g.files.text, n); self.e = self.s + n;
+        if n >= PIECE { will_fill(unsafe { g.src.as_ptr().add(self.s) } as *mut u8, n); }
+    }
+    fn toks(&mut self, g: &G, n: usize) {
+        let n = Room::piece(g, n);
+        self.t = Room::take(&g.files.toks, n); self.te = self.t + n;
+        if n == BIG { will_fill(unsafe { g.toks.add(self.t) } as *mut u8, n * 4); }
+    }
 }
 
 /// Without a BOM, and where the tokens start: after a first line `#!..`, unless that is an attribute.
@@ -252,7 +269,7 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
 impl Files {
     pub fn new(len: usize) -> Files {
         let end = (len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end.into(), toks: end.into(), cuts: Phase::new(vec![]), late: Default::default(), dirs: Default::default(), rt: Phase::new(NONE) }
+        Files { text: end.into(), toks: end.into(), cuts: Phase::new(vec![]), late: Default::default(), dirs: Default::default(), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
     }
     /// All files that were read, in the order of the source.
     pub fn list(&self) -> Vec<&'static File> {
@@ -273,11 +290,18 @@ pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Res
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if more || *threads > 1 { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
         w.kids(root, &chunks);
+        *g.files.large.get_mut() = g.files.text.load(Relaxed) + *threads * BIG;
         // A small crate is read before the others have woken up.
-        w.run(|q| q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
+        loop {
+            w.run(|q| g.syms.crowded() || q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
+            if g.syms.crowded() { g.syms.get_mut().grow(); } else { break; }
+        }
         if more && !w.queue.lock().unwrap().is_empty() { *threads = 8; }
         loop {
-            if w.left.load(SeqCst) != 0 { par(*threads, |_| w.run(|_| false)); }
+            while w.left.load(SeqCst) != 0 {
+                if g.syms.crowded() { g.syms.get_mut().grow(); }
+                par(*threads, |_| w.run(|_| g.syms.crowded()));
+            }
             let l = std::mem::take(&mut *w.large.lock().unwrap());
             if l.is_empty() { break; }
             for (id, file, p) in l {

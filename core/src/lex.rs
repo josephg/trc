@@ -80,14 +80,36 @@ const WIN: u64 = 16;
 #[inline]
 fn home(key: u64) -> u64 { key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20 }
 impl Syms {
-    pub fn new(src_len: usize) -> Self {
-        // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
-        // to spare costs a few page faults, too little a second probe for some names.
-        let cap = (src_len / 400).max(4096).next_power_of_two();
+    fn levels(cap: usize) -> [(*mut Slot, u64); LEVELS] {
         // One reservation: levels that are not needed cost nothing.
         let at = |i: usize| cap * ((1 << (2 * i)) - 1) / 3 + i * WIN as usize;
         let p = reserve(at(LEVELS) * 16) as *mut Slot;
-        let t = Syms { tabs: std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1)), next: Alone(AtomicU32::new(0)), names: VArr::new(src_len + PRE.len() + 2 + FRESH), macs: false.into() };
+        std::array::from_fn(|i| (unsafe { p.add(at(i)) }, (cap << (2 * i)) as u64 - 1))
+    }
+    /// Are there more names than was thought? The table still works, but gets slow.
+    pub fn crowded(&self) -> bool { self.count() as u64 * 4 > self.tabs[0].1 * 3 }
+    /// Makes it larger, while nobody else uses it. Numbers stay.
+    pub fn grow(&mut self) {
+        let new = Self::levels((self.tabs[0].1 as usize + 1) * 8);
+        let old = std::mem::replace(&mut self.tabs, new);
+        for (t, mask) in old {
+            let mut any = false;
+            for i in 0..mask + WIN {
+                let s = unsafe { &*t.add(i as usize) };
+                let (key, id) = (s.key.load(Relaxed), s.id.load(Relaxed));
+                if key == 0 { continue; }
+                any = true;
+                let e = self.tabs.iter().find_map(|(t, mask)| { let i = home(key) & mask; (i..i + WIN).map(|i| unsafe { &*t.add(i as usize) }).find(|s| s.key.load(Relaxed) == 0) }).expect("symbol table full");
+                e.key.store(key, Relaxed); e.id.store(id, Relaxed);
+            }
+            // Then the levels after it are empty too.
+            if !any { break; }
+        }
+    }
+    pub fn new(src_len: usize) -> Self {
+        // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
+        // to spare costs a few page faults, too little a second probe for some names.
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(src_len + PRE.len() + 2 + FRESH), macs: false.into() };
         for (i, n) in PRE.iter().enumerate() {
             let mut b = [0u8; 40];
             b[..n.len()].copy_from_slice(n.as_bytes());

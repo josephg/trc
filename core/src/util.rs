@@ -30,6 +30,12 @@ pub fn soon_used(p: *mut u8, bytes: usize) {
     { let s = p as usize & !4095; unsafe { madvise(s as *mut c_void, (p as usize + bytes).next_multiple_of(4096) - s, 23); } } // MADV_POPULATE_WRITE; may fail
     let _ = (p, bytes);
 }
+/// One thread will fill these `n` bytes, front to back. On Linux it gets the pages at once, huge ones where a whole one fits.
+pub fn will_fill(p: *mut u8, n: usize) {
+    #[cfg(target_os = "linux")]
+    if n >= HUGE { unsafe { let s = p.add(p.align_offset(HUGE)); madvise(s as *mut c_void, (p as usize + n - s as usize) & !(HUGE - 1), 14); } return; } // MADV_HUGEPAGE
+    soon_used(p, n);
+}
 /// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the pages, each thread its
 /// own part: faults of several threads close to each other wait for one another, and on a huge page each clears one and all but one are thrown away.
 pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
@@ -77,7 +83,8 @@ pub fn map_file(path: &str, size: usize) -> std::io::Result<(&'static [u8], usiz
     if !md.is_file() { return Err(std::io::Error::other("not a regular file")); }
     let len = md.len() as usize;
     if len + PAGE > size { return Err(std::io::Error::other("file too large")); }
-    let p = reserve(size);
+    let p = reserve(size + HUGE);
+    let p = unsafe { p.add(p.align_offset(HUGE)) };
     if len != 0 {
         // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
         let q = unsafe { mmap(p as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
