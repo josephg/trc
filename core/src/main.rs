@@ -798,10 +798,10 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
-    if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_))) { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_) | Tk::Array(..))) { fail(im.ty_tok, "impl target must be a struct or enum"); }
     if g.adt(ty).is_some_and(|a| a.ty < g.base.tys) { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); }
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
-    let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else if let Tk::Slice(_) = g.tys[ty as usize] { t::NEVER } else { ty };
+    let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else if let Tk::Slice(_) = g.tys[ty as usize] { t::NEVER } else if let Tk::Array(..) = g.tys[ty as usize] { t::UNIT } else { ty };
     for &(n, x, vis) in g.items(im) {
         if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
         let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };

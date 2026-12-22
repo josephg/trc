@@ -10,6 +10,14 @@ impl Fx<'_> {
     /// A length as it is now: a number if that is known.
     #[inline]
     pub(super) fn ln(&self, n: u32) -> u32 { if n < LEN { n } else { let t = self.sh(n & !LEN); if t & LOCAL != 0 { LEN | t } else { self.g.len_of(t) } } }
+    /// The length `n` of an array that a pattern takes apart, which has `k` elements, or as many with `exact`.
+    pub(super) fn known_len(&mut self, n: u32, k: u32, exact: bool, tk: u32) -> u32 {
+        if n < LEN { return n; }
+        if exact && Self::ln_open(self.ln(n)) { let v = self.g.val(t::USIZE, k as i64); self.unify(n & !LEN, v); }
+        let n = self.ln(n);
+        if n >= LEN { fail(tk, if Self::ln_open(n) { "type annotations needed" } else { "cannot pattern-match on an array without a fixed length" }); }
+        n
+    }
     #[inline]
     pub(super) fn ln_open(n: u32) -> bool { n >= LEN && n & LOCAL != 0 }
     pub(super) fn mkarr(&mut self, e: Ty, n: u32) -> Ty {
@@ -47,7 +55,7 @@ impl Fx<'_> {
         ty
     }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
-    fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
+    pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
         let mut l = vec![];
         let g = self.g;
         if gt == 0 { return l; }
@@ -96,10 +104,13 @@ impl Fx<'_> {
         let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
+        // What a path around it has so far.
+        let path = (self.pty, std::mem::take(&mut self.targs), std::mem::take(&mut self.tq));
         let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
         let e = if !one { self.expr(want, ND) } else { self.unary::<false>(want, ND) };
         let e = if want != NONE { self.coerce(e, want) } else { e };
         self.psc = psc;
+        (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
         let ty = self.norm(e.ty, false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);

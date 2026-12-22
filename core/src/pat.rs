@@ -385,7 +385,7 @@ impl Fx<'_> {
         let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ => { let m = format!("expected an array or slice, found `{}`", self.tn(ty)); fail(open, m) } };
         let nd = self.pnote(pn::SEQ, ty, rest.map_or(k, |r| r as u32) as i64, rest.map_or(0, |r| k - r as u32) as i64);
         self.pn[nd].x = rest.is_some() as u8;
-        if len.is_some_and(|n| n >= LEN) { fail(open, "cannot pattern-match on an array without a fixed length"); }
+        let len = len.map(|n| self.known_len(n, k, rest.is_none(), open));
         // Start, offset, and for a slice its length.
         let (p, o, n) = if let Some(n) = len {
             if rest.is_none() && k != n || k > n { fail(open, format!("pattern requires {}{k} element{} but array has {n}", if rest.is_some() { "at least " } else { "" }, if k == 1 { "" } else { "s" })); }

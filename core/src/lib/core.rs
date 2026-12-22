@@ -384,6 +384,21 @@ pub mod array {
     defaults! { (1 _) (2 _ _) (3 _ _ _) (4 _ _ _ _) (5 _ _ _ _ _) (6 _ _ _ _ _ _) (7 _ _ _ _ _ _ _) (8 _ _ _ _ _ _ _ _) (9 _ _ _ _ _ _ _ _ _) (10 _ _ _ _ _ _ _ _ _ _) (11 _ _ _ _ _ _ _ _ _ _ _) (12 _ _ _ _ _ _ _ _ _ _ _ _) (13 _ _ _ _ _ _ _ _ _ _ _ _ _) (14 _ _ _ _ _ _ _ _ _ _ _ _ _ _) (15 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (16 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (17 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (18 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (19 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (20 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (21 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (22 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (23 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (24 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (25 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (26 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (27 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (28 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (29 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (30 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (31 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) (32 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) }
     impl<'a, T, const N: usize> IntoIterator for &'a [T; N] { type Item = &'a T; type IntoIter = Iter<'a, T>; #[inline] fn into_iter(self) -> Iter<'a, T> { self.iter() } }
     impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
+    impl<T, const N: usize> [T; N] {
+        #[inline] pub fn map<F: FnMut(T) -> U, U>(self, mut f: F) -> [U; N] { let a = ManuallyDrop::new(self); let p = &a as *const ManuallyDrop<[T; N]> as *const T; from_fn(|i| f(unsafe { p.add(i).read() })) }
+        #[inline] pub const fn as_slice(&self) -> &[T] { self }
+        #[inline] pub const fn as_mut_slice(&mut self) -> &mut [T] { self }
+        #[inline] pub fn each_ref(&self) -> [&T; N] { from_fn(|i| &self[i]) }
+        #[inline] pub fn each_mut(&mut self) -> [&mut T; N] { let p = self as *mut [T; N] as *mut T; from_fn(|i| unsafe { &mut *p.add(i) }) }
+    }
+    // A panic ends the program, so there is no half of an array to drop.
+    #[inline] pub fn from_fn<T, const N: usize, F: FnMut(usize) -> T>(mut f: F) -> [T; N] {
+        let mut a: ManuallyDrop<[T; N]>;
+        let p = &mut a as *mut ManuallyDrop<[T; N]> as *mut T;
+        let mut i = 0;
+        while i < N { unsafe { p.add(i).write(f(i)); } i += 1; }
+        ManuallyDrop::into_inner(a)
+    }
     pub struct IntoIter<T, const N: usize> { data: ManuallyDrop<[T; N]>, start: usize, end: usize }
     impl<T, const N: usize> IntoIterator for [T; N] { type Item = T; type IntoIter = IntoIter<T, N>; #[inline] fn into_iter(self) -> IntoIter<T, N> { IntoIter { data: ManuallyDrop::new(self), start: 0, end: N } } }
     impl<T, const N: usize> IntoIter<T, N> { #[inline] fn at(&self, i: usize) -> *const T { unsafe { (&self.data as *const ManuallyDrop<[T; N]> as *const T).add(i) } } }

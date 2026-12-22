@@ -1010,6 +1010,7 @@ impl<'g> Fx<'g> {
         let tf = &g.fns[di(g.names.get(TROWN | im.tr, f.name).val)];
         let bad = |m: &str| fail(f.sig - 1, format!("method `{}` {m}", g.name(f.name)));
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
+        if (tf.gt | f.gt) & GC != 0 && self.cpars(tf.gt, tf.module) != self.cpars(f.gt, f.module) { bad("has an incompatible generic parameter for its trait"); }
         if tf.has_self != f.has_self { bad("and its declaration in the trait differ in `self`"); }
         if tf.cabi != f.cabi { bad("has an incompatible type for its trait: one of them is `extern \"C\"`"); }
         if tf.nparams != f.nparams { bad("has the wrong number of parameters for its trait"); }
@@ -1186,6 +1187,16 @@ impl<'g> Fx<'g> {
         }
         if r != 0 { r } else { hid }
     }
+    /// Is `def` in an impl for `self.pty`, not for other arguments of the same type?
+    fn fits(&mut self, def: Def) -> bool {
+        let st = match dk(def) { d::FN => self.g.fns[di(def)].self_ty, d::CONST => self.g.consts[di(def)].self_ty, _ => return true };
+        if st == self.pty || st >= NONE || mods(st) != 0 { return true; }
+        let gv = self.ltl.len();
+        self.ltl.resize(gv + t::NPARAM as usize, NONE);
+        let ok = self.mat(st, self.pty, gv as u32) != 0;
+        self.ltl.truncate(gv);
+        ok
+    }
     fn fresh_more(&mut self, n: u32) { for _ in 0..n { let v = self.newvar(false); self.ltl.push(v); } }
     /// Copies the arguments of applied type `t` to consecutive `ltl` slots.
     fn app_args(&mut self, t: Ty) -> u32 {
@@ -1314,7 +1325,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let mut nig = 0;
         for (i, q) in [igt, gt].into_iter().enumerate() {
-            if q != 0 { g.generics(q, |sym, at| { let n = self.psc.len() as u32; if n >= t::NPARAM { fail(at, "too many generic parameters"); } let c = if g.tok(at - 1) == kw(s::CONST) { g.mark(sym); self.cpar_ty(at) } else { 0 }; self.psc.push((sym, t::PARAM0 + n, c)); }); }
+            if q != 0 { g.generics(q, |sym, at| { let n = self.psc.len() as u32; if n >= t::NPARAM { fail(at, "too many generic parameters"); } if self.psc.iter().any(|x| x.0 == sym) { fail(at, format!("the name `{}` is already used for a generic parameter in this item's generic parameters", g.name(sym))); } let c = if g.tok(at - 1) == kw(s::CONST) { g.mark(sym); self.cpar_ty(at) } else { 0 }; self.psc.push((sym, t::PARAM0 + n, c)); }); }
             if i == 0 { nig = self.psc.len() as u32; }
         }
         (nig, self.psc.len() as u32)
@@ -1906,9 +1917,10 @@ impl<'g> Fx<'g> {
             k::IDENT | k::KW | k::LT | k::SHL => {
                 if t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::UNSAFE | s::LOOP | s::CONST) { q = self.stmt_end(q); } else {
                     q = if t == k::LT || t == k::SHL { self.g.skip_angles(q) } else { q + 1 };
+                    let q0 = q;
                     while self.g.tok(q) == k::PATH { if matches!(self.g.tok(q + 1), k::LT | k::SHL) { q = self.g.skip_angles(q + 1); } else { q += 2; } }
                     let u = self.g.tok(q);
-                    if u == k::BANG { q += (self.g.tok(q + 1) >> 6) + 2; } else if u & 63 == k::LP || u & 63 == k::LC && !self.nostruct { q += (u >> 6) + 1; } else { return false; }
+                    if u == k::BANG { q += (self.g.tok(q + 1) >> 6) + 2; } else if u & 63 == k::LP || u & 63 == k::LC && !self.nostruct { q += (u >> 6) + 1; } else if q == q0 { return false; } // else maybe a variant
                 }
             }
             _ => return false,
@@ -2318,7 +2330,7 @@ impl<'g> Fx<'g> {
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
     #[cold]
     #[inline(never)]
-    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { return NONE } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, _ => return NONE } }; if self.assoc(o, name) != 0 { o } else { NONE } }
+    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { return NONE } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, Lt::Array(..) => t::UNIT, _ => return NONE } }; if self.assoc(o, name) != 0 { o } else { NONE } }
     /// Is `name` a safe builtin method of `x`?
     fn has_builtin(&mut self, x: Ty, name: u32) -> bool {
         if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG | s::LEN | s::AS_BYTES | s::IS_NULL) { return false; }
@@ -2435,7 +2447,7 @@ impl<'g> Fx<'g> {
                 self.targs = l;
             }
             if self.t() != k::PATH {
-                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); }
+                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); } else if self.pty != NONE && r != 0 && !self.fits(r) { r = 0; }
                     let hid = r != 0 && !self.usable(r);
                     if hid { r = 0; }
                     if r == 0 && self.g.tsym.raw_get(t >> 6) != 0 {
@@ -2921,7 +2933,9 @@ impl<'g> Fx<'g> {
             } else { self.coerce(e, el) };
             if n == 0 && self.eat(k::SEMI) {
                 let e = self.rv(e);
+                let holes = std::mem::replace(&mut self.holes, true);
                 let cnt = self.const_usize();
+                self.holes = holes;
                 if self.p != end { self.err("expected `]`"); }
                 let val = match e.v { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v != Unit { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v, S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
@@ -2938,7 +2952,7 @@ impl<'g> Fx<'g> {
         self.p = end + 1;
         self.nostruct = ns;
         let ne = self.norm(el, false);
-        let ty = if ne & LOCAL == 0 { self.intern(Tk::Array(ne, n)) } else { self.lt.push(Lt::Array(ne, n)); LOCAL | (self.lt.len() as u32 - 1) };
+        let ty = if n >= LEN { self.mkarr(ne, n) } else if ne & LOCAL == 0 { self.intern(Tk::Array(ne, n)) } else { self.lt.push(Lt::Array(ne, n)); LOCAL | (self.lt.len() as u32 - 1) };
         if dst.p == NOREF { self.b.locals[ri(ds.p)].ty = ty; }
         E { ty, v }
     }
@@ -3474,7 +3488,7 @@ impl<'g> Fx<'g> {
         let mut ty = NONE;
         if self.eat(k::COLON) { ty = self.ty(); }
         if self.eat(k::SEMI) {
-            if !simple { self.err("pattern without initialiser"); }
+            if !simple { if self.g.tok(pat) == kw(s::UNDERSCORE) && (pe == pat + 1) { if ty == NONE { self.err("type annotations needed"); } return; } self.err("unsupported: pattern without initialiser"); }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
             let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); if DR { self.declare(ty, v, false); } return;
         }
@@ -3672,14 +3686,14 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 let sym = t >> 6;
                 if t == k::PATH {} else if self.t() != k::PATH {
-                    if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym) { if x.2 != 0 { if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) { fail(start, format!("expected type, found const parameter `{}`", self.g.name(sym))); } self.cargs = true; } return x.1; } }
+                    if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| x.2 == 0 || !matches!(dk(self.first(self.module, sym, 0)), d::TYPE | d::ALIAS)) { if x.2 != 0 { if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) { fail(start, format!("expected type, found const parameter `{}`", self.g.name(sym))); } self.cargs = true; } return x.1; } }
                     if sym == s::SELFTY && self.self_ty != NONE { return self.self_ty; }
                     if sym != s::SELFTY && !self.at_lt(0) {
                         let cur = self.first(self.module, sym, 0);
                         if dk(cur) == d::TYPE { return if di(cur) < t::NPRIM as usize { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &[]) }; }
                     }
                 } else {
-                    let me = if sym == s::SELFTY && self.self_ty != NONE { Some(self.self_ty) } else { self.psc.iter().rev().find(|x| x.0 == sym).map(|x| x.1) };
+                    let me = if sym == s::SELFTY && self.self_ty != NONE { Some(self.self_ty) } else { self.psc.iter().rev().find(|x| x.0 == sym && x.2 == 0).map(|x| x.1) };
                     if let Some(me) = me { self.p += 1; let n = self.ident(); let r = self.assoc_ty(me, n, sym == s::SELFTY, self.p - 1); if self.t() == k::PATH { self.err("ambiguous associated type"); } return r; }
                 }
                 let cur = self.tpath(t);
