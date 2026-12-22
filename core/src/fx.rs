@@ -2162,7 +2162,8 @@ impl<'g> Fx<'g> {
             if x.scalar { return E { ty, v: S(self.imm(x.val)) }; }
             return self.pre(E { ty, v: L(mk(OBJ, x.obj), 0) });
         }
-        if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 { return E { ty, v: S(self.raw(op::ACONST, 0, ty, c as u32, a)) }; }
+        // Pointers, also those to fns, are relocated: not known as a number.
+        if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 && !matches!(self.lk(self.sh(ty)), Lt::FnPtr(_)) { return E { ty, v: S(self.raw(op::ACONST, 0, ty, c as u32, a)) }; }
         let r = self.raw(op::ACADDR, 0, t::USIZE, c as u32, a);
         self.pre(E { ty, v: L(r, 0) })
     }
