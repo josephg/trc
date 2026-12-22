@@ -272,12 +272,13 @@ impl Fx<'_> {
                 if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
+                let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
                 if nx == k::LP && kind != 1 || nx == k::LC && kind == 1 && self.t() & 63 != k::INT && self.t() != k::DOT2 { self.err("wrong kind of pattern for this constructor"); }
                 let (mut cnt, mut seen, mut rest) = (0, 0u128, false);
                 while self.p < end {
                     if self.t() == k::HASH { self.elem(); continue; }
                     let r = self.rest_at(self.p);
-                    if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } self.p += r; cnt = n; break; }
+                    if r != 0 { if nx == k::LP { cnt = self.skip_rest(r, cnt, n, end, &mut rest); continue; } if uni { self.err("`..` cannot be used in union patterns"); } self.p += r; cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.p);
@@ -292,6 +293,7 @@ impl Fx<'_> {
                         if i < 128 && seen >> i & 1 != 0 { self.err("field bound multiple times in the pattern"); }
                         seen |= 1u128.checked_shl(i).unwrap_or(0);
                         self.see_field(&self.g.fields[(fields + i) as usize], self.p);
+                        if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(fty, p, o, pm));
                         if short { let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { self.p += 2; self.part_of(i); self.pattern(fe, mode, fl); }
@@ -299,7 +301,8 @@ impl Fx<'_> {
                     cnt += 1;
                     if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
                 }
-                if cnt != n { self.err("pattern does not mention all fields"); }
+                if uni && cnt != 1 { self.err("union patterns should have exactly one field"); }
+                if cnt != n && !uni { self.err("pattern does not mention all fields"); }
                 if self.p != end { self.err("unexpected token in pattern"); }
                 self.noted(nd);
                 self.p += 1;

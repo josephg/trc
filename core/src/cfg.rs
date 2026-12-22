@@ -90,11 +90,10 @@ impl G {
     }
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
     pub fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
-    /// The end of the item at `q`, after its attributes.
     /// Does an item start at `q`, where a statement may?
     pub fn item_at(&self, q: u32) -> bool {
         let (t, n) = (self.tok(q), self.tok(q + 1));
-        t == tok(k::IDENT, s::AUTO) && n == kw(s::TRAIT) || t & 63 == k::KW && match t >> 6 {
+        t == tok(k::IDENT, s::AUTO) && n == kw(s::TRAIT) || t == UNI && n & 63 == k::IDENT || t & 63 == k::KW && match t >> 6 {
             s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE | s::EXTERN => true,
             s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
             s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
@@ -105,7 +104,7 @@ impl G {
     /// Is the token at `q` a keyword that an item may start with, not that of `*const T` or `fn(T)`?
     pub fn item_kw(&self, q: u32) -> bool {
         let t = self.tok(q);
-        t & 63 == k::KW && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP }
+        t == UNI && self.tok(q + 1) & 63 == k::IDENT || t & 63 == k::KW && ITEMS >> (t >> 6) & 1 != 0 && if t == kw(s::CONST) { self.tok(q - 1) != k::STAR && self.tok(q + 1) & 63 != k::LC } else { t != kw(s::FN) || self.tok(q + 1) & 63 != k::LP }
     }
     /// Is the `const` at `q` that of a fn?
     #[inline]
