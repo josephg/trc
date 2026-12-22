@@ -3,3 +3,6 @@ target/
 # third-party compiler checkouts, each its own git repo (374 MB)
 /reference/
 .DS_Store
+
+# agent worktrees
+.claude/worktrees/
