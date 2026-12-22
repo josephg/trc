@@ -50,16 +50,16 @@ fn lang_items(g: &G) {
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
 fn derives(g: &'static G) {
     *g.dfn0.get_mut() = g.fns.len() as u32;
-    let n: u32 = (0..g.adts.len()).map(|i| (g.adts[i].der & 63).count_ones()).sum();
+    let n: u32 = (0..g.adts.len()).map(|i| (g.adts[i].der & 127).count_ones()).sum();
     g.names.get_mut().reserve(n as usize);
     let hasher = g.syms.find("Hasher").map_or(0, |s| { let h = g.syms.find("hash").unwrap(); di(g.lookup(di(g.lookup(*g.core, h, 0)) as u32, s, 0)) }) as u32;
     for i in 0..g.adts.len() {
         let a = *g.adts.at(i);
-        if a.der & 63 == 0 { continue; }
+        if a.der & 127 == 0 { continue; }
         let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
         let ty = if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) };
         for (k, &(_, lang)) in DERIVES.iter().enumerate() {
-            if a.der >> k & 1 == 0 || lang == La::DEBUG { continue; }
+            if a.der >> k & 1 == 0 { continue; }
             let tr = g.lang[lang as usize];
             let x = g.traits[tr as usize];
             let args = if x.np == 1 { ty } else { g.intern_tuple(&[ty, ty]) };
@@ -88,6 +88,8 @@ fn derives(g: &'static G) {
 fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     for i in from..g.timpls.len() {
         let im = g.timpls[i];
+        // Arrays, fn pointers and others do not have it yet.
+        if im.tr == g.lang[La::DEBUG as usize] { continue; }
         let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
         let a = g.adt(ty).unwrap();
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
@@ -212,7 +214,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len)), path: input.to_string(), files: load::Files::new(len), vispaths: Default::default(), exports: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Phase::new(0), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), lazy: Default::default(), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Phase::new(0), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), lazy: Default::default(), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128 + cfg::TEXT, cap)),
         cfg: cfg::Cfg::new(target, cfgs),
     };
@@ -472,6 +474,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
     if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
+    if *g.core != 0 && tr == g.lang[La::DEBUG as usize] && !g.modules[im.module as usize].core { fail(im.ty_tok, "unsupported: implementation of `Debug` by hand"); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     fx.enter_impl(im, tr, args);
     fx.p = q;

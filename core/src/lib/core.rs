@@ -36,12 +36,12 @@ pub mod ops {
     #[lang = "deref"] pub trait Deref { type Target; fn deref(&self) -> &Self::Target; }
     #[lang = "deref_mut"] pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
 
-    #[lang = "RangeFull"] #[derive(Copy, Clone, PartialEq, Eq)] pub struct RangeFull;
-    #[lang = "Range"] #[derive(Clone, PartialEq, Eq)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
-    #[lang = "RangeFrom"] #[derive(Clone, PartialEq, Eq)] pub struct RangeFrom<Idx> { pub start: Idx }
-    #[lang = "RangeTo"] #[derive(Copy, Clone, PartialEq, Eq)] pub struct RangeTo<Idx> { pub end: Idx }
-    #[lang = "RangeInclusive"] #[derive(Clone, PartialEq, Eq)] pub struct RangeInclusive<Idx> { pub start: Idx, pub end: Idx, pub exhausted: bool }
-    #[lang = "RangeToInclusive"] #[derive(Copy, Clone, PartialEq, Eq)] pub struct RangeToInclusive<Idx> { pub end: Idx }
+    #[lang = "RangeFull"] #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct RangeFull;
+    #[lang = "Range"] #[derive(Debug, Clone, PartialEq, Eq)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
+    #[lang = "RangeFrom"] #[derive(Debug, Clone, PartialEq, Eq)] pub struct RangeFrom<Idx> { pub start: Idx }
+    #[lang = "RangeTo"] #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct RangeTo<Idx> { pub end: Idx }
+    #[lang = "RangeInclusive"] #[derive(Debug, Clone, PartialEq, Eq)] pub struct RangeInclusive<Idx> { pub start: Idx, pub end: Idx, pub exhausted: bool }
+    #[lang = "RangeToInclusive"] #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct RangeToInclusive<Idx> { pub end: Idx }
     impl<Idx: PartialOrd> Range<Idx> {
         pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x < self.end }
         pub fn is_empty(&self) -> bool { !(self.start < self.end) }
@@ -53,7 +53,7 @@ pub mod cmp {
     use self::Ordering::*;
     #[lang = "eq"] pub trait PartialEq<Rhs = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
     #[lang = "Eq"] pub trait Eq: PartialEq {}
-    #[lang = "Ordering"] #[derive(Clone, Copy, PartialEq, Eq)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+    #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
         #[inline] pub fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
         #[inline] pub fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
@@ -124,7 +124,7 @@ pub mod cmp {
         impl<$($T: Ord),*> Ord for ($($T,)*) { fn cmp(&self, o: &Self) -> Ordering { $(match self.$i.cmp(&o.$i) { Equal => {} x => return x })* Equal } }
     )* } }
     tuples! { (A 0) (A 0 B 1) (A 0 B 1 C 2) (A 0 B 1 C 2 D 3) (A 0 B 1 C 2 D 3 E 4) }
-    #[derive(Clone, Copy, PartialEq, Eq)] pub struct Reverse<T>(pub T);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct Reverse<T>(pub T);
     impl<T: PartialOrd> PartialOrd for Reverse<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { o.0.partial_cmp(&self.0) } }
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
 }
@@ -137,6 +137,15 @@ pub mod convert {
     impl<T, U: From<T>> Into<U> for T { #[inline] fn into(self) -> U { U::from(self) } }
     macro_rules! widen { ($($a:ty => $($b:ty)*;)*) => { $($( impl From<$a> for $b { #[inline] fn from(x: $a) -> $b { x as $b } } )*)* } }
     widen! { bool => u8 u16 u32 u64 usize i8 i16 i32 i64 isize; u8 => char u16 u32 u64 usize i16 i32 i64 isize; u16 => u32 u64 usize i32 i64; u32 => u64 i64; i8 => i16 i32 i64 isize; i16 => i32 i64 isize; i32 => i64; char => u32 u64; }
+}
+// Only who has it: there is no formatting yet, so it can neither be called nor implemented by hand.
+pub mod fmt {
+    #[lang = "Debug"] pub trait Debug {}
+    macro_rules! debug { ($($t:ty)*) => { $( impl Debug for $t {} )* } }
+    debug! { () i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool char str }
+    impl Debug for &str {} impl<T: Debug> Debug for &T {} impl<T: Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: Debug> Debug for &[T] {} impl<T> Debug for *const T {} impl<T> Debug for *mut T {}
+    macro_rules! tuples { ($($($T:ident)*;)*) => { $( impl<$($T: Debug),*> Debug for ($($T,)*) {} )* } }
+    tuples! { A; A B; A B C; A B C D; A B C D E; A B C D E F; }
 }
 pub mod default {
     #[lang = "Default"] pub trait Default: Sized { fn default() -> Self; }
@@ -169,7 +178,7 @@ pub mod mem {
 pub mod option {
     use self::Option::*;
     impl bool { #[inline] pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } } #[inline] pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } } }
-    #[lang = "Option"] #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Option<T> { None, Some(T) }
+    #[lang = "Option"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Option<T> { None, Some(T) }
     impl<T> Option<T> {
         #[inline] pub fn is_some(&self) -> bool { matches!(*self, Some(_)) }
         #[inline] pub fn is_none(&self) -> bool { !self.is_some() }
@@ -207,8 +216,9 @@ pub mod option {
     impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = Item<T>; #[inline] fn into_iter(self) -> Item<T> { Item(self) } }
 }
 pub mod result {
+    use core::fmt::Debug;
     use self::Result::*;
-    #[lang = "Result"] #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Result<T, E> { Ok(T), Err(E) }
+    #[lang = "Result"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub enum Result<T, E> { Ok(T), Err(E) }
     impl<T, E> Result<T, E> {
         #[inline] pub fn is_ok(&self) -> bool { matches!(*self, Ok(_)) }
         #[inline] pub fn is_err(&self) -> bool { !self.is_ok() }
@@ -224,9 +234,9 @@ pub mod result {
         #[inline] pub fn unwrap_or(self, default: T) -> T { match self { Ok(x) => x, Err(_) => default } }
         #[inline] pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(x) => x, Err(e) => f(e) } }
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Ok(x) => x, Err(_) => T::default() } }
-        #[inline] pub fn unwrap(self) -> T { match self { Ok(x) => x, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
-        #[inline] pub fn expect(self, msg: &str) -> T { match self { Ok(x) => x, Err(_) => panic!("{}", msg) } }
-        #[inline] pub fn unwrap_err(self) -> E { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
+        #[inline] pub fn unwrap(self) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
+        #[inline] pub fn expect(self, msg: &str) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("{}", msg) } }
+        #[inline] pub fn unwrap_err(self) -> E where T: Debug { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
     }
 }
 pub mod slice {
