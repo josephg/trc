@@ -1,28 +1,37 @@
-//! Direct ELF executable writer (x86-64 Linux, dynamically linked with glibc). No linker, and nothing of the target is needed here:
-//! symbols are looked up by name and version when the program starts.
+//! Direct ELF executable writer (x86-64 Linux, dynamically linked with glibc, and x86-64 FreeBSD). No linker, and nothing of the target is
+//! needed here: symbols are looked up by name and version when the program starts. What differs between the two is in `Os` and behind `bsd`.
 use crate::{cg::*, glob::*, link::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x1000;
-const INTERP: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
+type Part = (&'static str, &'static str, &'static [u8]);
+struct Os { interp: &'static [u8], libs: &'static str, libc: &'static str, parts: &'static [Part], /// Imports of the entry point, besides `exit`: the one that it calls first, and what a program has to define itself
+    start: &'static str, vars: &'static [&'static str] }
+static LINUX: Os = Os { interp: b"/lib64/ld-linux-x86-64.so.2\0", libs: GLIBC, libc: "libc.so.6", parts: &PARTS, start: "__libc_start_main", vars: &[] };
+/// `crt1.o` defines these two, not libc, which refers to them (libc does not even load without them); the loader fills them in.
+static FREEBSD: Os = Os { interp: b"/libexec/ld-elf.so.1\0", libs: include_str!("fbsd.txt"), libc: "libc.so.7", parts: &[], start: "atexit", vars: &["environ", "__progname"] };
+/// What makes a file one of FreeBSD's for the kernel and the loader, as in `crt1.o`: for which release it was made (`__FreeBSD_version`). It switches old
+/// behaviour on; 12.0 is the first without any that concerns a program. An administrator can forbid files for a later release than the running one.
+const NOTE: [u32; 6] = [8, 4, 1, u32::from_le_bytes(*b"Free"), u32::from_le_bytes(*b"BSD\0"), 1200086];
 /// What glibc 2.17 has, made by tools/glibc.py: files with versions on the first line, then each name with the place of its own there, sorted.
 /// A reference has to say its version: without one it gets the oldest, which may be something else (the old `pthread_cond_t` is smaller, the
 /// old `realpath` wants a buffer), or with a later glibc one that has changed since.
 const GLIBC: &str = include_str!("glibc.txt");
-/// File and version of a name. `None` if it is newer than 2.17 or not glibc's: then any library that the program has at the start will do.
-fn version(name: &str) -> Option<(&'static str, &'static str)> {
-    let s = GLIBC.as_bytes();
-    let (first, line) = (GLIBC.find('\n').unwrap() + 1, |at: usize| s[..at].iter().rposition(|c| *c == b'\n').unwrap() + 1);
+/// File and version of a name. `None` if it is newer than the table or not of the system's libraries: then any library that the program has at the start will do.
+/// `list`: that table, for FreeBSD 14.4 by tools/fbsd.py.
+fn version(list: &'static str, name: &str) -> Option<(&'static str, &'static str)> {
+    let s = list.as_bytes();
+    let (first, line) = (list.find('\n').unwrap() + 1, |at: usize| s[..at].iter().rposition(|c| *c == b'\n').unwrap() + 1);
     let (mut lo, mut hi) = (first, s.len());
     while lo < hi {
         let m = line((lo + hi) / 2);
         let end = m + s[m..].iter().position(|c| *c == b' ').unwrap();
-        match s[m..end].cmp(name.as_bytes()) { std::cmp::Ordering::Equal => return GLIBC[..first - 1].split(' ').nth(s[end + 1] as usize - 33).unwrap().split_once(':'), std::cmp::Ordering::Less => lo = end + 3, _ => hi = m }
+        match s[m..end].cmp(name.as_bytes()) { std::cmp::Ordering::Equal => return list[..first - 1].split(' ').nth(s[end + 1] as usize - 33).unwrap().split_once(':'), std::cmp::Ordering::Less => lo = end + 3, _ => hi = m }
     }
     None
 }
 /// Names that a static part of glibc has for programs, by means of others. Registers shift by one or a last argument is 0.
-const PARTS: [(&str, &str, &[u8]); 11] = {
+const PARTS: [Part; 11] = {
     // xor esi, esi; xor edx, edx | mov rdx, rsi; mov rsi, rdi; mov edi, 1 | mov r8d, ecx; mov rcx, rdx; mov rdx, rsi; mov esi, edi; mov edi, 1
     const STAT: &[u8] = &[0x48, 0x89, 0xf2, 0x48, 0x89, 0xfe, 0xbf, 1, 0, 0, 0];
     const AT: &[u8] = &[0x41, 0x89, 0xc8, 0x48, 0x89, 0xd1, 0x48, 0x89, 0xf2, 0x89, 0xfe, 0xbf, 1, 0, 0, 0];
@@ -36,27 +45,32 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
+    let bsd = g.target.os == "freebsd";
+    let os = if bsd { &FREEBSD } else { &LINUX };
     let mut ext = externs(g, cgs, &o, &fnobjs, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut names);
-    let start = names.len();
-    names.push("__libc_start_main");
+    let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
+    let vars: Vec<usize> = os.vars.iter().map(|n| import(n)).collect();
+    let start = import(os.start);
     let mut parts = vec![]; // import, the one behind it, code
-    for i in 0..start { if let Some(p) = PARTS.iter().find(|p| p.0 == names[i]) { let j = names.iter().position(|n| *n == p.1).unwrap_or_else(|| { names.push(p.1); names.len() - 1 }); parts.push((i, j, p.2)); } }
+    for i in 0..names.len() { if let Some(p) = os.parts.iter().find(|p| p.0 == names[i]) { let j = names.iter().position(|n| *n == p.1).unwrap_or_else(|| { names.push(p.1); names.len() - 1 }); parts.push((i, j, p.2)); } }
     let n = names.len();
     // Files and versions. As with a linker, libc comes last.
     let mut files: Vec<(&str, Vec<&str>)> = vec![];
     let mut vers: Vec<Option<(usize, usize)>> = vec![];
-    let known: Vec<_> = names.iter().map(|n| version(n)).collect();
-    for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == "libc.so.6") == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
+    // `#[link_name = "name@VERSION"]` asks for a certain one, as with any linker.
+    let known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
+    for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len();
+    let ndyn = 12 + files.len() + bsd as usize;
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`.
     let (panic, entry) = (n * 6, n * 6 + 16);
-    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16, page: PAGE });
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16 + vars.len() * 8, page: PAGE });
     for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
     let (batches, bases, got) = (&p.batches[..], &p.bases[..], p.text);
+    let own = |i: usize| vars.iter().position(|v| *v == i).map(|k| (got + n * 8 + ndyn * 16 + k * 8) as u64);
     let (stubs, panic, entry) = (p.extra, p.extra + panic, p.extra + entry);
     let code = |t: u32| code_at(g, batches, bases, &p.ipos, fnpos, stubs, 6, t);
     if p.vend > 2 << 30 { fail(0, "program too large"); }
@@ -65,7 +79,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut strs = vec![0u8];
     let str = |s: &[u8], strs: &mut Vec<u8>| { let o = strs.len(); strs.extend(s); strs.push(0); o };
     let mut sym = vec![0u8; 24];
-    for s in &names { let o = str(s.as_bytes(), &mut strs) as u32; sym.extend(o.to_le_bytes()); sym.extend([0x12, 0, 0, 0]); sym.extend([0; 16]); }
+    for (i, s) in names.iter().enumerate() {
+        let o = str(s.as_bytes(), &mut strs) as u32;
+        sym.extend(o.to_le_bytes());
+        match own(i) { None => { sym.extend([0x12, 0, 0, 0]); sym.extend([0; 16]); } Some(v) => { sym.extend([0x11, 0, 1, 0]); sym.extend(v.to_le_bytes()); sym.extend(8u64.to_le_bytes()); } }
+    }
     // A number per symbol (1: no version), and what the numbers mean.
     let first: Vec<usize> = files.iter().scan(2, |n, f| { let x = *n; *n += f.1.len(); Some(x) }).collect();
     let mut versym: Vec<u8> = vec![0, 0];
@@ -91,6 +109,16 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let orela = a(ostr + strs.len(), 8);
     let oneed = orela + rela.len() * 8;
     let over = oneed + need.len();
+    // FreeBSD's loader wants a hash table to know the number of symbols, and to find ours: one list, of these alone.
+    let note = a(over + versym.len(), 4);
+    if bsd {
+        versym.resize(note - over, 0);
+        let mut h = vec![0u32; n + 4];
+        (h[0], h[1]) = (1, n as u32 + 1);
+        for &v in &vars { h[v + 4] = h[2]; h[2] = v as u32 + 1; }
+        versym.extend(NOTE.iter().chain(&h).flat_map(|x| x.to_le_bytes()));
+        dynamic.extend([4, (maddr + note + 24) as u64]);
+    }
     let msize = over + versym.len();
     let total = mfile + msize;
     let c0 = cgs[batches[0].worker as usize].code();
@@ -100,31 +128,41 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };
     // Headers.
     let mut h: Vec<u8> = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec();
-    let phdrs: [(u32, u32, usize, usize, usize, usize, usize); 7] = [ // type, flags, file offset, address, size in the file, in memory, alignment
-        (6, 4, 64, 64, 56 * 7, 56 * 7, 8), (3, 4, mfile, maddr, INTERP.len(), INTERP.len(), 1),
+    if bsd { h[7] = 9; }
+    let nph = 7 + bsd as usize;
+    let phdrs: [(u32, u32, usize, usize, usize, usize, usize); 8] = [ // type, flags, file offset, address, size in the file, in memory, alignment
+        (6, 4, 64, 64, 56 * nph, 56 * nph, 8), (3, 4, mfile, maddr, os.interp.len(), os.interp.len(), 1),
         (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE), (1, 4, mfile, maddr, msize, msize, PAGE),
-        (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, 0, 16),
+        (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, 0, 16), (4, 4, mfile + note, maddr + note, 24, 24, 4),
     ];
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());
     for v in [entry as u64, 64, 0] { h.extend(v.to_le_bytes()); }
     h.extend(0u32.to_le_bytes());
-    for v in [64u16, 56, phdrs.len() as u16, 64, 0, 0] { h.extend(v.to_le_bytes()); }
-    for (t, f, off, va, fs, ms, al) in phdrs { h.extend(t.to_le_bytes()); h.extend(f.to_le_bytes()); for v in [off as u64, va as u64, va as u64, fs as u64, ms as u64, al as u64] { h.extend(v.to_le_bytes()); } }
+    for v in [64u16, 56, nph as u16, 64, 0, 0] { h.extend(v.to_le_bytes()); }
+    for &(t, f, off, va, fs, ms, al) in &phdrs[..nph] { h.extend(t.to_le_bytes()); h.extend(f.to_le_bytes()); for v in [off as u64, va as u64, va as u64, fs as u64, ms as u64, al as u64] { h.extend(v.to_le_bytes()); } }
     put(0, &h);
     // Stubs, panic routine (the stack may be misaligned: a leaf can trap), entry point.
     let rel = |at: usize, to: usize| put(at, &(to as i32 - at as i32 - 4).to_le_bytes());
     for i in 0..n { put(stubs + i * 6, &[0xff, 0x25]); rel(stubs + i * 6 + 2, got + i * 8); }
     for (k, &(_, j, c)) in parts.iter().enumerate() { let at = part + k * 24; put(at, c); put(at + c.len(), &[0xff, 0x25]); rel(at + c.len() + 2, got + j * 8); }
     put(panic, &[0x48, 0x83, 0xe4, 0xf0, 0xbf, 101, 0, 0, 0, 0xff, 0x15]); rel(panic + 11, got + exit * 8); // and rsp, -16; mov edi, 101; call [exit]
+    if bsd {
+        // What `crt1.o` does, rdi: argc, argv, envp; rsi: what the loader wants to have called at the end. Libraries since 14.0 have `__libc_start1` for this.
+        // xor ebp, ebp; mov rbx, rdi; and rsp, -16; mov rdi, rsi; call [atexit]; mov edi, [rbx]; lea rsi, [rbx+8]; lea rdx, [rsi+rdi*8+8]; call main; mov edi, eax; call [exit]; ud2
+        put(entry, &[0x31, 0xed, 0x48, 0x89, 0xfb, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x89, 0xf7, 0xff, 0x15]); rel(entry + 14, got + start * 8);
+        put(entry + 18, &[0x8b, 0x3b, 0x48, 0x8d, 0x73, 0x08, 0x48, 0x8d, 0x54, 0xfe, 0x08, 0xe8]); rel(entry + 30, code(*g.main));
+        put(entry + 34, &[0x89, 0xc7, 0xff, 0x15]); rel(entry + 38, got + exit * 8); put(entry + 42, &[0x0f, 0x0b]);
+    } else {
     // xor ebp, ebp; mov r9, rdx; pop rsi; mov rdx, rsp; and rsp, -16; push rax; push rsp; xor r8d, r8d; xor ecx, ecx; lea rdi, [main]; call [__libc_start_main]; hlt
     put(entry, &[0x31, 0xed, 0x49, 0x89, 0xd1, 0x5e, 0x48, 0x89, 0xe2, 0x48, 0x83, 0xe4, 0xf0, 0x50, 0x54, 0x45, 0x31, 0xc0, 0x31, 0xc9, 0x48, 0x8d, 0x3d]);
     rel(entry + 23, code(*g.main)); put(entry + 27, &[0xff, 0x15]); rel(entry + 29, got + start * 8); put(entry + 33, &[0xf4]);
+    }
     for i in 0..g.objs.len() { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL
     dynamic.extend([5, m + ostr as u64, 6, m + osym as u64, 10, strs.len() as u64, 11, 24, 7, m + orela as u64, 8, rela.len() as u64 * 8, 9, 24, 0x6fff_fffb, 0x0800_0000, 0x6fff_fff0, m + over as u64, 0x6fff_fffe, m + oneed as u64, 0x6fff_ffff, files.len() as u64, 0, 0]);
     put64(got + n * 8, &dynamic);
-    put(mfile, INTERP); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
+    put(mfile, os.interp); put(mfile + osym, &sym); put(mfile + ostr, &strs); put64(mfile + orela, &rela); put(mfile + oneed, &need); put(mfile + over, &versym);
     // Code: copy and relocate per batch.
     let next = AtomicUsize::new(0);
     par(threads, |_| loop {

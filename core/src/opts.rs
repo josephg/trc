@@ -129,7 +129,7 @@ pub fn parse(args: &[String]) -> Opts {
     let all = |n: &str| -> Vec<&str> { l.iter().filter(|x| x.0 == n).map(|x| x.1).collect() };
     let last = |n: &str| all(n).last().copied();
     let has = |n: &str| last(n).is_some();
-    if has("-h") || has("--help") { println!("{USAGE}"); std::process::exit(0); }
+    if has("-h") || has("--help") { println!("{USAGE}\ntargets: {}; without --target: {}", target::TARGETS.map(|t| t.name).join(", "), target::host().name); std::process::exit(0); }
     if has("-V") || has("--version") {
         println!("rustc {VERSION} (derust)");
         if has("-v") || has("--verbose") { println!("binary: rustc\ncommit-hash: {:016x}\ncommit-date: unknown\nhost: {}\nrelease: {VERSION}", crate::image::ID, target::host().name); }

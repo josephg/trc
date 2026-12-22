@@ -10,7 +10,7 @@ use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, par, target::{s
 use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::{Arc, Mutex}};
 
 /// Which compiler this is.
-pub const ID: u64 = { let s = env!("DERUST_ID").as_bytes(); let (mut v, mut i) = (0u64, 0); while i < s.len() { v = v * 10 + (s[i] - b'0') as u64; i += 1; } v ^ (cfg!(target_os = "linux") as u64) };
+pub const ID: u64 = { let s = env!("DERUST_ID").as_bytes(); let (mut v, mut i) = (0u64, 0); while i < s.len() { v = v * 10 + (s[i] - b'0') as u64; i += 1; } v ^ if cfg!(target_os = "macos") { 0 } else if cfg!(target_os = "linux") { 1 } else { 2 } };
 const MAGIC: u64 = u64::from_le_bytes(*b"derust 1");
 /// Sections start at multiples of this in the file and in memory: no page is larger on the machines at hand.
 const ALIGN: usize = 1 << 14;
@@ -460,11 +460,11 @@ pub fn own(t: &Target) -> Option<String> {
     #[repr(C, align(16384))]
     struct A<T: ?Sized>(T);
     macro_rules! img { ($t:literal) => {{ static I: &A<[u8]> = &A(*include_bytes!(concat!(env!("DERUST_IMAGES"), "/", $t, ".img"))); &I.0 }}; }
-    let l: [(&str, &[u8]); 4] = [("aarch64-apple-darwin", img!("aarch64-apple-darwin")), ("x86_64-unknown-linux-gnu", img!("x86_64-unknown-linux-gnu")), ("wasm32-wasip1", img!("wasm32-wasip1")), ("wasm32-unknown-unknown", img!("wasm32-unknown-unknown"))];
+    let l: [(&str, &[u8]); 5] = [("aarch64-apple-darwin", img!("aarch64-apple-darwin")), ("x86_64-unknown-linux-gnu", img!("x86_64-unknown-linux-gnu")), ("wasm32-wasip1", img!("wasm32-wasip1")), ("wasm32-unknown-unknown", img!("wasm32-unknown-unknown")), ("x86_64-unknown-freebsd", img!("x86_64-unknown-freebsd"))];
     let i = l.iter().find(|x| x.0 == t.name)?.1;
     extern "C" {
         #[cfg_attr(target_os = "macos", link_name = "_mh_execute_header")]
-        #[cfg_attr(target_os = "linux", link_name = "__ehdr_start")]
+        #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), link_name = "__ehdr_start")]
         static START: u8;
     }
     Some(format!("{}@{}", std::env::current_exe().ok()?.to_str()?, i.as_ptr() as usize - &raw const START as usize))
