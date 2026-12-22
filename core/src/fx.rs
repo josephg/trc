@@ -3070,7 +3070,7 @@ impl<'g> Fx<'g> {
         let v0 = self.g.adts[self.adt_of(t).unwrap() as usize].variants;
         if !self.incl && self.conc(t) {
             let e = self.g.enc(t);
-            if e.one != NONE { return (self.imm(self.g.disc((v0 + e.one) as usize)), t::I8 + 3); }
+            if e.one != NONE { return (self.imm(self.g.disc((v0 + e.one) as usize)), self.discty(v0)); }
             if e.big == NONE { let tt = Self::kty(e.kind); return (self.load(tt, p, o + e.off), tt); }
         }
         let q = self.addr(p, o);
