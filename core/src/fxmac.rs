@@ -20,10 +20,13 @@ impl<'g> Fx<'g> {
         if id == new { self.scope.push(0); }
         id
     }
-    /// The variable (+ 1) that the identifier at `q`, in an expansion, stands for, or 0. If its macro was defined in this fn, it sees
+    /// The variable (+ 1) that the identifier `sym` at `q` stands for, or 0.
+    #[inline(always)]
+    pub(super) fn var_at(&self, q: u32, sym: u32) -> u32 { if q < self.x0 { self.scope[sym as usize] } else { self.scope_x(q) } }
+    /// The same if it is in an expansion. If its macro was defined in this fn, it sees
     /// the variables that were in scope there.
     #[inline(never)]
-    pub(super) fn scope_x(&self, q: u32) -> u32 {
+    fn scope_x(&self, q: u32) -> u32 {
         let g = self.g;
         let (sym, mut w) = (g.tok(q) >> 6, g.ctx(q));
         let mut at = self.undo.len();

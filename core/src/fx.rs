@@ -1537,9 +1537,9 @@ impl<'g> Fx<'g> {
                 r
             }
             // Half of all operands are variables and small numbers: no expected type or destination matters to the first, and nothing to follow it needs a look ahead.
-            k::IDENT | k::KW if self.scope[(t >> 6) as usize] != 0 && self.peek(1) != k::PATH && !self.slow => {
+            k::IDENT | k::KW if self.var_at(self.p, t >> 6) != 0 && self.peek(1) != k::PATH && !self.slow => {
+                let x = self.vars[self.var_at(self.p, t >> 6) as usize - 1];
                 self.p += 1;
-                let x = self.vars[self.scope[(t >> 6) as usize] as usize - 1];
                 if DR { self.d.extm = self.d.under; (self.d.ext, self.d.under) = (false, false); }
                 let e = self.postfix::<DR>(E { ty: x.ty, v: x.v });
                 if DR { self.d.extm = false; }
@@ -1974,8 +1974,8 @@ impl<'g> Fx<'g> {
         self.p += 1;
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH {
-            if t & 63 == k::IDENT { let v = if start < self.x0 { self.scope[sym as usize] } else { self.scope_x(start) }; if v != 0 { return P::Var(v - 1); } return self.both(mkdef(d::MOD, self.module), sym); }
-            if sym == s::SELF { let v = if start < self.x0 { self.scope[sym as usize] } else { self.scope_x(start) }; if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
+            if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } return self.both(mkdef(d::MOD, self.module), sym); }
+            if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }
             if t == k::LT || t == k::SHL { self.p -= 1; self.open_lt(); return self.qpath(); }
             fail(start, "expected expression");
