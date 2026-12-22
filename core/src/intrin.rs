@@ -52,9 +52,18 @@ impl Fx<'_> {
                 let (a, n) = (self.args[base], self.args.get(base + 1).copied());
                 self.args.truncate(base);
                 if self.dead { return Some(E::new(ret, self.poison(ret))); }
+                // By instance: so much per element, or of a fixed size.
+                if a.1 >= ARGT && a.1 != NONE {
+                    let F(_, m) = self.unpack(E::new(a.1 & !ARGT, L(a.0, 0))).v() else { unreachable!() };
+                    if fun.intr != intr::SIZE_VAL { let v = self.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0); return Some(E::new(ret, S(v))); }
+                    let (u, x) = (self.raw(op::SIZEOF, 0, ty, intr::PER as u32, 0), self.raw(op::SIZEOF, 0, ty, intr::FIXED as u32, 0));
+                    let v = self.e2(op::WMUL, t::USIZE, m, u);
+                    let v = self.e2(op::WADD, t::USIZE, v, x);
+                    return Some(E::new(ret, S(v)));
+                }
                 self.hz(a.0, a.1);
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
-                let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
+                let el = if mods(ty) != 0 { NONE } else { match self.lk(ty) { Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE } };
                 let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
                 match n {
                     Some((n, t1)) if what == intr::SIZE as u32 => {
