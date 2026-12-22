@@ -3084,6 +3084,7 @@ impl<'g> Fx<'g> {
                 while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q -= 1; }
                 if matches!(e.v, M(..)) && self.g.tok(q) == kw(s::MUT) && matches!(self.g.tok(q - 1), k::AND | k::ANDAND) { self.temp(e) } else { e }
             }
+            _ if self.t() == k::HASH && self.p == tk + 1 && self.g.name(self.g.tok(tk) >> 6) == "builtin" => self.offset_of(),
             _ => fail(tk, format!("cannot find value `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))),
         }
     }
@@ -3122,6 +3123,56 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn tagty(&self, adt: u32) -> Ty { let kd = self.g.adts[adt as usize].tag; (if kd & 4 != 0 { t::I8 } else { t::U8 }) + (kd & 3) as u32 }
     fn tag(&mut self, x: Def, ds: Dst) { if dk(x) == d::VARIANT { let v = self.g.variants[di(x)]; let c = self.imm(self.g.disc(di(x))); let ty = self.tagty(v.adt); self.store(ty, ds.p, ds.off, c); } }
+    /// `builtin # offset_of(T, a.b)`, what `offset_of!` stands for. The cursor is at the `#`.
+    #[cold]
+    #[inline(never)]
+    fn offset_of(&mut self) -> E {
+        self.p += 1;
+        if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }
+        self.p += 1;
+        let end = self.p + (self.t() >> 6);
+        self.p += 1;
+        let mut ty = self.ty();
+        self.want(k::COMMA, "`,`");
+        let zero = self.imm(0);
+        let (mut p, mut off) = (zero, 0);
+        loop {
+            let t = self.t();
+            self.p += 1;
+            let l: Vec<(u32, bool)> = match t & 63 {
+                k::IDENT | k::KW => vec![(t >> 6, false)], k::INT => vec![(t >> 6, true)],
+                // `0.1` is one token.
+                k::FLOAT => {
+                    let mut x = self.g.tok_text(t);
+                    while x.ends_with('.') { let t = self.t(); x += &match t & 63 { k::INT => (t >> 6).to_string(), k::FLOAT => self.g.tok_text(t), _ => self.err("offset_of expects dot-separated field and variant names") }; self.p += 1; }
+                    x.split('.').map(|i| match i.parse::<u32>() { Ok(n) if i == n.to_string() => (n, true), _ => { self.p -= 1; self.err("offset_of expects dot-separated field and variant names") } }).collect()
+                }
+                _ => { self.p -= 1; self.err("offset_of expects dot-separated field and variant names") }
+            };
+            for (name, idx) in l {
+                ty = self.sh(ty);
+                if self.is_var(ty) { self.err("type annotations needed"); }
+                let found = if mods(ty) != 0 { false } else if let Some(a) = self.adt_of(ty) {
+                    if *self.g.ready < 3 { self.g.early(a); }
+                    let a = self.g.adts[a as usize];
+                    if a.kind == 3 { self.err("using enums in offset_of is experimental"); }
+                    let i = if idx != (a.kind == 1) { None } else if idx { Some(name).filter(|n| *n < a.nfields) } else { self.g.fields.slice(a.fields as usize, a.nfields as usize).iter().position(|f| f.name == name).map(|x| x as u32) };
+                    if let Some(i) = i { self.see_field(&self.g.fields[(a.fields + i) as usize], self.p - 1); (ty, p, off) = self.fplace1(ty, p, off, a.fields + i); }
+                    i.is_some()
+                } else if let Lt::Tuple(s, n) = self.lk(ty) {
+                    let ok = idx && name < n;
+                    if ok { let et = self.telem(ty, s, name); let e = self.sub1(p, off, ty, name, et); let L(q, o) = e.v else { unreachable!() }; (ty, p, off) = (et, q, o); }
+                    ok
+                } else { false };
+                if !found { self.p -= 1; self.err(format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty))); }
+            }
+            if !self.eat(k::DOT) { break; }
+        }
+        self.eat(k::COMMA);
+        if self.p != end { self.err("expected `.` or `)`"); }
+        self.p += 1;
+        E { ty: t::USIZE, v: S(if p == zero { self.imm(off as i64) } else { self.addr(p, off) }) }
+    }
     fn struct_lit(&mut self, x: Def, dst: Dst, own: Ty, want: Ty) -> E {
         let tk = self.p - 1;
         let x = if dk(x) == d::TYPE { match (di(x) >= t::NPRIM as usize).then(|| self.g.tys[di(x)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(tk, "expected struct") } } else { x };
