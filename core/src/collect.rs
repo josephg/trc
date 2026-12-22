@@ -99,6 +99,9 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 
 /// From `attrs`: what follows is cut out by a `cfg`.
 pub const OFF: u32 = 1 << 5;
+/// Traits to derive.
+const DERIVED: u32 = 1 << COPY | 1 << CLONE | 127 << 8;
+const NODERIVE: &str = "`derive` may only be applied to `struct`s and `enum`s";
 /// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
 pub fn attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1) }
 /// The same for those like `#![..]`, where a file or a block starts.
@@ -220,6 +223,7 @@ impl<'g> Collect<'g> {
         if t == kw(s::UNSAFE) && matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) { self.p += 1; t = self.t(); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
+        if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
         self.p += 1;
         let at = self.p;
         match t >> 6 {
@@ -376,6 +380,7 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             if tr && self.t() == kw(s::PUB) { fail(self.p, NOVIS); }
             let vis = self.vis();
             let x = if self.eat(kw(s::FN)) { self.func(0) }
@@ -392,6 +397,7 @@ impl<'g> Collect<'g> {
         while self.p < end {
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            if flags & DERIVED != 0 { fail(self.p, NODERIVE); }
             let (nm, x);
             if self.eat(kw(s::TYPE)) {
                 nm = self.ident(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0 });

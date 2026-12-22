@@ -405,6 +405,20 @@ fn traits(g: &'static G) {
     }
     for i in 0..state.len() { visit(g, i, &mut state); }
 }
+/// An impl of a trait of another crate must be for a type of this one: the first of the trait's arguments, `Self` included, that is no parameter's.
+fn orphan(g: &G, im: &Impl, tr: u32, args: Ty) {
+    let ours = |m: u32| !g.modules[m as usize].core;
+    if tr > FN && tr != DROP && ours(g.traits[tr as usize].module) { return; }
+    for &t in g.trargs(tr, &args) {
+        let mut t = t;
+        while mods(t) != 0 { let (k, i) = g.deref(t); if k > MUTREF { break; } t = i; }
+        if mods(t) == 0 {
+            if g.adt(t).is_some_and(|a| ours(a.module)) { return; }
+            if let Tk::Param(_) = g.tys[t as usize] { fail(im.ty_tok, "only traits defined in the current crate can be implemented for a type parameter"); }
+        }
+    }
+    fail(im.ty_tok, "only traits defined in the current crate can be implemented for types defined outside of the crate");
+}
 /// Resolves the header of a trait impl and matches its items with the trait's. `link_impl` does the rest.
 fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     use lex::{k, kw, s};
@@ -426,6 +440,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l);
     if fx.deferred { return; }
     if !g.settled(args, np, &l) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); }
+    if *g.core != 0 && !g.modules[im.module as usize].core { orphan(g, im, tr, args); }
     let t = g.traits[tr as usize];
     let id = im.id;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
@@ -590,7 +605,9 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
-    if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_))) { fail(im.ty_tok, "impl target must be a struct or enum"); }    if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_))) { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_))) { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    if !own && g.adt(ty).is_some_and(|a| g.modules[a.module as usize].core) { fail(im.ty_tok, "cannot define inherent `impl` for a type outside of the crate where the type is defined"); }
+    if np != 0 && !g.settled(ty, np, &l) { fail(im.gt, "an impl's type parameter must appear in its type"); }
     let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else if let Tk::Slice(_) = g.tys[ty as usize] { t::NEVER } else { ty };
     for &(n, x, vis) in g.items(im) {
         if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }

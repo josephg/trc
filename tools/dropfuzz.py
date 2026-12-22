@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, copy, os, random, signal, subprocess, sys, tempfile
@@ -43,15 +43,23 @@ fn call<T, F: FnOnce() -> T>(f: F) -> T { ch(99); f() }
 fn call_mut<F: FnMut()>(mut f: F) { f(); f(); }
 fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
 '''
+CORE_HEAD = '''struct It<F> { n: i32, f: F, _d: D }
+impl<T, F: FnMut(i32) -> T> Iterator for It<F> { type Item = T; fn next(&mut self) -> Option<T> { if self.n == 0 { return None; } self.n -= 1; Some((self.f)(self.n)) } }
+struct W(D);
+impl From<D> for W { fn from(d: D) -> W { ch(87); W(d) } }
+fn res<T>(x: T, n: i32) -> Result<T, D> { if c() { Ok(x) } else { Err(mk(n)) } }
+fn opt<T>(x: T) -> Option<T> { if c() { Some(x) } else { None } }
+'''
 # What can be read, borrowed or assigned to: also below types with a `drop`, out of which nothing can be moved.
 READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), ('e', 'P')], 'H<P>': [('t', 'P')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
+CORE = False # `for` over iterators, `?`: with our core
 LET_ELSE = False # without it, a seed means the same program as before
 class Gen:
     def __init__(s, seed):
-        s.r = random.Random(seed); s.n = 0; s.vars = []; s.loops = []; s.ret = None; s.dead = False; s.fuel = 0; s.lab = 0; s.base = 0
+        s.r = random.Random(seed); s.n = 0; s.vars = []; s.loops = []; s.ret = None; s.dead = False; s.fuel = 0; s.lab = 0; s.base = 0; s.tries = ''
     def fresh(s): s.n += 1; return s.n
     def pick(s, l): return s.r.choice(l)
     def p(s, x): return s.r.random() < x
@@ -117,8 +125,9 @@ class Gen:
         if ty == 'E':
             k = s.r.randrange(5)
             return 'E::C' if k == 0 else 'E::B(%s, %d)' % (e('P'), n) if k < 3 else 'E::A(%s)' % e('D')
-        if ty[:3] == 'Opt': return f'none::<{ty[4:-1]}>()' if s.p(.3) else 'Opt::Some(%s)' % e(ty[4:-1])
+        if ty[:4] == 'Opt<': return f'none::<{ty[4:-1]}>()' if s.p(.3) else 'Opt::Some(%s)' % e(ty[4:-1])
         if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
+        if ty[:6] in ('Result', 'Option'): t = ty[7:-1] if ty[0] == 'O' else ty[7:-4]; return ('Some(%s)' if ty[0] == 'O' else 'Ok(%s)') % e(t)
         if ty == '()': return '()'
         if ty == 'i32': return str(n)
         raise Exception(ty)
@@ -145,11 +154,14 @@ class Gen:
             l = s.places(ty)
             if l and s.p(.5): return s.move(s.pick(l)[0])
             return s.leaf(ty)
+        if CORE and s.p(.2):
+            if s.tries and s.p(.7): x = s.expr(ty, d - 1); return '%s?' % ('res(%s, %d)' % (x, s.fresh()) if s.tries[0] == 'R' else f'opt({x})') if not s.dead else x
+            return s.try_(ty, d)
         k = s.r.random()
         l = s.places(ty)
         if l and k < .35: return s.move(s.pick(l)[0])
         if k < .6 or ty == '()': return s.ctor(ty, d)
-        if k < .66: return s.pick(['id(%s)', '%s.me()']) % s.arg(ty, d) if ty not in ('i32',) else s.ctor(ty, d)
+        if k < .66: return s.pick(['id(%s)', '%s.me()'] if ty[:6] not in ('Result', 'Option') else ['id(%s)']) % s.arg(ty, d) if ty not in ('i32',) else s.ctor(ty, d)
         if k < .74:
             a, b = s.branches([lambda: s.block(ty, d - 1), lambda: s.block(ty, d - 1)]); return f'(if {s.cond(d)} {a} else {b})' if False else f'(if c() {a} else {b})'
         if k < .78: return '(%s)' % s.block(ty, d - 1)
@@ -162,6 +174,8 @@ class Gen:
     def arg(s, ty, d): return s.expr(ty, d - 1)
     def leaf(s, ty):
         n = s.fresh()
+        if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
+        if ty[:6] == 'Result': return s.pick(['Err(D(%d)%s)' % (n, '.into()' if ty[-2] == 'W' else ''), 'Ok(%s)' % s.leaf(ty[7:-4])])
         return {'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
             'H<P>': f'H {{ t: P {{ a: D({n}), b: D(2) }} }}', 'E': f'E::A(mk({n}))', 'Opt<D>': f'Opt::Some(mk({n}))', 'Opt<P>': 'none::<P>()', '[D; 2]': f'[mk({n}), D(3)]', '()': '()', 'i32': str(n)}.get(ty) or f'G {{ x: {s.leaf(ty[2:-1])}, n: {n}, y: D({n}) }}'
     def other(s, ty, d):
@@ -254,11 +268,19 @@ class Gen:
             x = '_' if s.p(.5) else s.bind(t); b = s.block(ty, d - 1); return f'{x} => {b}'
         arms = s.branches(ps + [fin])
         return f'match {s.head(e)} {{ ' + ' '.join(arms) + ' }'
+    def try_(s, ty, d):
+        """A closure with `?` in it, called at once."""
+        old = (s.loops, s.ret, s.tries); k = s.pick(['Result<%s, D>', 'Result<%s, W>', 'Option<%s>']); s.loops, s.ret, s.tries = [None], k % ty, k
+        b = s.block(s.ret, d - 1); s.dead = False
+        s.loops, s.ret, s.tries = old
+        for v in s.vars:
+            if v[0] in b.replace('.', ' ').replace(',', ' ').replace(')', ' ').replace('(', ' ').replace('&', ' ').replace(';', ' ').replace('?', ' ').split(): v[2] = False
+        return '(match (move || -> %s %s)() { %s => x, %s => %s })' % (k % ty, b, 'Ok(x)' if k[0] == 'R' else 'Some(x)', '_' if s.p(.5) or k[0] == 'O' else 'Err(_e)', s.leaf(ty))
     def closure(s, ty, d):
-        old = (s.loops, s.ret); s.loops, s.ret = [None], ty
+        old = (s.loops, s.ret, s.tries); s.loops, s.ret, s.tries = [None], ty, ''
         mv = s.pick(['', 'move '])
         b = s.block(ty, d - 1); s.dead = False
-        s.loops, s.ret = old
+        s.loops, s.ret, s.tries = old
         if mv:  # everything mentioned is gone
             for i, v in enumerate(s.vars):
                 if v[0] in b.replace('.', ' ').replace(',', ' ').replace(')', ' ').replace('(', ' ').replace('&', ' ').replace(';', ' ').split(): v[2] = False
@@ -271,12 +293,15 @@ class Gen:
         i = f'i{s.fresh()}'
         lp = {'lab': lab, 'ty': None if ty == '()' else ty, 'ends': [], 'n': len(s.vars), 'start': s.snap()}
         s.loops.append(lp)
-        n = len(s.vars); kind = 'loop' if ty != '()' else s.pick(['loop', 'while', 'for', 'let'])
+        n = len(s.vars); kind = 'loop' if ty != '()' else s.pick(['loop', 'while', 'for', 'let'] + ['iter'] * (3 * CORE))
         head = ''
         if kind == 'while': head = f'{s.pick(["", "mk(%d).v() < 600 && " % s.fresh()])}{i} < {s.r.randrange(1, 4)}'
         if kind == 'let':
             t = s.pick(['D', 'P']); x = s.leaf(t); head = f'let Opt::Some({s.pat(t)}) = (if {i} < {s.r.randrange(1, 4)} {{ Opt::Some({x}) }} else {{ Opt::None }})'
-        out = [f'{i} += 1;'] if kind != 'for' else []
+        if kind == 'iter':
+            t = s.pick(TYPES); nx = s.fresh(); a, b = s.pick([('%s', ''), ('%s', ''), ('%s', '.map(id)'), ('(_, %s)', '.enumerate()'), ('(%s, _)', '.zip(It { n: 2, f: mk, _d: D(700) })')])
+            head = '%s in %s%s' % (a % s.pat(t), '(It { n: %d, f: |_| %s, _d: mk(%d) })' % (s.r.randrange(1, 4), s.leaf(t), nx), b)
+        out = [f'{i} += 1;'] if kind not in ('for', 'iter') else []
         for _ in range(s.r.randrange(1, 4)):
             if s.dead: break
             out += s.stmt(d - 1)
@@ -306,6 +331,7 @@ class Gen:
         lb = lab + ': ' if lab else ''
         body = '{ ' + ' '.join(out) + ' }'
         if kind == 'for': return f'{lb}for {i} in 0..{s.r.randrange(1, 4)} {body}'
+        if kind == 'iter': return f'{lb}for {head} {body}'
         h = {'loop': 'loop', 'while': 'while ' + head, 'let': 'while ' + head}[kind]
         return f'{{ let mut {i} = 0; {lb}{h} {body} }}'
     def stmt(s, d):
@@ -397,7 +423,7 @@ class Gen:
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
-    g = Gen(seed); out = HEAD; main = ''
+    g = Gen(seed); out = HEAD + CORE_HEAD * CORE; main = ''
     for i in range(4):
         f, a = g.fn(f'f{i}'); out += f
         main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
@@ -434,9 +460,9 @@ def one(a, seed):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
-    p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`')
+    p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; CORE = a.core; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):

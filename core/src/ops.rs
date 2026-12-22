@@ -200,15 +200,21 @@ impl<'g> Fx<'g> {
         self.push_arg(E { ty: self.g.ptr_to(ty, MUTREF), v });
         let o = self.call_tr(self.lang(La::ITERATOR), 0, &[ty], base, ND, NONE);
         let opt = self.g.adts[self.lang(La::OPTION) as usize];
+        self.learn(o.ty);
+        let o = E { ty: self.norm(o.ty, false), v: o.v };
         let (p, off) = self.place(o);
         let brk = self.cx.last().unwrap().brk;
         let c = self.has_tag(&opt, 1, p, off);
         self.br(false, c, brk);
+        if self.dr { self.is_variant(p, off, o.ty, opt.variants + 1, 0); }
         let (ity, p, off) = self.fplace(o.ty, p, off, self.g.variants[opt.variants as usize + 1].fields);
         self.learn(ity);
         let end = std::mem::replace(&mut self.p, pat);
         self.bind_base = mark;
+        let b0 = self.pends();
+        self.d.top = true;
         self.pattern(E { ty: ity, v: L(p, off) }, 0, 0);
+        self.matched(b0);
         self.p = end;
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
@@ -265,9 +271,12 @@ impl<'g> Fx<'g> {
         self.div = div;
         self.dead = true;
         self.bind(ok);
+        if self.dr { self.is_variant(p, o, ty, a.variants + good, 0); }
         let (gt, gp, go) = self.fplace(ty, p, o, self.g.variants[(a.variants + good) as usize].fields);
         // As for the `match` that this is, one arm of which returns: nothing says what the value is, then it is `()`.
         let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
+        // A value, not a place: moved out of the operand, it lives as long as what it is used in.
+        if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E { ty: gt, v: M(gp, go) }; }
         E { ty: gt, v: L(gp, go) }
     }
 
