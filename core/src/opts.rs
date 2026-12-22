@@ -1,0 +1,204 @@
+//! The command line: what rustc takes, as far as cargo needs it, and a few options of our own.
+use crate::target::{self, Target};
+use std::sync::OnceLock;
+
+#[derive(Clone)]
+pub struct Opts {
+    pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
+    pub cfgs: Vec<String>, pub name: String, pub lib: bool, pub edition: String, pub metadata: String,
+    /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
+    pub externs: Vec<(String, String)>, pub base: Option<String>,
+    /// Does it stand on our core?
+    pub core: bool,
+    /// Files to write; none if empty.
+    pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String,
+    /// The program or library that a file for make is about.
+    pub about: String,
+}
+/// Report as cargo wants it: `--error-format=json`; and what was written, for `--json=artifacts`.
+pub static JSON: OnceLock<bool> = OnceLock::new();
+fn json(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() { match c { '"' => o += "\\\"", '\\' => o += "\\\\", '\n' => o += "\\n", c if c < ' ' => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } }
+    o + "\""
+}
+pub fn error(msg: &str, at: &str) {
+    if JSON.get().is_none() { eprintln!("error: {msg}{at}"); return; }
+    eprintln!("{{\"$message_type\":\"diagnostic\",\"message\":{},\"code\":null,\"level\":\"error\",\"spans\":[],\"children\":[],\"rendered\":{}}}", json(msg), json(&format!("error: {msg}{at}\n\n")));
+}
+/// Tells that `file` is written.
+pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
+impl Opts {
+    /// For a library that the compiler needs itself.
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, threads: 0, time: false, map: false, reps: 1, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+}
+fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
+const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--time]";
+/// Pretend to be this rustc.
+const VERSION: &str = "1.100.0";
+
+/// The crate type, with its line and column, and the name.
+type Said = (Option<(String, (usize, usize))>, Option<String>);
+/// `#![crate_type]` and `#![crate_name]` at the start of a file: whether it is a library must be known before it is read.
+fn inner(path: &str) -> Said {
+    use std::io::Read;
+    let (mut b, mut r) = (vec![], (None, None));
+    let Ok(mut f) = std::fs::File::open(path) else { return r };
+    // Mostly the first piece is enough.
+    let mut more = |b: &mut Vec<u8>| (&mut f).take(1 << 14).read_to_end(b).unwrap_or(0) != 0;
+    if !more(&mut b) { return r; }
+    loop {
+        match heads(&b, &mut r) { true => return r, false => if !more(&mut b) { return r; } }
+    }
+}
+/// Returns whether something other than an inner attribute comes within `b`.
+fn heads(b: &[u8], r: &mut Said) -> bool {
+    let mut p = if b.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+    // Behind blanks and comments; the end of `b` if that is within one.
+    let skip = |mut p: usize| loop {
+        if p >= b.len() { return b.len(); }
+        if b[p].is_ascii_whitespace() { p += 1; continue; }
+        if b[p..].starts_with(b"//") { p += b[p..].iter().position(|c| *c == b'\n').unwrap_or(b.len() - p); continue; }
+        if !b[p..].starts_with(b"/*") { return p; }
+        let mut d = 0;
+        loop { match b.get(p..p + 2) { None => return b.len(), Some(b"/*") => { d += 1; p += 2; } Some(b"*/") => { d -= 1; p += 2; if d == 0 { break; } } _ => p += 1 } }
+    };
+    if b[p..].starts_with(b"#!") { let q = skip(p + 2); if q >= b.len() { return false; } if b[q] != b'[' { p += b[p..].iter().position(|c| *c == b'\n').unwrap_or(b.len() - p); } }
+    loop {
+        p = skip(p);
+        if p + 1 >= b.len() { return false; }
+        if b[p] != b'#' { return true; }
+        p = skip(p + 1);
+        if p >= b.len() { return false; } if b[p] != b'!' { return true; }
+        p = skip(p + 1);
+        if p >= b.len() { return false; } if b[p] != b'[' { return true; }
+        let q = skip(p + 1);
+        for (n, name) in [("crate_type", false), ("crate_name", true)] {
+            if !b[q..].starts_with(n.as_bytes()) { continue; }
+            let e = skip(q + n.len());
+            if b.get(e) != Some(&b'=') { continue; }
+            let e = skip(e + 1);
+            if b.get(e) != Some(&b'"') { continue; }
+            if let Some(n) = b[e + 1..].iter().position(|c| *c == b'"') {
+                let v = String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned();
+                let line = b[..q].iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+                if name { r.1 = Some(v); } else { r.0 = Some((v, (b[..q].iter().filter(|c| **c == b'\n').count() + 1, q - line + 1))); }
+            }
+        }
+        let mut d = 0;
+        loop {
+            p = skip(p);
+            match b.get(p) {
+                None => return false, Some(b'[' | b'(' | b'{') => d += 1, Some(b']' | b')' | b'}') => d -= 1,
+                Some(b'"') => { p += 1; while p < b.len() && b[p] != b'"' { p += 1 + (b[p] == b'\\') as usize; } }
+                _ => {}
+            }
+            p += 1;
+            if d == 0 { break; }
+        }
+    }
+}
+
+pub fn parse(args: &[String]) -> Opts {
+    // (option, its value) and what is not an option.
+    let (mut l, mut free): (Vec<(&str, &str)>, Vec<&str>) = (vec![], vec![]);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        i += 1;
+        if a == "-" || !a.starts_with('-') { free.push(a); continue; }
+        let mut value = || { i += 1; args.get(i - 1).unwrap_or_else(|| bad(format!("`{a}` needs a value"))).as_str() };
+        if a.starts_with("--") {
+            let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
+            match n {
+                "--time" | "--map" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
+                "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--image"
+                    | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
+                _ => bad(format!("unknown option `{a}`\n{USAGE}")),
+            }
+            continue;
+        }
+        match a { "-g" | "-O" | "-v" | "-V" | "-h" => { l.push((a, "")); continue; } "-vV" | "-Vv" => { l.extend([("-v", ""), ("-V", "")]); continue; } _ => {} }
+        let Some(n) = a.get(..2).filter(|n| matches!(*n, "-o" | "-j" | "-C" | "-L" | "-l" | "-W" | "-A" | "-D" | "-F" | "-Z")) else { bad(format!("unknown option `{a}`\n{USAGE}")) };
+        l.push((n, if a.len() > 2 { &a[2..] } else { value() }));
+    }
+    let all = |n: &str| -> Vec<&str> { l.iter().filter(|x| x.0 == n).map(|x| x.1).collect() };
+    let last = |n: &str| all(n).last().copied();
+    let has = |n: &str| last(n).is_some();
+    if has("-h") || has("--help") { println!("{USAGE}"); std::process::exit(0); }
+    if has("-V") || has("--version") {
+        println!("rustc {VERSION} (derust)");
+        if has("-v") || has("--verbose") { println!("binary: rustc\ncommit-hash: {:016x}\ncommit-date: unknown\nhost: {}\nrelease: {VERSION}", crate::image::ID, target::host().name); }
+        std::process::exit(0);
+    }
+    let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
+    if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
+    let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
+    let (mut types, extra) = (vec![], codegen("extra-filename"));
+    for t in all("--crate-type").iter().flat_map(|t| t.split(',')) { types.push(t); }
+    if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
+    // What the file itself says about these; the command line comes first.
+    let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
+    if let (true, Some((t, at))) = (types.is_empty(), &ty) {
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        types.push(t);
+    }
+    if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
+    let name = last("--crate-name").or(own.as_deref()).map_or_else(|| free.first().map_or(String::new(), |i| std::path::Path::new(i).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))), |n| n.into());
+    let dir = last("--out-dir").map_or(String::new(), |d| format!("{}/", d.trim_end_matches('/')));
+    if has("--print") {
+        for p in all("--print") { print(p, target, &types, &format!("{name}{extra}")); }
+        std::process::exit(0);
+    }
+    let Some(input) = free.first() else { bad(format!("no input file\n{USAGE}")) };
+    if has("--test") { bad("`--test` is not supported".into()); }
+    let mut lib = None;
+    for t in types { let l = match t { "bin" => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    let lib = lib.unwrap_or(false);
+    let out = last("-o");
+    let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
+    let mut o = Opts {
+        input: input.to_string(), target, time: has("--time"), map: has("--map"), threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
+        cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
+        core: !(has("--no-core") || last("--image") == Some("none") || lib && name == "core"),
+        externs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
+    };
+    if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
+    if o.name.is_empty() || !o.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') { if lib || has("--crate-name") { bad(format!("invalid crate name `{}`", o.name)); } }
+    for e in all("--extern") {
+        // `[priv,noprelude,..:]name[=file]`
+        let (n, f) = e.split_once('=').unwrap_or((e, ""));
+        let n = n.rsplit_once(':').map_or(n, |x| x.1);
+        let f = if !f.is_empty() { f.into() } else { all("-L").iter().map(|d| format!("{}/lib{n}.rlib", d.split_once('=').map_or(*d, |d| d.1))).find(|f| std::path::Path::new(f).exists()).unwrap_or_else(|| bad(format!("can't find crate for `{n}`"))) };
+        o.externs.push((n.into(), f));
+    }
+    let emit: Vec<(&str, Option<&str>)> = all("--emit").iter().flat_map(|e| e.split(',')).map(|e| e.split_once('=').map_or((e, None), |(e, f)| (e, Some(f)))).collect();
+    let emit = if emit.is_empty() { vec![("link", None)] } else { emit };
+    let alone = emit.len() == 1;
+    for (e, f) in emit {
+        let given = f.map(|f| f.to_string()).or(out.filter(|_| alone).map(|o| o.to_string()));
+        match e {
+            "link" if lib => o.rlib = given.or(out.map(|o| o.into())).unwrap_or(format!("{stem}.rlib")),
+            "link" => o.bin = given.or(out.map(|o| o.into())).unwrap_or(if dir.is_empty() && !has("--crate-name") { "a.out".into() } else { format!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }) }),
+            "metadata" => o.rmeta = given.unwrap_or(format!("{dir}lib{}{extra}.rmeta", o.name)),
+            "dep-info" => o.dep = given.unwrap_or(format!("{dir}{}{extra}.d", o.name)),
+            _ => bad(format!("`--emit {e}` is not supported")),
+        }
+    }
+    o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
+    o
+}
+fn print(what: &str, target: &'static Target, types: &[&str], stem: &str) {
+    match what {
+        "cfg" => for c in target.cfgs() { println!("{c}"); },
+        "crate-name" => println!("{stem}"),
+        "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), "staticlib" => println!("lib{stem}.a"), _ => println!("lib{stem}.{}", if target.name.contains("apple") { "dylib" } else { "so" }) } }, // cargo wants a line for each
+        "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),
+        "target-list" => for t in target::TARGETS { println!("{}", t.name); },
+        // Makes it if it is not there.
+        "core-image" => match crate::core_image(target) { Ok(m) => println!("{}", m.path), Err(e) => bad(e) },
+        "split-debuginfo" => println!("off"),
+        "target-libdir" | "native-static-libs" => {}
+        _ => bad(format!("`--print {what}` is not supported")),
+    }
+}

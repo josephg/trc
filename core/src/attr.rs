@@ -39,8 +39,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
         "link" => link(g, p, end),
-        "crate_type" => { let v = value(g, p, end); if g.lit(v)[..].starts_with(b"\"bin\"") { return; } fail(p, "unsupported: crate types other than `bin`") }
-        "crate_name" => g.mac.krate.store(value(g, p, end), Relaxed),
+        // `opts` has read them.
+        "crate_type" | "crate_name" => { value(g, p, end); }
         "recursion_limit" => {
             let v = value(g, p, end);
             match std::str::from_utf8(&str_bytes(g.lit(v), 0)).ok().and_then(|x| x.parse().ok()) { Some(n) => g.mac.limit.store(n, Relaxed), None => fail(p, "`limit` must be a non-negative integer") }
@@ -91,6 +91,17 @@ pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     let mut r = None;
     each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
+}
+/// The names in the `#[macro_use(..)]` at `p..end`; `None` if there is one without a list.
+pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
+    let (mut l, mut all) = (vec![], false);
+    each(g, p, end, &mut |p, end| {
+        if g.tok(p) >> 6 != s::MACRO_USE { return; }
+        if p + 1 == end { all = true; return; }
+        if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `macro_use` attribute input"); }
+        for q in p + 2..end - 1 { if g.tok(q) & 63 == k::IDENT { l.push(q); } else if g.tok(q) != k::COMMA { fail(q, "malformed `macro_use` attribute input"); } }
+    });
+    if all { None } else { Some(l) }
 }
 /// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
 /// integer type for the discriminant, or 0.
@@ -165,10 +176,12 @@ impl G {
     }
 }
 /// In `Func::import` of a fn without a body: it is another one of the program; or, before linking, the symbol of the literal that names it.
-pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30;
+/// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
+pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
     pub fn link_name(&self, f: &Func) -> &str { if f.import & (LINK | OWN) != LINK { self.name(f.name) } else { self.linked(f.name, f.import & !LINK) } }
+    pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE { return self.name(name); }
         let b = str_bytes(self.lit(lit), 0);
@@ -176,11 +189,19 @@ impl G {
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
     }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
-    pub fn connect(&self) {
+    /// Returns whether there may be some.
+    pub fn connect(&self) -> bool {
         let l = self.exports.lock().unwrap();
-        if l.is_empty() { return; }
+        if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
+            if f & OWN != 0 {
+                let x = self.consts.at((f & !OWN) as usize);
+                if x.import != 0 { x.import = lit | LINK; continue; }
+                let n = self.linked(x.name, lit);
+                if n == "main" || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
+                continue;
+            }
             let x = self.fns.at(f as usize);
             if x.body == 0 { x.import = lit | LINK; continue; }
             let n = self.linked(x.name, lit);
@@ -190,8 +211,17 @@ impl G {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let Some(&f) = names.get(self.link_name(x)) else { continue };
+            if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if !self.fns[f as usize].cabi { fail(x.sig, "unsupported: this names a fn of the program that is not `extern \"C\"`"); }
             self.fns.at(i).import = f | OWN;
         }
+        for i in 0..self.consts.len() {
+            let x = self.consts.at(i);
+            if x.import == 0 { continue; }
+            let Some(&f) = names.get(self.link_name_of(x)) else { continue };
+            if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
+            x.import = f;
+        }
+        true
     }
 }

@@ -36,7 +36,7 @@ derust must produce programs for all of these. A program accepted for one target
 ## 1. Program
 
 A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
-There is no standard library and no prelude; macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
+Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
 `extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures, ABIs other than C's, and variadic fns are errors.
 
 ```rust
@@ -107,7 +107,8 @@ Impl        = "impl" Generics? Type "{" ( OuterAttr* Vis? ( Fn | Const ) )* "}"
 Const       = "const" IDENT ":" Type "=" Expr ";"
 Static      = "static" "mut"? IDENT ":" Type "=" Expr ";"
 TypeAlias   = "type" IDENT Generics? "=" Type ";"
-ExternBlock = "unsafe"? "extern" STRING? "{" ExternFn* "}"
+ExternBlock = "unsafe"? "extern" STRING? "{" ( ExternFn | ExternStatic )* "}"    // after `unsafe extern`, `safe` or `unsafe` may stand before `fn` and `static`
+ExternStatic = "static" "mut"? IDENT ":" Type ";"
 ExternFn    = OuterAttr* Vis? "fn" IDENT "(" ( ( IDENT | "_" ) ":" Type ),* ")" ( "->" ( Type | "!" ) )? ";"
 Generics    = "<" LIFETIME,* ">"                (* Tier 0: lifetimes only; extended in 11.1 *)
 ```
@@ -235,7 +236,7 @@ constructors). A tuple or unit struct is in both. Enum variants live in their en
 of one name in one namespace of a module: error. Functions contain no items.
 
 ### 4.2 Path resolution
-`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate; there are none yet. `Self` is the impl's type. Otherwise
+`crate` is the root, `self` the current module, `super` the parent (repeatable; of the root: error). `::x` names a crate: one given with `--extern x=file`, named by `extern crate`, or `core`, `std`, `alloc`, which are all our own core. `Self` is the impl's type. Otherwise
 the first segment is looked up as in §4.3; each later segment is looked up in the module, enum or type named so far.
 `Type::name` finds a variant first, then an associated fn or const from any inherent impl. For a multi-segment path the
 first segment uses the type namespace.
@@ -244,7 +245,7 @@ first segment uses the type namespace.
 1. Value namespace only: local bindings, innermost scope first.
 2. The enclosing module's own items and explicit `use` imports (a clash between these is an error).
 3. The module's glob imports. Two globs supplying *different* items: error only if the name is used (E0659), also in a longer path. (Not checked yet in `use` and for macros.) The same item by several ways is no clash.
-4. Primitive types, and `core`. Lookup does **not** continue into the parent module.
+4. The prelude. 5. Primitive types, and other crates. Lookup does **not** continue into the parent module.
 
 ### 4.4 `use`
 Paths in `use` resolve like other paths, including through other imports, so resolution is a fixpoint over the crate. An
@@ -268,10 +269,10 @@ Macros by example have no say in this: a name is checked as seen from the module
 `#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
 Attributes stand before items, fields, variants, statements, expressions, arms, elements of lists (arguments, arrays, tuples but for the first element, fields in literals and patterns), parameters and generic parameters.
 `#[cfg]` that is off removes what follows it, but not an expression that is no element of a list. A name that rustc does not know is an error, also after a tool other than `rustfmt clippy diagnostic miri rust_analyzer`. What it does (`attr.rs`):
-- *nothing*: lints, hints, `deprecated`, `must_use`, `track_caller` (our panics name no place), `non_exhaustive` (no other crates yet), `target_feature`, `no_std` and others, see `IGNORED`;
+- *nothing*: lints, hints, `deprecated`, `must_use`, `track_caller` (our panics name no place), `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
 - `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
-- `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: only `bin`;
+- `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: `bin`, `lib`, `rlib`;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
 - `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. Structs are always laid out in declaration order, so `C` says nothing new of them.
@@ -279,7 +280,7 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates.
-`extern crate core|std|alloc|self as x;`: the first three do nothing and cannot be renamed yet. An `extern "C" fn` may be in impls and traits too.
+`extern crate name as x;` works for all crates and `self`. An `extern "C" fn` may be in impls and traits too.
 
 ### 4.6 Patterns and locals
 An identifier pattern without `ref`, `mut` or `@` that resolves in the value namespace (§4.3 steps 2–3) to a const, unit
@@ -399,6 +400,8 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
 - `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
 - `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
+- A static of an `extern` block is the static of this program with that name for the linker (`no_mangle`, `export_name`, `link_name`), else one of a library that is there when the program starts; on wasm that is an error. Constants
+  may take its address, not read it.
 - `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
 
 ### 6.6 Method calls
@@ -448,6 +451,9 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - `const { .. }` in a body is read with it, for inference, and evaluated on its own: at once, or in a generic fn for each instance, also if nothing uses it. Variables cannot be named in it.
 - A constant may refer to statics, and statics to each other in circles. Only reading a value that is being computed is a cycle. A const cannot read a `static mut`; no constant can write to a static.
 - What a constant computes on the way counts even if its value is known without it: `const _: () = assert!(..)`.
+- A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
+- A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
+- A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
 - Not checked: `Sync` of statics. Missing: statics in `extern` blocks ("unsupported").
 
 ## 8. Evaluation
@@ -675,7 +681,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | `dyn Trait`, `async`, const generics, GATs, `impl Trait` | Large and separable; after Tier 1. |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
-| Several crates, incremental builds, debug info | docs/design/crates.md; not there yet. |
+| Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
 
 ## 13. Representativeness
 

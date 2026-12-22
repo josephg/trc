@@ -81,10 +81,8 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 #[derive(Clone, Copy)]
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
-/// Module 0 stands above all crates: its names are those of crates, and what is visible in it is visible everywhere. The root is below it.
-pub struct Module { pub core: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
-/// The root of the crate.
-pub const ROOT: u32 = 1;
+/// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
+pub struct Module { pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 #[derive(Clone, Copy)]
@@ -104,7 +102,7 @@ macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &
 langs! { ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
-  FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "Eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" }
+  FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "Eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop" }
 /// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
 pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("PartialOrd", La::PARTIAL_ORD), ("Ord", La::ORD), ("Hash", La::HASH), ("Default", La::DEFAULT), ("Debug", La::DEBUG)];
 pub const IMPLF: u32 = 1 << 31;
@@ -122,6 +120,8 @@ pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 impl Func {
+    /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
+    pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }
     /// The trait that declares this fn.
     #[inline]
     pub fn of_trait(&self) -> Option<u32> { if self.tr != 0 && self.tr & IMPLF == 0 { Some(self.tr - 1) } else { None } }
@@ -153,7 +153,8 @@ pub struct Clo { pub tok: u32, pub caps: u32, pub ncaps: u32, pub kind: u8, pub 
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
 #[derive(Clone, Copy)]
 pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32 /* at `:` */, pub ty: Ty, pub state: u8, pub kind: u8 /* 0 const, 1 static, 2 static mut */, pub val: i64, pub obj: u32, pub scalar: bool,
-    pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */ }
+    pub igt: u32, pub tr: u32, pub np: u32, pub b0: u32, pub nb: u32 /* as in `Func`; with parameters, only instances have a value */, pub vis: u32 /* likewise */,
+    pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT` */ }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
@@ -167,12 +168,14 @@ pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
 pub struct Import { pub module: u32, pub up: u32, pub sym: u32, pub tok: u32 /* of `sym` */, pub name: u32, pub vis: u32, pub flags: u8 }
 /// `use up::sym::*`; only types and modules count.
 pub const GLOB: u8 = 1; pub const TYPE_ONLY: u8 = 2;
+/// It is an `extern crate`.
+pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait: its place in `G::timpls`.
 #[derive(Clone, Copy)]
 pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32 }
 
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub own: u32 /* the static whose value this is, or NONE */ }
+pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -214,13 +217,12 @@ pub struct G {
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
-    /// Our core, if it is loaded: its module (or 0) and that of its prelude; what has a `lang` attribute.
-    pub core: Phase<u32>,
+    /// Our core, if there is one: its module (or 0) and how many it has; the module of its prelude; what has a `lang` attribute.
+    pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,
     pub lang: Phase<[u32; LANGS.len()]>,
-    /// The first fn that a `derive` made: its struct or enum is that of `self_ty`, which one it is says `name`.
+    /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
-    pub lazy: [Mutex<()>; 16],
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
@@ -234,9 +236,13 @@ pub struct G {
     pub dtarget: VArr<u64>,
     /// Do any structs or enums have bounds?
     pub adtb: Phase<bool>,
+    /// Does a type outside of bodies apply one that has such, and is of a crate before this one?
+    pub wfs: AtomicBool,
     pub kinsts: VArr<KInst>,
     pub kmap: Ids,
     pub klock: Mutex<()>,
+    /// Statics that have an object but no value yet, see `ceval::settle`.
+    pub declared: Mutex<Vec<u32>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -246,8 +252,12 @@ pub struct G {
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
+    /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
+    pub cells: Mutex<Vec<(u32, u32)>>,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
+    /// See `ctor_fn`.
+    pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
     pub globs: VArr<Glob>,
     pub fields: VArr<Field>,
@@ -276,6 +286,18 @@ pub struct G {
     pub side: Phase<*mut u32>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
+    /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
+    pub root: Phase<u32>,
+    /// What was there before this crate.
+    pub base: Phase<crate::image::Base>,
+    /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
+    pub direct: Phase<u32>,
+    /// All crates, the one being compiled last.
+    pub crates: Phase<Vec<crate::image::Crate>>,
+    /// Do crates before this one declare fns in `extern` blocks?
+    pub has_externs: Phase<bool>,
+    /// If the crate is read from an image and not from files: their text.
+    pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
 }
 unsafe impl Sync for G {}
 unsafe impl Send for G {}
@@ -297,17 +319,23 @@ impl std::hash::Hasher for Hh {
 /// Hash set of ids whose keys are stored elsewhere. Lookups take no lock: slots are published once and a table that
 /// has been outgrown stays readable, so at worst a reader misses a new entry and looks again under the lock.
 /// `P` > 1 (a power of two) splits it by hash, for sets that many threads add to; `new` may then run in several threads at once.
-pub struct Ids<const P: usize = 1> { tab: [AtomicPtr<AtomicU64>; P], n: [Alone<Spin<usize>>; P] } // word 0 of a table: mask; then hash (upper half) | id + 1
+/// Below may lie the table of an image, which nothing changes.
+pub struct Ids<const P: usize = 1> { old: Phase<[*const AtomicU64; P]>, tab: [AtomicPtr<AtomicU64>; P], n: [Alone<Spin<usize>>; P] } // word 0 of a table: mask; then hash (upper half) | id + 1
 impl<const P: usize> Default for Ids<P> {
-    fn default() -> Self { let (c, p) = ((1 << 12) / P, reserve(((1 << 12) + P) * 8) as *mut AtomicU64); Ids { tab: std::array::from_fn(|i| AtomicPtr::new(Self::table(unsafe { p.add(i * (c + 1)) }, c))), n: std::array::from_fn(|_| Default::default()) } }
+    fn default() -> Self { Ids { old: Phase::new([std::ptr::null(); P]), tab: Self::fresh(), n: std::array::from_fn(|_| Default::default()) } }
 }
 impl<const P: usize> Ids<P> {
+    fn fresh() -> [AtomicPtr<AtomicU64>; P] { let (c, p) = ((1 << 12) / P, reserve(((1 << 12) + P) * 8) as *mut AtomicU64); std::array::from_fn(|i| AtomicPtr::new(Self::table(unsafe { p.add(i * (c + 1)) }, c))) }
     fn table(p: *mut AtomicU64, cap: usize) -> *mut AtomicU64 { unsafe { (*p).store(cap as u64 - 1, Relaxed); } p }
     #[inline]
     fn part(h: u64) -> usize { if P == 1 { 0 } else { (h >> (64 - P.trailing_zeros())) as usize } }
     #[inline]
     pub fn find(&self, h: u64, eq: impl Fn(u32) -> bool) -> Option<u32> {
         let t = self.tab[Self::part(h)].load(Acquire);
+        Self::seek(t, h, &eq).or_else(|| { let t = self.old[Self::part(h)]; if t.is_null() { None } else { Self::seek(t, h, &eq) } })
+    }
+    #[inline(always)]
+    fn seek(t: *const AtomicU64, h: u64, eq: &impl Fn(u32) -> bool) -> Option<u32> {
         unsafe {
             let m = (*t).load(Relaxed) as usize;
             let mut i = (h >> 32) as usize;
@@ -317,6 +345,17 @@ impl<const P: usize> Ids<P> {
     /// The id of the key with hash `h`; `new` creates it, one caller at a time in each part.
     #[inline]
     pub fn get(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 { if let Some(i) = self.find(h, &eq) { i } else { self.add(h, eq, new) } }
+    /// Part `i` as one table, for an image.
+    pub fn dump(&self, i: usize) -> Vec<u64> {
+        let mut l: Vec<u64> = vec![];
+        for t in [self.old[i], self.tab[i].load(Relaxed) as *const _] { if !t.is_null() { unsafe { l.extend((0..=(*t).load(Relaxed) as usize).map(|i| (*t.add(1 + i)).load(Relaxed)).filter(|e| *e != 0)); } } }
+        let m = (l.len() * 2 + 2).next_power_of_two() - 1;
+        let mut v = vec![0; m + 2];
+        v[0] = m as u64;
+        for e in l { let mut i = (e >> 32) as usize; while v[1 + (i & m)] != 0 { i += 1; } v[1 + (i & m)] = e; }
+        v
+    }
+    pub fn stand_on(&self, t: [*const u64; P]) { *self.old.get_mut() = t.map(|t| t as *const AtomicU64); }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
         let tab = &self.tab[Self::part(h)];
@@ -337,17 +376,31 @@ impl<const P: usize> Ids<P> {
 
 /// Open-addressed (owner, symbol) -> definitions table. Owners are modules or, with `TYOWN`, types.
 /// Several threads may enter names at once, which are to be read when they are done; `reserve` has made room before, so the table never grows meanwhile.
-pub struct Names { slots: *mut NameSlot, mask: usize, n: usize }
+/// Below it may lie the table of an image, which nothing changes. It is asked about names in its own modules, types and traits.
+pub struct Names { slots: *mut NameSlot, mask: usize, n: usize, old: (*const NameSlot, usize, [u32; 3]) }
 pub const TYOWN: u32 = 1 << 31;
 /// Owner of a trait's items and, under `HEAD | G::head`, of its impls (index + 1).
 pub const TROWN: u32 = 1 << 30;
 pub const HEAD: u32 = 1 << 28;
 /// `SCOPE | trait` is defined in the modules where the trait is in scope.
 pub const SCOPE: u32 = 1 << 29;
+/// `EXT | name` in the root of a crate: what the crate calls another one. `$crate` has a symbol of its own for each crate, defined in module 0.
+pub const EXT: u32 = 1 << 30;
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
-    pub fn new() -> Self { let c = 1024; Names { slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, mask: c - 1, n: 0 } }
+    pub fn new() -> Self { let c = 1024; Names { slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, mask: c - 1, n: 0, old: (std::ptr::null(), 0, [0; 3]) } }
+    /// `bound`: the numbers of modules, traits and types that the image has.
+    pub fn stand_on(&mut self, t: *const NameSlot, mask: usize, bound: [u32; 3]) { self.old = (t, mask, bound); }
+    /// All entries; one that comes later replaces an earlier one with the same key.
+    pub fn each(&self, mut f: impl FnMut(&NameSlot)) { for (t, n) in [(self.old.0, if self.old.0.is_null() { 0 } else { self.old.1 + 1 }), (self.slots as *const _, self.mask + 1)] { for i in 0..n { let e = unsafe { &*t.add(i) }; if e.key != 0 { f(e); } } } }
+    #[cold]
+    fn older(&self, owner: u32, sym: u32) -> Option<&NameSlot> {
+        if owner & 0xfff_ffff >= self.old.2[(owner >> 30) as usize] { return None; }
+        let key = (owner as u64) << 32 | (sym as u64 + 1);
+        let mut i = Self::home(key, sym);
+        loop { let e = unsafe { &*self.old.0.add(i & self.old.1) }; if e.key == key || e.key == 0 { return Some(e); } i += 1; }
+    }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70% that takes four probes more.
     /// Returns its memory if it is new.
     pub fn reserve(&mut self, more: usize) -> (*mut u8, usize) {
@@ -360,15 +413,17 @@ impl Names {
         (self.slots as *mut u8, c * std::mem::size_of::<NameSlot>())
     }
     #[inline]
+    pub fn home(key: u64, sym: u32) -> usize { (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 24) as usize ^ sym as usize }
+    #[inline]
     fn key(&self, i: usize) -> &AtomicU64 { unsafe { AtomicU64::from_ptr(&raw mut (*self.slots.add(i)).key) } }
     #[inline]
     fn find(&self, owner: u32, sym: u32) -> usize {
         let key = (owner as u64) << 32 | (sym as u64 + 1);
-        let mut i = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 24) as usize ^ sym as usize;
+        let mut i = Self::home(key, sym);
         loop { let e = self.key(i & self.mask).load(Relaxed); if e == key || e == 0 { return i & self.mask; } i += 1; }
     }
     #[inline]
-    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { unsafe { &*self.slots.add(self.find(owner, sym)) } }
+    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { let e = unsafe { &*self.slots.add(self.find(owner, sym)) }; if e.key == 0 && !self.old.0.is_null() { if let Some(e) = self.older(owner, sym) { return e; } } e }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
     pub fn at(&self, owner: u32, sym: u32) -> Entry<'_> {
@@ -453,7 +508,7 @@ impl G {
         t
     }
     /// The type of struct or enum `a`, whose number is `t`.
-    pub fn new_adt(&self, t: Ty, a: u32, is_enum: bool, vis: u32) { let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) }; self.tys.set(t as usize, k); self.set_ty(t, k, ((vis > ROOT) as u8) << 7); }
+    pub fn new_adt(&self, t: Ty, a: u32, is_enum: bool, vis: u32) { let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) }; self.tys.set(t as usize, k); self.set_ty(t, k, (!self.open(vis) as u8) << 7); }
     fn set_ty(&self, t: Ty, k: Tk, gp: u8) {
         self.lay.publish(t as usize, match k { Tk::FnPtr(_) => Layout { size: self.pw, align: self.pw as u8, kind: self.pk }.pack(), _ => UNSET.pack() });
         self.set_gp(t, gp);
@@ -560,20 +615,18 @@ impl G {
     /// The code of a fn item or closure type without captures: `Reloc::target`.
     pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
         match self.tys[t as usize] {
-            Tk::FnDef(f, _) if self.fns[f as usize].np == 0 => self.plain_fn(f, depth),
-            Tk::FnDef(f, a) if self.fns[f as usize].of_trait().is_some() => match self.resolve(f, a, depth) { Ok(f) => self.plain_fn(f, depth), Err(i) => RINST | i },
+            Tk::FnDef(f, _) if self.fns[f as usize].np == 0 => self.plain_fn(f),
+            Tk::FnDef(f, a) if self.fns[f as usize].of_trait().is_some() => match self.resolve(f, a, depth) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i },
             Tk::FnDef(f, a) => RINST | self.instance(f, a, depth),
             Tk::Closure(c, a) => RINST | self.instance(CLOF | c, a, depth),
             _ => unreachable!(),
         }
     }
-    /// `Reloc::target` of a fn without parameters.
-    pub fn plain_fn(&self, f: u32, depth: u32) -> u32 { if self.is_lazy(f as usize) { RINST | self.instance(f, self.intern_tuple(&[]), depth) } else { f } }
     /// The object that stands for the code `target`.
     pub fn fn_obj(&self, target: u32) -> u32 {
         let mut m = self.fnobjs.lock().unwrap();
         if let Some(x) = m.iter().find(|x| x.1 == target) { return x.0; }
-        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE });
+        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
         m.push((o, target));
         o
     }
@@ -594,6 +647,7 @@ impl G {
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
             Tk::Array(e, n) => if n == 0 { 0 } else { self.nd(e) },
+            Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] => 0,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].drop != 0 => 2,
             _ => self.drop_fields(t).iter().map(|x| self.nd(x.2)).max().unwrap_or(0),
         } };
@@ -626,6 +680,7 @@ impl G {
         if ad.kind != 3 { add(NONE, ad.fields, ad.nfields); } else { for v in ad.variants..ad.variants + ad.nvariants { let x = &self.variants[v as usize]; add(v, x.fields, x.nfields); } }
         l
     }
+    pub fn all_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |_| true) }
     /// Does `clone` just copy the bits of concrete type `t`?
     pub fn flat(&self, t: Ty) -> bool {
         if mods(t) != 0 || t < t::NPRIM { return true; }
@@ -643,7 +698,7 @@ impl G {
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
     pub fn own_drop(&self, a: &Adt, t: Ty, depth: u32) -> u32 {
         let f = di(self.iitems[self.timpls[a.drop as usize - 1].items as usize]) as u32;
-        if self.fns[f as usize].np == 0 { return f; }
+        if self.fns[f as usize].np == 0 { return self.plain_fn(f); }
         let Some(s) = self.select(DROP, t, 0) else { fail(a.tok, "`Drop` is not implemented for all types of this kind") };
         RINST | self.instance(f, s.iargs, depth)
     }
@@ -768,7 +823,7 @@ impl G {
             Tk::App(d, a, n) => self.adts[d as usize].derive & list(a, n),
             Tk::Tuple(a, n) => list(a, n),
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect(); self.builtin(COPY, self.intern_tuple(&l)) as u8 | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1 }
-            Tk::FnDef(..) | Tk::FnPtr(_) => 3,
+            Tk::FnDef(..) | Tk::FnPtr(_) | Tk::Val(..) => 3,
             Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
             _ => if t == t::STR || t >= t::NPRIM { 0 } else { 3 },
         };
@@ -1070,7 +1125,7 @@ impl G {
         while q < end {
             let t = self.tok(q);
             match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6, q); n += 1; } _ => {} }
-            if q + 1 < end && t != k::LT { head = false; }
+            if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
         }
         (n, end)
@@ -1081,14 +1136,17 @@ impl G {
     pub fn is_visible(&self, vis: u32, mut from: u32) -> bool { while from != vis { if from == 0 { return false; } from = self.modules[from as usize].parent; } true }
     /// The same for a module in the crate, as fast as it gets.
     #[inline]
-    pub fn sees(&self, vis: u32, from: u32) -> bool { vis <= ROOT || vis == from || self.is_visible(vis, from) }
+    pub fn sees(&self, vis: u32, from: u32) -> bool { self.open(vis) || vis == from || self.is_visible(vis, from) }
+    /// Is what is visible in `vis` so in the whole crate?
+    #[inline]
+    pub fn open(&self, vis: u32) -> bool { vis == 0 || vis == *self.root }
     /// The smaller of two areas in which something is visible, of which one is in the other.
     pub fn narrower(&self, a: u32, b: u32) -> u32 { if self.is_visible(a, b) { b } else { a } }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
     pub fn hidden(&self, t: Ty, from: u32) -> Option<&Adt> {
         if t == NONE || t & LOCAL != 0 || self.gp(t & BASE) & 128 == 0 { return None; }
         let list = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().find_map(|t| self.hidden(*t, from));
-        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|a| a.vis > ROOT && !self.is_visible(a.vis, from));
+        let adt = |a: u32| Some(&self.adts[a as usize]).filter(|a| !self.open(a.vis) && !self.is_visible(a.vis, from));
         match self.tys[(t & BASE) as usize] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s, n) => adt(a).or_else(|| list(s, n)),
@@ -1194,24 +1252,52 @@ impl G {
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
     pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lookup(m, sym, ns); if r == 0 && *self.prel != 0 { self.lookup(*self.prel, sym, ns) } else { r } }
-    /// The bodies of core and of derived fns are read when something calls them.
+    /// Is module `m` one of our core?
     #[inline]
-    pub fn is_lazy(&self, f: usize) -> bool { *self.core != 0 && (f as u32 >= *self.dfn0 || self.modules[self.fns[f].module as usize].core) }
+    pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[di(x)].parent { 0 => 0, p => mkdef(d::MOD, p) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.
     pub fn first(&self, m: u32, sym: u32, ns: usize) -> Def {
         match sym {
-            s::CRATE => mkdef(d::MOD, ROOT), s::SELF => mkdef(d::MOD, m), s::SUPER => self.up(mkdef(d::MOD, m)),
-            _ => { let r = self.scoped(m, sym, ns); if r == 0 && ns == 0 { self.global(sym) } else { r } }
+            s::CRATE => mkdef(d::MOD, self.crate_of(m)), s::SELF => mkdef(d::MOD, m), s::SUPER => self.up(mkdef(d::MOD, m)),
+            _ => { let r = self.scoped(m, sym, ns); if r == 0 && ns == 0 { self.global(m, sym) } else { r } }
         }
     }
-    /// A name that every module has: a primitive type or trait, or a crate.
-    pub fn global(&self, sym: u32) -> Def { match prim(sym) { 0 => self.names.get(0, sym).ty, r => r } }
+    /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
+    pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { 0 => self.outside(m, sym), r => r } }
+    /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
+    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
+    /// Is it the `$crate` of this one?
+    pub fn is_root(&self, t: u32) -> bool { crate::mac::dollar(t) && self.names.get(0, t >> 6).ty == mkdef(d::MOD, *self.root) }
+    /// The root of the crate that module `m` is in.
+    #[inline]
+    pub fn crate_of(&self, mut m: u32) -> u32 { let r = *self.root; if m >= r { return r; } while m != 0 && self.modules[m as usize].parent != 0 { m = self.modules[m as usize].parent; } m }
+    /// The fn that a tuple struct or variant is, made when it is first used as a value. It has no text: `derived`, with `import` 2 and what it makes in `igt`.
+    #[cold]
+    pub fn ctor_fn(&self, x: Def) -> u32 {
+        *self.ctors.lock().unwrap_or_else(|e| e.into_inner()).entry(x).or_insert_with(|| {
+            let ai = if dk(x) == d::VARIANT { self.variants[di(x)].adt } else { di(x) as u32 };
+            let a = self.adts[ai as usize];
+            let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
+            let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
+            let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vis: 0 })
+        })
+    }
+    /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
+    #[inline]
+    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 { self.dep_fn(f) } else { f } }
+    #[cold]
+    fn dep_fn(&self, f: u32) -> u32 {
+        let x = &self.fns[f as usize];
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
+    }
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, own: NONE }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
         (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
     }
 }
