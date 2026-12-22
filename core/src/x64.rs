@@ -356,15 +356,18 @@ impl Emit for Cg<X64> {
     fn enter(&mut self) {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
         let f = self.adj();
+        if self.over() { self.mov(5, RSP); }
         if f != 0 { self.alu(5, KPTR, false, RSP, Src::I(f as i32)); }
+        if self.over() { let al = 1 << (31 - self.aligns.leading_zeros()); self.alu(4, KPTR, false, RSP, Src::I(-al)); }
     }
     fn leave(&mut self) {
         let f = self.adj();
-        if f != 0 { self.alu(0, KPTR, false, RSP, Src::I(f as i32)); }
+        if self.over() { self.mov(RSP, 5); } else if f != 0 { self.alu(0, KPTR, false, RSP, Src::I(f as i32)); }
         let mut m = self.saved; while m != 0 { let r = 63 - m.leading_zeros(); m &= !(1 << r); self.pop(r); }
         self.e(0xc3, 1);
     }
-    fn stack_param(&self, i: usize) -> i32 { (self.adj() + self.saved.count_ones() * 8 + 8) as i32 + (i as i32 - 6) * 8 }
+    const KEEPSP: u64 = 1 << 5;
+    fn stack_param(&self, i: usize) -> (u32, i32) { let up = if self.over() { 0 } else { self.adj() }; (if self.over() { 5 } else { RSP }, (up + self.saved.count_ones() * 8 + 8) as i32 + (i as i32 - 6) * 8) }
     fn give(&mut self, b: &Ir, ins: Inst) {
         if ins.b == NOREF { let x = self.reg(b, ins.a, A); return self.mov(A, x); }
         let y = self.reg(b, ins.b, B); let x = self.reg(b, ins.a, A);

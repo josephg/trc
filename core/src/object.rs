@@ -546,7 +546,8 @@ impl Fx<'_> {
             let ((t1, i1, a1), (t2, i2, a2)) = (g.shape(d1), g.shape(d2));
             t1 == t2 && (t1 == NONE || i1 == i2 && self.unify(l1, l2) && { let me = self.dyn_parts(a, a)[0]; a2.iter().all(|x| a1.contains(x) || self.sup_args(me, *x).is_some()) })
         } else { len(self, a) && len(self, b) || !self.dynamic(a) && !self.dynamic(b) && !len(self, a) && !len(self, b) && self.unify(a, b) };
-        if ok { e.typed(to) } else { self.bad_cast(from, to) }
+        // By a bound that never holds it may count as thin.
+        if ok || { let b = self.norm(b, false); g.asks_size(b, &self.env) } { e.typed(to) } else { self.bad_cast(from, to) }
     }
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {

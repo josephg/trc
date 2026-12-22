@@ -1,0 +1,4 @@
+use std::ops::{Add, Mul}; #[derive(Clone, Copy)] struct C { r: f64, i: f64 } impl Add for C { type Output = C; fn add(self, o: C) -> C { C { r: self.r + o.r, i: self.i + o.i } } } impl Mul for C { type Output = C; fn mul(self, o: C) -> C { C { r: self.r * o.r - self.i * o.i, i: self.r * o.i + self.i * o.r } } } impl C { fn n2(self) -> f64 { self.r * self.r + self.i * self.i } }
+fn esc(c: C) -> u32 { let mut z = C { r: 0.0, i: 0.0 }; for n in 0..200 { if z.n2() > 4.0 { return n; } z = z * z + c; } 200 }
+fn main() { let mut t = 0u64; for y in 0..700 { for x in 0..900 { t += esc(C { r: x as f64 / 300.0 - 2.2, i: y as f64 / 300.0 - 1.15 }) as u64; } } show(t); }
+extern "C" { fn putchar(c: i32) -> i32; } fn show(n: u64) { fn go(n: u64) { if n > 9 { go(n / 10); } unsafe { putchar((48 + n % 10) as i32); } } go(n); unsafe { putchar(10); } }

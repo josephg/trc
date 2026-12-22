@@ -285,7 +285,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 }
                 "align" => match arg {
                     None => fail(at, "invalid `repr(align)` attribute: `align` needs an argument"),
-                    Some(x) if x > 4 => fail(at, "unsupported: alignment above 16"),
+                    Some(x) if x > 29 => fail(at, "invalid `repr(align)` attribute: larger than 2^29"),
+                    Some(x) if x > 7 => fail(at, "unsupported: alignment above 128"),
                     Some(x) => { if r & PACKED == 0 { r = r & !7 | ALIGNED | x.max(r & 7); } else { r |= ALIGNED; } }
                 },
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
@@ -382,7 +383,7 @@ impl G {
             if x.body != 0 || x.tr != 0 { continue; }
             let Some(&f) = names.get(self.link_name(x)) else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
-            if !self.fns[f as usize].cabi { fail(x.sig, "unsupported: this names a fn of the program that is not `extern \"C\"`"); }
+            if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             self.fns.at(i).import = f | OWN;
         }
         for i in 0..self.consts.len() {
