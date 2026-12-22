@@ -28,7 +28,8 @@ syms! { NPRE:
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
-  READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" }
+  READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
+  FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" }
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
 #[inline]

@@ -38,6 +38,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
         let _ = &mut imps;
     }
     let exit = imp_names.iter().position(|x| *x == "exit").unwrap_or_else(|| { imp_names.push("exit"); imp_names.len() - 1 });
+    let fnobjs = g.fnobjs.lock().unwrap();
     // Generic instances and string literals were numbered in whatever order the workers met them.
     // Walk references breadth-first from the ordinary functions: that order is reproducible.
     let mut all = batches.to_vec();
@@ -46,13 +47,16 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     let mut ipos = vec![u32::MAX; g.insts.len()];
     {
         let mut seen = vec![false; g.objs.len()];
+        // Code that the values of constants point to.
+        let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } };
+        for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
         let mut i = 0;
         while i < all.len() {
             let b = all[i];
             i += 1;
             for r in &cgs[b.worker as usize].relocs[b.r0 as usize..b.r1 as usize] {
-                if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { reach(g, o, lit, &mut seen, &mut lits); } }
-                else if r.target >> 29 == RINST >> 29 { let id = (r.target & !RINST) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } }
+                if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); for x in fnobjs.iter() { if lits[n..].contains(&(x.0 as usize)) { add(x.1, &mut all); } } } }
+                else if r.target >> 30 != 2 { add(r.target, &mut all); }
             }
         }
     }
@@ -70,6 +74,8 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     let mut oaddr = vec![0u64; nobj];
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let cstart = at;
+    let code = |t: u32| if t & RINST != 0 { bases[ipos[(t & (RINST - 1)) as usize] as usize] } else { let fi = &g.fns[t as usize]; if fi.body == 0 { stubs + fi.import as usize * 12 } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize * 4 } };
+    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code(x.1) as u64; } }
     for i in 1..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
@@ -82,7 +88,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     let mut zeros = vec![];
     for i in 1..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
     // Values of associated consts, evaluated for instances.
-    for &i in &lits { let o = ob(i); if o.align != 1 || !o.relocs.is_empty() { dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty()) { dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, PAGE);
     let mut vend = dend;
     for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
@@ -168,6 +174,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
                 match r.target >> 30 {
                     0 if r.target & RINST != 0 => { let t = bases[ipos[(r.target & !RINST) as usize] as usize]; *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     0 => { let f = r.target as usize; let fi = &g.fns[f]; let t = if fi.body == 0 { stubs + fi.import as usize * 12 } else { let q = fnpos[f]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize * 4 }; *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
+                    3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     _ => *p |= ((panic as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
                 }

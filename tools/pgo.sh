@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; 
   --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,15p "$0"; exit 2;; esac; shift; done
 
 # --- The recipe. Never train on what the benchmarks measure: k10, k100, m1 and gen-s1..s3 (seeds 1-3) stay out. ---
-TESTS="run panic run_generics run_traits" # directories in tests/ whose programs all compile
+TESTS="run panic run_generics run_traits run_closures" # directories in tests/ whose programs all compile
 programs() { cat <<P
 normal    --profile normal --lines 24000
 huge_fn   --profile huge_fn --lines 6000
@@ -40,8 +40,10 @@ tr1_k4    --profile traits --level 1 --lines 3000 --instances 4
 tr2_k1    --profile traits --level 2 --lines 3000 --instances 1
 tr2_k4    --profile traits --level 2 --lines 3000 --instances 4
 real      --profile real --lines 6000
+cl_k1     --profile closures --lines 3000 --instances 1 --seed 9100
+cl_k4     --profile closures --lines 3000 --instances 4 --seed 9101
 P
-}                                        # one minigen program per line: name, options. Seeds are consecutive from --seed.
+}                                        # one minigen program per line: name, options. Seeds are consecutive from --seed, unless given (closures with seed 9017 do not compile).
 RUNS="1 4"                               # thread counts, one training run each
 # ---
 
@@ -91,7 +93,7 @@ stage instr "-Cprofile-generate=$out/raw" -Cllvm-args=-instrprof-atomic-counter-
 lap instr; wait $gen || { cat "$out/gen.log" >&2; die "minigen build failed"; }; lap minigen
 mkdir -p "$out/in"; rm -f "$out"/in/*.rs
 while read -r n opts; do
-  limited "$R/tools/gen/target/release/minigen" $opts --seed $seed -o "$out/in/$n.rs" > "$out/gen.log" 2>&1 || { cat "$out/gen.log" >&2; die "minigen $opts failed"; }
+  limited "$R/tools/gen/target/release/minigen" --seed $seed $opts -o "$out/in/$n.rs" > "$out/gen.log" 2>&1 || { cat "$out/gen.log" >&2; die "minigen $opts failed"; }
   seed=$((seed + 1))
 done < <(programs)
 file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.rs";; esac; }
