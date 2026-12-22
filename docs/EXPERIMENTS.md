@@ -870,7 +870,8 @@ Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, un
 | `-j 8` | +2.7 | +0.8 | +3.0 | +0.5 | +1.7 |
 
 This is more than the 1-2% that were the goal. Counted for m1 at `-j 1`: user instructions +1.1%, page faults equal, user cycles +5%. The same binary with `--no-core` runs 1% fewer instructions than main and still takes 3% more cycles. So the larger part seems to be the layout of the
-code, which changes from build to build: the build before (456e3d6 against d49ade6) had +0.6% on m1 and +1.0% on r1m at `-j 1`. Not proven; no build with another layout was tried. The crates alone, before core came in (f34e6ce against e77ea7b): +0.9 to 1.4% at `-j 1`, +0.1 to 2.7% at `-j 8`.
+code, which changes from build to build: the build before (456e3d6 against d49ade6) had +0.6% on m1 and +1.0% on r1m at `-j 1`. Tried since: 8 builds of each version from the same PGO profile, with the functions in another random order, m1 at `-j 1`, user cycles. As linked +4.4%, median of the 8 orders +2.6% (r100 +3.1 / +2.0, k100 +4.0 / +2.3); one version alone varies by 1.2-2.2%
+over the orders. So nearly half was layout and 2-2.6% is work: lookups of new names in the image, and method calls whose name some trait of core also has. Since core has macros, each statement asked if it was one: now only where a macro can begin (a9ea2e3: -0.3% instructions on m1; time -0.7%, less than the noise of layout). The crates alone, before core came in (f34e6ce against e77ea7b): +0.9 to 1.4% at `-j 1`, +0.1 to 2.7% at `-j 8`.
 
 **What core below everything cost at first**: 4-6%. Found and removed:
 - *Tokens lost their huge pages* (`-j 1`): the reservation started with those of the image. 6,700 more page faults on m1, 9 ms. Now the first token of the program is on the start of a huge page.
