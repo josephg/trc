@@ -134,22 +134,26 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
     match g.tok(p) >> 6 {
-        s::REPR => *r |= attr::REPR,
-        s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { fail(p, "malformed `inline` attribute input"); },
-        s::ALLOW..=s::DOC => {}
+        s::REPR => { attr::placed(g, p, end, attr::NO_MACRO); *r |= attr::REPR; }
+        s::INLINE if p + 1 != end => if g.tok(p + 1) & 63 != k::LP || p + 4 != end && (p + 5 != end || g.tok(p + 3) != k::COMMA) || !matches!(g.name(g.tok(p + 2) >> 6), "always" | "never") { attr::malformed(g, p, end); } else { attr::placed(g, p, end, attr::FNS); },
+        s::INLINE => attr::placed(g, p, end, attr::FNS),
+        s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
+        s::DOC => {}
+        s::COLD | s::MUST_USE if p + 1 == end => {}
         s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
-        s::MACRO_USE => *r |= USED,
-        s::MACRO_EXPORT => *r |= EXPORTED,
+        s::MACRO_USE => { if p + 1 != end { attr::macro_use(g, p, end); } *r |= USED; }
+        s::MACRO_EXPORT => { if p + 1 != end && !(p + 4 == end && g.tok(p + 1) & 63 == k::LP && g.name(g.tok(p + 2) >> 6) == "local_inner_macros") { attr::malformed(g, p, end); } *r |= EXPORTED; }
         s::DERIVE_CONST if { g.needs(p + 1, DERIVEC); false } => {}
-        s::DERIVE | s::DERIVE_CONST => for q in p + 2..end - 1 {
+        s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
+        s::DERIVE | s::DERIVE_CONST => { attr::placed(g, p, end, attr::ADTS); for q in p + 2..end - 1 {
             let t = g.tok(q);
             // `ConstParamTy` in core: its fields have been checked by rustc.
             if t == k::COMMA || *r & OFF != 0 || t & 63 == k::IDENT && g.core.1 == u32::MAX && g.name(t >> 6) == "ConstParamTy" { continue; }
             let bit = if t == tok(k::IDENT, s::CLONE) { CLONE } else if t == tok(k::IDENT, s::COPY) { COPY } else { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => 8 + i as u32, _ => fail(q, "unsupported derive") } };
             if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
             *r |= 1 << bit;
-        }
+        } }
         s::CFG | s::CFG_ATTR => {
             if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
             let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));

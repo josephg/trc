@@ -150,6 +150,7 @@ pub struct Fx<'g> {
     /// Blocks in what is read may have items in them.
     pub inner: bool,
     uns: bool, // in an unsafe block or fn
+    ltat: u32, // the `<` of the last list of arguments in a body, if it begins with a lifetime
     uasg: u32, // the `=` that makes a field of a union a place to write to
     rawp: u32, // here begins the operand of a `&raw`, which may be `*p` or a static
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
@@ -301,7 +302,7 @@ impl<'g> Fx<'g> {
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, mutp: 0,
@@ -1572,6 +1573,7 @@ impl<'g> Fx<'g> {
     /// `<` type arguments `>` with the cursor at `<`.
     fn targ_list(&mut self) -> Vec<Ty> {
         let of = std::mem::take(&mut self.argof);
+        let at = self.p;
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
@@ -1579,8 +1581,12 @@ impl<'g> Fx<'g> {
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
+        if self.g.tok(at + 1) & 63 == k::LIFE && self.inbody { self.ltat = at; crate::life::of_type(self.g, of, at); }
         l
     }
+    /// Lifetimes were given in the last list: if that is the one of fn `f`, which is called or used here, it must take them.
+    #[cold]
+    fn lifes_given(&mut self, f: &Func, method: bool) { let at = std::mem::take(&mut self.ltat); if self.g.skip_angles(at) == self.p { crate::life::given(self.g, f, at, method); } }
     /// Fails if parameter `t` of this fn, which may have no size, is argument `i` of fn `f`, which needs one. `own`: the parameters of this fn like that, once known.
     #[inline(never)]
     fn passes(&self, t: Ty, f: u32, i: u32, own: &mut Option<u64>) {
@@ -2421,7 +2427,7 @@ impl<'g> Fx<'g> {
                     let t = self.t();
                     self.p += 1;
                     if t & 63 == k::INT { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, true); if DR { self.d.extm = false; } }
-                    else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); } if self.t() & 63 == k::LP { e = self.method(e, t >> 6); } else { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
+                    else if t & 63 == k::IDENT { self.targs.clear(); if self.t() == k::PATH && self.at_lt(1) { self.p += 1; let n = self.binds.len(); self.targs = self.targ_list(); if self.binds.len() != n { self.err("associated item constraints are not allowed here"); } } if self.t() & 63 == k::LP { e = self.method(e, t >> 6); } else { if DR { self.d.extm = ext; } e = self.field(e, t >> 6, false); if DR { self.d.extm = false; } } }
                     else if t & 63 == k::FLOAT { if DR { self.d.extm = ext; } e = self.two_fields(e, t >> 6); if DR { self.d.extm = false; } }
                     else { self.p -= 1; self.err("expected field or method name"); }
                 }
@@ -2765,6 +2771,7 @@ impl<'g> Fx<'g> {
                             self.see_sig(di(x), nt);
                         }
                         if !f.has_self { fail(nt, "associated function called as a method"); }
+                        if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
                             let (gv, ok) = self.callee_args(f, ty);
@@ -2875,6 +2882,7 @@ impl<'g> Fx<'g> {
                 let Some((f, x)) = hit else { continue };
                 let fun = &self.g.fns[f];
                 if fun.vis != 0 { self.see_sig(f, nt); }
+                if self.ltat != 0 { self.lifes_given(fun, true); }
                 let (f, gv) = match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } };
                 let r = if adj == 0 { e } else { let e = if adj == MUTREF { self.own(e) } else { self.fixed(e) }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) };
                 let base = self.args.len();
@@ -3336,6 +3344,7 @@ impl<'g> Fx<'g> {
                 let b = self.args.len();
                 let f = &self.g.fns[di(vd)];
                 if !self.g.open(f.vis) && f.vis != self.module { self.see_sig(di(vd), tk); }
+                if self.ltat != 0 { self.lifes_given(f, false); }
                 if nx == k::LP && own != NONE && f.np == 1 && f.tr != 0 { if let Some(f) = self.direct(di(vd), own) { return self.call(f, b, 0, dst, 0, want); } }
                 let gv = if f.np != 0 {
                     let (gv, ok) = if own != NONE { self.callee_args(f, own) } else { (self.fresh(f.np as u32), true) };

@@ -15,7 +15,7 @@ pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
-    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "rustc_const_stable",
+    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "track_caller", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
@@ -41,7 +41,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     let t = g.tok(p);
     // A `$x:meta`, `unsafe(..)`.
     if t & 63 == k::NTO { return attr(g, p + 1, p + (t >> 6), r); }
-    if t == kw(s::UNSAFE) { if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); } return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r); }
+    if t == kw(s::UNSAFE) {
+        if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
+        let n = g.tok(p + 2);
+        if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
+        return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
+    }
     if t & 63 != k::IDENT { fail(p, "expected identifier"); }
     let n = g.name(t >> 6);
     if g.tok(p + 1) == k::PATH {
@@ -50,6 +55,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if matches!(n, "core" | "std") { fail(p, "unsupported: path to an attribute of the library"); }
         fail(p, format!("cannot find `{n}`, of which an attribute is used here"));
     }
+    form(g, p, end, n);
     match n {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
@@ -75,9 +81,118 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
-        _ if KNOWN.contains(&n) || n.starts_with("rustc_") => fail(p, format!("unsupported attribute `{n}`")),
-        _ => fail(p, format!("cannot find attribute `{n}` in this scope")),
+        _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
+        _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
     }
+}
+/// Fails at `p`, unless a later `cfg` cuts out what the attribute that ends before `end` is of.
+#[cold]
+fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
+    let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
+    while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+        if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP { on = g.cfg(&mut (q + 4)); if !on { return; } }
+        q += 2 + (g.tok(q + 1) >> 6);
+    }
+    fail(p, e);
+}
+#[cold]
+#[inline(never)]
+pub fn malformed(g: &G, p: u32, end: u32) { refuse(g, end, p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
+/// What an attribute may be before.
+const PLACES: [&str; 14] = ["structs", "enums", "traits", "modules", "functions", "statics", "constants", "type aliases", "use statements", "unions", "macro defs", "impl blocks", "extern crates", "foreign modules"];
+const STRUCT: u32 = 1; const ENUM: u32 = 2; const MODULE: u32 = 8; const STATIC: u32 = 32; const UNIONS: u32 = 1 << 9; const MACRO: u32 = 1 << 10; const CRATE: u32 = 1 << 12;
+pub const FNS: u32 = 16; pub const NO_MACRO: u32 = !(1 << 10); pub const ADTS: u32 = STRUCT | ENUM | UNIONS;
+/// Fails unless the attribute at `p`, which ends before `end`, is before one of `at`, or before something that is no item.
+#[inline]
+pub fn placed(g: &G, p: u32, end: u32, at: u32) {
+    if at == FNS && (g.tok(end + 1) == kw(s::FN) || g.tok(end + 1) == kw(s::PUB) && g.tok(end + 2) == kw(s::FN)) { return; }
+    let x = place(g, p, end);
+    if x < 32 && at >> x & 1 == 0 { refuse(g, end, p, format!("the `{}` attribute cannot be used on {}", g.name(g.tok(p) >> 6), PLACES[x as usize])); }
+}
+/// The item after the attribute: index in `PLACES`, or 32.
+#[inline(never)]
+fn place(g: &G, p: u32, end: u32) -> u32 {
+    if g.tok(end) & 63 != k::RB || g.tok(p - 1) & 63 != k::LB || g.tok(p - 2) != k::HASH { return 32; }
+    let mut q = end + 1;
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
+    if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
+    loop {
+        let (t, n) = (g.tok(q), g.tok(q + 1));
+        let id = n & 63 == k::IDENT;
+        if t & 63 == k::IDENT { return match g.name(t >> 6) { "union" if id => 9, _ => 32 }; }
+        if t & 63 == k::MACID { return if g.name(t >> 6) == "macro_rules" { 10 } else { 32 }; }
+        if t & 63 != k::KW { return 32; }
+        return match t >> 6 {
+            s::STRUCT => 0, s::ENUM => 1, s::TRAIT => 2, s::MOD => 3, s::FN if n & 63 != k::LP => 4, s::TYPE => 7, s::USE => 8, s::IMPL => 11,
+            s::STATIC if id || n == kw(s::MUT) || n == kw(s::UNDERSCORE) => 5,
+            s::CONST if id || n == kw(s::UNDERSCORE) => 6,
+            s::EXTERN if n == kw(s::CRATE) => 12,
+            s::EXTERN if n & 63 == k::LC || n & 63 == k::STR && g.tok(q + 2) & 63 == k::LC => 13,
+            s::EXTERN => { q += 1 + (n & 63 == k::STR) as u32; continue; }
+            s::CONST | s::UNSAFE | s::ASYNC if n & 63 == k::KW => { q += 1; continue; }
+            _ => 32
+        };
+    }
+}
+/// Are the arguments of attribute `n` at `p` in one of its forms, and is it before something that may have it?
+fn form(g: &G, p: u32, end: u32, n: &str) {
+    let (t, word) = (g.tok(p + 1), p + 1 == end);
+    // `$x:literal`
+    if (p + 1..end).any(|q| g.tok(q) & 63 == k::NTO) { return; }
+    let text = || t == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end;
+    // `(a = "..", b = "..")` with names of `l`, each once.
+    let pairs = |l: &[&str]| t & 63 == k::LP && {
+        let (mut q, e, mut seen) = (p + 2, end - 1, 0u32);
+        loop {
+            if q == e { break true; }
+            let Some(i) = l.iter().position(|x| g.tok(q) & 63 == k::IDENT && *x == g.name(g.tok(q) >> 6)) else { break false };
+            if g.tok(q + 1) != k::EQ || g.tok(q + 2) & 63 != k::STR || seen >> i & 1 != 0 || q + 3 > e || q + 3 < e && g.tok(q + 3) != k::COMMA { break false; }
+            seen |= 1 << i; q = (q + 4).min(e);
+        }
+    };
+    let ok = match n {
+        "cold" | "track_caller" | "non_exhaustive" | "no_mangle" | "automatically_derived" | "no_std" | "no_link" | "no_builtins" => word,
+        "must_use" | "ignore" => word || text(),
+        "should_panic" => word || text() || pairs(&["expected"]),
+        "deprecated" => word || text() || pairs(&["since", "note", "suggestion"]),
+        "used" => word || t & 63 == k::LP && p + 4 == end && matches!(g.name(g.tok(p + 2) >> 6), "compiler" | "linker"),
+        "target_feature" => t & 63 == k::LP && p + 3 != end && (g.tok(p + 3) == k::EQ && g.tok(p + 4) & 63 == k::STR),
+        "windows_subsystem" => text() && matches!(&str_bytes(g.lit(g.tok(p + 2) >> 6), 0)[..], b"console" | b"windows"),
+        "test" => word,
+        _ => true
+    };
+    if !ok { return malformed(g, p, end); }
+    placed(g, p, end, match n { "non_exhaustive" => STRUCT | ENUM | MACRO, "export_name" => FNS | STATIC | MACRO, "track_caller" | "target_feature" => FNS | MACRO, "used" => STATIC, "test" => FNS, "no_link" => CRATE | MACRO,
+        "collapse_debuginfo" => MACRO, "debugger_visualizer" => MODULE | CRATE, _ => return });
+}
+/// The names of lints in the attribute at `p`: `(a, b::c, reason = "..")`.
+#[inline(never)]
+pub fn lints(g: &G, p: u32, end: u32) {
+    if p + 1 == end || g.tok(p + 1) & 63 != k::LP { if g.tok(p + 1) & 63 != k::NTO { malformed(g, p, end); } return; }
+    let (mut q, e) = (p + 2, end - 1);
+    while q < e {
+        let t = g.tok(q);
+        if t & 63 == k::NTO { return; }
+        if g.tok(q + 1) == k::EQ {
+            if g.tok(q + 2) & 63 == k::NTO { return; }
+            if g.name(t >> 6) == "reason" && g.tok(q + 2) & 63 == k::STR && (q + 3 == e || q + 4 == e && g.tok(q + 3) == k::COMMA) { return; }
+            return malformed(g, p, end);
+        }
+        if t & 63 != k::IDENT { return malformed(g, p, end); }
+        if g.tok(q + 1) == k::PATH && !matches!(g.name(t >> 6), "clippy" | "rustc" | "rustdoc" | "miri" | "rustfmt" | "diagnostic" | "rust_analyzer") && g.syms.find("register_tool").is_none() && g.syms.find("register_lint_tool").is_none() {
+            return refuse(g, end, q, format!("unknown tool name `{}` found in scoped lint", g.name(t >> 6)));
+        }
+        while g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::IDENT { q += 2; }
+        q += 1;
+        if q < e && g.tok(q) != k::COMMA { return refuse(g, end, q, "expected `,`"); }
+        q += 1;
+    }
+}
+/// `#[macro_use..]` with arguments.
+#[cold]
+pub fn macro_use(g: &G, p: u32, end: u32) {
+    if g.tok(p + 1) & 63 == k::LP && place(g, p, end) == 3 { return refuse(g, end, p, "arguments to `macro_use` are not allowed here"); }
+    if g.tok(p + 1) & 63 != k::LP || (p + 2..end - 1).any(|q| g.tok(q) & 63 != if (q - p) % 2 == 0 { k::IDENT } else { k::COMMA }) { malformed(g, p, end); }
 }
 /// The string in `name = ".."` at `p`: symbol of the literal.
 fn value(g: &G, p: u32, end: u32) -> u32 {
