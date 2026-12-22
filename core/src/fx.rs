@@ -3070,7 +3070,6 @@ impl<'g> Fx<'g> {
     }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
-        if mods(x) != 0 && (!self.on() || self.own_prim(x, name) == NONE) { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
             let mut f = self.assoc(self.g.adts[a as usize].ty, name);
             if dk(f) == d::CANDS { f = self.pick(f, x, self.p); }
@@ -3080,6 +3079,7 @@ impl<'g> Fx<'g> {
             return f.has_self && self.g.by(f) == rm && self.g.sees(f.vis & !LEAK, self.module);
         }
         if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { let f = &self.g.fns[di(f)]; return f.has_self && self.g.by(f) == rm; } } }
+        if mods(x) != 0 { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
         if is_int(x) { return rm == 0 && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG); }
         rm == REF && match self.lk(x) { Lt::Slice(_) => name == s::LEN, Lt::Link(t::STR) => name == s::LEN || name == s::AS_BYTES, _ => false }
     }
