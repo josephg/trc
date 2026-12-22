@@ -110,7 +110,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" PHANT
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" }
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -133,12 +133,14 @@ pub const FCALL: u32 = 1; pub const FCALLM: u32 = 2; pub const FPTR: u32 = 3;
 pub const FDROP: u32 = 4;
 /// The same for a value at an address that is not aligned for it, in or as a field of something packed: moves it to one that is.
 pub const FMOVED: u32 = 5;
+/// What a fn of `FnPtr` without a body does: gives the fn pointer as the type that is its argument, also if that is a struct of one pointer.
+pub const FADDR: u32 = 6;
 /// Of a value with metadata: its size and its alignment, given the metadata, and what drops it, given its address too. See `Fx::with_meta`.
-pub const FSIZE: u32 = 6; pub const FALIGN: u32 = 7; pub const FDROPM: u32 = 8;
+pub const FSIZE: u32 = 7; pub const FALIGN: u32 = 8; pub const FDROPM: u32 = 9;
 /// A callable type's code for those who know nothing of it: called with the address of the value and the arguments. `FONCE` drops the value too. See `Fx::shim`.
-pub const FSHIM: u32 = 9; pub const FONCE: u32 = 10;
+pub const FSHIM: u32 = 10; pub const FONCE: u32 = 11;
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
-pub const FRT: u32 = 11; pub const NBF: u32 = FRT + crate::routines::N;
+pub const FRT: u32 = 12; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
@@ -163,7 +165,7 @@ impl Func {
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool, pub uns: bool /* `unsafe trait` */ }
+pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
@@ -265,6 +267,8 @@ pub struct G {
     /// Our core, if there is one: its module (or 0) and how many it has; the module of its prelude; what has a `lang` attribute.
     pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,
+    /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
+    pub intrm: Phase<u32>,
     pub lang: Phase<[u32; LANGS.len()]>,
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
@@ -1069,6 +1073,8 @@ impl G {
     }
     #[inline]
     pub fn is_auto(&self, tr: u32) -> bool { tr >= NBT && tr & BIND == 0 && self.traits[tr as usize].auto }
+    /// Is this `FnPtr`, which exactly the fn pointers implement?
+    pub fn fn_ptr_trait(&self, tr: u32) -> bool { self.traits[tr as usize].lang == La::FNPTR as u8 + 1 }
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor decides; without one, it is what
     /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one, or found to hold. One that comes up again holds.
     pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
@@ -1086,6 +1092,7 @@ impl G {
         r
     }
     fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+        if self.fn_ptr_trait(tr) { return matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) as u8 * 2; }
         let h = self.head(t);
         for h in [h, ANY] {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
@@ -1202,6 +1209,7 @@ impl G {
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
         if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
+        if t.auto && self.fn_ptr_trait(tr) && self.holds(tr, ta, 0) { let f0 = &self.fns[f as usize]; return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) }; }
         let Some(s) = self.select(tr, ta, 0) else { if self.virt(tr, ta) { return (f, args); } fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
         let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
         if m == 0 {
@@ -1595,6 +1603,9 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
+    /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
+    #[cold]
+    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.

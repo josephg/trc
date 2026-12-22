@@ -36,6 +36,8 @@ pub trait Gen: Send + Sync + Sized {
     fn glue(&mut self, g: &G, t: Ty);
     /// See `FMOVED`.
     fn moved(&mut self, g: &G, t: Ty);
+    /// See `FADDR`.
+    fn same(&mut self, g: &G, t: Ty);
     fn clone_glue(&mut self, g: &G, t: Ty);
     /// Routine `n` of the runtime.
     fn routine(&mut self, g: &G, n: u32);
@@ -222,6 +224,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.glue_leave(2); self.ret();
         } else { fields(self, &l); }
     }
+    fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
     fn routine(&mut self, g: &G, n: u32) { append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
