@@ -166,7 +166,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
   - `minigen --lines N --seed S [--profile normal|real|traits|closures|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
     `--profile real [--instances F]` (traits at real rates; F scales the instances per generic),
-    `minigen --fuzz [--panics] --seed S --lines 300 -o F`, `minigen --stats F`. `deep_expr` is not implemented.
+    `minigen --fuzz [--panics] --seed S --lines 300 -o F`, `minigen --stats F`. With `--similar-names` most names are in long runs like `field0` to `field89`. `deep_expr` is not implemented.
   - `difftest --cc PATH files..` or `--fuzz N --seed S [--panics] [--batch K]`; larger K is much faster. It links minigen,
     so rebuild it after changing minigen.
   - Plain and panic fuzz programs were accepted by rustc (2,500 and 500). The 1M file was only type/borrow checked.

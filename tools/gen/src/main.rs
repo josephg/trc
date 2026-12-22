@@ -12,6 +12,7 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --profile numbers --lines N [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--ptr32] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
+  --similar-names  with any profile: most names are in long runs with a common beginning, like `field0` to `field89`
   --lines    code lines (without comments and blank lines)
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures drop
              macros numbers real
@@ -91,6 +92,7 @@ fn main() {
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
             "--panics" => panics = true,
+            "--similar-names" => minigen::names::SIMILAR.store(true, std::sync::atomic::Ordering::Relaxed),
             "--ptr32" => minigen::world::PTR.store(32, std::sync::atomic::Ordering::Relaxed),
             _ => die(&format!("unknown argument {a}")),
         }
