@@ -5,15 +5,16 @@ pointers and from generic fns. Each side checks every field it gets. `--cc rustc
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('bool', '_Bool', 1)]
+INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
+FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
 class Gen:
     def __init__(s, seed, wide):
-        s.r, s.pw, s.structs = random.Random(seed), 8 if wide else 4, []
+        s.r, s.pw, s.structs, s.fl = random.Random(seed), 8 if wide else 4, [], [0, .3, .5, .8][seed % 4]
         for i in range(12): s.structs.append(s.struct(i))
         s.fns = [s.fn(i) for i in range(16)]
     def scalar(s, small=False):
-        t = T(); t.k, (t.rs, t.c, z) = 'int', s.r.choice([x for x in INTS if not small or x[2] in (1, 2)]); t.size = t.al = z or s.pw; return t
+        t = T(); t.k, (t.rs, t.c, z) = 'int', s.r.choice([x for x in INTS if not small or x[2] in (1, 2)] if s.r.random() >= s.fl else FLOATS); t.size = t.al = z or s.pw; return t
     def field(s, room, small):
         x = s.r.random()
         if x < .15 and s.structs: t = s.r.choice(s.structs); return t if t.size <= room else s.scalar(small)
@@ -21,10 +22,11 @@ class Gen:
             t = T(); t.k, t.e = 'arr', s.scalar(small); t.n = s.r.randint(1, 5); t.al = t.e.al; t.size = t.n * t.e.size; t.rs = f'[{t.e.rs}; {t.n}]'; return t
         return s.scalar(small)
     def struct(s, i):
-        t = T(); t.k, t.rs, t.c, t.f, want, small = 'st', f'S{i}', f'S{i}', [], s.r.choice([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 16, 17, 20, 24, 31, 32, 33, 40, 150]), s.r.random() < .4
+        t = T(); t.k, t.rs, t.c, t.f, want, small, fl = 'st', f'S{i}', f'S{i}', [], s.r.choice([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 16, 17, 20, 24, 31, 32, 33, 40, 150]), s.r.random() < .4, s.fl
+        if fl and s.r.random() < .4: s.fl = 1 # all of them floats
         at = 0
         while at < want: f = s.field(want, small); at = (at + f.al - 1) // f.al * f.al; t.f.append((f'f{len(t.f)}', f)); at += f.size
-        t.al = max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
+        s.fl = fl; t.al = max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
     def ty(s): return s.r.choice(s.structs) if s.r.random() < .5 else s.scalar()
     def fn(s, i):
         f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16]))], s.ty() if s.r.random() < .85 else None
@@ -33,12 +35,15 @@ class Gen:
         if t.k == 'st': return [s.val(f) for _, f in t.f]
         if t.k == 'arr': return [s.val(t.e) for _ in range(t.n)]
         if t.rs == 'bool': return s.r.randint(0, 1)
+        if t.rs[0] == 'f': return s.r.choice([-3, 7, 1 << 20, 12345, -999999]) / 4 + s.r.randint(0, 99)
         n = 8 * t.size; v = s.r.choice([s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
     def lit(s, t, v, rs):
         if t.k == 'st': a = [s.lit(f, x, rs) for (_, f), x in zip(t.f, v)]; return f'{t.rs} {{ ' + ', '.join(f'{n}: {x}' for (n, _), x in zip(t.f, a)) + ' }' if rs else f'({t.c}){{' + ', '.join(a) + '}'
         if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
+        if t.rs[0] == 'f': return f'{v}{t.rs if rs else "f" if t.rs == "f32" else ""}'
         if rs: return ['false', 'true'][v] if t.rs == 'bool' else f'{v}usize as *const u8' if t.rs[0] == '*' else f'{v}'
-        return f'({t.c}){v & (1 << 64) - 1:#x}ull'
+        v &= (1 << 128) - 1; h = f'({t.c})'
+        return f'({h}{v >> 64:#x}ull << 64 | {h}{v & (1 << 64) - 1:#x}ull)' if t.size == 16 else f'({t.c}){v & (1 << 64) - 1:#x}ull'
     def checks(s, t, v, at, rs):
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]

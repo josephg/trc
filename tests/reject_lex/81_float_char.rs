@@ -1,0 +1,1 @@
+fn main() { let _ = 97.0 as char; }

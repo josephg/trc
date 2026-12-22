@@ -1,0 +1,1 @@
+fn main() { match 1.0f64 { f64::NAN => {} _ => {} } const N: f64 = 0.0 / 0.0; match 1.0 { N => {} _ => {} } }

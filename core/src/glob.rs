@@ -23,8 +23,8 @@ pub const CPTR: u32 = 3;
 pub const MPTR: u32 = 4;
 pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
-    pub const I8: u32 = 4; pub const I32: u32 = 6; pub const ISIZE: u32 = 8;
-    pub const U8: u32 = 9; pub const USIZE: u32 = 13; pub const STR: u32 = 14; pub const NPRIM: u32 = 15;
+    pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
+    pub const U8: u32 = 10; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const NPRIM: u32 = 19;
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
@@ -39,7 +39,7 @@ pub mod t {
 /// `Closure(c, args)`: closure `clos[c]`, with the arguments of the fn it is in.
 #[repr(u32)]
 pub enum Tk { Prim, Struct(u32), Enum(u32), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), Ptr(Ty), Param(u32), App(u32, u32, u32), Proj(u32, Ty), FnDef(u32, Ty), FnPtr(Ty), Closure(u32, Ty), Val(Ty, u32, u32) }
-/// Scalar kind: log2(size) | signed << 2 | 8. Zero means "not a scalar".
+/// Scalar kind: log2(size) | signed << 2 | 8, of a float also `FL`. Zero means "not a scalar".
 #[derive(Clone, Copy)]
 pub struct Layout { pub size: u32, pub align: u8, pub kind: u8 }
 impl Layout {
@@ -48,6 +48,7 @@ impl Layout {
     #[inline]
     pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, align: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
+pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
 const ACTIVE: Layout = Layout { size: u32::MAX, align: 1, kind: 0 };
@@ -57,9 +58,11 @@ pub fn mods(t: Ty) -> u32 { t >> 24 }
 #[inline]
 pub fn is_ptr(t: Ty) -> bool { mods(t) != 0 }
 #[inline]
-pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I8) <= t::USIZE - t::I8 }
+pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::U128 - t::I128 }
 #[inline]
-pub fn is_signed(t: Ty) -> bool { t.wrapping_sub(t::I8) <= t::ISIZE - t::I8 }
+pub fn is_float(t: Ty) -> bool { t.wrapping_sub(t::F32) <= 1 }
+#[inline]
+pub fn is_signed(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::ISIZE - t::I128 }
 
 // ---------------------------------------------------------------- items
 /// Definition reference: kind in the top 4 bits.
@@ -117,7 +120,9 @@ pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub 
 /// the only type argument its type. Number of fns that are not in the source.
 pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
 /// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
-pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
+pub const FDROP: u32 = 3;
+/// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
+pub const FRT: u32 = 4; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
@@ -176,7 +181,7 @@ pub const GLOB: u8 = 1; pub const TYPE_ONLY: u8 = 2;
 pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait: its place in `G::timpls`.
 #[derive(Clone, Copy)]
-pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32 }
+pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub inert: bool /* `rustc_drops_only_contents` */ }
 
 /// Static data object (string, static, promoted constant).
 pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
@@ -489,6 +494,7 @@ pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })
 }
 
+use crate::fx::wide::is_wide;
 impl G {
     #[inline]
     pub fn tok(&self, i: u32) -> u32 { unsafe { *self.toks.add(i as usize) } }
@@ -497,7 +503,8 @@ impl G {
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE { return PRE[sym as usize]; }
         let l = self.lit(sym);
-        let e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
+        let mut e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
+        if l[e] > 127 { e = crate::unicode::more(l); }
         std::str::from_utf8(&l[..e]).unwrap()
     }
 
@@ -513,6 +520,10 @@ impl G {
     pub fn len_of(&self, n: Ty) -> u32 { match self.tys[n as usize] { Tk::Val(_, lo, hi) => { if hi != 0 || lo >= LEN { fail(0, "array is too long"); } lo } _ => LEN | n } }
     /// The type that stands for a length.
     pub fn len_ty(&self, n: u32) -> Ty { if n < LEN { self.val(t::USIZE, n as i64) } else { n & !LEN } }
+    /// `i128` and `u128`: two types for the halves.
+    pub fn val128(&self, ty: Ty, v: u128) -> Ty { let (a, b) = (self.val(t::U64, v as i64), self.val(t::U64, (v >> 64) as i64)); self.intern(Tk::Val(ty, a, b)) }
+    /// The number that `Tk::Val` of another type than these stands for.
+    pub fn num(&self, t: Ty) -> i64 { let Tk::Val(_, lo, hi) = self.tys[t as usize] else { fail(0, "a constant argument without a value") }; lo as i64 | (hi as i64) << 32 }
     pub fn val(&self, ty: Ty, v: i64) -> Ty { self.intern(Tk::Val(ty, v as u32, (v >> 32) as u32)) }
     /// A length in the IR, whose types are in `lt`.
     #[inline]
@@ -1137,10 +1148,11 @@ impl G {
         if is_ptr(t) { let (k, i) = self.deref(t); return format!("{}{}", ["", "&", "&mut ", "*const ", "*mut "][k as usize], self.tyname(i)); }
         if t & LOCAL != 0 { return "_".into(); }
         match self.tys[t as usize] {
-            Tk::Prim => ["()", "!", "bool", "char", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "str"][t as usize].into(),
+            Tk::Prim => ["()", "!", "bool", "char", "i128", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "u128", "str", "f32", "f64"][t as usize].into(),
             Tk::Struct(a) | Tk::Enum(a) => self.name(self.adts[a as usize].name).into(),
             Tk::Tuple(a, n) => format!("({})", self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
             Tk::Array(e, n) => format!("[{}; {}]", self.tyname(e), if n < LEN { n.to_string() } else { self.tyname(n & !LEN) }),
+            Tk::Val(ty, a, b) if is_wide(ty) => { let v = self.num(a) as u64 as u128 | (self.num(b) as u64 as u128) << 64; if ty == t::I128 { (v as i128).to_string() } else { v.to_string() } }
             Tk::Val(ty, lo, hi) => { let v = lo as i64 | (hi as i64) << 32; if ty == t::BOOL { (v != 0).to_string() } else if ty == t::CHAR { char::from_u32(lo).map_or("?".into(), |c| format!("{c:?}")) } else if ty >= t::U8 { (v as u64).to_string() } else { v.to_string() } }
             Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; format!("<{} as {}>::{}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
             Tk::FnPtr(l) => { let (p, r, c) = self.ptr_sig(l); format!("{}fn({}){}", if c { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
@@ -1364,7 +1376,7 @@ impl G {
     }
 }
 pub fn prim(sym: u32) -> Def {
-    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::I8..=s::USIZE => mkdef(d::TYPE, sym - s::I8 + t::I8), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
+    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::F32 | s::F64 => mkdef(d::TYPE, sym - s::F32 + t::F32), s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
 }
 #[inline]
 pub fn up(x: u64, a: u8) -> u64 { (x + a as u64 - 1) & !(a as u64 - 1) }

@@ -859,6 +859,33 @@ What went wrong in it, for whoever writes the real one:
 - *Derives as text*: 20% of r100 at the rate of real code.
 - *Error types of `?` taken as equal if unknown*: rejects valid closures.
 
+## 35. Numbers and the rest of the lexer (branch `numbers`)
+**Floats** live in vector registers, numbered 32 to 63 in the same register sets as the integers, so the allocator needs no second copy of anything: a kind has a bit for "float", and a temporary asks for a register of its class.
+Literals are read by the `parse` of the standard library that the compiler is built with, which rounds exactly, once as `f64` and once as `f32`; 80,000 random ones, many next to the middle between two floats, are as in rustc (`tools/litfuzz.py`).
+
+**The runtime** is written in the language and compiled by the compiler itself (`core/rt/routines.rs`), and its machine code is a table in the compiler. A program gets the routines it calls, as instances. That needs no assembler, no second source per target, and
+constants use the compiler's own arithmetic for the same operations. The price: after a change of codegen the table must be made again, twice, until it stays.
+
+**`i128` and `u128`** are values in memory, like structs, that operators take apart into halves. `+`, `-`, comparisons, logic and shifts by constants are a few steps in place; `*`, `/`, `%`, other shifts and conversions from and to floats are routines. An integer
+literal is a scalar until its type is known. If it turns out to be wide, the fn starts again with that variable bound from the start, which happens in no program without wide integers and costs those with them one more pass for some fns.
+
+**Lexer.** Literals are checked where they are read, so nothing that decodes them later can stop early: an unknown escape used to drop the rest of the string silently. Doc comments are the expensive part, as they are in all real code: each must have something behind it, and no bare CR.
+
+**Patterns** of floats and wide integers go through `exh.rs` as all others; bounds are 128 bits there. As in rustc, floats are never exhaustive without a pattern that takes everything.
+
+**Cost** for programs without any of it, PGO, leaf, pinned, `-j 1`, median ms: 31470d8 (main) against d58fcf5.
+
+| | before | after |
+|---|---|---|
+| k100 | 24.96 | 25.27 (+1.2%) |
+| m1 | 258.2 | 261.3 (+1.2%) |
+| r100 | 31.79 | 32.11 (+1.0%) |
+| r1m | 362.3 | 367.1 (+1.3%) |
+
+At `-j 8` between +0.4% and +1.0%. All of it is in the lexer (+6% there, bodies +-0.5%); the aim had been under 1% in total.
+
+**C ABI against clang.** `tools/abifuzz.py` finds no difference on arm64 and wasm. On x86-64, 14 of 100 programs with 128-bit integers differ from clang 18, and rustc differs from clang in the same calls: we do what rustc does. The cause was not looked into.
+
 ## 36. Several crates, images, core as an image
 Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
 
@@ -941,4 +968,4 @@ Statics of `extern` blocks are reached through the slots that calls to imported 
 so programs without const generics see a compare per array type. Lists with constants are marked by a bit in the position of the list (`GC`): only these are looked at when arguments are checked. `N` in a body is `op::ACONST` with the parameter, as an associated constant is.
 Arrays in core (`core::array`) are generic over the length since then: `==`, order, `Hash`, `Debug`, `for` by value, `map`, `from_fn`. `Default` stays a macro for 0 to 32, as in Rust.
 The first version cost 5-8% (r100: 279.4 to 300.3 M instructions), and not because of constants: `array::IntoIter` was the first type of core with a `Drop`, and one such type turns on the tracking of moves for all bodies. That `Drop` only drops what
-the iterator holds, which does nothing as long as no type outside core has one. So impls in core do not set `G::dr`; only `needs_drop` asks the types themselves then (`has_glue`). A `Drop` in core that does something of its own (a guard of `RefCell`) must set it.
+the iterator holds, which does nothing as long as no type outside core has one. So a `Drop` marked `#[rustc_drops_only_contents]`, which only core may write, does not set `G::dr`; only `needs_drop` asks the types themselves then (`has_glue`). Without the mark, as for a guard of `RefCell`, it is set.

@@ -37,6 +37,8 @@ impl Fx<'_> {
         if self.psc.is_empty() { return None; }
         let t = self.g.tok(q);
         match t & 63 {
+            // `{ { N } }` is an operation with one.
+            k::LC if self.g.tok(q + 1) & 63 == k::LC => None,
             k::NTO | k::LC => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
             k::IDENT => self.cpar(t >> 6).map(|(a, b)| (a, b, q + 1)),
             _ => None,
@@ -95,12 +97,12 @@ impl Fx<'_> {
         if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
         let (p, want) = (self.p, self.carg_ty(of, i));
         let (ty, v) = self.const_num(want, true);
-        if ty == t::NEVER { return self.g.val(ty, v); }
+        if ty == t::NEVER { return self.g.val(ty, v as i64); }
         if !(t::BOOL..t::STR).contains(&ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
-        self.g.val(ty, v)
+        if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.
-    pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i64) {
+    pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i128) {
         let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
@@ -115,13 +117,14 @@ impl Fx<'_> {
         let ty = self.norm(e.ty, false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
+        if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, self.self_ty, ty, one).0); }
         if self.cls(ty) != Cls::Scalar { return (t::UNIT, 0); }
         let r = self.s(e);
         // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
         self.chk.truncate(checks);
         let v = known.unwrap_or_else(|| crate::ceval::anon(self.g, p, self.module, self.self_ty, if int { t::I8 + 3 } else { ty }, one).0);
-        (if int { t::NEVER } else { ty }, v)
+        (if int { t::NEVER } else { ty }, v as i128)
     }
     pub fn const_usize(&mut self) -> u32 {
         let t = self.t();
@@ -137,7 +140,7 @@ impl Fx<'_> {
         if t == kw(s::UNDERSCORE) && self.holes && self.inbody { self.p += 1; return LEN | self.newvar(false); }
         if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
         let v = self.const_num(t::USIZE, false).1;
-        if (0..LEN as i64).contains(&v) { v as u32 } else { self.err("expected constant array length") }
+        if (0..LEN as i128).contains(&v) { v as u32 } else { self.err("expected constant array length") }
     }
     /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each where they are due.
     #[inline]
@@ -156,7 +159,8 @@ impl Fx<'_> {
             if is == due || due == ANYT { continue; }
             if let (Tk::Val(t::NEVER, lo, hi), true) = (self.g.tys[y as usize], is_int(due)) {
                 let v = lo as i64 | (hi as i64) << 32;
-                if wrap(v, self.g.layout(due).kind) != v { fail(tk, format!("literal out of range for `{}`", self.g.tyname(due))); }
+                if is_wide(due) && (v >= 0 || due == t::I128) { *x = self.g.val128(due, v as i128 as u128); continue; }
+                if is_wide(due) || wrap(v, self.g.layout(due).kind) != v { fail(tk, format!("literal out of range for `{}`", self.g.tyname(due))); }
                 *x = self.g.val(due, v);
                 continue;
             }
