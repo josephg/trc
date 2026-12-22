@@ -347,6 +347,11 @@ One forward pass over the body in source order with unification suffices:
 - `loop`: type of its `break` values (`()` for a bare `break`, `!` if there is none). `while`, `for`, `=`, `op=`: `()`.
 - `derive(Default)` on an enum: the variant with `#[default]`, exactly one and without fields. Parameters get no bounds from it.
 - `offset_of!(T, a.0.b)`: a constant if `T` is known. In core it is `builtin # offset_of(..)`, as in the real one. Unstable there and here an error: variants of enums, slices.
+- `union`: laid out as a struct with all fields at offset 0. `union` is a keyword only before a name where an item may begin. Fields must be `Copy`, `ManuallyDrop`, references, or tuples and
+  arrays of these. Exactly one field in an expression or pattern, no `..`. Reading a field is unsafe, also by a pattern other than `_`, but not `u.a = x`, `u.a.b = x` or
+  `&raw const u.a`. What is in a union is never dropped; it may implement `Drop` itself. Only `Copy`, `Clone` (if it is `Copy`) and `Eq` can be derived. For exhaustiveness
+  every field counts on its own, and none is known to hold a valid value. A closure captures all of a union. By value in C fns: as clang does it.
+  Not checked: `u.a.b = x` through the `DerefMut` of a `ManuallyDrop` in `unsafe` (rustc wants it written out); reading what was not written in a constant.
 - `'a: { .. }`: the type of its tail and of the values of `break 'a x`, which must name the label. A `break` or `continue` without a label whose nearest loop or labelled block is such a block is an error (E0695), even if there is a loop around it; `continue 'a` as well (E0696).
 - `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block in which an expression of type
   `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
