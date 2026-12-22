@@ -146,7 +146,8 @@ pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pu
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
 /// `hid` the type that the body returns, + 1, once that is checked. Its arguments are the tuple of all parameters of the fn.
-pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32 }
+pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32,
+    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32 }
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
@@ -246,6 +247,8 @@ pub struct G {
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
+    /// Bounds on the parameters of associated types in impls: impl, item.
+    pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
@@ -799,7 +802,8 @@ impl G {
         let r = self.appoff.read(p); // memoised here, + 1
         if r != 0 { return Some(self.known(r - 1)); }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let tr = self.atys[it as usize].tr;
+        let (tr, whole) = (self.atys[it as usize].tr, args);
+        let args = self.own_split(it, args).0;
         if DEPTH.get() > 128 { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         if it == OUTPUT { let (f, a) = self.pair(args); let (_, q, r) = self.callable(f)?; if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(self.known(r)); }
         DEPTH.set(DEPTH.get() + 1);
@@ -810,7 +814,8 @@ impl G {
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
         DEPTH.set(DEPTH.get() + 1);
         let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
-        let r = self.subst(v - 1, self.tylist.slice(a as usize, n as usize));
+        let l = self.tylist.slice(a as usize, n as usize);
+        let r = if whole == args { self.subst(v - 1, l) } else { self.subst(v - 1, &[l, self.tuple_of(self.own_split(it, whole).1)].concat()) };
         DEPTH.set(DEPTH.get() - 1);
         self.appoff.publish(p as usize, r + 1);
         Some(self.known(r))
@@ -866,7 +871,10 @@ impl G {
         let mut done = vec![false; self.atys.len() - self.base.atys as usize];
         for it in self.base.atys..self.atys.len() as u32 { if self.opaque(it) { walk(self, self.intern(Tk::Proj(it, self.intern_tuple(&[]))), &mut vec![], &mut done); } }
     }
-    pub fn proj(&self, it: u32, args: Ty) -> Ty { self.try_proj(it, args).unwrap_or_else(|| fail(0, format!("the trait bound `{}` is not satisfied", self.brname(self.atys[it as usize].tr, args)))) }
+    pub fn proj(&self, it: u32, args: Ty) -> Ty { self.try_proj(it, args).unwrap_or_else(|| fail(0, format!("the trait bound `{}` is not satisfied", self.brname(self.atys[it as usize].tr, self.own_split(it, args).0)))) }
+    /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
+    #[inline]
+    pub fn own_split(&self, it: u32, a: Ty) -> (Ty, Ty) { if self.atys[it as usize].np == 0 { (a, t::UNIT) } else { self.pair(a) } }
     /// Position of a trait's fn, const or type among the items of an impl.
     pub fn iitem(&self, x: Def, tr: u32) -> u32 {
         let t = &self.traits[tr as usize];
@@ -875,7 +883,7 @@ impl G {
     /// The two parts of the arguments of a `BIND`.
     pub fn pair(&self, t: Ty) -> (Ty, Ty) { let Tk::Tuple(a, _) = self.tys[t as usize] else { unreachable!() }; (self.tylist[a as usize], self.tylist[a as usize + 1]) }
     /// The type a bound is about.
-    pub fn bself(&self, b: &Bound) -> Ty { if b.tr & BIND != 0 { let a = self.pair(b.args).0; self.trargs(self.atys[(b.tr & !BIND) as usize].tr, &a)[0] } else { self.trargs(b.tr, &b.args)[0] } }
+    pub fn bself(&self, b: &Bound) -> Ty { if b.tr & BIND != 0 { let it = b.tr & !BIND; let a = self.own_split(it, self.pair(b.args).0).0; self.trargs(self.atys[it as usize].tr, &a)[0] } else { self.trargs(b.tr, &b.args)[0] } }
     /// The next `where` before a body or `;`, or 0.
     pub fn find_where(&self, mut q: u32) -> u32 { loop { let t = self.tok(q); if t == kw(s::WHERE) { return q; } match t & 63 { k::LC | k::SEMI | k::EOF => return 0, k::LP | k::LB => q += t >> 6, _ => {} } q += 1; } }
     /// The outermost constructor of a type.
@@ -1292,7 +1300,7 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.tyname(e), if n < LEN { n.to_string() } else { self.tyname(n & !LEN) }),
             Tk::Val(ty, a, b) if is_wide(ty) => { let v = self.num(a) as u64 as u128 | (self.num(b) as u64 as u128) << 64; if ty == t::I128 { (v as i128).to_string() } else { v.to_string() } }
             Tk::Val(ty, lo, hi) => { let v = lo as i64 | (hi as i64) << 32; if ty == t::BOOL { (v != 0).to_string() } else if ty == t::CHAR { char::from_u32(lo).map_or("?".into(), |c| format!("{c:?}")) } else if ty >= t::U8 { (v as u64).to_string() } else { v.to_string() } }
-            Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; format!("<{} as {}>::{}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
+            Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, o) = self.own_split(it, a); let own = if o == t::UNIT { String::new() } else { format!("<{}>", self.tuple_of(o).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }; format!("<{} as {}>::{}{own}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
             Tk::FnPtr(l) => { let (p, r, c) = self.ptr_sig(l); format!("{}{}fn({}){}", if marks(self.tuple_of(l)).1 & 2 != 0 { "unsafe " } else { "" }, if c { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
             Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(..) => "{closure}".into(),
             Tk::App(d, a, n) => format!("{}<{}>", self.name(self.adts[d as usize].name), self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),

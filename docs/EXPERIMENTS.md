@@ -976,3 +976,7 @@ and its values are in memory. Bodies are checked in parallel and in any order, s
 up are kept, as generic ones are, and compiled afterwards as an instance without arguments; from then on `subst` puts in the type behind. All others are compiled
 at once, as before, so programs without it pay nothing but a test of a flag. The type behind one of another crate is found by checking that body when it is needed.
 Auto traits are the one thing that leaks: a bound such as `impl A: Send` is taken to hold, noted with the bounds in scope, and looked at after all bodies (`leaked`).
+
+**Associated types with parameters** (core/src/gat.rs). Lifetimes are erased, so `type Item<'a>` is an ordinary associated type, and that is most of them. With types or constants
+the arguments of the projection are a pair, those of the trait and a tuple of its own, and only what takes a projection apart had to learn of it. In a generic body such a
+type may have arguments that are not known yet (`m.go(k)` where `M::Out<K, 3>` is expected): there is nothing more to resolve then, so it is compared part by part, as an opaque type is.

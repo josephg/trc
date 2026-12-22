@@ -1,0 +1,1 @@
+trait F { type O<T>; fn m<T>(t: T) -> Self::O<T>; } struct V<T>(T); struct A; impl F for A { type O<T> = V<T>; fn m<T>(t: T) -> V<T> { V(t) } } fn f<X: F>(x: X::O<u8>) -> X::O<char> { x } fn main() {}

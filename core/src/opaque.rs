@@ -28,7 +28,7 @@ impl Fx<'_> {
         let g = self.g;
         let (me, it) = if ret {
             let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
-            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0 }]);
+            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }]);
             self.chain.1 = it + 1;
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
@@ -47,6 +47,10 @@ impl Fx<'_> {
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
         if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody { self.know(t); } return t; }
+        self.rigid(it, a)
+    }
+    /// One with variables, also an associated type that only an instance knows.
+    pub(super) fn rigid(&mut self, it: u32, a: Ty) -> Ty {
         // One that is the same: there is no end to the variables otherwise, as its bounds are about itself.
         if let Some(t) = self.seenp.iter().find(|t| matches!(self.lk(**t), Lt::Opq(i, b) if i == it && self.same(a, b) == 2)) { return *t; }
         let t = self.newlt(Lt::Opq(it, a));
@@ -57,16 +61,14 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn know(&mut self, t: Ty) {
         let t = self.sh(t);
-        if self.cmode { self.err("unsupported: a value of an opaque type in a constant"); }
+        if self.cmode && matches!(self.lk(t), Lt::Opq(it, _) if self.g.opaque(it)) { self.err("unsupported: a value of an opaque type in a constant"); }
         (self.opqs, self.gener) = (true, true);
         if self.seenp.contains(&t) { return; }
         self.used = true;
         self.seenp.push(t);
         let Lt::Opq(it, a) = self.lk(t) else { unreachable!() };
-        let l = self.elems(a);
-        let gv = self.ltl.len() as u32;
-        self.ltl.extend(l);
         let g = self.g;
+        let gv = if g.opaque(it) { let l = self.elems(a); self.ltl.extend_from_slice(&l); self.ltl.len() as u32 - l.len() as u32 } else { self.gat_args(it, a) };
         let x = &g.atys[it as usize];
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let args = self.inst(b.args, gv); self.assume(Bound { tr: b.tr, args }); }
     }
