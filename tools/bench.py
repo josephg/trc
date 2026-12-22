@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""bench.py [-n RUNS] [-j THREADS,..] compiler[,compiler..] file...  : per-phase minimum over runs (ms)."""
-import subprocess,sys,re,os,tempfile
-a=sys.argv[1:]; n=15; js=['1','8']
+"""bench.py [-n RUNS] [-j THREADS,..] [-c CPUS] compiler[,compiler..] file...  : per-phase minimum over runs (ms).
+-c pins to a taskset CPU list; on Linux, -j 1 is pinned to CPU 2 by default. Then: median, quartiles, max, ns per token."""
+import subprocess,sys,re,os,tempfile,shutil
+a=sys.argv[1:]; n=15; js=['1','8']; cpus=None
 while a and a[0].startswith('-'):
     if a[0]=='-n': n=int(a[1])
     if a[0]=='-j': js=a[1].split(',')
+    if a[0]=='-c': cpus=a[1]
     a=a[2:]
 out=os.path.join(tempfile.gettempdir(),'bench.out')
 for f in a[1:]:
     print(os.path.basename(f))
     for j in js:
-        acc={}
+        acc={}; pin=cpus or (j=='1' and shutil.which('taskset') and '2'); pre=['taskset','-c',pin] if pin else []
         for r in range(n):            # interleave compilers so that noise hits all of them
             for c in a[0].split(','):
-                e=subprocess.run([c,f,'-o',out,'-j',j,'--time'],capture_output=True,text=True)
+                e=subprocess.run(pre+[c,f,'-o',out,'-j',j,'--time'],capture_output=True,text=True)
                 if e.returncode: sys.exit(c+': '+e.stderr[:300])
                 d=dict((k,float(v)) for k,v in re.findall(r'(\w+) ([\d.]+)',e.stderr.split('| ')[0]+' '+re.search(r'total [\d.]+',e.stderr)[0]))
                 m=acc.setdefault(c,[{},e.stderr]); 
@@ -21,4 +23,4 @@ for f in a[1:]:
         for c,(m,err) in acc.items():
             lines=int(re.search(r'(\d+) lines',err)[1]); t=sorted(m['total'])
             code=re.search(r'code (\d+)',err)
-            print(f"  -j{j:2} "+'  '.join(f"{k} {min(v):.2f}" for k,v in m.items())+f"  med {t[len(t)//2]:.2f} | {lines/min(t)/1e3:.1f} Ml/s code {int(code[1])//1024 if code else '?'}K  {c.split('/')[-4] if c.count('/')>3 else c}")
+            print(f"  -j{j:2} "+'  '.join(f"{k} {min(v):.2f}" for k,v in m.items())+f"  med {t[len(t)//2]:.2f} q {t[len(t)//4]:.2f}-{t[len(t)*3//4]:.2f} max {t[-1]:.2f} | {min(t)*1e6/int(re.search(r'(\d+) tokens',err)[1]):.2f} ns/tok {lines/min(t)/1e3:.1f} Ml/s code {int(code[1])//1024 if code else '?'}K  {([p for p in c.split('/') if p not in ('core','target','release','derust')] or [c])[-1]}")

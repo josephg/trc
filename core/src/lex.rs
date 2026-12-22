@@ -172,7 +172,36 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
         (mask(id(v.0), id(v.1), id(v.2), id(v.3)), mask(ws(v.0), ws(v.1), ws(v.2), ws(v.3)), mask(nl(v.0), nl(v.1), nl(v.2), nl(v.3)))
     }
 }
-#[cfg(not(target_arch = "aarch64"))]
+// x86-64 picks its version at compile time, so that it inlines: see .cargo/config.toml.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw", target_feature = "avx512vbmi"))]
+#[inline(always)]
+fn classify(p: *const u8) -> (u64, u64, u64) {
+    use std::arch::x86_64::*;
+    // Bit 7 set for identifier bytes; VPERMI2B looks up all of ASCII at once.
+    static ID: [u8; 128] = { let mut t = [0; 128]; let mut i = 0; while i < 128 { t[i] = (CLASS[i] & 1) << 7; i += 1; } t };
+    unsafe {
+        let v = _mm512_loadu_si512(p.cast());
+        let id = _mm512_permutex2var_epi8(_mm512_loadu_si512(ID.as_ptr().cast()), v, _mm512_loadu_si512(ID.as_ptr().add(64).cast()));
+        let ws = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8(1)), _mm512_set1_epi8(31)); // 1..=32, as above
+        (_mm512_movepi8_mask(id) & !_mm512_movepi8_mask(v), ws, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(10)))
+    }
+}
+#[cfg(all(target_arch = "x86_64", not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))))]
+#[inline(always)]
+fn classify(p: *const u8) -> (u64, u64, u64) {
+    use std::arch::x86_64::*;
+    let mut r = (0, 0, 0);
+    for i in 0..4 { unsafe {
+        let v = _mm_loadu_si128(p.add(i * 16).cast());
+        let c = |x| _mm_set1_epi8(x);
+        let within = |x, lo, n| { let d = _mm_sub_epi8(x, c(lo)); _mm_cmpeq_epi8(_mm_min_epu8(d, c(n)), d) }; // lo..=lo+n
+        let mask = |x| (_mm_movemask_epi8(x) as u64) << (i * 16);
+        let id = _mm_or_si128(_mm_or_si128(within(_mm_or_si128(v, c(32)), b'a' as i8, 25), within(v, b'0' as i8, 9)), _mm_cmpeq_epi8(v, c(b'_' as i8)));
+        r = (r.0 | mask(id), r.1 | mask(within(v, 1, 31)), r.2 | mask(_mm_cmpeq_epi8(v, c(10))));
+    } }
+    r
+}
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
 fn classify(p: *const u8) -> (u64, u64, u64) {
     let (mut a, mut b, mut c) = (0, 0, 0);
