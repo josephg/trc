@@ -32,6 +32,7 @@ pub mod t {
 /// replaced by what they stand for once impls are known; the others are opaque in bodies, like parameters.
 /// `FnDef(fn, args)`: the zero-sized type of fn item `fn` with type arguments `args` (a tuple). `FnPtr(t)`: `t` is the tuple (parameters.., result).
 /// `Closure(c, args)`: closure `clos[c]`, with the arguments of the fn it is in.
+#[repr(u32)]
 pub enum Tk { Prim, Struct(u32), Enum(u32), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), Ptr(Ty), Param(u32), App(u32, u32, u32), Proj(u32, Ty), FnDef(u32, Ty), FnPtr(Ty), Closure(u32, Ty) }
 /// Scalar kind: log2(size) | signed << 2 | 8. Zero means "not a scalar".
 #[derive(Clone, Copy)]
@@ -316,10 +317,10 @@ impl std::hash::Hasher for Hh {
 /// Hash set of ids whose keys are stored elsewhere. Lookups take no lock: slots are published once and a table that
 /// has been outgrown stays readable, so at worst a reader misses a new entry and looks again under the lock.
 /// `P` > 1 (a power of two) splits it by hash, for sets that many threads add to; `new` may then run in several threads at once.
-/// Below may lie the table of an image, which nothing changes.
-pub struct Ids<const P: usize = 1> { old: Phase<[*const AtomicU64; P]>, tab: [AtomicPtr<AtomicU64>; P], n: [Alone<Spin<usize>>; P] } // word 0 of a table: mask; then hash (upper half) | id + 1
+/// Below may lie the tables of images, which nothing changes.
+pub struct Ids<const P: usize = 1> { old: Phase<Vec<[*const AtomicU64; P]>>, tab: [AtomicPtr<AtomicU64>; P], n: [Alone<Spin<usize>>; P] } // word 0 of a table: mask; then hash (upper half) | id + 1
 impl<const P: usize> Default for Ids<P> {
-    fn default() -> Self { Ids { old: Phase::new([std::ptr::null(); P]), tab: Self::fresh(), n: std::array::from_fn(|_| Default::default()) } }
+    fn default() -> Self { Ids { old: Phase::new(vec![]), tab: Self::fresh(), n: std::array::from_fn(|_| Default::default()) } }
 }
 impl<const P: usize> Ids<P> {
     fn fresh() -> [AtomicPtr<AtomicU64>; P] { let (c, p) = ((1 << 12) / P, reserve(((1 << 12) + P) * 8) as *mut AtomicU64); std::array::from_fn(|i| AtomicPtr::new(Self::table(unsafe { p.add(i * (c + 1)) }, c))) }
@@ -329,7 +330,7 @@ impl<const P: usize> Ids<P> {
     #[inline]
     pub fn find(&self, h: u64, eq: impl Fn(u32) -> bool) -> Option<u32> {
         let t = self.tab[Self::part(h)].load(Acquire);
-        Self::seek(t, h, &eq).or_else(|| { let t = self.old[Self::part(h)]; if t.is_null() { None } else { Self::seek(t, h, &eq) } })
+        Self::seek(t, h, &eq).or_else(|| self.old.iter().find_map(|t| Self::seek(t[Self::part(h)], h, &eq)))
     }
     #[inline(always)]
     fn seek(t: *const AtomicU64, h: u64, eq: &impl Fn(u32) -> bool) -> Option<u32> {
@@ -342,17 +343,17 @@ impl<const P: usize> Ids<P> {
     /// The id of the key with hash `h`; `new` creates it, one caller at a time in each part.
     #[inline]
     pub fn get(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 { if let Some(i) = self.find(h, &eq) { i } else { self.add(h, eq, new) } }
-    /// Part `i` as one table, for an image.
-    pub fn dump(&self, i: usize) -> Vec<u64> {
+    /// What is new in part `i`, and what is in the tables `more`, as one table, for an image.
+    pub fn dump(&self, i: usize, more: impl Iterator<Item = *const u64>) -> Vec<u64> {
         let mut l: Vec<u64> = vec![];
-        for t in [self.old[i], self.tab[i].load(Relaxed) as *const _] { if !t.is_null() { unsafe { l.extend((0..=(*t).load(Relaxed) as usize).map(|i| (*t.add(1 + i)).load(Relaxed)).filter(|e| *e != 0)); } } }
+        for t in std::iter::once(self.tab[i].load(Relaxed) as *const u64).chain(more) { unsafe { l.extend((0..=*t as usize).map(|i| *t.add(1 + i)).filter(|e| *e != 0)); } }
         let m = (l.len() * 2 + 2).next_power_of_two() - 1;
         let mut v = vec![0; m + 2];
         v[0] = m as u64;
         for e in l { let mut i = (e >> 32) as usize; while v[1 + (i & m)] != 0 { i += 1; } v[1 + (i & m)] = e; }
         v
     }
-    pub fn stand_on(&self, t: [*const u64; P]) { *self.old.get_mut() = t.map(|t| t as *const AtomicU64); }
+    pub fn stand_on(&self, l: impl Iterator<Item = [*const u64; P]>) { *self.old.get_mut() = l.map(|t| t.map(|t| t as *const AtomicU64)).collect(); }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
         let tab = &self.tab[Self::part(h)];
@@ -373,8 +374,10 @@ impl<const P: usize> Ids<P> {
 
 /// Open-addressed (owner, symbol) -> definitions table. Owners are modules or, with `TYOWN`, types.
 /// Several threads may enter names at once, which are to be read when they are done; `reserve` has made room before, so the table never grows meanwhile.
-/// Below it may lie the table of an image, which nothing changes. It is asked about names in its own modules, types and traits.
-pub struct Names { slots: *mut NameSlot, mask: usize, n: usize, old: (*const NameSlot, usize, [u32; 3]) }
+/// Below it may lie the tables of images, the last one first, which nothing changes. They are asked about names in modules, types and traits that their images know.
+pub struct Names { slots: *mut NameSlot, mask: usize, n: usize, old: Vec<OldNames> }
+/// Table, mask, and the numbers of modules, traits and types.
+pub type OldNames = (*const NameSlot, usize, [u32; 3]);
 /// With a token `{` as names of owner 0: the module of this block.
 pub const BLOCK: u32 = 1 << 31;
 pub const TYOWN: u32 = 1 << 31;
@@ -388,17 +391,22 @@ pub const EXT: u32 = 1 << 30;
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
-    pub fn new() -> Self { let c = 1024; Names { slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, mask: c - 1, n: 0, old: (std::ptr::null(), 0, [0; 3]) } }
-    /// `bound`: the numbers of modules, traits and types that the image has.
-    pub fn stand_on(&mut self, t: *const NameSlot, mask: usize, bound: [u32; 3]) { self.old = (t, mask, bound); }
+    pub fn new() -> Self { let c = 1024; Names { slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, mask: c - 1, n: 0, old: vec![] } }
+    pub fn stand_on(&mut self, l: Vec<OldNames>) { self.old = l; }
+    /// The entries that are new here.
+    pub fn new_ones(&self) -> impl Iterator<Item = &NameSlot> { (0..=self.mask).map(|i| unsafe { &*self.slots.add(i) }).filter(|e| e.key != 0) }
     /// All entries; one that comes later replaces an earlier one with the same key.
-    pub fn each(&self, mut f: impl FnMut(&NameSlot)) { for (t, n) in [(self.old.0, if self.old.0.is_null() { 0 } else { self.old.1 + 1 }), (self.slots as *const _, self.mask + 1)] { for i in 0..n { let e = unsafe { &*t.add(i) }; if e.key != 0 { f(e); } } } }
+    pub fn each(&self, mut f: impl FnMut(&NameSlot)) { for o in self.old.iter().rev() { for i in 0..=o.1 { let e = unsafe { &*o.0.add(i) }; if e.key != 0 { f(e); } } } self.new_ones().for_each(f); }
     #[cold]
     fn older(&self, owner: u32, sym: u32) -> Option<&NameSlot> {
-        if owner & 0xfff_ffff >= self.old.2[(owner >> 30) as usize] { return None; }
         let key = (owner as u64) << 32 | (sym as u64 + 1);
-        let mut i = Self::home(key, sym);
-        loop { let e = unsafe { &*self.old.0.add(i & self.old.1) }; if e.key == key || e.key == 0 { return Some(e); } i += 1; }
+        let home = Self::home(key, sym);
+        for (t, mask, bound) in &self.old {
+            if owner & 0xfff_ffff >= bound[(owner >> 30) as usize] { break; }
+            let mut i = home;
+            loop { let e = unsafe { &*t.add(i & mask) }; if e.key == key { return Some(e); } if e.key == 0 { break; } i += 1; }
+        }
+        None
     }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70% that takes four probes more.
     /// Returns its memory if it is new.
@@ -422,7 +430,7 @@ impl Names {
         loop { let e = self.key(i & self.mask).load(Relaxed); if e == key || e == 0 { return i & self.mask; } i += 1; }
     }
     #[inline]
-    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { let e = unsafe { &*self.slots.add(self.find(owner, sym)) }; if e.key == 0 && !self.old.0.is_null() { if let Some(e) = self.older(owner, sym) { return e; } } e }
+    pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { let e = unsafe { &*self.slots.add(self.find(owner, sym)) }; if e.key == 0 && !self.old.is_empty() { if let Some(e) = self.older(owner, sym) { return e; } } e }
     /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
     pub fn at(&self, owner: u32, sym: u32) -> Entry<'_> {

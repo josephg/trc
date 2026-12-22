@@ -67,8 +67,8 @@ pub struct Syms {
     /// Every new name writes this, every name read needs the fields around it.
     next: Alone<AtomicU32>,
     pub names: VArr<u32>,
-    /// Keys by number, and a table (see `image::symbol`), of the symbols of an image. Asked only about names that are new here.
-    old: Option<(&'static [u64], &'static [u64])>,
+    /// The symbols of images. Asked only about names that are new here.
+    old: Vec<crate::image::OldSyms>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
 }
@@ -116,7 +116,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: None, macs: false.into() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into() };
         t
     }
     /// The names that the compiler knows, with their fixed numbers.
@@ -128,10 +128,9 @@ impl Syms {
         }
     }
     /// The symbols of an image keep their numbers; new ones go behind.
-    pub fn stand_on(&mut self, keys: &'static [u64], tab: &'static [u64]) { self.next.0.store(keys.len() as u32, Relaxed); self.old = Some((keys, tab)); }
-    /// All names, by their keys.
+    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>) { self.next.0.store(n as u32, Relaxed); self.old = l; }
+    /// The names that occur here, by their keys.
     pub fn each(&self, mut f: impl FnMut(u64, u32)) {
-        if let Some((keys, _)) = self.old { for (i, k) in keys.iter().enumerate() { if *k != 0 { f(*k, i as u32); } } }
         for (t, mask) in self.tabs { let mut any = false; for i in 0..mask + WIN { let s = unsafe { &*t.add(i as usize) }; let key = s.key.load(Relaxed); if key != 0 { any = true; f(key, s.id.load(Relaxed) - 1); } } if !any { break; } }
     }
     pub fn count(&self) -> usize {
@@ -165,7 +164,7 @@ impl Syms {
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
-                if self.old.is_some() { if let Some(id) = self.older(key) { s.id.store(id + 1, Release); return Some(id); } }
+                if !self.old.is_empty() { if let Some(id) = self.older(key) { s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);
@@ -185,7 +184,7 @@ impl Syms {
     }
     #[cold]
     #[inline(never)]
-    fn older(&self, key: u64) -> Option<u32> { let (keys, tab) = self.old?; crate::image::symbol(keys, tab, key) }
+    fn older(&self, key: u64) -> Option<u32> { self.old.iter().find_map(|o| crate::image::symbol(o, key)) }
     #[cold]
     #[inline(never)]
     fn higher(&self, key: u64, off: u32) -> u32 { self.tabs[1..].iter().find_map(|(t, mask)| self.probe(*t, home(key) & mask, key, off)).expect("symbol table full") }

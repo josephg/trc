@@ -5,10 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 resource.setrlimit(resource.RLIMIT_CPU, (20, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 cc, N, R = os.path.abspath(sys.argv[1]), int((sys.argv[2:] + ['200'])[0]), random.Random(int((sys.argv[3:] + ['1'])[0]))
 A = 'pub fn f() -> i32 { 1 } pub struct S<T>(pub T); impl<T> S<T> { pub fn g(self) -> T { self.0 } } #[macro_export] macro_rules! m { () => { $crate::f() } } pub static X: [u8; 3] = [1, 2, 3];\n' + ''.join(f'pub fn g{i}(x: i32) -> i32 {{ x + {i} }} pub struct T{i} {{ pub a: u8 }}\n' for i in range(1500))
-def run(*x):
-    try: r = subprocess.run([cc, *x], cwd=T, capture_output=True, text=True, timeout=20)
+def run(*x, **env):
+    try: r = subprocess.run([cc, *x], cwd=T, capture_output=True, text=True, timeout=20, env={**os.environ, **env})
     except subprocess.TimeoutExpired: return 'hangs', ''
     return r.returncode, r.stderr
+HEAD = 376 # but for the time of the file
 bad = []
 def rejected(what, *x, say=''):
     out = f'{T}/out{abs(hash(what))}'; r, e = run(*x, '-o', out)
@@ -17,13 +18,13 @@ def rejected(what, *x, say=''):
 with tempfile.TemporaryDirectory() as T:
     w = lambda n, t: open(f'{T}/{n}', 'w' if isinstance(t, str) else 'wb').write(t)
     w('a.rs', A); w('main.rs', 'fn main() { a::m!(); a::S(2).g(); a::g7(a::X[0] as i32); }'); w('b.rs', 'pub fn b() -> i32 { a::f() }'); w('c.rs', 'pub fn c() -> i32 { 1 }'); w('both.rs', 'fn main() { a::f(); b::b(); }')
-    lib = lambda n, *x: run(n + '.rs', '--crate-type', 'lib', '-o', f'lib{n}', *x)
+    lib = lambda n, *x, **e: run(n + '.rs', '--crate-type', 'lib', '-o', f'lib{n}', *x, **e)
     assert lib('a')[0] == 0 and run('main.rs', '--extern', 'a=liba', '-o', 'ok')[0] == 0
     good = open(f'{T}/liba', 'rb').read()
     def one(i):
         r = random.Random(R0 + i); b = bytearray(good); k = i % 4
         if k == 0: n = r.choice([0, 1, 7, 8, 100, 400, 16383, 16384, 16385, len(b) - 1, r.randrange(len(b))]); b = b[:n]; what = f'cut to {n}'
-        elif k == 1: p = r.randrange(320); b[p] ^= 1 << r.randrange(8); what = f'head changed at {p}'
+        elif k == 1: p = r.randrange(HEAD); b[p] ^= 1 << r.randrange(8); what = f'head changed at {p}'
         elif k == 2: p = r.randrange(16384, len(b)); b[p] ^= 1 << r.randrange(8); what = f'changed at {p}'
         else: p = r.randrange(16384, len(b)); n = min(r.randrange(1, 70000), len(b) - p); b[p:p + n] = r.randbytes(n); what = f'{n} bytes from {p} on'
         w(f'd{i}', b); rejected(f'{i}: {what}', 'main.rs', '--extern', f'a=d{i}'); os.remove(f'{T}/d{i}')
@@ -36,14 +37,39 @@ with tempfile.TemporaryDirectory() as T:
         assert lib('a', '--target', t)[0] == 0
         u = 'wasm32-unknown-unknown' if 'wasm' in t else 'wasm32-wasip1'
         rejected('for ' + t, 'main.rs', '--target', u, '--extern', 'a=liba', say='it is for the target')
-    # Stale: `b` was made with another `a`. The same text again is the same crate.
-    assert lib('a')[0] == 0 and lib('b', '--extern', 'a=liba')[0] == 0 and lib('c')[0] == 0
+    # Stale: `b` was made with another `a`. The same text again is the same crate, if chance is kept out.
+    assert lib('a', '--reproducible')[0] == 0 and lib('b', '--extern', 'a=liba')[0] == 0 and lib('c')[0] == 0
     both = ('both.rs', '--extern', 'a=liba', '--extern', 'b=libb')
-    assert run(*both, '-o', 'p1')[0] == 0 and lib('a', '-j', '1')[0] == 0
+    assert run(*both, '-o', 'p1')[0] == 0 and lib('a', '--reproducible', '-j', '1')[0] == 0
     if run(*both, '-o', 'p2')[0] != 0: bad.append('the same crate made again is another one')
-    w('a.rs', A + '// changed'); lib('a'); rejected('stale', *both, say='different versions of crate `a`')
-    lib('a', '--cfg', 'x'); rejected('stale, by cfg', *both, say='different versions')
+    w('a.rs', A + '// changed'); lib('a'); rejected('stale', *both, say='compile it again')
+    lib('a', '--cfg', 'x'); rejected('stale, by cfg', *both, say='compile it again')
     lib('a'); lib('b', '--extern', 'a=liba'); assert run(*both, '-o', 'p3')[0] == 0
+    # `b` by itself: the image it stands on is at its old place, next to it, or in a directory of `-L`.
+    w('two.rs', 'fn main() { b::b(); }')
+    two = ('two.rs', '--extern', 'b=libb'); assert run(*two, '-o', 'p4')[0] == 0
+    for d in 'd', 'e', 'f': os.mkdir(f'{T}/{d}')
+    os.rename(f'{T}/liba', f'{T}/d/liba'); rejected('nothing below', *two, say='has changed or is missing')
+    if run(*two, '-L', 'dependency=d', '-o', 'p5')[0] != 0: bad.append('not found by -L')
+    w('e/libb', open(f'{T}/libb', 'rb').read()); os.rename(f'{T}/d/liba', f'{T}/e/liba')
+    if run('two.rs', '--extern', 'b=e/libb', '-o', 'p6')[0] != 0: bad.append('not found next to it')
+    b = bytearray(open(f'{T}/e/liba', 'rb').read()); b[20000] ^= 1; w('f/liba', b); os.remove(f'{T}/e/liba'); rejected('damaged below', *two, '-L', 'f', say='has changed or is missing')
+    # By how many threads a library was made shows in it, unless it shall not, and never in a program. Made anew in another way it is not what `b` stands on.
+    ps, ls, many = set(), set(), dict(CHUNK='300')
+    for i, j in enumerate('18285'):
+        assert lib('a', '-j', j, **many)[0] == 0 and lib('b', '--extern', 'a=liba', '-j', j, **many)[0] == 0
+        if run(*both, '-o', f'i{i}', '-j', j)[0] != 0: bad.append('images, -j ' + j); continue
+        ps.add(open(f'{T}/i{i}', 'rb').read()); assert lib('a', '-j', j, '--reproducible', **many)[0] == 0; ls.add(open(f'{T}/liba', 'rb').read())
+    if len(ps) != 1: bad.append(f'{len(ps)} programs from different images')
+    if len(ls) != 1: bad.append(f'{len(ls)} reproducible libraries')
+    # Threads may come to the same by chance.
+    rest = lambda: open(f'{T}/liba', 'rb').read()[16384:]
+    assert lib('a', '-j', '1')[0] == 0 and lib('b', '--extern', 'a=liba')[0] == 0; old = rest()
+    for i in range(40):
+        lib('a', '-j', '8', **many)
+        if rest() != old: rejected('made in another way', *both, say='compile it again'); break
+    else: print('damage.py: 40 times the same library, not tested what happens with another')
+    lib('a'); lib('b', '--extern', 'a=liba')
     # Sets of libraries: a damaged one is made again; one that cannot be written next to them goes elsewhere.
     three = ('main.rs', '--extern', 'a=liba', '--extern', 'c=libc')
     assert run(*three, '-o', 'q1')[0] == 0
