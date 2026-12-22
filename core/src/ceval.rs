@@ -25,7 +25,25 @@ fn state(g: &G, c: usize) -> &std::sync::atomic::AtomicU8 { unsafe { std::sync::
 #[inline]
 pub fn need(g: &G, c: usize) { if state(g, c).load(Acquire) != 2 { make(g, c); } }
 #[cold]
-fn make(g: &G, c: usize) { let _held = hold(g); crate::image::within(g, g.consts[c].module, || if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); }) }
+fn make(g: &G, c: usize) { outer(g, || crate::image::within(g, g.consts[c].module, || if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); })) }
+/// Evaluates something under the lock, and the statics whose addresses it took when nothing is being evaluated any more: they may read what it was.
+fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
+    let held = hold(g);
+    let r = f();
+    // Before that is known, types are being laid out that they may need. `all` comes later.
+    if held.is_some() && *g.ready == 3 { settle(g); }
+    r
+}
+/// Gives a value to all statics that were only declared so far.
+fn settle(g: &G) {
+    loop { let l = std::mem::take(&mut *g.declared.lock().unwrap()); if l.is_empty() { return; } for c in l { need(g, c as usize); } }
+}
+/// The values, or IR, of all constants of the crate. Serial.
+pub fn all(g: &G) {
+    let _held = hold(g);
+    for c in g.base.consts as usize..g.consts.len() { if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); } }
+    settle(g);
+}
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
 fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     fx.retry(|fx| {
@@ -44,6 +62,7 @@ pub fn eval(g: &G, c: usize) {
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
+        if kc.kind != 0 { reserve(g, c); }
         if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
         fx.p += 1;
         fx.cmode = true;
@@ -53,15 +72,70 @@ pub fn eval(g: &G, c: usize) {
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
     let kd = g.layout(ty).kind;
-    if v.is_some() && fx.b.ndrops != 0 { fx.store_init(ty); run(g, &fx.b.ir(), kc.tok, false); }
+    // The value may be known, but what was computed on the way can still fail.
+    if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &fx.b.ir(), kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
-        if kc.kind != 0 { let n = 1usize << (kd & 3); kc.obj = g.obj(Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, var: true }); }
+        if kc.kind != 0 { let n = 1usize << (kd & 3); fill(g, kc.obj, Obj { bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: c as u32, var: true }); }
     } else {
         fx.store_init(ty);
-        kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0);
+        kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
+        if fx.cmut { legit(g, kc.kind, ty, kc.obj, kc.tok); }
+        // A number is one, no matter how it came about: constants with parameters count on it.
+        if kc.kind == 0 { (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
     }
     state(g, c).store(2, Release);
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// The value in `o` of a const or static (`kind`) must not contain a `&mut` or `*mut` to a temporary, but in a `static mut`.
+#[cold]
+#[inline(never)]
+fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
+    if kind == 2 { return; }
+    let (mut todo, mut seen) = (vec![(ty, o, 0u32)], std::collections::HashSet::new());
+    while let Some((t, o, off)) = todo.pop() {
+        let ob = unsafe { &*g.objs[o as usize] };
+        if mods(t) != 0 {
+            let (k, to) = g.deref(t);
+            let Some(r) = ob.relocs.iter().find(|r| r.0 == off) else { continue };
+            let x = unsafe { &*g.objs[r.1 as usize] };
+            if x.own != NONE { continue; }
+            if k == MUTREF || k == MPTR { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
+            if seen.insert((r.1, r.2, to)) {
+                if let (Tk::Slice(el), z) = (g.tys[(to & BASE) as usize], g.pw as usize) { if mods(to) == 0 && g.layout(el).size != 0 {
+                    let mut n = [0; 8]; n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
+                    for i in 0..u64::from_le_bytes(n) as u32 { todo.push((el, r.1, r.2 + i * g.layout(el).size)); }
+                    continue;
+                } }
+                if to != t::STR { todo.push((to, r.1, r.2)); }
+            }
+            continue;
+        }
+        if t < t::NPRIM || ob.relocs.is_empty() { continue; }
+        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size)); } continue; }
+        let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
+        for (v, i, ft) in g.all_fields(t) { if v == NONE || tag.is_none_or(|x| g.disc(v as usize) == x) { todo.push((ft, o, off + g.field_off(t, i) as u32)); } }
+    }
+}
+/// The object of a static, for its address: it need not have a value yet.
+fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
+/// The place of the object is a new one: another thread may be looking at the old.
+fn fill(g: &G, o: u32, x: Obj) { unsafe { std::sync::atomic::AtomicPtr::from_ptr(g.objs.raw().add(o as usize) as *mut *mut Obj) }.store(Box::into_raw(Box::new(x)), Release); }
+/// Reads the type of static `c`, whose address another constant takes, and makes it an object. It gets a value when that is read, or later, see `outer`.
+pub fn declare(g: &G, c: usize) {
+    if state(g, c).load(Acquire) == 2 { return; }
+    let _held = hold(g);
+    let kc = g.consts.at(c);
+    if kc.obj != 0 { return; }
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
+    if kc.state != 0 { cycle() }
+    kc.state = 1;
+    let mut fx = evaluator(g);
+    crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+    kc.state = 0;
+    reserve(g, c);
+    g.declared.lock().unwrap().push(c as u32);
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
@@ -70,9 +144,9 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
     fx.finish();
-    let v = v.unwrap_or_else(|| {
+    let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).unwrap_or_else(|| {
         fx.store_init(ty);
-        let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, false) as usize] };
+        let o = unsafe { &*g.objs[outer(g, || run(g, &fx.b.ir(), p, false, NONE)) as usize] };
         let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
         let n = 1 << (kd & 3);
         x[..n].copy_from_slice(&o.bytes[..n]);
@@ -210,7 +284,10 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
     if let Some(i) = g.kmap.find(h, eq) { return i; }
     let depth = ACTIVE.with(|a| a.borrow().len());
-    let _held = hold(g);
+    outer(g, || inst1(g, c, args, h, depth))
+}
+fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
+    let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
     if let Some(i) = g.kmap.find(h, eq) { return i; }
     if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { fail(g.consts[c as usize].tok, format!("cycle while evaluating constant `{}`", g.name(g.consts[c as usize].name))); }
     struct Pop;
@@ -228,14 +305,26 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
         let mut own = Own::default();
         let l = g.tylist.slice(s as usize, n as usize);
         let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
-        r.obj = run(g, &b, k2.tok, true);
-        let kd = g.layout(g.subst(g.consts[c as usize].ty, l)).kind;
-        if kd != 0 {
-            let o = unsafe { &*g.objs[r.obj as usize] };
-            if o.relocs.is_empty() { let mut x = [0u8; 8]; let n = 1 << (kd & 3); x[..n].copy_from_slice(&o.bytes[..n]); (r.scalar, r.val) = (true, wrap(i64::from_le_bytes(x), kd)); }
-        }
+        r.obj = run(g, &b, k2.tok, true, NONE);
+        (r.scalar, r.val) = scalar(g, r.obj, g.subst(g.consts[c as usize].ty, l));
     }
     g.kmap.get(h, eq, || g.kinsts.push(r))
+}
+/// Runs the body of const `c`, a block in a fn without type parameters.
+pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
+    let k = g.consts.at(c);
+    let obj = outer(g, || run(g, &b.ir(), k.tok, true, NONE));
+    if cmut { legit(g, 0, k.ty, obj, k.tok); }
+    (k.obj, (k.scalar, k.val)) = (obj, scalar(g, obj, k.ty));
+}
+/// After constants in a body were read that nobody evaluates yet: see `outer`.
+pub fn later(g: &G) { if !g.declared.lock().unwrap().is_empty() { outer(g, || ()); } }
+/// The value in an object if it is a number: no address is in it.
+fn scalar(g: &G, obj: u32, ty: Ty) -> (bool, i64) {
+    let (o, kd) = (unsafe { &*g.objs[obj as usize] }, g.layout(ty).kind);
+    if kd == 0 || !o.relocs.is_empty() { return (false, 0); }
+    let mut x = [0u8; 8]; let n = 1 << (kd & 3); x[..n].copy_from_slice(&o.bytes[..n]);
+    (true, wrap(i64::from_le_bytes(x), kd))
 }
 /// The object with the value of `kinsts[i]`.
 pub fn obj(g: &G, i: u32) -> u32 {
@@ -244,13 +333,22 @@ pub fn obj(g: &G, i: u32) -> u32 {
     if o.load(Acquire) == 0 {
         let _held = hold(g);
         // Only a scalar has none.
-        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, var: false }), Release); }
+        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }), Release); }
     }
     o.load(Acquire)
 }
 
-/// Interprets the body; local 0 holds the result. Returns the global object.
-fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
+/// The global object `o`, to be read, by the value of a static if `stat`. A static gets its value now.
+fn object(g: &G, o: u32, tk: u32, stat: bool) -> &Obj {
+    let c = unsafe { &*g.objs[o as usize] }.own;
+    if c != NONE {
+        if g.consts[c as usize].kind == 2 && !stat { fail(tk, "constant accesses mutable global memory"); }
+        need(g, c as usize);
+    }
+    unsafe { &*g.objs[o as usize] }
+}
+/// Interprets the body; local 0 holds the result. Returns the global object: `into`, unless that is NONE.
+fn run(g: &G, b: &Ir, tk: u32, cst: bool, into: u32) -> u32 {
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
     let mut loc = vec![Cv::default(); b.locals.len()];
@@ -264,7 +362,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     let lab = |mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } b.insts.iter().position(|i| i.op == op::LABEL && i.a == l).unwrap() };
     let get = |mem: &[Mem], p: Cv, off: usize, n: usize, signed: bool| -> Cv {
         let at = p.v as usize + off;
-        let (bytes, rel) = if p.obj >= GLOB { let o = unsafe { &*g.objs[(p.obj - GLOB) as usize] }; (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
+        let (bytes, rel) = if p.obj >= GLOB { let o = object(g, p.obj - GLOB, tk, into != NONE); (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
             else if p.obj != 0 { let m = &mem[p.obj as usize - 1]; (&m.bytes, m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1)) } else { fail(tk, "invalid constant expression") };
         if n == g.pw as usize { if let Some(r) = rel { return r; } }
         let mut x = [0u8; 8];
@@ -272,16 +370,17 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
     };
     // Is there an address at `off`? Of a type with less alignment than that.
-    let relocated = |mem: &[Mem], p: Cv, off: usize| { let at = p.v as usize + off; if p.obj >= GLOB { unsafe { &*g.objs[(p.obj - GLOB) as usize] }.relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && mem[p.obj as usize - 1].relocs.iter().any(|r| r.0 as usize == at) } };
+    let relocated = |mem: &[Mem], p: Cv, off: usize| { let at = p.v as usize + off; if p.obj >= GLOB { object(g, p.obj - GLOB, tk, into != NONE).relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && mem[p.obj as usize - 1].relocs.iter().any(|r| r.0 as usize == at) } };
     macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
-    fn putv(mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
+    let putv = |mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv| {
+        if p.obj == 0 || p.obj >= GLOB { fail(tk, "modifying a static's initial value from another static's initializer"); }
         let at = p.v as usize + off;
         let m = &mut mem[p.obj as usize - 1];
         if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
         m.relocs.retain(|r| r.0 as usize != at);
         if v.obj != 0 { m.relocs.push((at as u32, v)); }
-    }
+    };
     if b.ndrops != 0 { for (l, x) in b.locals.iter().zip(&mut loc) { if l.flags & DFLAG != 0 { x.v = (l.depth == 2) as i64; } } }
     let mut pc = 0;
     let mut steps = 0u64;
@@ -369,20 +468,22 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
             }
             op::JMP => { pc = lab(i.a); continue; }
             op::BRT | op::BRF => if (val!(i.a).v != 0) == (i.op == op::BRT) { pc = lab(i.b); continue; },
+            op::TRAP => fail(tk, "evaluation of constant value failed: it panicked"),
             _ => fail(tk, "unsupported operation in constant"),
         }
         pc += 1;
     }
-    publish(g, &mut mem, 0, cst, !cst)
+    publish(g, &mut mem, 0, cst, into, into != NONE)
 }
-/// Moves an interpreter object, and everything it points to, into the global object list.
-fn publish(g: &G, mem: &mut [Mem], i: usize, cst: bool, var: bool) -> u32 {
+/// Moves an interpreter object, and everything it points to, into the global object list. `var`: of a static.
+fn publish(g: &G, mem: &mut [Mem], i: usize, cst: bool, into: u32, var: bool) -> u32 {
     if mem[i].id != 0 { return mem[i].id; }
     let rel = std::mem::take(&mut mem[i].relocs);
-    let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1, false, var) }, c.v as u32)).collect();
+    let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1, false, NONE, var) }, c.v as u32)).collect();
     relocs.sort_unstable();
     if relocs.iter().any(|r| r.0 % g.pw != 0) { fail(0, "unsupported: address in a packed field of a constant or static"); }
     let bytes = std::mem::take(&mut mem[i].bytes);
-    mem[i].id = g.obj(Obj { bytes, relocs, align: mem[i].align.max(1), cst, var });
+    let x = Obj { bytes, relocs, align: mem[i].align.max(1), cst, own: if into != NONE { unsafe { &*g.objs[into as usize] }.own } else { NONE }, var };
+    mem[i].id = if into != NONE { fill(g, into, x); into } else { g.obj(x) };
     mem[i].id
 }

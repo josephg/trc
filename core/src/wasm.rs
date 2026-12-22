@@ -160,8 +160,10 @@ impl Gen for Wasm {
                 op::DSET => { let l = if ins.b == 0 { std::slice::from_ref(&ins.a) } else { &b.extra[ins.a as usize..(ins.a + ins.b) as usize] }; for &l in l { let h = self.home[l as usize]; if h != i32::MAX { self.i32(ins.x as i32); self.set(h as u32); } } }
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
+                // Evaluated even if nobody uses it: that may fail.
+                op::ACONST | op::ACADDR if ins.uses == 0 => { crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); }
                 _ => {
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR) { self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
                 }
             }

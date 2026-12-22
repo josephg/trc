@@ -168,17 +168,20 @@ impl Fx<'_> {
             }
         })
     }
-    /// A tuple struct or variant as a fn: `|a, b| x(a, b)`.
+    /// A tuple struct or variant as a fn item: one for each, see `G::ctor_fn`.
     pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: u32, n: u32, tk: u32) -> E {
-        let ty = self.sh(ty);
-        let ps: Vec<Ty> = (0..n).map(|i| { let f = self.g.fields[(fields + i) as usize]; self.see_field(&f, tk); let f = f.ty; let gv = self.app_args(ty); self.inst(f, gv) }).collect();
-        let p2 = ps.clone();
-        self.closure_with(tk, false, &ps, ty, ND, |s, v| {
-            let (ds, r) = s.aggdst(ty, s.rdst);
-            s.tag(x, ds);
-            for i in 0..n { let (_, p, off) = s.fplace(ty, ds.p, ds.off, fields + i); s.put(Dst { p, off }, E { ty: p2[i as usize], v: v[i as usize] }); }
-            E { ty, v: r }
-        })
+        for f in self.g.fields.slice(fields as usize, n as usize) { self.see_field(f, tk); }
+        let gv = self.app_args(ty);
+        let f = self.g.ctor_fn(x);
+        self.fn_value(f as usize, gv, tk)
+    }
+    /// The body of one: its parameters are the fields.
+    pub(super) fn ctor_body(&mut self, x: Def, ty: Ty, ptys: &[Ty], pls: &[V]) {
+        let fields = if dk(x) == d::VARIANT { self.g.variants[di(x)].fields } else { self.g.adts[di(x)].fields };
+        let (ds, r) = self.aggdst(ty, self.rdst);
+        self.tag(x, ds);
+        for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E { ty: t, v: pls[i] }); }
+        self.ret_(E { ty, v: r });
     }
     /// Is a value of this type a fn item, or a closure that captures nothing?
     pub(super) fn is_code(&self, t: Ty) -> bool {
