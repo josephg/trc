@@ -1595,11 +1595,11 @@ pub fn fuzz(seed: u64, lines: usize, panics: bool) -> String {
 }
 
 /// Several programs in one, as modules `p0`, `p1`, …
-pub fn fuzz_batch(seeds: &[u64], lines: usize, panics: bool) -> String {
+pub fn fuzz_batch(seeds: &[u64], one: impl Fn(u64) -> String) -> String {
     let mut out = String::new();
     for (i, &s) in seeds.iter().enumerate() {
         // Fuzz programs contain no paths from the crate root, so they work anywhere.
-        let _ = writeln!(out, "mod p{i} {{\n{}}}", fuzz(s, lines, panics).replace("\nfn main() {", "\npub fn main() {"));
+        let _ = writeln!(out, "mod p{i} {{\n{}}}", one(s).replace("\nfn main() {", "\npub fn main() {"));
     }
     out.push_str("fn main() {\n");
     for i in 0..seeds.len() {

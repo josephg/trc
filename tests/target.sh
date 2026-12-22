@@ -10,7 +10,7 @@ run= ora=; case $T in wasm32-wasip1) run="wasmtime run" ora=$run;; *linux-gnu) o
 limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 one() { f=${1%/} k=${1//\//_} all=$1; [ -d "$1" ] && { all=$(find "$1" -type f | LC_ALL=C sort); f=$f/main.rs; }; h=$( (echo 2 $ora $V; cat $all) | git hash-object --stdin); e=$O/$k.$h
   if [ ! -s "$e" ]; then # oracle: 134 and 101 are both a panic
-    limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort --target $T "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
+    RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort --target $T "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
   if [ -n "$WITH_BIN" ]; then b=$WITH_BIN/$k; [ -f "$b" ] || { echo "MISSING $f"; return; }

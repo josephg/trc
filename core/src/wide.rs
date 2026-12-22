@@ -41,12 +41,13 @@ pub fn native(r: u32, a: &[u128]) -> Option<u128> {
         SHL => fold128(op::SHL, a[0], a[1], false)?, SHR => fold128(op::SHR, a[0], a[1], false)?, SAR => fold128(op::SHR, a[0], a[1], true)?,
         U2D => (a[0] as f64).to_bits() as u128, I2D => (a[0] as i128 as f64).to_bits() as u128,
         U2S => (a[0] as f32).to_bits() as u128, I2S => (a[0] as i128 as f32).to_bits() as u128,
+        FLOOR => f(a[0]).floor().to_bits() as u128, CEIL => f(a[0]).ceil().to_bits() as u128, TRUNC => f(a[0]).trunc().to_bits() as u128, RINT => f(a[0]).round_ties_even().to_bits() as u128, ROUND => f(a[0]).round().to_bits() as u128,
         D2U => f(a[0]) as u128, D2I => f(a[0]) as i128 as u128,
         _ => return None,
     })
 }
 /// Which arguments of routine `r` are wide, as bits, and is its result?
-pub fn shape(r: u32) -> (u32, bool) { match r { FMOD | UMULH => (0, false), MULU | MULI | DIVU | DIVI | REMU | REMI => (3, true), SHL | SHR | SAR => (1, true), U2D | I2D | U2S | I2S => (1, false), _ => (0, true) } }
+pub fn shape(r: u32) -> (u32, bool) { match r { FMOD | UMULH | FLOOR..=ROUND => (0, false), MULU | MULI | DIVU | DIVI | REMU | REMI => (3, true), SHL | SHR | SAR => (1, true), U2D | I2D | U2S | I2S => (1, false), _ => (0, true) } }
 
 impl Fx<'_> {
     #[inline]
@@ -90,7 +91,7 @@ impl Fx<'_> {
         self.rt_call(r, ret, base)
     }
     /// The high half of the product of two `u64`.
-    fn umulh(&mut self, a: Ref, b: Ref) -> Ref {
+    pub(super) fn umulh(&mut self, a: Ref, b: Ref) -> Ref {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) { return self.imm(((x as u64 as u128 * y as u64 as u128) >> 64) as i64); }
         if self.b.cval(a) == Some(0) || self.b.cval(b) == Some(0) { return self.imm(0); }
         if self.g.target.arch != crate::target::Arch::Wasm32 { return self.e2(op::UMULH, W, a, b); }

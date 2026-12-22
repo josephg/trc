@@ -1,0 +1,253 @@
+//! Intrinsics: fns of core with `#[rustc_intrinsic]` whose calls become instructions. Where the type is known and a scalar they are made here, of the
+//! operations of the IR and of `UN`, `ROR` and `BITS`; for others (128 bits, parameters of the fn around) the body that core gives them is called.
+use super::*;
+use crate::{ir::un, target::Arch};
+
+/// What `UN` makes of a constant `v` of kind `k`; also for `ceval`.
+pub fn fold_un(w: u32, v: i64, k: u8) -> i64 {
+    if k & FL != 0 {
+        let f = |x: f64| match w { un::SQRT => x.sqrt(), un::FLOOR => x.floor(), un::CEIL => x.ceil(), un::TRUNC => x.trunc(), un::RINT => x.round_ties_even(), _ => x.round() };
+        // For these double rounding does no harm.
+        return if w == un::ABS { v & !(1 << ((8 << (k & 3)) - 1)) } else if k == KF32 { (f(f32::from_bits(v as u32) as f64) as f32).to_bits() as i64 } else { f(f64::from_bits(v as u64)).to_bits() as i64 };
+    }
+    let (x, y) = (v as u32, v as u64);
+    if k & 3 == 3 { match w { un::CTPOP => y.count_ones() as i64, un::CLZ => y.leading_zeros() as i64, un::CTZ => y.trailing_zeros() as i64, un::BSWAP => y.swap_bytes() as i64, _ => y.reverse_bits() as i64 } }
+    else { (match w { un::CTPOP => x.count_ones(), un::CLZ => x.leading_zeros(), un::CTZ => x.trailing_zeros(), un::BSWAP => x.swap_bytes(), _ => x.reverse_bits() }) as i64 }
+}
+/// `v` rotated right by `n`, both of kind `k` (32 or 64 bits).
+pub fn fold_ror(v: i64, n: i64, k: u8) -> i64 { if k & 3 == 3 { (v as u64).rotate_right(n as u32 & 63) as i64 } else { (v as u32).rotate_right(n as u32 & 31) as i64 } }
+
+/// Orderings as rustc numbers them.
+const RELAXED: u32 = 0; const ACQUIRE: u32 = 2; const SEQ_CST: u32 = 4;
+
+impl Fx<'_> {
+    /// `None`: call its body.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn intrinsic(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        // A program can declare one wrongly.
+        let (tys, args) = match fun.intr {
+            0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
+            intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (2, 1), intr::ASTORE.. => (2, 2), _ => (1, 1),
+        };
+        if fun.np < tys || fun.nparams != args { return None; }
+        let ty = self.sh(self.ltl[gv as usize]);
+        let v = match fun.intr {
+            intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E::new(ty, L(d.p, 0))); return Some(e); }
+            intr::DROP => {
+                let (p, t0) = self.args[base];
+                self.args.truncate(base);
+                self.hz(p, t0);
+                if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
+                return Some(Self::unit());
+            }
+            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Some(Self::unit()); }
+            intr::SLICE | intr::SLICE_MUT => {
+                let ((p, t0), (n, t1)) = (self.args[base], self.args[base + 1]);
+                self.args.truncate(base);
+                self.hz(p, t0); self.hz(n, t1);
+                return Some(E::new(ret, F(p, n)));
+            }
+            intr::SIZE_VAL | intr::ALIGN_VAL => {
+                let (a, n) = (self.args[base], self.args.get(base + 1).copied());
+                self.args.truncate(base);
+                if self.dead { return Some(E::new(ret, self.poison(ret))); }
+                self.hz(a.0, a.1);
+                let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
+                let el = match self.lk(ty) { _ if mods(ty) != 0 => NONE, Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE };
+                let size = self.raw(op::SIZEOF, 0, if el != NONE { el } else { ty }, what, 0);
+                match n {
+                    Some((n, t1)) if what == intr::SIZE as u32 => {
+                        self.hz(n, t1);
+                        // Its pointer is fat, but what it is may only be known later.
+                        let u = if el != NONE { size } else { self.raw(op::SIZEOF, 0, ty, intr::UNIT as u32, 0) };
+                        self.e2(op::WMUL, t::USIZE, n, u)
+                    }
+                    _ => size,
+                }
+            }
+            // What it is may not be known yet.
+            what if what <= intr::NEEDS_DROP => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
+            intr::FENCE | intr::CFENCE => {
+                // We do not reorder anything. x86-64 only moves loads before earlier stores.
+                let o = self.order(gv);
+                let arch = self.g.target.arch;
+                if fun.intr == intr::FENCE && (arch == Arch::Arm64 || arch == Arch::X64 && o == SEQ_CST) { self.raw(op::FENCE, 0, 0, (o == ACQUIRE) as u32, 0); self.last_side = self.pos(); }
+                return Some(Self::unit());
+            }
+            what if what >= intr::ALOAD => return self.atomic(what, ty, base, gv + fun.np as u32 - 1),
+            what => {
+                if !self.conc(ty) || self.cls(ty) != Cls::Scalar || self.g.layout(ty).kind == 0 { return None; }
+                let to = if what == intr::TRANSMUTE { let to = self.sh(self.ltl[gv as usize + 1]); if !self.conc(to) || self.cls(to) != Cls::Scalar || self.g.layout(to).size != self.g.layout(ty).size { return None; } to } else { ret };
+                if self.due() != 0 { self.take_args(base); }
+                let mut a = [NOREF; 2];
+                for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
+                self.args.truncate(base);
+                match what {
+                    intr::TRANSMUTE => return Some(E::new(to, S(self.retype(a[0], ty, to)))),
+                    intr::ADD | intr::SUB | intr::MUL => return Some(self.overflowing(what, ty, a[0], a[1])),
+                    intr::ROL | intr::ROR => self.rotate(ty, a[0], a[1], what == intr::ROL),
+                    _ if is_float(ty) => self.funary(what - intr::CTPOP, ty, a[0]),
+                    _ => self.unary_bits(what - intr::CTPOP, ty, a[0]),
+                }
+            }
+        };
+        Some(E::new(ret, S(v)))
+    }
+    /// The ordering that type argument `gv` stands for, one of the types in `core::intrinsics::ord`.
+    fn order(&self, gv: u32) -> u32 {
+        let t = self.sh(self.ltl[gv as usize]);
+        let n = self.adt_of(t).map_or("", |a| self.g.name(self.g.adts[a as usize].name));
+        ["Relaxed", "Release", "Acquire", "AcqRel", "SeqCst"].iter().position(|x| *x == n).map_or(SEQ_CST, |i| i as u32)
+    }
+    /// wasm has no threads: there core says what they do, as also where a loop is needed.
+    fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
+        let arch = self.g.target.arch;
+        if arch == Arch::Wasm32 || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what) || !self.conc(ty) || self.cls(ty) != Cls::Scalar { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let mut a = [NOREF; 3];
+        for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
+        self.args.truncate(base);
+        let v = match what {
+            intr::ALOAD => if arch == Arch::X64 || self.order(ord) == RELAXED { self.load(ty, a[0], 0) } else { self.e1(op::ALOAD, ty, a[0], 0) },
+            intr::ASTORE => {
+                let o = self.order(ord);
+                if o == RELAXED || arch == Arch::X64 && o != SEQ_CST { self.store(ty, a[0], 0, a[1]); } else { self.e2(op::ASTORE, ty, a[0], a[1]); self.last_side = self.pos(); }
+                return Some(Self::unit());
+            }
+            intr::ACAS | intr::ACASW => {
+                let x = self.b.extra.len() as u32;
+                self.b.extra.extend([a[1], a[2]]);
+                for r in a { self.u(r); }
+                let r = self.raw(op::ACAS, 0, ty, a[0], x);
+                self.last_side = self.pos();
+                let c = self.bin(op::EQ, ty, r, a[1]);
+                return Some(self.with_flag(ty, r, c));
+            }
+            _ => { let w = if what >= intr::AUMAX { what - 2 } else { what }; self.e2(w - intr::AXCHG + op::AXCHG, ty, a[0], a[1]) }
+        };
+        self.last_side = self.pos();
+        Some(E::new(ty, S(v)))
+    }
+    /// The same bits as a value of another type.
+    fn retype(&mut self, a: Ref, from: Ty, to: Ty) -> Ref {
+        let (f, t) = (self.kind(from), self.kind(to));
+        if (f ^ t) & FL != 0 { return match self.b.cval(a) { Some(v) => self.imm(if t == KF32 { v as u32 as i64 } else { wrap(v, t) }), _ => self.e1(op::BITS, to, a, 0) }; }
+        if f == t { return a; }
+        match self.b.cval(a) { Some(v) => self.imm(wrap(v, t)), _ => self.e1(op::CAST, to, a, from) }
+    }
+    fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref { let v = self.imm(v); self.bin(o, ty, a, v) }
+    fn recast(&mut self, a: Ref, from: Ty, to: Ty) -> Ref { if self.kind(from) == self.kind(to) { return a; } match self.b.cval(a) { Some(v) => { let k = self.kind(to); self.imm(wrap(v, k)) } _ => self.e1(op::CAST, to, a, from) } }
+    fn un(&mut self, w: u32, ty: Ty, a: Ref) -> Ref { if let Some(v) = self.b.cval(a) { let k = self.kind(ty); return self.imm(fold_un(w, v, k)); } self.e1(op::UN, ty, a, w) }
+    /// Counts and reversals of bits. Of 8 and 16 bits: made of those of 32.
+    fn unary_bits(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
+        let bits = 8 * self.g.layout(ty).size as i64;
+        let u = if bits == 64 { t::U64 } else { t::U32 };
+        // Unsigned first, so that there is nothing above.
+        let own = match bits { 8 => t::U8, 16 => t::U16, _ => u };
+        let a = self.recast(a, ty, own); let a = self.recast(a, own, u);
+        let w = w as u32;
+        let r = match w {
+            un::CTZ if bits < 32 => { let a = self.k1(op::OR, u, a, 1 << bits); self.un(w, u, a) }
+            un::CTPOP if self.g.target.arch == Arch::X64 && self.b.cval(a).is_none() => self.popcount(u, a),
+            un::BSWAP if bits == 8 => a,
+            un::BSWAP if self.g.target.arch == Arch::Wasm32 && self.b.cval(a).is_none() => self.swapped(u, a, 8),
+            un::BITREV if self.g.target.arch != Arch::Arm64 && self.b.cval(a).is_none() => if self.g.target.arch == Arch::Wasm32 { self.swapped(u, a, 1) } else { let a = self.un(un::BSWAP, u, a); self.swap_groups(u, a, 1, 4) }
+            _ => self.un(w, u, a),
+        };
+        match w {
+            un::CLZ if bits < 32 => self.k1(op::WSUB, u, r, 32 - bits),
+            un::BSWAP | un::BITREV => { let r = if bits < 32 && (w == un::BITREV || bits != 8) { self.k1(op::SHR, u, r, 32 - bits) } else { r }; let r = self.recast(r, u, own); self.recast(r, own, ty) }
+            _ => self.recast(r, u, t::U32),
+        }
+    }
+    /// Swaps neighbouring groups of `from`, 2 `from`, .. below `to` bits.
+    fn swap_groups(&mut self, u: Ty, mut a: Ref, from: u32, to: u32) -> Ref {
+        let k = self.kind(u);
+        let mut n = from;
+        while n <= to {
+            let m = wrap((u64::MAX / (1u64 << (2 * n - 1) << 1).wrapping_sub(1) * ((1 << n) - 1)) as i64, k);
+            let h = self.k1(op::SHR, u, a, n as i64); let h = self.k1(op::AND, u, h, m);
+            let l = self.k1(op::AND, u, a, m); let l = self.k1(op::SHL, u, l, n as i64);
+            a = self.bin(op::OR, u, h, l);
+            n *= 2;
+        }
+        a
+    }
+    /// All groups of `n` bits in the opposite order.
+    fn swapped(&mut self, u: Ty, a: Ref, n: u32) -> Ref {
+        let half = if u == t::U64 { 32 } else { 16 };
+        let a = self.swap_groups(u, a, n, half / 2);
+        let n = self.imm(half as i64); self.ror(u, a, n)
+    }
+    fn popcount(&mut self, u: Ty, a: Ref) -> Ref {
+        let k = self.kind(u);
+        let m = |v: u64| wrap(v as i64, k);
+        let b = self.k1(op::SHR, u, a, 1); let b = self.k1(op::AND, u, b, m(0x5555_5555_5555_5555)); let a = self.bin(op::WSUB, u, a, b);
+        let c = m(0x3333_3333_3333_3333);
+        let b = self.k1(op::SHR, u, a, 2); let b = self.k1(op::AND, u, b, c); let a = self.k1(op::AND, u, a, c); let a = self.bin(op::WADD, u, a, b);
+        let b = self.k1(op::SHR, u, a, 4); let a = self.bin(op::WADD, u, a, b); let a = self.k1(op::AND, u, a, m(0x0f0f_0f0f_0f0f_0f0f));
+        let a = self.k1(op::WMUL, u, a, m(0x0101_0101_0101_0101)); self.k1(op::SHR, u, a, if u == t::U64 { 56 } else { 24 })
+    }
+    fn ror(&mut self, u: Ty, a: Ref, n: Ref) -> Ref {
+        if let Some(c) = self.b.cval(n) { let k = self.kind(u); if let Some(v) = self.b.cval(a) { return self.imm(fold_ror(v, c, k)); } let c = c & if k & 3 == 3 { 63 } else { 31 }; if c == 0 { return a; } let n = self.imm(c); return self.e2(op::ROR, u, a, n); }
+        self.e2(op::ROR, u, a, n)
+    }
+    /// The amount is a `u32`; only its low bits count.
+    fn rotate(&mut self, ty: Ty, a: Ref, n: Ref, left: bool) -> Ref {
+        let bits = 8 * self.g.layout(ty).size as i64;
+        let u = if bits == 64 { t::U64 } else { t::U32 };
+        let own = match bits { 8 => t::U8, 16 => t::U16, _ => u };
+        let mut a = self.recast(a, ty, own); a = self.recast(a, own, u);
+        let n = if left { let z = self.imm(0); self.bin(op::WSUB, t::U32, z, n) } else { n };
+        let n = self.recast(n, t::U32, u);
+        // Repeated until it fills 32 bits.
+        if bits < 32 { a = self.k1(op::WMUL, u, a, if bits == 8 { 0x0101_0101 } else { 0x1_0001 }); }
+        let r = self.ror(u, a, n);
+        let r = self.recast(r, u, own); self.recast(r, own, ty)
+    }
+    fn funary(&mut self, w: u8, ty: Ty, a: Ref) -> Ref {
+        let w = w as u32;
+        // `sqrt` and `abs` everywhere; SSE2 does not round, wasm not away from zero.
+        let rt = match (self.g.target.arch, w) { (_, un::SQRT | un::ABS) | (Arch::Arm64, _) => NONE, (Arch::Wasm32, w) if w != un::ROUND => NONE, (_, un::FLOOR) => crate::routines::FLOOR, (_, un::CEIL) => crate::routines::CEIL, (_, un::TRUNC) => crate::routines::TRUNC, (_, un::RINT) => crate::routines::RINT, _ => crate::routines::ROUND };
+        if rt == NONE { return self.un(w, ty, a); }
+        let x = if ty == t::F64 { a } else { self.e1(op::CAST, t::F64, a, ty) };
+        let r = self.rt(rt, &[E::new(t::F64, S(x))], t::F64);
+        let r = self.s(r);
+        if ty == t::F64 { r } else { self.e1(op::CAST, ty, r, t::F64) }
+    }
+    /// `(T, bool)`: the wrapped result, and whether it is wrong.
+    fn overflowing(&mut self, what: u8, ty: Ty, a: Ref, b: Ref) -> E {
+        let (k, sg) = (self.kind(ty), is_signed(ty));
+        let (r, c);
+        if what == intr::ADD {
+            r = self.bin(op::WADD, ty, a, b);
+            c = if sg { let x = self.bin(op::XOR, ty, a, r); let y = self.bin(op::XOR, ty, b, r); let x = self.bin(op::AND, ty, x, y); self.k1(op::LT, ty, x, 0) } else { self.bin(op::LT, ty, r, a) };
+        } else if what == intr::SUB {
+            r = self.bin(op::WSUB, ty, a, b);
+            c = if sg { let x = self.bin(op::XOR, ty, a, b); let y = self.bin(op::XOR, ty, a, r); let x = self.bin(op::AND, ty, x, y); self.k1(op::LT, ty, x, 0) } else { self.bin(op::LT, ty, a, b) };
+        } else if k & 3 != 3 {
+            // Exact in 64 bits.
+            let w = if sg { t::I64 } else { t::U64 };
+            let (x, y) = (self.recast(a, ty, w), self.recast(b, ty, w));
+            let p = self.bin(op::WMUL, w, x, y);
+            r = self.recast(p, w, ty);
+            let q = self.recast(r, ty, w); c = self.bin(op::NE, w, p, q);
+        } else {
+            r = self.bin(op::WMUL, ty, a, b);
+            let mut h = self.umulh(a, b);
+            if sg {
+                // Of negative numbers the other one counts too often.
+                for (x, y) in [(a, b), (b, a)] { let s = self.k1(op::SHR, t::I64, x, 63); let s = self.bin(op::AND, wide::W, s, y); h = self.bin(op::WSUB, wide::W, h, s); }
+                let s = self.k1(op::SHR, t::I64, r, 63); c = self.bin(op::NE, wide::W, h, s);
+            } else { c = self.k1(op::NE, wide::W, h, 0); }
+        }
+        self.with_flag(ty, r, c)
+    }
+    fn with_flag(&mut self, ty: Ty, r: Ref, c: Ref) -> E {
+        let ret = self.intern_tuple(&[ty, t::BOOL]);
+        let d = self.memlocal(ret);
+        self.store(ty, d.p, self.g.field_off(ret, 0) as u32, r); self.store(t::BOOL, d.p, self.g.field_off(ret, 1) as u32, c);
+        E::new(ret, M(d.p, 0))
+    }
+}
