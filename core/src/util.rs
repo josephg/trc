@@ -3,7 +3,7 @@
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 extern "C" {
     fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
@@ -129,6 +129,19 @@ impl<T: Copy> VArr<T> {
     pub fn raw_get(&self, i: u32) -> T {
         debug_assert!((i as usize) < self.cap);
         unsafe { *self.ptr.add(i as usize) }
+    }
+    /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all that was written before it.
+    #[inline]
+    pub fn publish(&self, i: usize, v: T) {
+        debug_assert!(i < self.cap);
+        const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
+        unsafe { match std::mem::size_of::<T>() { 4 => (*(self.ptr.add(i) as *const AtomicU32)).store(std::mem::transmute_copy(&v), Release), 8 => (*(self.ptr.add(i) as *const AtomicU64)).store(std::mem::transmute_copy(&v), Release), _ => unreachable!() } }
+    }
+    #[inline]
+    pub fn read(&self, i: u32) -> T {
+        debug_assert!((i as usize) < self.cap);
+        let p = unsafe { self.ptr.add(i as usize) };
+        unsafe { match std::mem::size_of::<T>() { 4 => std::mem::transmute_copy(&(*(p as *const AtomicU32)).load(Acquire)), 8 => std::mem::transmute_copy(&(*(p as *const AtomicU64)).load(Acquire)), _ => unreachable!() } }
     }
     pub fn raw(&self) -> *mut T {
         self.ptr

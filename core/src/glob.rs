@@ -34,6 +34,12 @@ pub enum Tk { Prim, Struct(u32), Enum(u32), Tuple(u32, u32), Array(Ty, u32), Sli
 /// Scalar kind: log2(size) | signed << 2 | 8. Zero means "not a scalar".
 #[derive(Clone, Copy)]
 pub struct Layout { pub size: u32, pub align: u8, pub kind: u8 }
+impl Layout {
+    /// One word, so that no thread sees half of a layout that another one stores.
+    pub const fn pack(self) -> u64 { self.size as u64 | (self.align as u64) << 32 | (self.kind as u64) << 40 }
+    #[inline]
+    pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, align: (w >> 32) as u8, kind: (w >> 40) as u8 } }
+}
 pub const KPTR: u8 = 8 | 3;
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
 const ACTIVE: Layout = Layout { size: u32::MAX, align: 1, kind: 0 };
@@ -146,7 +152,7 @@ pub struct G {
     pub path: String,
     pub chunks: Vec<(usize, usize, usize)>, // (byte start, byte end, token count); token base == byte start
     pub tys: VArr<Tk>,
-    pub lay: VArr<Layout>,
+    pub lay: VArr<u64>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     pub tylist: VArr<Ty>,
     pub tymap: Ids,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure.
@@ -307,7 +313,7 @@ impl G {
     // ---- types
     pub fn intern(&self, k: Tk) -> Ty {
         self.tymap.get(Bh.hash_one(k), |t| self.tys[t as usize] == k, || {
-            self.lay.push(match k { Tk::FnPtr(_) => Layout { size: 8, align: 8, kind: KPTR }, _ => UNSET });
+            self.lay.push(match k { Tk::FnPtr(_) => Layout { size: 8, align: 8, kind: KPTR }.pack(), _ => UNSET.pack() });
             self.gp.push(match k { Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnDef(_, e) | Tk::FnPtr(e) => self.gp[(e & BASE) as usize] & 97, Tk::Proj(_, e) => self.gp[(e & BASE) as usize] & 65 | 32, Tk::Closure(_, e) => self.gp[(e & BASE) as usize] & 33 | 64, _ => 0 });
             self.push_ty(k)
         })
@@ -337,7 +343,7 @@ impl G {
         for x in l { h = mix(h ^ *x as u64 ^ 0x5bd1, 0x9E37_79B9_7F4A_7C15); }
         self.tymap.get(h, |t| match self.tys[t as usize] { Tk::Tuple(a, n) if adt == NONE => self.tylist.slice(a as usize, n as usize) == l, Tk::App(d, a, n) if d == adt => self.tylist.slice(a as usize, n as usize) == l, _ => false }, || {
             let a = self.tylist.extend(l);
-            self.lay.push(UNSET);
+            self.lay.push(UNSET.pack());
             let canon = adt != NONE && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
             self.gp.push(l.iter().fold(0, |a, t| a | self.gp[(t & BASE) as usize] & 97) | (canon as u8) << 1);
             self.push_ty(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) })
@@ -409,12 +415,12 @@ impl G {
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: u32, args: Ty) -> Option<Ty> {
         let p = self.intern(Tk::Proj(it, args));
-        let r = self.appoff.raw_get(p); // memoised here, + 1
+        let r = self.appoff.read(p); // memoised here, + 1
         if r != 0 { return Some(r - 1); }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let tr = self.atys[it as usize].tr;
         if DEPTH.get() > 128 { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
-        if it == OUTPUT { let (f, a) = self.pair(args); let (_, q, r) = self.callable(f)?; if q != a { return None; } self.appoff.set(p as usize, r + 1); return Some(r); }
+        if it == OUTPUT { let (f, a) = self.pair(args); let (_, q, r) = self.callable(f)?; if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(r); }
         let s = self.select(tr, args, 0)?;
         let v = self.iitems[(self.timpls[s.im as usize - 1].items + self.iitem(mkdef(d::ATYPE, it), tr)) as usize];
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
@@ -422,7 +428,7 @@ impl G {
         let Tk::Tuple(a, n) = self.tys[s.iargs as usize] else { unreachable!() };
         let r = self.subst(v - 1, self.tylist.slice(a as usize, n as usize));
         DEPTH.set(DEPTH.get() - 1);
-        self.appoff.set(p as usize, r + 1);
+        self.appoff.publish(p as usize, r + 1);
         Some(r)
     }
     pub fn proj(&self, it: u32, args: Ty) -> Ty { self.try_proj(it, args).unwrap_or_else(|| fail(0, format!("the trait bound `{}` is not satisfied", self.brname(self.atys[it as usize].tr, args)))) }
@@ -608,7 +614,7 @@ impl G {
     }
     pub fn layout(&self, t: Ty) -> Layout {
         if is_ptr(t) { return if self.is_fat(t) { Layout { size: 16, align: 8, kind: 0 } } else { Layout { size: 8, align: 8, kind: KPTR } }; }
-        let l = self.lay[t as usize];
+        let l = Layout::unpack(self.lay.read(t));
         if l.align > 1 || l.size != u32::MAX { return l; }
         self.compute_layout(t)
     }
@@ -626,15 +632,14 @@ impl G {
                 let ls: Vec<Layout> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.layout(self.subst(*t, a))).collect();
                 let mut of = vec![0u32; ls.len()];
                 for q in [16, 8, 4, 2, 1] { for (o, l) in of.iter_mut().zip(&ls) { if l.align == q { *o = sz as u32; sz += l.size as u64; al = al.max(q); } } }
-                self.appoff.set(i, self.offs.extend(&of));
-                std::sync::atomic::fence(Release);
+                self.appoff.publish(i, self.offs.extend(&of));
                 self.lay_ok(up(sz, al), al)
             }
             Tk::Array(e, n) => { let f = self.layout(e); self.lay_ok(f.size as u64 * n as u64, f.align) }
             Tk::Struct(a) | Tk::Enum(a) => {
                 let ad = self.adts[a as usize];
-                if self.lay[i].align == 1 { fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
-                self.lay.set(i, ACTIVE);
+                if Layout::unpack(self.lay.read(ty)).align == 1 { fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
+                self.lay.publish(i, ACTIVE.pack());
                 if ad.np != 0 { fail(ad.tok, format!("missing generic arguments for `{}`", self.name(ad.name))); }
                 if ad.kind != 3 { let (sz, al) = self.lay_fields(ad.fields, ad.nfields, 0); self.lay_ok(up(sz, al), al) } else {
                     let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
@@ -663,15 +668,14 @@ impl G {
                     for v in self.variants.slice(ad.variants as usize, ad.nvariants as usize) { let (s, a) = run(&mut of, v.fields, v.nfields, 1 << lg); ms = ms.max(s); ma = ma.max(a); }
                     self.lay_ok(up(ms, ma), ma)
                 };
-                self.appoff.set(i, self.offs.extend(&of));
+                self.appoff.publish(i, self.offs.extend(&of));
                 DEPTH.set(DEPTH.get() - 1);
-                std::sync::atomic::fence(Release);
                 r
             }
             _ => fail(0, "type has no size"),
         };
         // `align > 1 || size != MAX` marks completion.
-        self.lay.set(i, l);
+        self.lay.publish(i, l.pack());
         l
     }
     /// Chooses and records the tag type of an enum.
@@ -688,8 +692,8 @@ impl G {
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
         match self.tys[t as usize] {
             Tk::Tuple(a, _) => { let mut o = 0; for j in 0..=i { let l = self.layout(self.tylist[(a + j) as usize]); o = up(o, l.align); if j < i { o += l.size as u64; } } o }
-            Tk::App(a, ..) => { self.layout(t); self.offs[(self.appoff.raw_get(t) + i - self.adts[a as usize].f0) as usize] as u64 }
-            Tk::Closure(..) => { self.layout(t); self.offs[(self.appoff.raw_get(t) + i) as usize] as u64 }
+            Tk::App(a, ..) => { self.layout(t); self.offs[(self.appoff.read(t) + i - self.adts[a as usize].f0) as usize] as u64 }
+            Tk::Closure(..) => { self.layout(t); self.offs[(self.appoff.read(t) + i) as usize] as u64 }
             _ => 0,
         }
     }
@@ -886,7 +890,7 @@ impl Collect<'_> {
                 let tk = self.p; let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { self.g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = g.adts.len() as u32;
                 let isen = t == kw(s::ENUM);
-                g.lay.push(UNSET); g.gp.push(0);
+                g.lay.push(UNSET.pack()); g.gp.push(0);
                 let ty = g.tys.push(if isen { Tk::Enum(id) } else { Tk::Struct(id) });
                 let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, derive, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0 };
                 let td = mkdef(d::TYPE, ty);
