@@ -23,10 +23,11 @@ fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 struct Img(*mut u8);
 unsafe impl Sync for Img {}
 
-/// Lays out, relocates, hashes and returns the finished image as (pointer, length).
-/// `fnpos[f]` holds (batch, word offset) for compiled functions.
 /// Room for the Mach-O header in front of the code.
 pub const HDR: usize = 0x400;
+
+/// Lays out, relocates, hashes and returns the finished image as (pointer, length).
+/// `fnpos[f]` holds (batch, word offset) for compiled functions.
 pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     // Imports and stubs, in declaration order.
     let mut imps: Vec<u32> = vec![];
