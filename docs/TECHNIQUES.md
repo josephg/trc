@@ -495,7 +495,7 @@ Each worker has 512 direct-mapped entries in front of it: 256 for arrays and sli
 
 #### 4.4.3 Layout
 
-Fields are laid out in declaration order with C alignment. An enum is a tag of 1, 2, 4 or 8 bytes, the smallest that holds all discriminants, followed by the union of payloads. An enum without payloads is a scalar. A marker in the layout entry detects recursive types. Layouts of applied generic types are computed on demand by any worker, without a lock. Racing workers write equal values, but that is not enough: **pack size, alignment and kind into one 64-bit word, store it with release and load it with acquire ordering**. An earlier version stored the fields separately, so another worker could see the new size with the old alignment. That gave a wrong executable in about 1 of 1000 runs of one generic program with two threads. Also, and a depth limit of 200 replaces the marker.
+Fields are laid out in declaration order with C alignment. An enum is a tag of 1, 2, 4 or 8 bytes, the smallest that holds all discriminants, followed by the union of payloads. An enum without payloads is a scalar. A marker in the layout entry detects recursive types. Layouts of applied generic types are computed on demand by any worker, without a lock. Racing workers write equal values, but that is not enough: **pack size, alignment and kind into one 64-bit word, store it with release and load it with acquire ordering**. An earlier version stored the fields separately, so another worker could see the new size with the old alignment. That gave a wrong executable in about 1 of 1000 runs of one generic program with two threads. For these types, a depth limit of 200 replaces the marker.
 
 #### 4.4.4 Values of parameter type
 
