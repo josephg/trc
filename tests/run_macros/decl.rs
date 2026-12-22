@@ -32,7 +32,12 @@ mod lib {
 }
 lib::func!(fun);
 lib::items!(gen, get);
+// Calls itself beside items that it makes.
+macro marks { ($(#[$a:meta])* $t:ident for $({$($g:tt)*})? $x:ty $(, $($rest:tt)*)?) => { $(#[$a])* impl<$($($g)*)?> $t for $x {} marks! { $(#[$a])* $t for $($($rest)*)? } }, ($(#[$a:meta])* $t:ident for) => {} }
+trait Mark { fn mark(&self) -> i32 { 6 } }
+marks! { #[allow(unused)] Mark for u8, {T: Copy} *const T, i64 }
 fn main() {
+    assert!(1u8.mark() + (&3 as *const i32).mark() + 1i64.mark() == 18);
     let x = 5;
     assert!(helper() == 1 && Secret(3).0 == 3 && K == 7);
     assert!(lib::call!() == 100);

@@ -573,7 +573,7 @@ impl<'g> Collect<'g> {
         if !g.item_at(start) || matches!(g.tok(start) & 63, k::MACID | k::PATH) { return false; }
         let mut q = start;
         if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
-        if g.tok(q) == kw(s::MOD) { return false; }
+        if g.tok(q) == kw(s::MOD) || g.tok(q) == kw(s::MACRO) { return false; }
         let end = g.skip_item(start);
         if self.x.is_none() { return self.force.iter().any(|q| (start..end).contains(q)); }
         let mut local = vec![];

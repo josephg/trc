@@ -84,7 +84,8 @@ def file(p):
 A = r'(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*'
 def attr(n): return rf'#!?\[\s*(?:{n})\b{A}\]'
 src = f'{out}/library'; root = f'{src}/{crate}/src/lib.rs'
-LANGS = re.search(r'\nlangs! \{(.*?)\n\}', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/glob.rs')).read(), re.S)
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/')
+LANGS = re.search(r'\nlangs! \{(.*?)\n\}', open(SRC + 'glob.rs').read(), re.S)
 LANGS = set(re.findall(r'"(\w+)"', LANGS.group(1))) if LANGS else set()
 langs, intrinsics = collections.Counter(), collections.OrderedDict()
 def lang(m, f):
@@ -95,26 +96,14 @@ def intrinsic(m, f):
     i = m.end(); n = re.compile(r'(?s).*?\bfn\s+(\w+)').match(f.mask, i); j = n.end()
     while f.mask[j] not in '{;': j = f.pair[j] if f.mask[j] in '([' else j + 1
     intrinsics[n.group(1)] = f.path; return m.start(), j + 1, f.text[i:j] + ('{ loop {} }' if f.mask[j] == ';' else '{')
-def macro2(m, f):
-    """`macro n(..) {..}` and `macro n { (..) => {..}, .. }` by macro_rules."""
-    o = m.end() - 1; e = f.pair.get(o); t = f.text
-    if e is None: return None
-    n = m.group('n')
-    export, back = '#[macro_export] ', '' if f.path == root else f' pub use {n};'
-    if t[o] != '{': b = f.mask.index('{', e); return m.start(), f.pair[b] + 1, f'{export}macro_rules! {n} {{ {t[o:e + 1]} => {t[b:f.pair[b] + 1]} }}{back}'
-    out, i, k = [], o + 1, 0
-    while i < e:
-        c = f.mask[i]
-        if c in '([{': out.append(t[i:f.pair[i] + 1]); i = f.pair[i] + 1; continue
-        out.append(';' if c == ',' else t[i]); i += 1
-    return m.start(), e + 1, f'{export}macro_rules! {n} {{' + ''.join(out) + '}' + back
 def whole(m, f):
     """The item with this is blanked."""
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
     return f.docs(p), q, ''
 # Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
-IGN = r"rustc_(?!intrinsic\b|builtin_macro|clean|const_stable\b|const_unstable\b|deprecated_safe_2024|diagnostic_item|dummy|no_mir_inline|on_unimplemented|promotable)\w+|marker|unstable_feature_bound|register_tool|lint::\w+|link_section"
+OVER = re.findall(r'"(\w+)"', re.search(r'RUSTC_IGNORED[^=]*=(.*?);', open(SRC + 'attr.rs').read(), re.S).group(1))
+IGN = r"rustc_(?!(?:intrinsic|builtin_macro|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|marker|link_section"
 BUILTIN = r'(?:Copy|Clone|Drop|Fn|FnMut|FnOnce|Sized)'
 def use(m, f):
     """`use` without the traits that derust knows by name."""
@@ -149,12 +138,9 @@ RULES = [
     ('derive_const', r'(?P<x>\bderive_const)\b', 'derive'),
     ('macros that are built in, by path', r'\b(?:crate|core)::(?=(?:' + NATIVE + r')!)', ''),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
-    ('macros that are built in, as items', attr('rustc_builtin_macro'), whole),
     ('intrinsics', attr('rustc_intrinsic'), intrinsic),
     ('const traits: `const trait`, `impl const`, `const impl`', r'\bconst(?=\s+(?:unsafe\s+)?(?:auto\s+)?(?:trait|impl)\b)|(?<=\bimpl)\s+const\b|(?<=>)\s*const(?=\s+[\w:!&(\[*]+[^;{}=()]*\bfor\b)', ' '),
     ('const traits: `[const] Trait`', r'\[const\]', ''),
-    ('safe fn, safe static', r'\bsafe(?=\s+(?:fn|static)\b)', ''),
-    ('macros 2.0: `macro`', r'\b(?:pub(?:\([^)]*\))?\s+)?macro\s+(?P<n>\w+)\s*[({]', macro2),
     ('traits that derust knows by name: definition', r'\btrait\s+(?=' + BUILTIN + r'\b)', whole),
     ('traits that derust knows by name: `use`', r'(?:\bpub(?:\([^)]*\))?\s+)?\buse\s[^;]*\b' + BUILTIN + r'\b[^;]*;', use),
     ('traits that derust knows by name: paths', r'\b(?:(?:crate|core|super)::)?(?:marker|ops|clone|function)::(?=' + BUILTIN + r'\b(?!\s*;))', ''),
@@ -177,7 +163,6 @@ RULES = [
     ('auto traits', r'\bauto\s+(?=trait\b)', ''),
     ('negative impls', r'\bimpl\b(?=[^{;]*?\s!\s*\w[^{;]*\bfor\b)', whole),
     ('specialization: `default` items', r'\bdefault\s+(?=(?:unsafe\s+|const\s+)*(?:fn|type)\b)', ''),
-    ('impl restriction, final fns', r'(?<=\s)impl\s*\((?:crate|self|super|in[^)]*)\)\s+(?=(?:unsafe\s+)?trait)|\bfinal\s+(?=(?:unsafe |const )*fn)', ''),
 ]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):

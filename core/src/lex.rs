@@ -465,7 +465,8 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         let w = &src[q..st];
                         let e = if w == b"r" && named(src, st + 1) { let (sym, e) = raw_name(src, st + 1, syms)?; pop!(); push!(tok(k::IDENT, sym), q); e }
                             else if matches!(w, b"r" | b"br") || w == b"cr" && syms.strict { let e = skip_raw(src, q, st, end)?; pop!(); push!(tok(if w == b"r" { k::STR } else { k::BSTR }, syms.intern(key_of(src, q, e - q) | 1 << 63, q as u32)), q); suffix!(e) }
-                            else if syms.strict { return Err(LexErr(q, PREFIX)) }
+                            else if syms.strict && !(w == b"k" && named(src, st + 1)) { return Err(LexErr(q, PREFIX)) }
+                            // `k#name`, too: stays three tokens, which nothing but the text of a macro may have.
                             else { push!(k::HASH, st); st + 1 };
                         tail = e; seek!(e);
                         continue;
