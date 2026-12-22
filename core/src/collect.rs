@@ -613,10 +613,19 @@ impl<'g> Collect<'g> {
         if g.tok(q) == kw(s::MOD) || g.tok(q) == kw(s::MACRO) { return false; }
         let end = g.skip_item(start);
         if self.x.is_none() { return self.force.iter().any(|q| (start..end).contains(q)); }
-        let mut local = vec![];
+        let (mut local, mut ahead, mut globs) = (vec![], vec![], false);
         while q < end {
-            // Imports in the body are not resolved before the items there are known: unsupported, the body will say so.
-            if g.tok(q) == kw(s::USE) { while q < end && g.tok(q) != k::SEMI { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } q += 1; } }
+            // Imports in the body are not resolved before the items there are known. As if they were around it, for now.
+            if g.tok(q) == kw(s::USE) {
+                let x = self.x.as_mut().unwrap();
+                let n = x.uses.len();
+                x.note_use(self.m, q + 1, 0);
+                let new = x.uses.split_off(n);
+                let (glob, last) = (new.iter().any(|x| x.1 == NONE), g.mac.last.load(Relaxed));
+                globs |= glob || last;
+                while q < end && g.tok(q) != k::SEMI { if g.tok(q) & 63 == k::IDENT { let s = g.tok(q) >> 6; if new.iter().any(|x| x.1 == s) || glob || last { local.push(s); } else { ahead.push(s); } } q += 1; }
+                local.extend(new.iter().map(|x| x.1));
+            }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
@@ -624,7 +633,7 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if x.find(call_start(g, q)).0.is_null() { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.find(call_start(g, q)).0.is_null() && !(globs && g.tok(q - 1) != k::PATH) { return true; }
             }
             // There may be more of them in the arguments.
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
@@ -685,7 +694,9 @@ impl<'g> Collect<'g> {
         let mut blocks: Vec<u32> = l.iter().map(|x| x.0).filter(|x| *x != NONE).collect();
         blocks.sort_unstable(); blocks.dedup();
         let mut blocks = blocks.into_iter().peekable();
-        let mut l = l.iter().peekable();
+        let all = l;
+        let mut l = all.iter().peekable();
+        if exp { self.note_uses(NONE, &all); }
         loop {
             let at = l.peek().map_or(NONE, |x| x.1).min(blocks.peek().copied().unwrap_or(NONE));
             while open.last().is_some_and(|o| o.0 < at) {
@@ -701,6 +712,7 @@ impl<'g> Collect<'g> {
                 self.o.names.push(Name { m: AT, sym: BLOCK | at, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: at });
                 open.push((at + (g.tok(at) >> 6), self.m));
                 self.m = id;
+                if self.x.is_some() { self.note_uses(at, &all); }
                 if self.x.is_none() { self.marks.push(Mark::Open(false)); } else { self.sc.enter(false); }
                 continue;
             }
@@ -709,6 +721,14 @@ impl<'g> Collect<'g> {
             self.item();
             // The items in a module that has begun.
             if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
+        }
+    }
+    /// Macros that a `use` in the block at `b` names may make items there.
+    fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
+        for x in l.iter().filter(|x| x.0 == b && x.2 == 0) {
+            let mut q = x.1;
+            while self.g.tok(q) == k::HASH { q += (self.g.tok(q + 1) >> 6) + 2; }
+            if self.g.tok(q) == kw(s::USE) { self.x.as_mut().unwrap().note_use(self.m, q + 1, 0); }
         }
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
@@ -985,7 +1005,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
             list.extend(r.pieces.into_iter().map(|p| (own, p)));
         }
         late = enter(g, &list, &mods, threads);
-        if !any && late.iter().map(|h| h.p).eq(old) { break; }
+        if !any && late.iter().map(|h| h.p).eq(old) { if late.is_empty() || g.mac.last.swap(true, Relaxed) { break; } }
     }
     if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; loop { while g.tok(q) & 63 != k::MACID { q += 1; } if at_mac(g, h.p) || g.tok(q) & 63 == k::EOF || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null() { x.missing(q); } q += 1; } }
     im.check(g);

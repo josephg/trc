@@ -8,6 +8,8 @@ and whether derust compiles it. No text of a crate is kept in the repository. Cr
   --list     with rustc as COMPILER: makes the list anew from the newest version of each crate in the registry; what derust can do is kept
   --imports  which names of core, alloc and std the crates import that derust does not have, by the number of crates. From the text of the files that
              rustc reads, so what a `cfg` leaves out (tests, the feature `std`) counts too
+  --run      compiling is not enough: runs the examples in the documentation and the files in tests/ of the crates that compile, and compares with rustc.
+             Counts only those that rustc compiles and that end well there
 """
 import collections, glob, os, re, resource, shutil, subprocess, sys, tempfile, tomllib
 from concurrent.futures import ThreadPoolExecutor
@@ -104,12 +106,67 @@ def imports(crates, cc, tmp, jobs, top):
     print(f'{len(users)} names imported from the library by {len(set().union(*users.values()))} crates, {len(miss)} of them missing:')
     for p in miss[:top]: print(f'{len(users[p]):4}  {"::".join(p)}')
 
+def programs(d, name):
+    """What the crate in `d` has to run: where it is, and its text."""
+    for f in sorted(glob.glob(d + '/src/**/*.rs', recursive=True)):
+        try: t = open(f).read()
+        except (OSError, UnicodeDecodeError): continue
+        code, tags = None, ''
+        for n, l in enumerate(t.splitlines(), 1):
+            m = re.match(r'\s*//[/!] ?(.*)$', l)
+            if not m: code = None; continue
+            if re.match(r'\s*(```|~~~)', m[1]):
+                if code is None: code, tags, at = [], m[1].strip(' `~'), n; continue
+                if not re.search(r'ignore|no_run|compile_fail|text|should_panic|toml|console|bash|\bsh\b|\bc\b|plain|none|asm|edition', tags):
+                    s = '\n'.join(re.sub(r'^(\s*)##', r'\1#', x) if re.match(r'\s*##', x) else re.sub(r'^\s*#( |$)', '', x) for x in code)
+                    head = '\n'.join(re.findall(r'(?m)^\s*#!\[.*\]\s*$', s)); s = re.sub(r'(?m)^\s*#!\[.*\]\s*$', '', s)
+                    if not re.search(r'extern crate ' + name, s) and name in s: head += f'\nextern crate {name};'
+                    yield f'{f[len(d) + 1:]}:{at}', head + '\n' + (s if re.search(r'\bfn main\b', s) else f'fn main() {{ {s}\n}}')
+                code = None
+            elif code is not None: code.append(m[1])
+    for f in sorted(glob.glob(d + '/tests/*.rs')):
+        try: t = open(f).read()
+        except (OSError, UnicodeDecodeError): continue
+        # Without the harness: a `main` that calls all tests of the file.
+        names = re.findall(r'(?m)^#\[test\]\s*\n(?:#\[(?!should_panic|ignore)[^\n]*\]\s*\n)*(?:pub )?fn (\w+)\(\)', t)
+        if names: yield f[len(d) + 1:], re.sub(r'#\[test\]', '', t) + '\nfn main() { ' + ' '.join(f'{n}();' for n in names) + ' }\n'
+def run_all(crates, cc, tmp, jobs, verbose):
+    def one(c):
+        d = where(c); s = setup(d); res = []
+        if not s: return c, res
+        o, root, env = s; name = o[o.index('--crate-name') + 1]; ed = o[:2]
+        my = os.path.join(tmp, c); os.mkdir(my)
+        def sh(cmd):
+            try: r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=60, env={**os.environ, **env}, cwd=my, preexec_fn=limits, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired: return 'hangs', '', ''
+            return r.returncode, r.stdout, r.stderr
+        for k, x in (('r', 'rustc'), ('o', cc)):
+            os.mkdir(f'{my}/{k}')
+            if sh([x, *o, *(['--cap-lints=allow', '-Cdebug-assertions=on'] if k == 'r' else []), root, '-o', f'{my}/{k}/lib{name}.rlib'])[0] != 0: return c, res
+        for i, (at, t) in enumerate(programs(d, name)):
+            open(f'{my}/{i}.rs', 'w').write(t)
+            use = lambda k: [f'{my}/{i}.rs', '--extern', f'{name}={my}/{k}/lib{name}.rlib', '-o', f'{my}/{i}{k}']
+            if sh(['rustc', *ed, '--cap-lints=allow', *use('r')])[0] != 0: continue
+            want = sh([f'{my}/{i}r'])
+            if want[0] != 0: continue
+            r = sh([cc, *ed, *use('o')])
+            if r[0] != 0: e = next((l for l in r[2].splitlines() if l.startswith('error')), f'exit {r[0]}'); res.append(('late', at, e[:150])); continue
+            got = sh([f'{my}/{i}o']); res.append(('ok', at, '') if got[:2] == want[:2] else ('WRONG', at, f'exit {got[0]}, output {got[1][:80]!r}, not {want[1][:80]!r}'))
+        return c, res
+    with ThreadPoolExecutor(jobs) as ex: res = list(ex.map(one, crates))
+    n = collections.Counter(x[0] for _, l in res for x in l)
+    for c, l in res:
+        for k, at, e in l:
+            if k == 'WRONG' or verbose and k != 'ok': print(f'{k}: {c}/{at}  {e}')
+    print(f'programs of real crates: {n["ok"]} run as with rustc, {n["WRONG"]} differ, {n["late"]} do not compile yet; from {sum(any(x[0] == "ok" for x in l) for _, l in res)} crates')
+    return n['WRONG']
+
 def main():
     a = sys.argv[1:]
     def flag(x):
         if x in a: a.remove(x); return True
         return False
-    verbose, update, new = flag('-v'), flag('--update'), flag('--list')
+    verbose, update, new, runs = flag('-v'), flag('--update'), flag('--list'), flag('--run')
     jobs, top = 4, None
     if '-j' in a: i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]
     if '--imports' in a:
@@ -136,6 +193,7 @@ def main():
         l = [x for x in sorted(old) if not names or x[0] in names]
         gone = [x for x in l if not where('-'.join(x))]; l = [x for x in l if x not in gone]
         if top is not None: imports(['-'.join(x) for x in l], cc, tmp, jobs, top); return
+        if runs: sys.exit(run_all(['-'.join(x) for x in l], cc, tmp, jobs, verbose) != 0)
         with ThreadPoolExecutor(jobs) as ex: res = dict(zip(l, ex.map(lambda x: run(cc, where('-'.join(x)), tmp), l)))
     finally: shutil.rmtree(tmp)
     ok = sum(e is None for e in res.values())

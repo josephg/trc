@@ -138,6 +138,8 @@ pub struct Shared {
     pub defs: VArr<MDef>,
     /// Is there a `macro` that is not built in?
     pub decls: Phase<bool>,
+    /// Nothing waits any more for names that a `use` in a body brings.
+    pub last: std::sync::atomic::AtomicBool,
     /// Items whose names a `macro` wrote: module, name; 0 for all that a glob import finds.
     pub own: Phase<std::collections::HashSet<(u32, u32)>>,
     /// Have the macros of `core` been entered?
@@ -158,7 +160,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), made: Phase::new(vec![]), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), made: Phase::new(vec![]), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
 }
 /// A macro as it is in an image.
@@ -881,11 +883,13 @@ pub struct X<'g> {
     pub until: u32,
     /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
     home: Cell<(u32, bool)>,
+    /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), or (block, `NONE`, module) for a glob.
+    pub uses: Vec<(u32, u32, Def)>,
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, home: Cell::new((NONE, false)), known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
@@ -983,6 +987,7 @@ impl<'g> X<'g> {
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return (c.get().1, q, q + 2); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = g.mac_of(x.1 as usize); found = m; if m.depth <= depth { break; } } h = x.2; }
+            if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
             if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { found = core(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
@@ -997,6 +1002,36 @@ impl<'g> X<'g> {
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
         };
         self.real(m, q)
+    }
+    #[cold]
+    fn by_use(&self, sym: u32) -> Def {
+        let (g, mut m) = (self.g, self.module);
+        loop {
+            if let Some(x) = self.uses.iter().find(|x| x.0 == m && x.1 == sym) { return x.2; }
+            for x in self.uses.iter().filter(|x| x.0 == m && x.1 == NONE) { let (r, v) = g.lookup_vis(di(x.2) as u32, MACSYM | sym, 0, m); if r != 0 && g.sees(v, m) { return r; } }
+            if !g.modules[m as usize].block { return 0; }
+            m = g.modules[m as usize].parent;
+        }
+    }
+    /// Notes the macros that the `use` in block `m` names, whose tree starts at `q`, in `x` if that is not 0. What cannot be found yet is left out.
+    pub fn note_use(&mut self, m: u32, mut q: u32, mut x: Def) -> u32 {
+        let g = self.g;
+        let mut any = x != 0;
+        if g.tok(q) == k::PATH && !any { q += 1; if g.tok(q) & 63 == k::IDENT { x = g.colons(m, g.tok(q) >> 6, 0); q += 1; } any = true; if g.tok(q) == k::PATH { q += 1; } }
+        loop {
+            let t = g.tok(q);
+            match t & 63 {
+                k::STAR => { if dk(x) == d::MOD { self.uses.push((m, NONE, x)); } return q + 1; }
+                k::LC => { let end = q + (t >> 6); q += 1; while q < end { let n = if any && x == 0 { end } else { self.note_use(m, q, x) }; q = if n > q { n + 1 } else { end }; } return end + 1; }
+                k::IDENT | k::KW if g.tok(q + 1) == k::PATH => { x = if !any { g.first(m, t >> 6, 0) } else if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, m) }; any = true; q += 2; }
+                k::IDENT => {
+                    let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
+                    if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
+                    return end;
+                }
+                _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
+            }
+        }
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
