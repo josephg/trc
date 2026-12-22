@@ -92,7 +92,8 @@ pub const MACSYM: u32 = 1 << 27;
 const CORE: u32 = 0;
 
 /// The macros of `core` that need no more than others. `~` is `odd::TRAP`. `assert_eq` and the like do not bind references
-/// to their operands: `==` borrows them, and scalars stay in registers. Temporaries in these end with the call.
+/// to their operands: `==` borrows them, and scalars stay in registers. `~~` behind it: a place on the left is read after the right side has run, as with
+/// the references of rustc. With a message the temporaries live as long as that is made.
 pub const PRELUDE: &str = r#"
 macro_rules! panic { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~($($t)*) } }
@@ -100,10 +101,10 @@ macro_rules! todo { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unimplemented { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
 macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
-macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { if ($l) == ($r) {} else { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { if ($l) == ($r) {} else { ~($($t)+) } } } }
-macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { if ($l) == ($r) { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { if ($l) == ($r) { ~($($t)+) } } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { if ($l) == ($r) {} else { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { if ($l) == ($r) {} else { ~($($t)+) } } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { if ($l) == ($r) { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { if ($l) == ($r) { ~($($t)+) } } } }
+macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { if ($l) == ~~($r) {} else { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => ~($($t)+) } } } }
+macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { if ($l) == ~~($r) { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => ~($($t)+) } } } }
+macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { if ($l) == ~~($r) {} else { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => ~($($t)+) } } } }
+macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { if ($l) == ~~($r) { ~() } } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => ~($($t)+) } } } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 "#;
 
