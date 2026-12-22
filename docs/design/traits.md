@@ -83,9 +83,13 @@ or it is one atomic word. An index that travels through memory without a lock is
 | end of `instances` | | A worker counts itself busy before it looks for work, and adds instances only while busy. So "nobody busy and nothing left" is final |
 | `kinsts` | one worker at a time, holding `klock` | Published by `kmap`. Only `obj` of a scalar comes later: one atomic word; outside `klock` it is used as a number only |
 | `objs`, `strs` | holding their locks | The index is handed on by one of the above or stays with the worker |
+| `clos` | the worker that checks the fn around the closure | Until that fn is done only this worker knows the closure's type; others meet it as instances, after the pass. For the same reason nothing about types with closures may be memoised in shared tables before that: `G::plain`, `Fx::conc` |
+| `fnobjs` | holding its lock | Read by the linker, after all workers |
 | `gbodies`, `kbodies`, the bodies in `arena` | the body pass, or serial code | Read only after the workers of that pass have ended, or in the same serial phase |
 | `names`, `traits`, `timpls`, `iitems`, `adts`, `fields`, `consts`, layouts of types without parameters | serial code | Complete before the first body. `fns`: each written by the one worker that reads its signature |
 | code, relocations, batch results | their worker | Read after all workers have ended |
+
+Shortcuts for bounds and calls (`plainly`, `direct`) follow the rule for closures too.
 
 Checks: `tools/race.py` compares many parallel runs with `-j 1`; run it on arm64, whose memory order is weaker than that of x86. ThreadSanitizer (nightly, `-Zsanitizer=thread
 -Cunsafe-allow-abi-mismatch=sanitizer`) finds such races in one run; without an instrumented standard library `par` must join its threads by handle, or everything after it is reported.
