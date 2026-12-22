@@ -20,7 +20,7 @@ for f in a[1:]:
         acc={}; pin=cpus or (shutil.which('taskset') and ('2' if j=='1' else '0-7' if int(j)<9 else None)); pre=['taskset','-c',pin] if pin else []
         for r in range(n):            # interleave compilers so that noise hits all of them
             for c in a[0].split(','):
-                e=subprocess.run(pre+[c,f,'-o',out,'-j',j,'--time'],capture_output=True,text=True)
+                e=subprocess.run(pre+[c,f,'-o',out,'-j',j,'--time'],capture_output=True,text=True,timeout=20)
                 if e.returncode: sys.exit(c+': '+e.stderr[:300])
                 d=dict((k,float(v)) for k,v in re.findall(r'(\w+) ([\d.]+)',e.stderr.split('| ')[0]+' '+re.search(r'total [\d.]+',e.stderr)[0]))
                 m=acc.setdefault(c,[{},e.stderr]); 
