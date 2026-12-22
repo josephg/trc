@@ -1864,8 +1864,8 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 let next = self.t();
                 let ty = self.intty(if next == k::DOT || next == kw(s::AS) { NONE } else { want });
-                if t >> 6 > 127 { self.big(ty, (t >> 6) as u64, self.p - 1); }
-                let e = E { ty, v: S(self.imm((t >> 6) as i64)) };
+                let v = if t >> 6 > 127 { self.big(ty, (t >> 6) as u64, self.p - 1) } else { self.imm((t >> 6) as i64) };
+                let e = E { ty, v: S(v) };
                 self.postfix::<DR>(e)
             }
             _ => {
@@ -2531,29 +2531,32 @@ impl<'g> Fx<'g> {
         while matches!(self.g.tok(q) & 63, k::LP | k::NTO) { q += 1; }
         if matches!(self.g.tok(q) & 63, k::INT | k::INTBIG) && if q == tk { self.g.tok(q + 1) != k::DOT } else { matches!(self.g.tok(q + 1) & 63, k::RP | k::NTC) } { self.neg = q; }
     }
-    /// A literal above 127 must fit its type.
+    /// The literal `v` above 127: it must fit its type.
     #[inline(never)]
-    fn big(&mut self, ty: Ty, v: u64, tk: u32) {
-        let t = self.sh(ty);
-        if !is_int(t) { self.lits.push((ty, v, tk)); if self.neg == tk { self.lits.last_mut().unwrap().1 -= 1; } return; }
-        self.fits(t, v - (self.neg == tk && is_signed(t)) as u64, tk);
+    fn big(&mut self, ty: Ty, v: u64, tk: u32) -> Ref {
+        let (t, neg, r) = (self.sh(ty), self.neg == tk, self.imm(v as i64));
+        if !is_int(t) { self.lits.push((ty, v - neg as u64, tk)); return if neg || !self.lax() { r } else { self.e1(op::CAST, ty, r, t::I8 + 3) }; }
+        if self.fits(t, v - (neg && is_signed(t)) as u64, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }
     }
-    fn fits(&self, t: Ty, v: u64, tk: u32) {
+    /// The lint can be allowed; where it is so is not looked at.
+    fn lax(&self) -> bool { self.g.syms.find("overflowing_literals").is_some() }
+    fn fits(&self, t: Ty, v: u64, tk: u32) -> bool {
         let kd = self.g.layout(t).kind;
-        // The lint can be allowed; where it is so is not looked at.
-        if v > u64::MAX >> (64 - (8 << (kd & 3)) + (kd >> 2 & 1)) && self.g.syms.find("overflowing_literals").is_none() { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
+        let ok = v <= u64::MAX >> (64 - (8 << (kd & 3)) + (kd >> 2 & 1));
+        if !ok && !self.lax() { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
+        ok
     }
     fn primary(&mut self, want: Ty, dst: Dst) -> E {
         let t = self.t();
         let tk = self.p;
         match t & 63 {
-            k::INT => { self.p += 1; let ty = self.intty(want); if t >> 6 > 127 { self.big(ty, (t >> 6) as u64, tk); } E { ty, v: S(self.imm((t >> 6) as i64)) } }
+            k::INT => { self.p += 1; let ty = self.intty(want); let v = if t >> 6 > 127 { self.big(ty, (t >> 6) as u64, tk) } else { self.imm((t >> 6) as i64) }; E { ty, v: S(v) } }
             k::INTBIG => {
                 self.p += 1;
                 let Some((v, suf)) = int_lit(self.g.lit(t >> 6), 0) else { fail(tk, "invalid integer literal") };
                 let ty = if suf != 0 { suf - s::I8 + t::I8 } else { self.intty(want) };
-                if v > 127 { self.big(ty, v, tk); }
-                E { ty, v: S(self.imm(v as i64)) }
+                let v = if v > 127 { self.big(ty, v, tk) } else { self.imm(v as i64) };
+                E { ty, v: S(v) }
             }
             k::CHAR => { self.p += 1; E { ty: t::CHAR, v: S(self.imm((t >> 6) as i64)) } }
             k::BYTE => { self.p += 1; E { ty: t::U8, v: S(self.imm((t >> 6) as i64)) } }

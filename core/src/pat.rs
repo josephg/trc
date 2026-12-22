@@ -532,6 +532,7 @@ impl Fx<'_> {
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
+        if crate::par::here() < self.low { fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply"); }
         let g = self.g;
         if ty <= t::NEVER { return; }
         let obj = |o: u32| unsafe { &*g.objs[o as usize] };
