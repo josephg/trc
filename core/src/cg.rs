@@ -458,7 +458,7 @@ impl Cg {
         let _ = leaf;
     }
     #[inline]
-    fn k(&self, g: &G, b: &Body, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } g.lay[t as usize].kind }
+    fn k(&self, g: &G, b: &Body, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } Layout::unpack(g.lay.read(t)).kind }
     /// The instruction's operands are not needed after all.
     fn drop_ops(&mut self, b: &mut Body, i: usize) { let ins = b.insts[i]; self.drop1(b, ins.a); if matches!(ins.op, op::ELEM | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
     fn drop1(&mut self, b: &mut Body, r: Ref) { if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && b.insts[ri(r)].uses > 0 { self.done(b, ri(r)); } }
