@@ -273,7 +273,7 @@ impl Fx<'_> {
     pub(super) fn pends(&self) -> usize { self.d.pend.len() }
     /// Binds `name` (or nothing, if `NONE`) to the value at `e`: a copy for now, since the pattern or a guard may still fail.
     #[inline(never)]
-    pub(super) fn bind_value(&mut self, name: u32, e: E) {
+    pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
         let src = self.path_at(e);
         if src != NONE && !self.dead { self.movable(src); }
         let v = self.pre0(e).v;
@@ -281,9 +281,10 @@ impl Fx<'_> {
         let old = (self.bind_base..self.undo.len()).find(|&i| self.undo[i].0 == name).map(|_| self.vars[self.scope[name as usize] as usize - 1]);
         let pl = match old { Some(x) => { self.must(x.ty, e.ty); x.v } None => self.storage(e.ty) };
         self.assign(E { ty: e.ty, v: pl }, e);
-        if old.is_none() { self.push_var(name, e.ty, pl); }
-        let p = match pl { L(p, _) => p, Var(l) => mk(ADDR, l), _ => return };
+        if old.is_none() && name != NONE { self.push_var(name, e.ty, pl); }
+        let p = match pl { L(p, _) => p, Var(l) => mk(ADDR, l), _ => return pl };
         self.d.pend.push(Pend { src, p, ty: e.ty, sel: vec![], done: false });
+        pl
     }
     /// Alternative `k` of an inner pattern with alternatives has matched, but the whole may still fail: remembers which it was.
     pub(super) fn select_alt(&mut self, from: usize, sel: &mut u32, k: u32) {

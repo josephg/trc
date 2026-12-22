@@ -6,6 +6,8 @@ use crate::{glob::*, ir::*, lex::*, util::{same, Few}};
 mod clo;
 #[path = "drops.rs"]
 mod drops;
+#[path = "assign.rs"]
+mod assign;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum V {
@@ -2157,6 +2159,7 @@ impl<'g> Fx<'g> {
                     self.cx[i].broken |= !self.div; self.div = true;
                     Self::never()
                 }
+                s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
                 _ => self.err("expected expression"),
             },
             _ => self.err("expected expression"),
@@ -2199,7 +2202,7 @@ impl<'g> Fx<'g> {
         };
         let own = self.pty;
         let nx = self.t() & 63;
-        if nx == k::LC && !self.nostruct { self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td }; let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
+        if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td }; let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
         match dk(vd) {
             d::FN => {
                 let b = self.args.len();
@@ -2220,6 +2223,8 @@ impl<'g> Fx<'g> {
                 let (ty, fields, n, kind) = self.ctor(vd, own);
                 if self.g.adts[self.adt_of(ty).unwrap() as usize].np != 0 && want != NONE && nx != k::DOT { let w = self.sh(want); if self.adt_of(w) == self.adt_of(ty) { self.unify(ty, w); } }
                 if kind == 1 && nx == k::LP {
+                    let end = self.p + (self.t() >> 6) + 1;
+                    if self.g.tok(end) == k::EQ { return self.destructure(tk, end); }
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let (ds, v) = self.aggdst(ty, dst);
                     self.tag(vd, ds);
@@ -2331,6 +2336,7 @@ impl<'g> Fx<'g> {
     }
     fn paren(&mut self, want: Ty, dst: Dst) -> E {
         let end = self.p + (self.t() >> 6);
+        if self.g.tok(end + 1) == k::EQ && self.takes_apart(self.p) { return self.destructure(self.p, end + 1); }
         self.p += 1;
         if self.p == end { self.p += 1; return Self::unit(); }
         let ns = std::mem::replace(&mut self.nostruct, false);
@@ -2405,8 +2411,9 @@ impl<'g> Fx<'g> {
         false
     }
     fn array(&mut self, want: Ty, dst: Dst) -> E {
-        let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         let end = self.p + (self.t() >> 6);
+        if self.g.tok(end + 1) == k::EQ { return self.destructure(self.p, end + 1); }
+        let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut el = NONE;
@@ -2969,7 +2976,7 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ patterns
     fn bindname(&mut self, name: u32, e: E, mode: u32) {
         let e = if self.incl { self.leaf(e) } else { e };
-        if self.dr && mode == 0 && self.nd(e.ty) { return self.bind_value(name, e); }
+        if self.dr && mode == 0 && self.nd(e.ty) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.g.ptr_to(self.sh(e.ty), mode), v) };
         // A later alternative of an or-pattern re-binds the same storage.
         for i in self.bind_base..self.undo.len() { if self.undo[i].0 == name { let x = self.vars[self.scope[name as usize] as usize - 1]; self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; } }

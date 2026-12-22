@@ -1,0 +1,179 @@
+//! Destructuring assignment: `(a, s.b[i], _) = e`. As rustc has it: the value is taken apart into fresh variables, as by a `let`; then
+//! these are assigned one by one, each place being evaluated just before.
+use super::*;
+
+/// A part of the value on its way: where its place is written, its type, and the variable that holds it.
+struct Leaf { tk: u32, ty: Ty, v: V }
+/// `place`: the value is still elsewhere, and what no part of the pattern takes stays there.
+struct Parts { l: Vec<Leaf>, place: bool }
+
+impl Fx<'_> {
+    /// Is the group that begins at `q`, itself or what is in it, a pattern when something is assigned to it? `(x)` is not.
+    pub(super) fn takes_apart(&self, q: u32) -> bool {
+        let end = q + (self.g.tok(q) >> 6);
+        let t = self.g.tok(q + 1);
+        self.g.tok(q) & 63 != k::LP || q + 1 == end || matches!(t & 63, k::LP | k::LB | k::DOT2) || t == kw(s::UNDERSCORE) || self.has_comma(q + 1, end)
+    }
+    /// The assignment whose left side, a pattern, is at `tk..eq`.
+    #[cold]
+    pub(super) fn destructure(&mut self, tk: u32, eq: u32) -> E {
+        self.p = eq + 1;
+        let dr = self.dr;
+        if self.g.tok(tk) == kw(s::UNDERSCORE) {
+            let e = self.expr(NONE, ND);
+            // A place is not even read.
+            if !matches!(e.v, L(..) | Var(_)) { if dr { self.drop_unused(e); } else { self.rv(e); } }
+            return Self::unit();
+        }
+        let m0 = self.due();
+        let old = if dr { self.begin_let() } else { (0, 0) };
+        let e = self.expr(NONE, ND);
+        let e = self.given(e);
+        let mut out = Parts { l: vec![], place: matches!(e.v, L(..)) };
+        let e = if dr && self.nd(e.ty) && matches!(e.v, M(..)) { self.let_scrut(e, false) } else { self.scrut(e) };
+        self.tagc = (NOREF, 0, NOREF);
+        let end = std::mem::replace(&mut self.p, tk);
+        let b0 = self.pends();
+        self.take_apart(e, eq, &mut out);
+        if self.p != eq { self.err("invalid left-hand side of assignment"); }
+        if dr { self.commit(b0); self.end_let(m0, old); self.enter(b0); }
+        for x in out.l {
+            self.p = x.tk;
+            let pl = self.binary(1, NONE, ND);
+            if !matches!(pl.v, Var(_) | L(..) | F(..) | Unit) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RB | k::RC) { self.err("invalid left-hand side of assignment"); }
+            let pl = self.own(pl);
+            let path = if dr { self.path_at(pl) } else { NONE };
+            let r = self.pre(E { ty: x.ty, v: x.v });
+            let r = self.coerce(r, pl.ty);
+            if dr { self.drop_old(pl, path); }
+            self.assign(pl, r);
+            if dr { self.filled(path); }
+        }
+        if dr { self.leave(m0); }
+        self.p = end;
+        Self::unit()
+    }
+    /// Takes `e` apart as the pattern at the cursor says, which is all there is up to `end`.
+    fn take_apart(&mut self, e: E, end: u32, out: &mut Parts) {
+        let tk = self.p;
+        let t = self.t();
+        if t == kw(s::UNDERSCORE) && tk + 1 == end { self.p += 1; return; }
+        let close = |s: &Self, q: u32| q + (s.g.tok(q) >> 6);
+        match t & 63 {
+            k::LP | k::LB if close(self, tk) + 1 == end && self.takes_apart(tk) => {
+                let end = end - 1;
+                self.p += 1;
+                if t & 63 == k::LP && self.p != end && self.t() != k::DOT2 && !self.has_comma(self.p, end) { self.take_apart(e, end, out); self.p = end + 1; return; }
+                let l = self.parts(end);
+                let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
+                if t & 63 == k::LP && rest.is_none() && self.is_var(e.ty) { let s = self.fresh(l.len() as u32); let t = self.newlt(Lt::Tuple(s, l.len() as u32)); self.unify(e.ty, t); }
+                self.learn(e.ty);
+                let e = E { ty: self.sh(e.ty), v: e.v };
+                let (n, known) = match self.lk_any(e.ty) { Lt::Tuple(_, n) if t & 63 == k::LP => (n, true), Lt::Array(_, n) if t & 63 == k::LB => (n, true), _ if t & 63 == k::LP && l.is_empty() => { self.must(e.ty, t::UNIT); (0, true) } _ => (0, false) };
+                if !known { if self.is_var(e.ty) { self.err("type annotations needed"); } let m = format!("mismatched types: `{}` cannot be taken apart like this", self.tn(e.ty)); self.err(m); }
+                let given = l.len() as u32 - rest.is_some() as u32;
+                if given > n || given != n && rest.is_none() { let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty)); self.err(m); }
+                if l.is_empty() { self.p = end + 1; return; }
+                let (p, o) = self.place(e);
+                // Nothing tracks the elements of an array: each becomes a value of its own, in the reverse of the order they are dropped in,
+                // which is rustc's: the elements that the pattern takes and the runs between them backwards, a run itself forwards.
+                let mut own = vec![];
+                if let (Lt::Array(t, _), true) = (self.lk(e.ty), self.dr) { if self.nd(t) {
+                    if out.place && (rest.is_some() || l.iter().any(|q| self.g.tok(q.0) == kw(s::UNDERSCORE))) { self.err("unsupported: moving some elements out of an array"); }
+                    self.moved(p, o, e.ty);
+                    let ne = self.norm(t, false);
+                    own.resize(n as usize, Self::unit());
+                    let part = |i: u32| { let r = rest.map_or(n, |r| r as u32); let q = if i < r { i } else if i < r + n - given { return true } else { i - (n - given) + 1 }; self.g.tok(l[q as usize].0) == kw(s::UNDERSCORE) };
+                    let loose: Vec<bool> = (0..n).map(part).collect();
+                    let mut a = 0;
+                    while a < n {
+                        let mut b = a + 1;
+                        while loose[a as usize] && b < n && loose[b as usize] { b += 1; }
+                        for i in (a..b).rev() { let (q, x) = (self.addr(p, o), self.imm(i as i64)); let q = self.e2(op::ELEM, ne, q, x); own[i as usize] = self.own_temp(E { ty: t, v: M(q, 0) }, true); }
+                        a = b;
+                    }
+                } }
+                for (i, &(a, b)) in l.iter().enumerate() {
+                    if rest == Some(i) { continue; }
+                    let i = if rest.is_some_and(|r| r < i) { n - (l.len() - i) as u32 } else { i as u32 };
+                    let x = match self.lk(e.ty) {
+                        Lt::Tuple(s, _) => { let t = self.telem(e.ty, s, i); self.sub(p, o, e.ty, i, t) }
+                        Lt::Array(..) if !own.is_empty() => own[i as usize],
+                        Lt::Array(t, _) => { let ne = self.norm(t, false); let (q, i) = (self.addr(p, o), self.imm(i as i64)); if self.incl { self.note_all(p, o, e.ty); } E { ty: t, v: L(self.e2(op::ELEM, ne, q, i), 0) } }
+                        _ => unreachable!(),
+                    };
+                    self.p = a;
+                    self.take_apart(x, b, out);
+                }
+                self.p = end + 1;
+            }
+            k::IDENT | k::KW | k::LT | k::SHL if { let q = self.ctor_group(tk); q != 0 && close(self, q) + 1 == end } => {
+                let P::Def(td, vd) = self.path() else { self.err("invalid left-hand side of assignment") };
+                let named = self.t() & 63 == k::LC;
+                let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td };
+                let x = match dk(vd) { d::VARIANT => vd, d::CTOR if !named => vd, _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] { Tk::Struct(a) => mkdef(d::CTOR, a), _ => 0 }, _ => 0 };
+                if x == 0 { self.err("invalid left-hand side of assignment"); }
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 { self.err("refutable pattern in an assignment"); }
+                let own = self.pty;
+                let (ty, fields, n, kind) = self.ctor(x, own);
+                if named == (kind == 1) && !(named && self.peek(1) & 63 == k::INT) || kind == 2 && !named { self.err("wrong kind of pattern for this constructor"); }
+                self.must(e.ty, ty);
+                let ty = self.sh(e.ty);
+                self.p += 1;
+                let end = end - 1;
+                let l = self.parts(end);
+                let rest = l.iter().position(|q| self.g.tok(q.0) == k::DOT2 && q.0 + 1 == q.1);
+                let given = l.len() as u32 - rest.is_some() as u32;
+                if given > n || given != n && rest.is_none() || named && rest.is_some_and(|r| r + 1 != l.len()) { self.err("the pattern does not have the fields of the type"); }
+                if given == 0 { self.p = end + 1; return; }
+                let (p, o) = self.place(e);
+                let mut seen = vec![];
+                for (i, &(mut a, b)) in l.iter().enumerate() {
+                    if rest == Some(i) { continue; }
+                    let mut i = if rest.is_some_and(|r| r < i) { n - (l.len() - i) as u32 } else { i as u32 };
+                    if named {
+                        let nt = self.g.tok(a);
+                        i = if nt & 63 == k::INT { nt >> 6 } else { self.g.fields.slice(fields as usize, n as usize).iter().position(|f| f.name == nt >> 6 && nt & 63 == k::IDENT).map_or(n, |x| x as u32) };
+                        self.p = a;
+                        if i >= n || seen.contains(&i) { self.err("no such field, or named twice"); }
+                        seen.push(i);
+                        if self.g.tok(a + 1) == k::COLON { a += 2; } else if a + 1 != b { self.err("expected `,`"); }
+                    }
+                    let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
+                    self.p = a;
+                    self.take_apart(E { ty: ft, v: L(fp, fo) }, b, out);
+                }
+                self.p = end + 1;
+            }
+            _ => {
+                if tk + 1 == end && t & 63 == k::IDENT && self.scope[(t >> 6) as usize] == 0 {
+                    if let P::Def(_, x) = self.path() { if dk(x) == d::CTOR && self.g.adts[di(x)].kind == 2 { let ty = self.ctor(x, NONE).0; self.must(e.ty, ty); return; } }
+                }
+                let e = if self.incl { self.leaf(e) } else { e };
+                let v = if self.dr && self.nd(e.ty) { self.bind_value(NONE, e) } else { let r = self.rv(e); let v = self.storage(e.ty); self.assign(E { ty: e.ty, v }, r); v };
+                out.l.push(Leaf { tk, ty: e.ty, v });
+                self.p = end;
+            }
+        }
+    }
+    /// The bracket after the path at `q`, or 0.
+    fn ctor_group(&self, mut q: u32) -> u32 {
+        loop {
+            let t = self.g.tok(q);
+            q = match t & 63 { k::LT | k::SHL => self.g.skip_angles(q), k::IDENT | k::KW => q + 1, _ => return 0 };
+            if self.g.tok(q) != k::PATH { return if matches!(self.g.tok(q) & 63, k::LP | k::LC) { q } else { 0 }; }
+            q += 1;
+        }
+    }
+    /// Start and end of each of the parts between commas from the cursor to `end`.
+    fn parts(&self, end: u32) -> Vec<(u32, u32)> {
+        let (mut q, mut l, mut a) = (self.p, vec![], self.p);
+        while q < end {
+            let t = self.g.tok(q);
+            match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::COMMA => { if a == q { fail(q, "expected expression"); } l.push((a, q)); a = q + 1; } _ => {} }
+            q += 1;
+        }
+        if a < end { l.push((a, end)); }
+        l
+    }
+}
