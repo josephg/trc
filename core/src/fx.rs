@@ -53,7 +53,8 @@ enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A metho
 pub struct Fx<'g> {
     pub g: &'g G,
     pub p: u32,
-    x0: u32, // tokens from here on are expansions of macros
+    /// The last expression in the block read last, or its `}`: for messages.
+    tail: u32,
     macs: bool, // are there any?
     #[allow(clippy::box_collection)] // to keep this struct small
     up: Box<Vec<Frame>>,
@@ -177,7 +178,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, p: 0, x0: g.x0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
@@ -2984,7 +2985,7 @@ impl<'g> Fx<'g> {
         let mark = self.undo.len();
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut r = Self::unit();
-        let mut tail = false;
+        let (mut tail, mut tk) = (false, close);
         let div = std::mem::take(&mut self.div);
         let (m, ext, under) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail) } else { (0, false, 0) };
         let mut s0 = m;
@@ -2997,7 +2998,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last { s0 as u32 } else { under.min(m as u32) }; }
-            let t = self.t();
+            let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
             if self.is_blocklike(self.p) {
@@ -3005,11 +3006,11 @@ impl<'g> Fx<'g> {
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
                 let mut e = self.primary(w, d);
                 if self.t() == k::DOT { e = self.postfix::<DR>(e); e = self.binary_since::<DR>(e, 1, w, s0); if self.t() & 63 == k::EQ { self.err("unsupported assignment form"); } } else {
-                    if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; break; }
+                    if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
                     if self.t() != k::SEMI { let ty = self.sh(e.ty); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
                     self.p += 1; self.discard::<DR>(e); continue;
                 }
-                if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; break; }
+                if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
                 self.want(k::SEMI, "`;`"); self.discard::<DR>(e); continue;
             }
             if self.macs {
@@ -3023,7 +3024,7 @@ impl<'g> Fx<'g> {
             let is_tail = want != NONE && want != t::UNIT || dst.p != NOREF;
             let is_tail = is_tail && self.is_tail(end);
             let e = if is_tail { self.expr1::<DR>(want, dst) } else { self.expr1::<DR>(NONE, ND) };
-            if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; break; }
+            if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
             self.want(k::SEMI, "`;` or `}`");
             self.discard::<DR>(e);
         }
@@ -3034,13 +3035,13 @@ impl<'g> Fx<'g> {
             let place = matches!(r.v, L(..)) || matches!(r.v, M(p, _) if rk(p) == OBJ);
             r = self.pre(r);
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v { if dst.p == NOREF { r = self.temp(r); r.v = self.pre(r).v; } else { self.put(dst, r); r.v = Done; } } }
-            if let J(..) = r.v { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty)) != 0 { r = self.coerce(r, want); }
+            if let J(..) = r.v { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty)) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
         if DR { if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
-        self.p = close + 1;
+        (self.p, self.tail) = (close + 1, tk);
         r
     }
     /// Reads attributes in front of a statement and skips it if they cut it out; else skips only them. Returns the end of the block, or where the
@@ -3049,6 +3050,11 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn attr_stmt(&mut self, end: u32) -> u32 {
         let (g, off) = (self.g, |r: u8| r & crate::collect::OFF != 0);
+        if g.tok(self.p + 1) == k::BANG && g.tok(self.p - 1) & 63 == k::LC {
+            let (q, r) = crate::collect::inner(g, self.p);
+            if off(r) { fail(self.p, "unsupported: `#![cfg]` here"); }
+            self.p = q; return end;
+        }
         let (q, r) = crate::collect::attrs(g, self.p);
         if q >= end { fail(q - 1, "expected a statement after this attribute"); }
         if off(r) { self.p = g.skip_stmt(q, end); return end; }
@@ -3621,7 +3627,7 @@ impl<'g> Fx<'g> {
     }
     fn func1(&mut self, f: usize) {
         self.reset();
-        self.late.clear(); self.fast = self.x0;
+        self.late.clear(); self.fast = crate::load::X0;
         let g = self.g;
         let mut fun = g.fns[f];
         (self.inbody, self.holes) = (true, true);
@@ -3663,7 +3669,8 @@ impl<'g> Fx<'g> {
         let rt = self.ret;
         let d = self.rdst;
         let e = self.block(if rt == t::NEVER { NONE } else { rt }, d);
-        if !self.dead { if self.sh(e.ty) == t::UNIT && rt != t::UNIT { self.p -= 1; self.must(rt, e.ty); } self.ret_(e); } else if e.ty != rt { self.coerce(e, rt); }
+        self.p = self.tail;
+        if !self.dead { if self.sh(e.ty) == t::UNIT && rt != t::UNIT { self.must(rt, e.ty); } self.ret_(e); } else if e.ty != rt { self.coerce(e, rt); }
         self.finish();
         if byval { self.check_unsized(fun.body); }
     }

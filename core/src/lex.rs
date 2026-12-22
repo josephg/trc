@@ -455,7 +455,7 @@ pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
             let Ok((c, e)) = char_lit(src, p) else { break };
             if byte || x { v.push(c as u8) } else { v.extend(char::from_u32(c).unwrap_or('?').encode_utf8(&mut [0; 4]).as_bytes()) }
             p = e;
-        } else { v.push(src[p]); p += 1; }
+        } else { p += (src[p] == b'\r' && src[p + 1] == b'\n') as usize; v.push(src[p]); p += 1; }
     }
     v
 }

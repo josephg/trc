@@ -10,7 +10,7 @@ impl<'g> Fx<'g> {
 
     /// The symbol to bind for the identifier `sym` at `q`.
     #[inline(always)]
-    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if q < self.x0 { sym } else { self.own_sym(q) } }
+    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if q < crate::load::X0 { sym } else { self.own_sym(q) } }
     #[inline(never)]
     fn own_sym(&mut self, q: u32) -> u32 {
         let (sym, w) = (self.g.tok(q) >> 6, self.g.ctx(q));
@@ -22,7 +22,7 @@ impl<'g> Fx<'g> {
     }
     /// The variable (+ 1) that the identifier `sym` at `q` stands for, or 0.
     #[inline(always)]
-    pub(super) fn var_at(&self, q: u32, sym: u32) -> u32 { if q < self.x0 { self.scope[sym as usize] } else { self.scope_x(q) } }
+    pub(super) fn var_at(&self, q: u32, sym: u32) -> u32 { if q < crate::load::X0 { self.scope[sym as usize] } else { self.scope_x(q) } }
     /// The same if it is in an expansion. If its macro was defined in this fn, it sees
     /// the variables that were in scope there.
     #[inline(never)]
@@ -45,7 +45,7 @@ impl<'g> Fx<'g> {
     pub(super) fn label_at(&self, q: u32) -> Option<usize> {
         let g = self.g;
         let sym = g.tok(q) >> 6;
-        if q < self.x0 { return self.cx.iter().rposition(|c| c.label == sym); }
+        if q < crate::load::X0 { return self.cx.iter().rposition(|c| c.label == sym); }
         let mut w = g.ctx(q);
         let mut n = self.cx.len();
         loop {

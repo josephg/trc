@@ -1,4 +1,4 @@
-// The runtime of wasm programs, in the language itself: appended to the program's text (see `wasmlink`).
+// The runtime of wasm programs, in the language itself: one more file of every program, in a module without a name (see `load`).
 // What wasm lacks:
 #[allow(dead_code)]
 mod __derust_rt {

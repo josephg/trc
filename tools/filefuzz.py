@@ -210,7 +210,7 @@ FLAGS = ['--cfg', 'fz_on', '--cfg', 'fz="v"']
 def off(R): p = R.choice(OFF); return f'#[cfg({p})] ' if R.random() < .7 else f'#[cfg_attr({R.choice(ON)}, cfg({p}))] ' if R.random() < .6 else f'#[cfg({R.choice(ON)})] #[allow(unused)] #[cfg({p})] '
 def on(R): p = R.choice(ON); return f'#[cfg({p})] ' if R.random() < .7 else R.choice([f'#[cfg_attr({R.choice(OFF)}, cfg({R.choice(OFF)}), nope(1))] ', f'#[cfg_attr({R.choice(ON)}, cfg({p}))] '])
 STMTS = ['let x: Missing<u8, u8> = nope(1, |a, b| a);', '{ return nope; }', 'loop { break 5; }', 'nope! { } }', 'if a { b } else if c { d } else { e }', 'match x { A { b, .. } | C(b) => { } _ => 1 }', 'nope();', 'let Some(x) = y else { return };', 'for i in 0..3 { nope(i) }',
-    'macro_rules! p { ($($t:tt)*) => { 7 } }', 'macro_rules! nope ( () => { } );', 'x = |a, b| a as Map<u8, u8>;', 'match x { _ => 1 }?;', 'nope! { a }.b(|c, d| c);', '&raw const x;', 'union U { a: u8 }', 'fn f(a: B<{ 1 }>) -> C { }', 'use a::{b, c};', 'const X: A<{ 1 }> = { 2 };']
+    'macro_rules! p { ($($t:tt)*) => { 7 } }', 'macro_rules! nope ( () => { } );', 'nope(|a, b| a as Map<u8, u8>, 1);', 'match x { _ => 1 }?;', 'nope! { a }.b(|c, d| c);', '&raw const x;', 'union U { a: u8 }', 'fn f(a: B<{ 1 }>) -> C { }', 'use a::{b, c};', 'const X: A<{ 1 }> = { 2 };']
 ARMS = ['1 => |a, b| a + b,', '1 if a < b => |a: M<B, C>, d| -> M<B, C> { d },', '1 => match x { _ => |a, b| a }.c,', 'A { a, .. } | B(a, _) => { a }', '1 => x as M<B, C>,', '1 => { a } ']
 def cfgs(text, R, new, rate):
     T, eds = Toks(text), []

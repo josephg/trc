@@ -1,0 +1,379 @@
+//! Source files: finds, reads, lexes and walks them. Design: docs/design/crates.md, "Files".
+//!
+//! Text of files and tokens lie in one space each (`X0`). A file is lexed in one go or, if it is large, in chunks; each such stretch is a
+//! `Cut`, which knows where its text and where its tokens start. The root file comes first. What its `mod x;` name is read by threads that share a
+//! queue: whoever has walked a file queues what that names. `join` then puts all chunks in the order they would have if each file stood
+//! in the place of its `mod x;`, so numbers and messages depend neither on the schedule nor on what is in which file.
+use crate::{collect::{self, Chunk, Kid}, glob::*, lex::{self, k, kw, s, LexErr}, mac, par::{self, par}, util::{soon_used, Phase}};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, Mutex, OnceLock};
+
+/// Text of files lies below this offset, and their tokens and those of `PRELUDE` below this position; behind it what macros make.
+pub const X0: u32 = 1 << 27;
+/// NUL bytes behind each file, see `lex`.
+pub const PAD: usize = 256;
+/// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one before.
+const GAPS: usize = 1024;
+/// What a thread takes of text and of token space at a time.
+const PIECE: usize = 256 << 10;
+/// Files within files, as deep as they may be.
+const DEEP: u32 = 256;
+
+/// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
+pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ rank: AtomicU32, lines: OnceLock<Vec<u32>> }
+/// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
+pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, pub offs: OnceLock<Vec<u32>> }
+/// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
+#[derive(Clone, Copy)]
+enum Dir { File(&'static File), Path(u32) }
+pub struct Files {
+    /// End of the text and of the token space taken.
+    text: AtomicUsize, toks: AtomicUsize,
+    /// Sorted by `base`. `late`: of files that macros name.
+    pub cuts: Phase<Vec<&'static Cut>>, late: Mutex<Vec<&'static Cut>>,
+    dirs: Mutex<HashMap<u32, Dir>>,
+    /// The module with what the target adds to each program, or `NONE`.
+    pub rt: Phase<u32>,
+}
+
+/// A thread's own piece of text and token space.
+#[derive(Default)]
+struct Room { s: usize, e: usize, t: usize, te: usize }
+impl Room {
+    fn new(g: &G, n: usize) -> Room { let mut r = Room::default(); r.text(g, n); r.toks(g, n); r }
+    fn take(a: &AtomicUsize, n: usize) -> usize { let s = a.fetch_add(n, Relaxed); if s + n > X0 as usize - mac::PTOKS { fail(0, "too much source text"); } s }
+    fn text(&mut self, g: &G, n: usize) { self.s = Room::take(&g.files.text, n); self.e = self.s + n; }
+    fn toks(&mut self, g: &G, n: usize) { self.t = Room::take(&g.files.toks, n); self.te = self.t + n; }
+}
+
+/// Without a BOM, and where the tokens start: after a first line `#!..`, unless that is an attribute.
+fn head(g: &G, s: usize, e: usize) -> (usize, usize) {
+    let t = &g.src[..e + PAD];
+    let s = s + 3 * t[s..].starts_with(b"\xef\xbb\xbf") as usize;
+    if !t[s..].starts_with(b"#!") { return (s, s); }
+    let mut p = s + 2;
+    loop {
+        if t[p].is_ascii_whitespace() { p += 1; }
+        else if t[p..].starts_with(b"//") { while p < e && t[p] != b'\n' { p += 1; } }
+        else if t[p..].starts_with(b"/*") { let mut d = 0; loop { if p >= e { break; } if t[p..].starts_with(b"/*") { d += 1; p += 2; } else if t[p..].starts_with(b"*/") { d -= 1; p += 2; if d == 0 { break; } } else { p += 1; } } }
+        else { break; }
+    }
+    if t[p] == b'[' { return (s, s); }
+    (s, t[s..e].iter().position(|c| *c == b'\n').map_or(e, |n| s + n))
+}
+fn sym_text(g: &G, x: u32) -> String { String::from_utf8_lossy(&lex::str_bytes(g.lit(x), 0)).into() }
+fn join(dir: &str, x: &str) -> String { Path::new(dir).join(x).to_string_lossy().into() }
+fn dir_of(path: &str) -> String { Path::new(path).parent().map_or(String::new(), |p| p.to_string_lossy().into()) }
+/// Where the files of a module are: in the directory `.0`, or below it in one with the name `.1` if that is not 0 (that of a module in `x.rs`).
+type Place = (String, u32);
+/// The same for a module `name {..}` in such a one. `path`: symbol of its `#[path]`, or `NONE`.
+fn inner_dir(g: &G, (dir, rel): Place, name: u32, path: u32) -> Place {
+    if path != NONE { return (join(&dir, &sym_text(g, path)), 0); }
+    let dir = if rel != 0 { join(&dir, g.name(rel)) } else { dir };
+    (join(&dir, g.name(name)), 0)
+}
+
+/// A file to read: that of the module `name`, declared at `tok` in `up`.
+struct Task { id: usize, tok: u32, name: u32, path: u32, at: Place, up: &'static File }
+/// Opens the file of a module. Also returns the path, and its `rel`.
+fn open(g: &G, t: &Task) -> (std::fs::File, String, u32) {
+    let miss = |p: &str, e: std::io::Error| -> ! { fail(t.tok, format!("couldn't read `{p}`: {e}")) };
+    if t.path != NONE {
+        let p = join(&t.at.0, &sym_text(g, t.path));
+        return match std::fs::File::open(&p) { Ok(f) => (f, p, 0), Err(e) => miss(&p, e) };
+    }
+    let dir = if t.at.1 != 0 { join(&t.at.0, g.name(t.at.1)) } else { t.at.0.clone() };
+    let name = g.name(t.name);
+    let (a, b) = (join(&dir, &format!("{name}.rs")), join(&dir, &format!("{name}/mod.rs")));
+    match std::fs::File::open(&a) {
+        Ok(f) => { if Path::new(&b).exists() { fail(t.tok, format!("file for module `{name}` found at both \"{a}\" and \"{b}\"")); } (f, a, t.name) }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::File::open(&b) { Ok(f) => (f, b, 0), Err(e) if e.kind() == std::io::ErrorKind::NotFound => fail(t.tok, format!("file not found for module `{name}`: neither \"{a}\" nor \"{b}\"")), Err(e) => miss(&b, e) },
+        Err(e) => miss(&a, e),
+    }
+}
+/// Reads the file of a module into `room`. Also returns where its tokens start.
+fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
+    use std::io::Read;
+    let (mut f, path, rel) = open(g, t);
+    let mut u = Some(t.up);
+    while let Some(x) = u { if Path::new(&x.path) == Path::new(&path) { fail(t.tok, format!("circular modules: \"{path}\" contains itself")); } u = x.up; }
+    if t.up.deep >= DEEP { fail(t.tok, "modules in files are nested too deeply"); }
+    if room.e - room.s < 4096 + PAD { room.text(g, PIECE); }
+    let mut n = 0;
+    loop {
+        let cap = room.e - PAD - room.s;
+        // Nobody else reads or writes here.
+        let r = f.read(unsafe { std::slice::from_raw_parts_mut((g.src.as_ptr() as *mut u8).add(room.s + n), cap - n) }).unwrap_or_else(|e| fail(t.tok, format!("couldn't read `{path}`: {e}")));
+        n += r;
+        if r == 0 || n < cap { break; }
+        let size = f.metadata().map_or(0, |m| m.len() as usize).max(2 * n);
+        let old = room.s;
+        room.text(g, (size + PAD + 1).max(PIECE));
+        unsafe { std::ptr::copy_nonoverlapping(g.src.as_ptr().add(old), (g.src.as_ptr() as *mut u8).add(room.s), n); }
+    }
+    let (at, e) = (room.s, room.s + n);
+    room.s = (e + PAD).min(room.e);
+    let (s, p) = head(g, at, e);
+    let dir = dir_of(&path);
+    (Box::leak(Box::new(File { path, s, e, dir, rel, up: Some(t.up), deep: t.up.deep + 1, rank: u32::MAX.into(), lines: OnceLock::new() })), p)
+}
+/// Lexes a file in one go into `room`.
+fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
+    if room.te - room.t < file.e - p + 2 { room.toks(g, (file.e - p + 2).max(PIECE)); }
+    let base = room.t;
+    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).map_err(|e| lex_err(g, file, p, e))?;
+    utf8(g, file, p, file.e)?;
+    room.t += n + 1;
+    Ok(Box::leak(Box::new(Cut { s: p, e: file.e, base: base as u32, n: n as u32, file, offs: OnceLock::new() })))
+}
+/// Text must be UTF-8. The lexer sees that only outside of comments and literals.
+fn utf8(g: &G, file: &'static File, s: usize, e: usize) -> Result<(), CompileError> {
+    let t = &g.src[s..e];
+    if t.is_ascii() { return Ok(()); }
+    std::str::from_utf8(t).map(|_| ()).map_err(|x| CompileError { tok: 0, msg: "the file is not valid UTF-8".into(), at: Some((file, s + x.valid_up_to())) })
+}
+/// The error with its place, which for some takes another go.
+fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
+    let mut buf: Vec<u32> = Vec::with_capacity(file.e - p + 2);
+    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), None).err().unwrap_or(e);
+    CompileError { tok: 0, msg: e.1.into(), at: Some((file, e.0)) }
+}
+
+/// What came of a file: its chunks, and the number of the first of the files it names.
+type Got = Result<(&'static File, Vec<Chunk>, usize), CompileError>;
+struct Work<'g> { g: &'g G, queue: Mutex<Vec<Task>>, /* tasks not finished */ left: AtomicUsize, /* large ones are done one by one */ large: Mutex<Vec<(usize, &'static File, usize)>>, size: usize, ids: AtomicUsize, bytes: AtomicUsize, got: Mutex<Vec<(usize, Got)>>, cuts: Mutex<Vec<&'static Cut>> }
+impl Work<'_> {
+    /// Queues the files that `chunks` of `file` name. They get numbers in a row, from the one returned on.
+    fn kids(&self, file: &'static File, chunks: &[Chunk]) -> usize {
+        let n = chunks.iter().filter(|c| c.kid.is_some()).count();
+        if n == 0 { return 0; }
+        let (first, mut id, mut l, mut around) = (self.ids.fetch_add(n, Relaxed), 0, Vec::with_capacity(n), vec![]);
+        for c in chunks {
+            c.around(&mut around);
+            let Some(Kid { tok, name, path }) = c.kid else { continue };
+            // The last one is the module itself.
+            let at = around[..around.len() - 1].iter().fold((file.dir.clone(), file.rel), |d, x| inner_dir(self.g, d, x.0, x.1));
+            l.push(Task { id: first + id, tok, name, path, at, up: file });
+            id += 1;
+        }
+        self.left.fetch_add(n, SeqCst);
+        // The one on top of the queue is the first: this does not matter.
+        l.reverse();
+        self.queue.lock().unwrap().extend(l);
+        first
+    }
+    fn one(&self, t: &Task, room: &mut Room, got: &mut Vec<(usize, Got)>, cuts: &mut Vec<&'static Cut>) {
+        let g = self.g;
+        let r = guard(|| {
+            let (file, p) = read(g, t, room);
+            self.bytes.fetch_add(file.e - file.s, Relaxed);
+            if file.e - p > self.size { self.large.lock().unwrap().push((t.id, file, p)); return None; }
+            Some(lex_whole(g, file, p, room).and_then(|c| { cuts.push(c); guard(|| { let l = collect::walk(g, c.base, c.base + c.n, collect::FILE); let k = self.kids(file, &l); (file, l, k) }) }))
+        });
+        if let Some(r) = r.unwrap_or_else(|e| Some(Err(e))) { got.push((t.id, r)); }
+        self.left.fetch_sub(1, SeqCst);
+    }
+    /// Works on the queue until all is done, or `stop` says so.
+    fn run(&self, stop: impl Fn(&Vec<Task>) -> bool) {
+        let (mut room, mut got, mut cuts) = (Room::default(), vec![], vec![]);
+        loop {
+            let t = { let mut q = self.queue.lock().unwrap(); if stop(&q) { break; } q.pop() };
+            match t { Some(t) => self.one(&t, &mut room, &mut got, &mut cuts), None => { if self.left.load(SeqCst) == 0 { break; } std::thread::yield_now(); } }
+        }
+        self.got.lock().unwrap().extend(got);
+        self.cuts.lock().unwrap().extend(cuts);
+    }
+}
+
+/// Where to cut the text: after a `}` in column 0. One thread takes it whole: then its tokens lie together, on huge pages where there are any.
+fn chunks(src: &[u8], s0: usize, len: usize, threads: usize) -> Vec<(usize, usize)> {
+    // `CHUNK` is for tests: chunks of a few bytes. There is room for `GAPS` of them.
+    let want = small().unwrap_or(if threads > 1 { ((len - s0) / (threads * 4)).clamp(64 << 10, 256 << 10) } else { usize::MAX }).max((len - s0) / (GAPS - 2));
+    let (mut v, mut s) = (vec![], s0);
+    while s < len || v.is_empty() {
+        let mut e = s.saturating_add(want).min(len);
+        while e < len && !(e > s0 + 2 && src[e - 1] == b'\n' && src[e - 2] == b'}' && src[e - 3] == b'\n') { e += 1; }
+        v.push((s, e)); s = e;
+    }
+    v
+}
+fn small() -> Option<usize> { static C: OnceLock<Option<usize>> = OnceLock::new(); *C.get_or_init(|| std::env::var("CHUNK").ok().and_then(|x| x.parse().ok())) }
+/// Joins separately lexed chunks: links them with GAP tokens and pairs brackets across them. Only a
+/// module body may span chunks; anything else means a bad split point.
+fn stitch(toks: *mut u32, cuts: &[Cut], res: Vec<lex::Loose>) -> bool {
+    let mut open: Vec<usize> = vec![];
+    for (i, l) in res.into_iter().enumerate() {
+        let (base, n) = (cuts[i].base as usize, cuts[i].n as usize);
+        unsafe {
+            for c in l.close { let (Some(o), c) = (open.pop(), base + c as usize) else { return false }; if c - o >= 1 << 26 { return false; } *toks.add(o) = lex::tok(k::LC, (c - o) as u32); }
+            for o in l.open { let o = o as usize; if *toks.add(base + o) != k::LC || o < 2 || *toks.add(base + o - 2) != kw(s::MOD) { return false; } open.push(base + o); }
+            if let Some(c) = cuts.get(i + 1) { *toks.add(base + n) = lex::tok(k::GAP, c.base - cuts[i].base - n as u32); }
+        }
+    }
+    open.is_empty()
+}
+/// Lexes a file in chunks and walks the items in each; its text from `p` on, the tokens to `base` and after. If anything is wrong and there are several, then maybe with the guess
+/// where to cut, and all is done again in one piece: so errors never depend on the number of threads.
+fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, start: u8, cuts: &mut Vec<&'static Cut>) -> Result<Vec<Chunk>, CompileError> {
+    let mut l = chunks(g.src, p, file.e, threads);
+    loop {
+        let one = l.len() == 1;
+        let tp = g.toks as usize;
+        let at = |i: usize| base + l[i].0 - p + i;
+        let res = par::map(threads, l.len(), |_| (), |_, i| {
+            let ((s, e), base, mut open) = (l[i], at(i), lex::Loose::default());
+            let out = unsafe { (tp as *mut u32).add(base) };
+            if !one { soon_used(out as *mut u8, (e - s) / 2); }
+            let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) })?;
+            if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
+            Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }))))
+        });
+        let (mut loose, mut walks, mut bad, mut done) = (vec![], vec![], None, vec![]);
+        for (i, r) in res.into_iter().enumerate() {
+            let mut add = |n: usize| done.push(Cut { s: l[i].0, e: l[i].1, base: at(i) as u32, n: n as u32, file, offs: OnceLock::new() });
+            match r {
+                Ok((n, x, Ok(w))) => { add(n); loose.push(x); walks.push(w); }
+                Ok((n, _, Err(e))) => { add(n); bad = Some(e); break; }
+                Err(e) => { bad = Some(if one { lex_err(g, file, p, e) } else { CompileError { tok: 0, msg: String::new(), at: None } }); break; }
+            }
+        }
+        if one || bad.is_none() && stitch(g.toks as *mut u32, &done, loose) {
+            for c in done { cuts.push(Box::leak(Box::new(c))); }
+            if let Some(e) = bad { return Err(e); }
+            // Is the whole file cut out?
+            if walks[0][0].off { walks.truncate(1); }
+            return Ok(walks.into_iter().flatten().collect());
+        }
+        l = vec![(p, file.e)];
+    }
+}
+
+impl Files {
+    pub fn new(len: usize) -> Files {
+        let end = (len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
+        Files { text: end.into(), toks: end.into(), cuts: Phase::new(vec![]), late: Default::default(), dirs: Default::default(), rt: Phase::new(NONE) }
+    }
+    /// All files that were read, in the order of the source.
+    pub fn list(&self) -> Vec<&'static File> {
+        let late = self.late.lock().unwrap();
+        let mut l: Vec<&File> = self.cuts.iter().chain(late.iter()).map(|c| c.file).collect();
+        l.sort_by_key(|f| (f.rank.load(Relaxed), &f.path)); l.dedup_by_key(|f| (f.rank.load(Relaxed), &f.path));
+        l
+    }
+}
+/// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
+pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
+    if len > X0 as usize - mac::PTOKS - GAPS - PAD { fail(0, "file too large"); }
+    let (s, p) = head(g, 0, len);
+    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: len, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new() }));
+    let all = g.files.cuts.get_mut();
+    g.files.dirs.lock().unwrap().insert(ROOT, Dir::File(root));
+    let mut chunks = lex_all(g, root, p, p, *threads, collect::CRATE, all)?;
+    if chunks.iter().any(|c| c.kid.is_some()) {
+        let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if more || *threads > 1 { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
+        w.kids(root, &chunks);
+        // A small crate is read before the others have woken up.
+        w.run(|q| q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
+        if more && !w.queue.lock().unwrap().is_empty() { *threads = 8; }
+        loop {
+            if w.left.load(SeqCst) != 0 { par(*threads, |_| w.run(|_| false)); }
+            let l = std::mem::take(&mut *w.large.lock().unwrap());
+            if l.is_empty() { break; }
+            for (id, file, p) in l {
+                let r = guard(|| { let base = Room::take(&g.files.toks, file.e - p + GAPS); if more { *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10))); } base })
+                    .and_then(|base| lex_all(g, file, p, base, *threads, collect::FILE, all)).map(|l| { let k = w.kids(file, &l); (file, l, k) });
+                w.got.lock().unwrap().push((id, r));
+            }
+        }
+        if more { *threads = (*threads).min(1 + w.bytes.load(Relaxed) / (32 << 10)); }
+        all.extend(w.cuts.into_inner().unwrap());
+        all.sort_unstable_by_key(|c| c.base);
+        let mut got = w.got.into_inner().unwrap();
+        got.sort_unstable_by_key(|x| x.0);
+        let mut got: Vec<Option<Got>> = got.into_iter().map(|x| Some(x.1)).collect();
+        chunks = in_order(g, chunks, 0, &mut got)?;
+    }
+    if !rt.is_empty() {
+        let mut room = Room::new(g, rt.len() + PAD);
+        let (s, e) = (room.s, room.s + rt.len());
+        unsafe { std::ptr::copy_nonoverlapping(rt.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), rt.len()); }
+        let file: &'static File = Box::leak(Box::new(File { path: "<runtime>".into(), s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: (u32::MAX - 1).into(), lines: OnceLock::new() }));
+        let c = lex_whole(g, file, s, &mut room)?;
+        all.push(c); all.sort_unstable_by_key(|c| c.base);
+        chunks.extend(collect::walk(g, c.base, c.base + c.n, collect::EXTRA));
+    }
+    Ok(chunks)
+}
+/// Puts the chunks of all files in the order of the source, or returns the first error in it. `first`: the number of the first file that `chunks` name.
+fn in_order(g: &G, chunks: Vec<Chunk>, first: usize, got: &mut [Option<Got>]) -> Result<Vec<Chunk>, CompileError> {
+    let mut out: Vec<Chunk> = vec![];
+    let mut rank = 0;
+    // What is left of the files around.
+    let mut stack = vec![(chunks.into_iter(), first)];
+    while let Some((l, next)) = stack.last_mut() {
+        let Some(c) = l.next() else { stack.pop(); continue };
+        let kid = c.kid.is_some();
+        out.push(c);
+        if !kid { continue; }
+        *next += 1;
+        let (file, mut l, k) = got[*next - 1].take().unwrap()?;
+        rank += 1;
+        file.rank.store(rank, Relaxed);
+        // `#![cfg]` takes the whole module away.
+        if l[0].off { out.last_mut().unwrap().unname(); }
+        l[0].file = Some(file);
+        stack.push((l.into_iter(), k));
+    }
+    let _ = g;
+    Ok(out)
+}
+impl G {
+    /// Notes where modules have their files: chunk `c` starts in module `cur`, and `num` gives the number of one of its modules.
+    pub fn note_dirs(&self, c: &Chunk, cur: u32, num: impl Fn(u32) -> u32) {
+        if c.file.is_none() && c.paths.is_empty() { return; }
+        let mut d = self.files.dirs.lock().unwrap();
+        if let Some(f) = c.file { d.insert(cur, Dir::File(f)); }
+        for &(m, p) in &c.paths { d.insert(num(m), Dir::Path(p)); }
+    }
+    /// The same for module `m` that a macro made, with `#[path]`.
+    pub fn note_path(&self, m: u32, path: u32) { self.files.dirs.lock().unwrap().insert(m, Dir::Path(path)); }
+    /// Reads the file of module `m`, called `name`, that a macro declared at `tok` in module `up`. Returns where its tokens start and end.
+    pub fn load_late(&self, m: u32, up: u32, name: u32, path: u32, tok: u32) -> (u32, u32) {
+        let mut around = vec![];
+        let (mut x, mut file) = (up, None);
+        let mut at = loop {
+            let d = self.files.dirs.lock().unwrap().get(&x).copied();
+            match d { Some(Dir::File(f)) => { file.get_or_insert(f); break (f.dir.clone(), f.rel); } Some(Dir::Path(p)) => around.push((0, p)), None => around.push((self.modules[x as usize].name, NONE)) }
+            x = self.modules[x as usize].parent;
+        };
+        for (n, p) in around.into_iter().rev() { at = inner_dir(self, at, n, p); }
+        let mut room = Room::new(self, 4096 + PAD);
+        let (file, p) = read(self, &Task { id: 0, tok, name, path, at, up: file.unwrap() }, &mut room);
+        room.te = room.t;
+        let c = lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
+        self.files.late.lock().unwrap().push(c);
+        self.files.dirs.lock().unwrap().insert(m, Dir::File(file));
+        (c.base, c.base + c.n)
+    }
+    /// The stretch of source with the token at `q`, if it has any.
+    pub fn cut(&self, q: u32) -> Option<&'static Cut> {
+        let has = |c: &&&'static Cut| q - c.base <= c.n;
+        let i = self.files.cuts.partition_point(|c| c.base <= q);
+        if i != 0 { if let Some(c) = Some(&self.files.cuts[i - 1]).filter(has) { return Some(c); } }
+        self.files.late.lock().unwrap().iter().filter(|c| c.base <= q).find(has).copied()
+    }
+    /// For sorting by place in the source: the order in which files were read, and so of tokens in different ones, is not always the same.
+    pub fn order(&self, q: u32) -> (u32, &'static str, u32) { match self.cut(q) { None => (if q == NONE { NONE } else { 0 }, "", q), Some(c) => { let r = c.file.rank.load(Relaxed); (r, if r == u32::MAX { &c.file.path } else { "" }, q - if r == u32::MAX { c.base } else { 0 }) } } }
+    /// Line and column at offset `o` of `file`.
+    pub fn line(&self, file: &File, o: usize) -> (usize, usize) {
+        // The number of newlines before each block.
+        const B: usize = 4096;
+        let count = |s: &[u8]| s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as usize).sum::<usize>();
+        let t = &self.src[file.s..file.e];
+        let o = (o - file.s).min(t.len());
+        let l = file.lines.get_or_init(|| { let mut n = 0; t.chunks(B).chain([&[][..]]).map(|s| { let m = n; n += count(s) as u32; m }).collect() });
+        let a = t[..o].iter().rposition(|c| *c == b'\n').map_or(0, |a| a + 1);
+        (1 + l[o / B] as usize + count(&t[o / B * B..o]), String::from_utf8_lossy(&t[a..o]).chars().count() + 1)
+    }
+}

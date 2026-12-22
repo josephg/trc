@@ -173,7 +173,7 @@ pub struct G {
     pub toks: *const u32,
     pub syms: Phase<Syms>,
     pub path: String,
-    pub chunks: Phase<Vec<(usize, usize, usize)>>, // (byte start, byte end, token count); token base == byte start
+    pub files: crate::load::Files,
     pub tys: VArr<Tk>,
     pub lay: VArr<u64>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
     pub tylist: VArr<Ty>,
@@ -243,8 +243,7 @@ pub struct G {
     pub nstr1: Phase<u32>,
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
-    /// Macros: tokens from position `x0` on are expansions, each with a `side` word. See `mac`.
-    pub x0: u32,
+    /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
     pub side: Phase<*mut u32>,
     pub mac: Box<Shared>,
     pub cfg: crate::cfg::Cfg,
@@ -379,15 +378,16 @@ impl Entry<'_> {
     pub fn release(self, ns: usize) { self.update(ns, |w| if dk(w as u32) != d::IMPORT { None } else if w >> 32 == 1 { Some(0) } else { Some(w - (1 << 32)) }); }
 }
 
-pub struct CompileError { pub tok: u32, pub msg: String }
+/// `at`: file and offset, if there is no token at the place.
+pub struct CompileError { pub tok: u32, pub msg: String, pub at: Option<(&'static crate::load::File, usize)> }
 #[cold]
 pub fn fail(tok: u32, msg: impl Into<String>) -> ! {
-    std::panic::resume_unwind(Box::new(CompileError { tok, msg: msg.into() }))
+    std::panic::resume_unwind(Box::new(CompileError { tok, msg: msg.into(), at: None }))
 }
 
 /// Runs `f`; an error comes back as one.
 pub fn guard<R>(f: impl FnOnce() -> R) -> Result<R, CompileError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}") } } })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| match e.downcast::<CompileError>() { Ok(c) => *c, Err(e) => { let m = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); CompileError { tok: 0, msg: format!("internal compiler error: {m}"), at: None } } })
 }
 
 impl G {
