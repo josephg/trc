@@ -302,8 +302,18 @@ fn signatures(g: &'static G, threads: usize) {
         for &(n, x) in &im.items {
             if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; } else { g.consts.at(di(x)).self_ty = ty; g.patsym.set(n as usize, 1); }
             let e = g.names.get_mut().slot(TYOWN | owner, n);
-            if e.val != 0 { fail(im.ty_tok, format!("duplicate definitions with name `{}`", g.name(n))); }
-            e.val = x;
+            if e.val == 0 { e.val = x; continue; }
+            // Another impl has the name too: fine if it is for different arguments.
+            let old = if dk(e.val) == d::CANDS { di(e.val) as u32 } else { let c = g.cands.push(Cand { def: e.val, next: 0 }); e.val = mkdef(d::CANDS, c); c };
+            let mut c = old;
+            loop {
+                let Cand { def, next } = g.cands[c as usize];
+                let st = match dk(def) { d::FN => g.fns[di(def)].self_ty, d::CONST => g.consts[di(def)].self_ty, _ => ty };
+                if fx.overlap(st, ty) { fail(im.ty_tok, format!("duplicate definitions with name `{}`", g.name(n))); }
+                if next == 0 { break; }
+                c = next - 1;
+            }
+            g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
         }
     }
     subt("impls");

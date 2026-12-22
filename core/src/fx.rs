@@ -236,6 +236,79 @@ impl<'g> Fx<'g> {
         let st = self.inst(f.self_ty, gv);
         (gv, self.unify(st, own))
     }
+    /// Can header type `p` of an impl, whose parameters are bound in `ltl[gv..]` (`NONE` = not yet), be `t`? 0 no, 1 maybe, 2 yes.
+    /// Changes nothing but those bindings.
+    fn mat(&mut self, p: Ty, t: Ty, gv: u32) -> u8 {
+        let t = self.sh(t);
+        if (p | t) & LOCAL == 0 && !self.g.hasp(p) { return (p == t) as u8 * 2; }
+        if mods(p) != 0 {
+            if mods(t) == 0 { return self.is_var(t) as u8; }
+            let ((kp, ip), (kt, it)) = (self.g.deref(p), self.g.deref(t));
+            return if kp == kt { self.mat(ip, it, gv) } else { 0 };
+        }
+        if let Tk::Param(i) = self.g.tys[p as usize] {
+            let s = (gv + i) as usize;
+            if self.ltl[s] == NONE { self.ltl[s] = t; return 2; }
+            return self.same(self.ltl[s], t);
+        }
+        if mods(t) != 0 { return 0; }
+        let (a, b, n) = match (self.lk(p), self.lk(t)) {
+            (_, Lt::Var) => return 1,
+            (_, Lt::IntVar) => return is_int(p) as u8,
+            (Lt::Array(e, n), Lt::Array(f, m)) => return if n == m { self.mat(e, f, gv) } else { 0 },
+            (Lt::Slice(e), Lt::Slice(f)) => return self.mat(e, f, gv),
+            (Lt::App(d, a, n), Lt::App(e, b, _)) if d == e => (a, b, n),
+            (Lt::Tuple(a, n), Lt::Tuple(b, m)) if n == m => (a, b, n),
+            _ => return (p == t) as u8 * 2,
+        };
+        let mut r = 2;
+        for i in 0..n { let (e, f) = (self.g.tylist[(a + i) as usize], self.telem(t, b, i)); r = r.min(self.mat(e, f, gv)); if r == 0 { break; } }
+        r
+    }
+    /// Are two types equal? 0 no, 1 maybe, 2 yes.
+    fn same(&self, a: Ty, b: Ty) -> u8 {
+        let (a, b) = (self.sh(a), self.sh(b));
+        if a == b { return 2; }
+        if (a | b) & LOCAL == 0 { return 0; }
+        if mods(a) != 0 && mods(b) != 0 { let ((ka, ia), (kb, ib)) = (self.g.deref(a), self.g.deref(b)); return if ka == kb { self.same(ia, ib) } else { 0 }; }
+        if self.is_var(a) || self.is_var(b) { return 1; }
+        if mods(a) | mods(b) != 0 { return 0; }
+        let (s, u, n) = match (self.lk(a), self.lk(b)) {
+            (Lt::IntVar, Lt::IntVar) => return 1,
+            (Lt::IntVar, _) => return is_int(b) as u8,
+            (_, Lt::IntVar) => return is_int(a) as u8,
+            (Lt::Array(x, n), Lt::Array(y, m)) => return if n == m { self.same(x, y) } else { 0 },
+            (Lt::Slice(x), Lt::Slice(y)) => return self.same(x, y),
+            (Lt::App(d, s, n), Lt::App(e, u, _)) if d == e => (s, u, n),
+            (Lt::Tuple(s, n), Lt::Tuple(u, m)) if n == m => (s, u, n),
+            _ => return 0,
+        };
+        (0..n).map(|i| self.same(self.telem(a, s, i), self.telem(b, u, i))).min().unwrap_or(2)
+    }
+    /// Could two impl headers, each over its own parameters, be the same type?
+    pub fn overlap(&mut self, a: Ty, b: Ty) -> bool {
+        self.lt.clear(); self.ltl.clear();
+        let (x, y) = (self.fresh(t::NPARAM), self.fresh(t::NPARAM));
+        let (a, b) = (self.inst(a, x), self.inst(b, y));
+        self.unify(a, b)
+    }
+    /// The one candidate in list `x` that is defined for type `ty` (`NONE`: not known).
+    #[cold]
+    fn pick(&mut self, x: Def, ty: Ty, tk: u32) -> Def {
+        let mut r = 0;
+        let mut c = di(x) as u32 + 1;
+        while c != 0 {
+            let Cand { def, next } = self.g.cands[c as usize - 1];
+            let st = if dk(def) == d::FN { self.g.fns[di(def)].self_ty } else { self.g.consts[di(def)].self_ty };
+            let gv = self.ltl.len() as u32;
+            self.ltl.resize(self.ltl.len() + t::NPARAM as usize, NONE);
+            let ok = ty == NONE || self.mat(st, ty, gv) != 0;
+            self.ltl.truncate(gv as usize);
+            if ok { if r != 0 { fail(tk, "multiple applicable items in scope"); } r = def; }
+            c = next;
+        }
+        r
+    }
     fn fresh_more(&mut self, n: u32) { for _ in 0..n { let v = self.newvar(false); self.ltl.push(v); } }
     /// Copies the arguments of applied type `t` to consecutive `ltl` slots.
     fn app_args(&mut self, t: Ty) -> u32 {
@@ -927,7 +1000,8 @@ impl<'g> Fx<'g> {
             if ty == t::NEVER { self.group_skip(); return e; }
             if mods(ty) == 0 {
                 if let Some(a) = self.adt_of(ty) {
-                    let x = self.assoc(self.g.adts[a as usize].ty, name);
+                    let mut x = self.assoc(self.g.adts[a as usize].ty, name);
+                    if dk(x) == d::CANDS { x = self.pick(x, ty, nt); }
                     if dk(x) == d::FN {
                         let f = &self.g.fns[di(x)];
                         if !f.has_self { fail(nt, "associated function called as a method"); }
@@ -1045,7 +1119,7 @@ impl<'g> Fx<'g> {
                 self.targs = l;
             }
             if self.t() != k::PATH {
-                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } let r = self.g.names.get(TYOWN | ty, t >> 6).val; return P::Def(0, r); }
+                if dk(cur) == d::TYPE { let ty = di(cur) as u32; if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); } return P::Def(0, r); }
                 return P::Def(self.member(cur, t >> 6, 0), self.member(cur, t >> 6, 1));
             }
             cur = self.member(cur, t >> 6, 0);
