@@ -73,7 +73,7 @@ pub fn mods(t: Ty) -> u32 { t >> 24 }
 pub fn is_ptr(t: Ty) -> bool { mods(t) != 0 }
 #[inline]
 pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::U128 - t::I128 }
-/// The signature of a fn pointer: parameters, result, and as many `CABI` as this says: 1 `extern "C"`, 2 `unsafe`, 3 both. The place of the result.
+/// The signature of a fn pointer: parameters, result, and as many `CABI` as this says: 1 `extern "C"`, 2 `unsafe`, 4 `...`, or a sum of these. The place of the result.
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
 #[inline]
 pub fn is_float(t: Ty) -> bool { t.wrapping_sub(t::F32) <= 1 }
@@ -699,7 +699,9 @@ impl G {
     pub fn ftok(&self, f: u32) -> u32 { if f & CLOF != 0 { self.clos[(f & !CLOF) as usize].tok } else { self.fns[f as usize].sig } }
     pub fn tuple_of(&self, t: Ty) -> &[Ty] { let Tk::Tuple(a, n) = self.tys[t as usize] else { unreachable!() }; self.tylist.slice(a as usize, n as usize) }
     /// Of a fn pointer: parameters, result, and is it `extern "C"`?
-    pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, bool) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m & 1 != 0) }
+    pub fn ptr_sig(&self, l: Ty) -> (&[Ty], Ty, u8) { let l = self.tuple_of(l); let (n, m) = marks(l); (&l[..n], l[n], m) }
+    /// For a call of a pointer to a C fn with signature `l`: what `cabi::callee` says. `rest`: the types of what is behind its parameters.
+    pub fn ptr_csig(&self, l: Ty, rest: &[Ty]) -> Option<crate::cabi::CFn> { let (p, r, m) = self.ptr_sig(l); (m & 1 != 0).then(|| ([p, rest].concat(), r, if m & 4 != 0 { p.len() as u32 } else { NONE })) }
     /// Skips the name of an ABI, which must be C's.
     pub fn abi(&self, p: u32) -> u32 {
         let t = self.tok(p);
@@ -715,7 +717,7 @@ impl G {
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
         match self.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, _) = self.ptr_sig(l); if marks(self.tuple_of(l)).1 != 0 { return None; } Some((3, self.intern_tuple(p), r)) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); if m != 0 { return None; } Some((3, self.intern_tuple(p), r)) }
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi || f.unsaf { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
             _ => None,
@@ -1498,7 +1500,7 @@ impl G {
             Tk::Val(ty, a, b) if is_wide(ty) => { let v = self.num(a) as u64 as u128 | (self.num(b) as u64 as u128) << 64; if ty == t::I128 { (v as i128).to_string() } else { v.to_string() } }
             Tk::Val(ty, lo, hi) => { let v = lo as i64 | (hi as i64) << 32; if ty == t::BOOL { (v != 0).to_string() } else if ty == t::CHAR { char::from_u32(lo).map_or("?".into(), |c| format!("{c:?}")) } else if ty >= t::U8 { (v as u64).to_string() } else { v.to_string() } }
             Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, o) = self.own_split(it, a); let own = if o == t::UNIT { String::new() } else { format!("<{}>", self.tuple_of(o).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }; format!("<{} as {}>::{}{own}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
-            Tk::FnPtr(l) => { let (p, r, c) = self.ptr_sig(l); format!("{}{}fn({}){}", if marks(self.tuple_of(l)).1 & 2 != 0 { "unsafe " } else { "" }, if c { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); format!("{}{}fn({}{}){}", if m & 2 != 0 { "unsafe " } else { "" }, if m & 1 != 0 { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if m & 4 == 0 { "" } else if p.is_empty() { "..." } else { ", ..." }, if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
             Tk::FnDef(f, _) => format!("fn item {{{}}}", self.name(self.fns[f as usize].name)), Tk::Closure(..) => "{closure}".into(),
             Tk::App(d, a, n) => format!("{}<{}>", self.name(self.adts[d as usize].name), self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
         }

@@ -721,7 +721,7 @@ impl<'g> Fx<'g> {
         let old = self.binds.len();
         let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.g.syms.find("unboxed_closures").is_none() && !self.g.in_core(self.module) { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if tr.wrapping_sub(FNONCE) <= FN - FNONCE && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
-            let a = self.ty_list();
+            let a = self.ty_list(false);
             let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT };
             self.impls = im;
             self.used = true; self.binds.push((s::OUTPUT, r, t::UNIT, 0));
@@ -740,15 +740,15 @@ impl<'g> Fx<'g> {
     fn life(&mut self) { self.lf |= 1; self.g.life(self.p); if self.inbody && self.t() >> 6 >= crate::lex::NKW { self.g.lifes.lock().unwrap().push(self.p); } self.p += 1; }
     fn for_lifetimes(&mut self) -> bool { let r = self.t() == kw(s::FOR) && self.at_lt(1); if r { self.p = self.g.skip_angles(self.p + 1); } r }
     /// `(T, U)`, as a list.
-    fn ty_list(&mut self) -> Vec<Ty> {
+    fn ty_list(&mut self, vari: bool) -> Vec<Ty> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let mut l = vec![];
         while self.p < end {
             if self.t() == k::HASH { self.elem(); continue; }
-            if self.t() == k::DOT2 { self.err("unsupported: pointer to a C-variadic function"); }
             // Names of parameters mean nothing.
             if self.peek(1) == k::COLON && (self.t() & 63 == k::IDENT || self.t() == kw(s::UNDERSCORE)) { self.p += 2; }
+            if vari && self.t() == k::DOT2 && self.peek(1) == k::DOT { let q = self.p; self.p += 2; self.eat(k::COMMA); if self.p != end { fail(q, "`...` must be the last argument of a C-variadic function"); } break; }
             l.push(self.ty_unsized());
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
         }
@@ -2902,7 +2902,7 @@ impl<'g> Fx<'g> {
     /// The arguments behind the parameters of a variadic fn; their types.
     #[cold]
     #[inline(never)]
-    fn c_rest(&mut self) -> Vec<Ty> {
+    pub(crate) fn c_rest(&mut self) -> Vec<Ty> {
         let mut l = vec![];
         while self.t() != k::RP {
             if self.t() == k::HASH { self.elem(); if self.t() == k::RP { break; } }
@@ -4040,6 +4040,7 @@ impl<'g> Fx<'g> {
         (self.d.ext, self.d.under) = (false, false);
         let mut want = if want == NONE { self.newvar(false) } else { want };
         let mut label = TRY;
+        if self.t() & 63 == k::LC && self.g.crates.last().unwrap().edition == "2015" && self.g.own(tk) { fail(tk, "cannot find struct, variant or union type `try` in this scope: in edition 2015 it is a name"); }
         self.g.needs(self.p - 1, if self.t() & 63 == k::LC { crate::mac::TRYB } else { crate::mac::TRYH });
         if self.t() & 63 != k::LC { self.p += 1; label = TRYBIKE; want = self.ty(); }
         if self.kind_of_try(want).is_none() && !self.is_var(want) { fail(tk, "a `try` block must return `Result` or `Option`"); }
@@ -4921,8 +4922,11 @@ impl<'g> Fx<'g> {
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 if self.inbody { self.g.lifes.lock().unwrap().push(self.p); }
                 let im = std::mem::replace(&mut self.impls, 0);
-                let mut l = self.ty_list();
-                l.push(if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT }); let n = l.len() + c as usize + 2 * u as usize; l.resize(n, t::CABI);
+                let end = self.p + (self.t() >> 6);
+                let mut l = self.ty_list(true);
+                let v = { let e = end - (self.g.tok(end - 1) == k::COMMA) as u32; self.g.tok(e - 1) == k::DOT && self.g.tok(e - 2) == k::DOT2 };
+                if v && !c { fail(end - 1, "C-variadic functions must have a compatible calling convention, like `C`"); }
+                l.push(if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT }); let n = l.len() + c as usize + 2 * u as usize + 4 * v as usize; l.resize(n, t::CABI);
                 self.impls = im;
                 let l = self.tuple(&l); self.mkfnptr(l)
             }

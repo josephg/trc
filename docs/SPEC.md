@@ -40,8 +40,8 @@ A program is a tree of UTF-8 files (4.7); the one given to the compiler is the c
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
 `extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures and ABIs other than C's are errors.
 
-Declared fns may be **variadic**, `fn printf(f: *const c_char, ...) -> c_int;`. Behind the parameters a call passes any number of integers of 32 or 64 bits, `char`s, `f64`s, enums like C's, thin pointers and references;
-`f32`, `bool`, integers of 8 and 16 bits and fn items are errors as in rustc (E0617), which wants casts, not promotions. Unsupported, though valid: other types there (128 bits, aggregates), pointers to variadic fns, and
+Declared fns may be **variadic**, `fn printf(f: *const c_char, ...) -> c_int;`, and so may pointers to them, `unsafe extern "C" fn(*const c_char, ...) -> c_int`. Behind the parameters a call passes any number of integers of 32 or 64 bits, `char`s, `f64`s, enums like C's, thin pointers and references;
+`f32`, `bool`, integers of 8 and 16 bits and fn items are errors as in rustc (E0617), which wants casts, not promotions. Unsupported, though valid: other types there (128 bits, aggregates), and
 defining them (unstable in rustc).
 
 ```rust
@@ -711,7 +711,7 @@ variant's fields for enums). References and raw pointers never drop.
   (`Copy` is part of `Clone`), and not the other way round. For types that both fit, the special one is taken, also while inference is not done, which may settle a variable. What an impl leaves out it has from the impl right above, and so on,
   and last from the trait. It may only replace what the impl right above has itself and marks `default` (E0520). In generic code a `default` associated type or const is not known, as another impl may have another.
   An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported. Not checked: that an impl depends on lifetimes, and what else `min_specialization` forbids.
-- **`try` blocks** (unstable; core uses them): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
+- **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
   is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.

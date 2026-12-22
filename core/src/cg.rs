@@ -662,12 +662,13 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline(never)]
     pub fn call_val(&mut self, g: &G, b: &Ir, c: u32) -> (u32, (Ref, u32), u32) {
         let (f, s, n) = b.gcalls[(c & !GENF) as usize];
-        let mut t = if n == TUPLE { g.tuple_of(res(g, b.ltres, s))[0] } else { b.gargs[s as usize] };
+        let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
+        let (mut t, rest) = (l[0], &l[1..]);
         let a = self.fl[0].0;
         let mut d = 0;
         while mods(t) != 0 { t = g.deref(t).1; d += 1; }
         match g.tys[t as usize] {
-            Tk::FnPtr(l) => { let (p, r, c) = g.ptr_sig(l); if c { self.csig = Some((p.to_vec(), r, NONE)); } self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
+            Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f == FCALL) as u32), 0) }
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
