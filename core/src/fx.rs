@@ -1570,13 +1570,15 @@ impl<'g> Fx<'g> {
         let lty = e.ty;
         let clean = self.pos() == n0;
         self.p += 1;
+        let at = self.p;
+        if t != k::EQ && self.on() && !self.prim(lty) { return self.over_assign(t, e); }
         let mut path = if DR { self.path_at(e) } else { NONE };
         if !clean && DR { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
         if !clean { self.b.insts.truncate(n0 as usize); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
         let agg = self.cls(lty) == Cls::Agg;
         let shift = t == k::SHLEQ || t == k::SHREQ;
         let (t0, hints) = (self.pos(), self.hinted);
-        let mut r = self.expr1::<DR>(if shift || self.strict && t != k::EQ { NONE } else { lty }, ND);
+        let mut r = self.expr1::<DR>(if shift || t != k::EQ && (self.strict || self.on() && self.is_blocklike(self.p)) { NONE } else { lty }, ND);
         if t != k::EQ && (self.hinted != hints || self.is_var(r.ty)) { self.guess = true; }
         r = self.rv(r);
         if t == k::EQ { r = self.coerce(r, lty); }
@@ -1592,7 +1594,15 @@ impl<'g> Fx<'g> {
         let pl = self.own(pl);
         self.hzv(r.v, t1);
         if t == k::EQ { if DR { self.drop_old(pl, path); } self.assign(pl, r); if DR { self.filled(path); } } else {
-            if self.on() && !(self.prim(pl.ty) && self.prim(r.ty)) { self.over_assign(t, pl, r); return Self::unit(); }
+            if self.on() && !self.prim(r.ty) {
+                // Not builtin after all: the place comes first. What is there so far is made again in that order.
+                if DR { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
+                self.b.insts.truncate(n0 as usize); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); }
+                self.p = p0;
+                let e = self.binary1::<DR>(1, NONE, ND);
+                self.p = at;
+                return self.over_assign(t, e);
+            }
             let cur = self.pre(pl);
             let v = self.arith(t - k::MULEQ + k::STAR, cur, r, u32::MAX);
             self.assign(pl, v);
@@ -1669,7 +1679,7 @@ impl<'g> Fx<'g> {
                     let own = self.on() && !self.prim(l.ty);
                     if own { l = self.over_left(l); }
                     let (t0, hints) = (self.pos(), self.hinted);
-                    let r = self.binary1::<DR>(pr + 1, if pr == 7 || self.strict { NONE } else if self.sh(l.ty) == t::NEVER { want } else { l.ty }, ND);
+                    let r = self.binary1::<DR>(pr + 1, if own || pr == 7 || self.strict || self.on() && self.is_blocklike(self.p) { NONE } else if self.sh(l.ty) == t::NEVER { want } else { l.ty }, ND);
                     if self.hinted != hints || r.ty & LOCAL != 0 && self.is_var(r.ty) { self.guess = true; }
                     let r = self.rv(r);
                     l = if own || self.on() && !self.prim(r.ty) { self.over_bin(t, l, r, t0) } else { self.arith(t, l, r, t0) };
@@ -1776,7 +1786,7 @@ impl<'g> Fx<'g> {
     /// Does a postfix operator follow the primary at the cursor?
     fn more(&self) -> bool { let q = if matches!(self.t() & 63, k::LP | k::LB | k::LC | k::NTO) { self.p + (self.t() >> 6) + 1 } else if self.is_blocklike(self.p) { self.stmt_end(self.p) } else { return self.reshaped(NONE); }; let u = self.g.tok(q); u == k::DOT || u == odd::QUEST || matches!(u & 63, k::LB | k::LP) }
     /// Does what follows the primary at the cursor (`.`, `[`, `as`, or an operator that a `bool`
-    /// cannot come from) change its type? Then neither the expected type nor the destination of the
+    /// or, if it comes from an impl, anything else cannot come from) change its type? Then neither the expected type nor the destination of the
     /// whole expression applies to it.
     fn reshaped(&self, want: Ty) -> bool {
         let t = self.t();
@@ -1797,7 +1807,7 @@ impl<'g> Fx<'g> {
             _ => return false,
         }
         let u = self.g.tok(q);
-        u == k::DOT || u == odd::QUEST || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want & LOCAL != 0 && want != NONE && self.sh(want) == t::BOOL)
+        u == k::DOT || u == odd::QUEST || u & 63 == k::LB || u & 63 == k::LP || u == kw(s::AS) || u < 64 && PREC[u as usize] >= 3 && (want == t::BOOL || want == NONE || { let w = self.sh(want); w == t::BOOL || self.on() && (!self.prim(w) || self.is_var(w)) })
     }
     fn postfix<const DR: bool>(&mut self, mut e: E) -> E {
         let ext = DR && std::mem::take(&mut self.d.extm);
