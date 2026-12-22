@@ -79,8 +79,8 @@ pub struct Fx<'g> {
     /// too. Not `dead`, which also knows that `while true` never ends, but not that a `break` there was said to.
     div: bool,
     nostruct: bool,
-    safe: bool,
-    need_safe: bool,
+    pub safe: bool,
+    pub need_safe: bool,
     /// Where a type last came from nothing but what was expected; whether that was for the right side of an arithmetic operator, which
     /// expects nothing in rustc; `strict`: in a pass that only checks that it was not needed, with the operands it was needed for.
     hinted: u32, guess: bool, strict: bool, opens: Vec<(Ty, Ty, u32)>,
@@ -1576,7 +1576,7 @@ impl<'g> Fx<'g> {
                     self.must(l.ty, r.ty);
                     let ty = self.sh(l.ty);
                     if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
-                    if self.cmode && self.cls(ty) == Cls::Scalar && ty > t::NPRIM { self.err("pointers cannot be compared in constants"); }
+                    if self.cmode && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
                     self.hzv(l.v, t0);
                     let (a, b) = (self.s(l), self.s(r));
                     l = E { ty: t::BOOL, v: S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)) };

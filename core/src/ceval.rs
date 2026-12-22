@@ -15,6 +15,13 @@ const GLOB: u32 = 1 << 30;
 #[derive(Default)]
 struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
 
+/// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
+fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
+    let r = f(fx);
+    if !fx.need_safe { return r; }
+    fx.safe = true; let r = f(fx); fx.safe = false;
+    r
+}
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
     if kc.state == 1 { fail(kc.tok, format!("cycle while evaluating constant `{}`", g.name(kc.name))); }
@@ -22,12 +29,14 @@ pub fn eval(g: &G, c: usize) {
     kc.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    let ty = head(g, &mut fx, kc);
-    kc.ty = ty;
-    if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
-    fx.p += 1;
-    fx.cmode = true;
-    let v = fx.const_init(ty);
+    let v = twice(&mut fx, |fx| {
+        kc.ty = head(g, fx, kc);
+        if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
+        fx.p += 1;
+        fx.cmode = true;
+        fx.const_init(kc.ty)
+    });
+    let ty = kc.ty;
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
     let kd = g.layout(ty).kind;
@@ -46,9 +55,7 @@ pub fn eval(g: &G, c: usize) {
 pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    fx.reset();
-    (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true);
-    let v = fx.const_init(ty);
+    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
     let v = v.unwrap_or_else(|| {
         fx.finish();
         fx.store_init(ty);
@@ -164,12 +171,14 @@ pub fn build(g: &G, c: usize) {
     if kc.state != 0 { return; }
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    kc.ty = head(g, &mut fx, kc);
-    kc.state = 2;
-    if g.tok(fx.p) == k::EQ {
-        fx.p += 1;
-        fx.cmode = true;
-        fx.const_init(kc.ty);
+    let mut has = false;
+    twice(&mut fx, |fx| {
+        kc.ty = head(g, fx, kc);
+        kc.state = 2;
+        has = g.tok(fx.p) == k::EQ;
+        if has { fx.p += 1; fx.cmode = true; fx.const_init(kc.ty); }
+    });
+    if has {
         if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
         fx.finish();
         fx.store_init(kc.ty);
@@ -229,9 +238,14 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
     let mut loc = vec![Cv::default(); b.locals.len()];
+    // Scalars whose address is taken live in memory: object, offset, size, signed. The second half of a fat pointer is behind the first.
+    let home: Vec<(u32, usize, usize, bool)> = b.locals.iter().enumerate().map(|(i, l)| {
+        if l.flags & MEM == 0 || l.flags & DFLAG != 0 { return (0, 0, 0, false); }
+        if i != 0 && b.locals[i - 1].flags & PAIR != 0 { return (i as u32, g.pw as usize, g.pw as usize, false); }
+        match g.layout(rt(l.ty)).kind { 0 if l.flags & PAIR == 0 => (0, 0, 0, false), 0 => (i as u32 + 1, 0, g.pw as usize, false), k => (i as u32 + 1, 0, 1 << (k & 3), k & 4 != 0) }
+    }).collect();
     let mut tmp = vec![Cv::default(); b.insts.len()];
     let lab = |mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } b.insts.iter().position(|i| i.op == op::LABEL && i.a == l).unwrap() };
-    macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => loc[ri(r)], ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     let get = |mem: &[Mem], p: Cv, off: usize, n: usize, signed: bool| -> Cv {
         let at = p.v as usize + off;
         let (bytes, rel) = if p.obj >= GLOB { let o = unsafe { &*g.objs[(p.obj - GLOB) as usize] }; (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
@@ -241,6 +255,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         for i in 0..n { x[i] = *bytes.get(at + i).unwrap_or(&0); }
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
     };
+    macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     fn putv(mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
         let at = p.v as usize + off;
         let m = &mut mem[p.obj as usize - 1];
@@ -259,11 +274,15 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         steps += 1;
         if steps > 50_000_000 { fail(tk, "constant evaluation takes too long"); }
         match i.op {
-            op::MUL..=op::GE => { let (x, y) = (val!(i.a), val!(i.b)); tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows or panics")), obj: 0 } }
+            op::MUL..=op::GE => {
+                let (x, y) = (val!(i.a), val!(i.b));
+                // `x | 0` and `x + 0` copy a local, see `Fx::safe`.
+                if x.obj | y.obj != 0 { if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { fail(tk, "pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
+                tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows or panics")), obj: 0 } }
             op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows")), obj: 0 },
             op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
             op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
-            op::SET => loc[i.a as usize] = val!(i.b),
+            op::SET => { let v = val!(i.b); let (o, at, n, _) = home[i.a as usize]; if o == 0 { loc[i.a as usize] = v; } else { putv(&mut mem, Cv { v: 0, obj: o }, at, n, v); } }
             op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
             op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
             op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
