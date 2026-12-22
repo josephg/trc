@@ -1,5 +1,8 @@
-//! SHA-256 with the arm64 crypto extension, hashing two pages at a time to hide instruction latency.
-use std::arch::aarch64::*;
+//! SHA-256 with the arm64 or x86-64 SHA instructions, hashing two pages at a time to hide instruction latency.
+#[cfg(target_arch = "aarch64")]
+use std::arch::aarch64::{uint32x4_t as V, *};
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::{__m128i as V, *};
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -21,7 +24,7 @@ pub fn hash_pages(data: &[u8], page: usize) -> Vec<Hash> {
     let mut pairs = data.chunks_exact(2 * page);
     for pair in &mut pairs {
         let (a, b) = pair.split_at(page);
-        // SAFETY: every arm64 Mac has the sha2 extension.
+        // SAFETY: every arm64 Mac has the sha2 extension; on x86-64 `hash_lanes` checks.
         out.extend(unsafe { hash_lanes([a, b]) });
     }
     out.extend(pairs.remainder().chunks(page).map(hash));
@@ -32,15 +35,18 @@ pub fn hash(data: &[u8]) -> Hash {
     unsafe { hash_lanes([data])[0] }
 }
 
-/// Hashes N buffers of equal length.
-#[target_feature(enable = "sha2,neon")]
+/// Hashes N buffers of equal length. The layout of the two state vectors is up to `init`, `blocks` and `digest`.
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "sha2,neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sha,sse4.1"))]
 unsafe fn hash_lanes<const N: usize>(data: [&[u8]; N]) -> [Hash; N] {
-    let mut abcd = [vld1q_u32(INIT.as_ptr()); N];
-    let mut efgh = [vld1q_u32(INIT.as_ptr().add(4)); N];
+    #[cfg(target_arch = "x86_64")]
+    assert!(is_x86_feature_detected!("sha") && is_x86_feature_detected!("sse4.1"), "this CPU has no SHA instructions");
+    let (s0, s1) = init();
+    let (mut s0, mut s1) = ([s0; N], [s1; N]);
     let len = data[0].len();
     let full = len / 64 * 64;
     for i in (0..full).step_by(64) {
-        blocks(&mut abcd, &mut efgh, std::array::from_fn(|l| data[l][i..i + 64].as_ptr()));
+        blocks(&mut s0, &mut s1, std::array::from_fn(|l| data[l][i..i + 64].as_ptr()));
     }
     let rest = len - full;
     let padded = if rest < 56 { 64 } else { 128 };
@@ -52,20 +58,35 @@ unsafe fn hash_lanes<const N: usize>(data: [&[u8]; N]) -> [Hash; N] {
         t
     });
     for i in (0..padded).step_by(64) {
-        blocks(&mut abcd, &mut efgh, std::array::from_fn(|l| tails[l][i..i + 64].as_ptr()));
+        blocks(&mut s0, &mut s1, std::array::from_fn(|l| tails[l][i..i + 64].as_ptr()));
     }
     let mut out = [[0; 32]; N];
     for l in 0..N {
-        vst1q_u8(out[l].as_mut_ptr(), vrev32q_u8(vreinterpretq_u8_u32(abcd[l])));
-        vst1q_u8(out[l].as_mut_ptr().add(16), vrev32q_u8(vreinterpretq_u8_u32(efgh[l])));
+        digest(s0[l], s1[l], &mut out[l]);
     }
     out
 }
 
+// ARM: ABCD and EFGH, `a` and `e` in the lowest lanes.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn init() -> (V, V) {
+    (vld1q_u32(INIT.as_ptr()), vld1q_u32(INIT.as_ptr().add(4)))
+}
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn digest(abcd: V, efgh: V, out: &mut Hash) {
+    vst1q_u8(out.as_mut_ptr(), vrev32q_u8(vreinterpretq_u8_u32(abcd)));
+    vst1q_u8(out.as_mut_ptr().add(16), vrev32q_u8(vreinterpretq_u8_u32(efgh)));
+}
+
 /// One 64-byte block per lane.
+#[cfg(target_arch = "aarch64")]
 #[inline]
 #[target_feature(enable = "sha2,neon")]
-unsafe fn blocks<const N: usize>(abcd: &mut [uint32x4_t; N], efgh: &mut [uint32x4_t; N], p: [*const u8; N]) {
+unsafe fn blocks<const N: usize>(abcd: &mut [V; N], efgh: &mut [V; N], p: [*const u8; N]) {
     let (mut a, mut e) = (*abcd, *efgh);
     let mut w = [[vdupq_n_u32(0); 4]; N];
     for l in 0..N {
@@ -90,5 +111,58 @@ unsafe fn blocks<const N: usize>(abcd: &mut [uint32x4_t; N], efgh: &mut [uint32x
     for l in 0..N {
         abcd[l] = vaddq_u32(abcd[l], a[l]);
         efgh[l] = vaddq_u32(efgh[l], e[l]);
+    }
+}
+
+// x86: ABEF and CDGH, `a` and `c` in the highest lanes.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn init() -> (V, V) {
+    let v = |i: [usize; 4]| {
+        _mm_set_epi32(INIT[i[0]] as i32, INIT[i[1]] as i32, INIT[i[2]] as i32, INIT[i[3]] as i32)
+    };
+    (v([0, 1, 4, 5]), v([2, 3, 6, 7]))
+}
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn digest(abef: V, cdgh: V, out: &mut Hash) {
+    let reverse = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
+    let (x, y) = (_mm_shuffle_epi8(abef, reverse), _mm_shuffle_epi8(cdgh, reverse));
+    _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_unpacklo_epi64(x, y));
+    _mm_storeu_si128(out.as_mut_ptr().add(16).cast(), _mm_unpackhi_epi64(x, y));
+}
+/// One 64-byte block per lane.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "sha,sse4.1")]
+unsafe fn blocks<const N: usize>(abef: &mut [V; N], cdgh: &mut [V; N], p: [*const u8; N]) {
+    let (mut a, mut c) = (*abef, *cdgh);
+    let swap = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
+    let mut w = [[_mm_setzero_si128(); 4]; N];
+    for l in 0..N {
+        for (i, w) in w[l].iter_mut().enumerate() {
+            *w = _mm_shuffle_epi8(_mm_loadu_si128(p[l].add(i * 16).cast()), swap);
+        }
+    }
+    for round in 0..16 {
+        let k = _mm_loadu_si128(K.as_ptr().add(round * 4).cast());
+        let i = round % 4;
+        for l in 0..N {
+            if round >= 4 {
+                let w = &mut w[l];
+                let (w1, w2, w3) = (w[(i + 1) % 4], w[(i + 2) % 4], w[(i + 3) % 4]);
+                let sum = _mm_add_epi32(_mm_sha256msg1_epu32(w[i], w1), _mm_alignr_epi8::<4>(w3, w2));
+                w[i] = _mm_sha256msg2_epu32(sum, w3);
+            }
+            let wk = _mm_add_epi32(w[l][i], k);
+            c[l] = _mm_sha256rnds2_epu32(c[l], a[l], wk);
+            a[l] = _mm_sha256rnds2_epu32(a[l], c[l], _mm_shuffle_epi32::<0x0e>(wk));
+        }
+    }
+    for l in 0..N {
+        abef[l] = _mm_add_epi32(abef[l], a[l]);
+        cdgh[l] = _mm_add_epi32(cdgh[l], c[l]);
     }
 }
