@@ -1,7 +1,6 @@
 # Files, cfg, crates and images
 
-Design for step 2 of the order of work. Numbers: EXPERIMENTS 31. **[M]** measured, **[I]** inferred. Prototypes: `experiments/crates` (a lab outside the compiler, and
-`image.patch` for `core`, which is *not* for merging as it is). On this branch and meant for merging: `cfg` and the symbol table in levels.
+Design for step 2 of the order of work, and what became of it. Numbers of the design: EXPERIMENTS 31, of what is built: 36. **[M]** measured, **[I]** inferred. All steps of the plan are done; each part ends with "As built".
 
 ## Decisions
 | | Decision | Evidence |
@@ -12,7 +11,7 @@ Design for step 2 of the order of work. Numbers: EXPERIMENTS 31. **[M]** measure
 | Libraries | an **image**: the compiler's own tables after signatures, mapped at the start of each table. Ids in it are final, the program's go behind | [M] +0.2 to 0.45 ms for 24.5K fns |
 | Dependency bodies | stay tokens. A fn of an image is compiled when something refers to it, as an instance without arguments | [M] 1,308 of 24.5K fns: 5.7 ms at `-j 1`, 2.5 at `-j 8` |
 | std for all targets | **one finished image per target, inside the compiler's executable**, not compressed | [M] below |
-| Several dependencies | one image for the *set* of dependencies of a crate, cached under a hash | [I] not tried |
+| Several dependencies | one image for the *set* of dependencies of a crate, cached under a hash; if one of them has all others in it, that one | [M] 8 crates of 45K lines: 98 ms once, then 0 |
 
 ## Files
 - Workers share a queue. Whoever has lexed a file walks it and queues what its `mod x;` name. `join` then goes through the files in the order in which the source names them, so numbers and messages
@@ -57,11 +56,19 @@ one entry, 64 have more than 16, the longest are `Shl` and `Shr` for `&_` with 3
 `base`, once per impl. Negative reasoning about foreign types ("upstream may add an impl") matters for overlap checks of blanket impls and waits.
 
 **Editions** belong to a crate. Few things differ in what we read: keywords (`async`, `dyn`, `try`, `gen`), paths of 2015, `|` in macro patterns, lifetimes of temporaries (2024), what closures capture. Tokens in an image are past that; a flag per crate root is
-enough for bodies. Tokens of a macro keep the edition of the macro's crate, which matters only for the keywords. Start with 2021.
+enough for bodies. Tokens of a macro keep the edition of the macro's crate, which matters only for the keywords. For now `--edition` is only kept, everything is read as 2021.
 
 **Command line** like rustc's: `--crate-type bin|lib`, `--crate-name`, `--extern name=path`, `--cfg`, `--target`, `--edition`, `-o`, `-L dependency=`. Cargo takes another compiler through `RUSTC`. Beyond the
 above it needs `-vV`, `--print` (cfg, sysroot, file-names), `--emit=dep-info,metadata,link`, `--out-dir`, `-C metadata`/`extra-filename`, `--error-format=json` and `--cap-lints` [I, from knowledge of cargo, not tried]. Build scripts and proc macros are programs of the *host*:
 proc macros mean loading code that rustc's interface expects, and wait.
+
+**As built** (`opts.rs`, `collect.rs`, `imports.rs`)
+- Each crate has its own names for others: `EXT | name` in its root. `extern crate x as y` defines a name in a module and, in the root, one of these. `$crate` has a symbol of its own per crate, defined in module 0.
+- Impls of a crate may be for traits and types of others; those that others may still add count as possible (`Fx::knowable`), as do those of `Copy` and `Clone` for types of others.
+- `#[macro_export]`, `#[macro_use]` with and without a list, `pub use` of crates, macros and all else, C names (`no_mangle`) defined in one crate and declared in another.
+- Command line: `--crate-type bin|lib|rlib`, `--crate-name`, `--extern`, `--edition`, `--cfg`, `--emit link,metadata,dep-info`, `--out-dir`, `-C metadata|extra-filename`, `-vV`, `--print`, `--error-format=json`, and lints and `-C` options that change nothing for us. `#![crate_type]` and `#![crate_name]` count too.
+  With `RUSTC=derust`, `cargo build` works for workspaces of path dependencies (`tests/cargo.sh`), with a build again only of what changed. It says that it is rustc 1.100.0.
+- **Waits:** build scripts and proc macros (host programs with std), `--test`, `dylib`, `cdylib`, `staticlib`, `non_exhaustive` for users of a crate, `--extern noprelude:`, clashes of a crate's name with one that a macro made (E0659).
 
 ## Images
 **What is in one:** all tables of `G` that `signatures` leaves behind, tokens, the text, keys and hash table of symbols, the tables of names and types, the fns from `extern` blocks. For generated code with the shape of real code (482K lines, 24.5K fns) 17.4 MB: tokens 9.6, names 3.1 (at most half full), fns 1.5, symbols 1.2, the rest 2.0 [M].
@@ -80,6 +87,16 @@ All threads must take part even if the program is one line, since the work is in
 1. *An image per set of dependencies.* Made once by compiling them together on top of std's image, kept under a hash of (compiler, target, cfgs, contents). No cost for the program. A new set costs one front-end pass over its crates (29 ms up to signatures for the million lines of r1m, `-j 8` on leaf). **Take this.**
 2. *Numbers relative to a crate*, translated while a body is copied out: about 1 ns per token [I], but every table lookup gets a translation too. Rejected: it costs the case that matters most, std.
 3. *Moving an image when it is loaded*: touches every entry, 10 ms and more for std [I]. Only as a tool to make (1).
+
+**As built** (`image.rs`)
+- An image is written from memory after `signatures`: all tables, tokens, text, and the three hash tables merged with those of the image below. So it contains every crate it stands on. Sections up to 32 KB are copied when loading, larger ones mapped.
+- A compilation stands on one image. `stand` in `main.rs` takes the one that has all crates wanted, else makes `derust-set-<hash>.img` beside the libraries (or in the temporary directory) by compiling the missing ones again from the text in their images.
+- `Info` holds what is not a table: crates, files, cuts, macro scopes, C names, the lang items and the prelude of our core.
+- Bodies: `G::plain_fn` turns a reference to a fn of another crate, or to one that a derive made, into an instance; `dep_body` checks a generic one for all threads. Constants with IR and scalars are treated the same (`ceval::need`).
+- Damage: head and `Info` are always checked; the whole file (hash over parts of 1 MB, by all threads) if its time is not the one noted in it. A library of another version of the compiler or for another target is an error that says so.
+- **Our core** is an ordinary crate below all others. Its image is inside the compiler (`tools/embed.sh OUT`), or made on first use as `derust-core-<hash of the compiler>-<target>.img` next to it (or in the temporary directory, if it belongs to the user). `--no-core` goes without.
+- What it costs when nothing of it is used: a program must not pay for what core contains. Whether there are destructors is asked of all crates together, and bounds of structs outside of bodies are only checked if a type that has some is applied.
+- **Weak points:** size grows with depth, since each image has all below it; a set is made one crate after the other; symbols are numbered by schedule, so images (not programs) differ in bytes from run to run above `-j 1`.
 
 **Validity.** The head holds version of the format, target, pointer width, cfgs, hash of the inputs. The name of a cached file contains the hash; written under another name and renamed, never changed afterwards. Symbol ids depend on the schedule: programs do not [M], but two images of one source differ
 in bytes. Images that are shipped get symbols numbered by first use (`cratelab toks` does that).
@@ -136,16 +153,14 @@ Each step merges alone, with `tools/check.sh`, equal bytes for every `-j`, and a
 | 2 | Target's cfgs from the target description; cfg on list elements and parameters | `run_cfg` against `rustc --target` | 0 |
 | 3 | Module 0 above the root; `pub` and `pub(crate)` apart; privacy of fields and items (**done**) | `spec_privacy*`, `run_privacy`, `reject_privacy` | 1.1 to 2.0% at `-j 1`, EXPERIMENTS 32 |
 | 4 | Files: loader from the lab, chunks with separate places of source and tokens (**done**, but for loading core, alloc and std, which use syntax we do not lex yet) | `spec_files*`, `run_files`, `reject_files`, `tools/filefuzz.py` | 0 to 1% |
-| 5 | Image of one library, loading, bodies on demand, linking by lists; `--crate-type`, `--extern` | `split.sh`: every test as library and driver, same output | up to 0.06 ms at `-j 8` (k100 +0.9%; with step 1 +1.6%, to be won back) |
-| 6 | Macros, statics and closures of images; orphan rule; `extern crate`, `::name`; errors that name places in dependencies | `split.sh` without exceptions; `reject` for crates | 0 |
-| 7 | Sets of dependencies, cache, hash; images on top of std's | diamond of crates; stale and damaged files | 0 |
-| 8 | Images inside the executable, one per target | same bytes from every host | 0 |
+| 5, done | Image of one library, loading, bodies on demand, linking by lists; `--crate-type`, `--extern` | `split.sh`: every test as library and driver, same output | up to 0.06 ms at `-j 8` (k100 +0.9%; with step 1 +1.6%, to be won back) |
+| 6, done | Macros, statics and closures of images; orphan rule; `extern crate`, `::name`; errors that name places in dependencies | `split.sh` without exceptions; `reject` for crates | 0 |
+| 7, done | Sets of dependencies, cache, hash; images on top of std's | diamond of crates; stale and damaged files | 0 |
+| 8, done for our core | Images inside the executable, one per target | same bytes from every host | 0 |
 
 Steps 2 to 4 are independent of each other. 5 needs 3; 8 needs the backends.
 
 ## Limits and open questions
-- The prototype takes **one** image. An image on top of another (std below a set of crates) is not tried: either tables with two images below, or each set contains a copy of std's (17 MB per set, simple). Start with the copy.
-- `static`s of an image are wrong in the prototype (writing one ends in a bus error); macros are refused; what is `#[macro_export]`ed needs its tokens, which are there, and records with pointers, which must become offsets.
 - 24.5K generated fns are not std. Its image needs most of the language first. What can be said now is its size and the cost of loading, which does not depend on what is in it.
 - Pages of the image that the program writes are copied: `state` of constants, chains of names, the first page of each table. How many was not counted. Code that writes into `fns` or `tys` for each use would lose the advantage.
-- Damaged or truncated cache files can crash the compiler; the head is checked, not the contents.
+- A damaged library of which size, time, head and `Info` are intact is trusted.
