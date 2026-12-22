@@ -33,7 +33,7 @@ impl Fx<'_> {
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
-            intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (2, 1), intr::ASTORE.. => (2, 2), _ => (1, 1),
+            intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (3, 1), intr::ASTORE => (3, 2), intr::AXCHG.. => (2, 2), _ => (1, 1),
         };
         if fun.np < tys || fun.nparams != args { return None; }
         let ty = self.sh(self.ltl[gv as usize]);
@@ -80,7 +80,7 @@ impl Fx<'_> {
                 if fun.intr == intr::FENCE && (arch == Arch::Arm64 || arch == Arch::X64 && o == SEQ_CST) { self.raw(op::FENCE, 0, 0, (o == ACQUIRE) as u32, 0); self.last_side = self.pos(); }
                 return Some(Self::unit());
             }
-            what if what >= intr::ALOAD => return self.atomic(what, ty, base, gv + fun.np as u32 - 1),
+            what if what >= intr::ALOAD => return self.atomic(what, ty, base, gv + fun.np as u32 - 1 - (what <= intr::ASTORE) as u32),
             what => {
                 if !self.conc(ty) || self.cls(ty) != Cls::Scalar || self.g.layout(ty).kind == 0 { return None; }
                 let to = if what == intr::TRANSMUTE { let to = self.sh(self.ltl[gv as usize + 1]); if !self.conc(to) || self.cls(to) != Cls::Scalar || self.g.layout(to).size != self.g.layout(ty).size { return None; } to } else { ret };
@@ -121,11 +121,10 @@ impl Fx<'_> {
             _ => "the ordering of a failed `compare_exchange` or `fetch_update` may not be `Release` or `AcqRel`, since it does not write",
         });
     }
-    /// The ordering that type argument `gv` stands for, one of the types in `core::intrinsics::ord`.
+    /// The ordering that type argument `gv` stands for, a `core::intrinsics::AtomicOrdering`; the strongest if it is not known here.
     fn order(&self, gv: u32) -> u32 {
         let t = self.sh(self.ltl[gv as usize]);
-        let n = self.adt_of(t).map_or("", |a| self.g.name(self.g.adts[a as usize].name));
-        ["Relaxed", "Release", "Acquire", "AcqRel", "SeqCst"].iter().position(|x| *x == n).map_or(SEQ_CST, |i| i as u32)
+        match if t & LOCAL == 0 && mods(t) == 0 { self.g.tys[t as usize] } else { Tk::Prim } { Tk::Val(_, o, _) if o < SEQ_CST => o, _ => SEQ_CST }
     }
     /// wasm has no threads: there core says what they do, as also where a loop is needed.
     fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
