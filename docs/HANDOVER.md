@@ -1,8 +1,8 @@
 # Handover (2026-12-22)
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
-- numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; open: `fma` in software, `log`, `sin`, `pow` and the like, orderings as const parameters (what the real core passes), lints for wrong orderings, E0492 (a const that borrows a const with a cell).
-- surface: const generics -> `impl Trait` (arguments, results) -> GATs -> labelled blocks, let chains, `union`, `offset_of!`, `#[default]`, variadic extern fns -> specialization.
+- numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; open: `fma` in software, `log`, `sin`, `pow` and the like, orderings as const parameters (what the real core passes).
+- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]` -> `union` (branch `unions`) -> trait checks still missing (E0276, bounds of associated types) -> variadic extern fns, `try {}` -> specialization.
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
 - crates: performance round -> macros 2.0, builtin macros as items, "read over" list -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
@@ -137,7 +137,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Constants as generic arguments are types (`Tk::Val`), lengths of arrays numbers or types (`LEN`): never compare or compute with the `n` of `Array(e, n)` without `len_of`/`ln`/`flen`. `gt` of an item may have the bit `GC`.
 - Not implemented: `dyn`. `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
-- `T: ?Sized` works for `str` and slices (step 1 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: unsized associated types and last fields (step 2), dropping a slice in place (an error), `dyn`. Accepted wrongly: a signature with `H<T>` where `T: ?Sized` and `struct H<T>` needs a size (E0277).
+- `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). Missing: dropping a slice in place (an error), `dyn`.
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
 - An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).
 - Auto traits (`G::auto`): an impl for the type constructor decides, else what a value holds. `Send`/`Sync` messages do not say which part is at fault. Negative impls and `auto trait` need no feature gate here. A cycle through another trait is an error
