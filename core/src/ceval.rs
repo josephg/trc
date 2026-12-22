@@ -3,10 +3,11 @@
 use crate::{fx::*, glob::*, ir::*, lex::*};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
-thread_local! { static POOL: RefCell<Vec<Fx<'static>>> = const { RefCell::new(Vec::new()) }; }
+// Boxed: they are large, and move for each constant.
+thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
 
 /// An evaluator; not one that belongs to an earlier compilation.
-fn evaluator(g: &'static G) -> Fx<'static> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Fx::new(g)) }
+fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
 
 #[derive(Clone, Copy, Default)]
 struct Cv { v: i64, obj: u32 } // obj: 0 none, else local object + 1; objects >= GLOB are global
