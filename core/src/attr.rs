@@ -155,7 +155,7 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
-    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.plain(f.ty) || g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
+    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.hasj(f.ty) && !g.plain(f.ty) || g.plain(f.ty) && g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
     /// Is what `what` says anywhere in a value of type `t`, not behind pointers?

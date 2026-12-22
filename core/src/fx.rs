@@ -413,7 +413,7 @@ impl<'g> Fx<'g> {
         if dk(cur) != d::TRAIT { fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))); }
         let tr = di(cur) as u32;
         let old = self.binds.len();
-        let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.targ_list() } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
+        let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.g.syms.find("unboxed_closures").is_none() { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.targ_list() } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
             let a = self.ty_list();
             let r = if self.eat(k::ARROW) { self.ty() } else { t::UNIT };
             self.used = true; self.binds.push((s::OUTPUT, r));
@@ -467,7 +467,14 @@ impl<'g> Fx<'g> {
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             self.for_lifetimes();
-            match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.lookup(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::IDENT | k::KW | k::NTO if self.t() != kw(s::WHERE) => {
+            match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.lookup(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::LP => {
+                let end = self.p + (self.t() >> 6);
+                self.p += 1;
+                let (mut q, mut d) = (self.p, 0); while q < end { match self.g.tok(q) & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHL => d += 2, k::SHR => d -= 2, k::PLUS if d == 0 => fail(q, "expected `)`, found `+`"), k::LP | k::LB => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
+                self.bound_list(me, out);
+                if self.p != end || matches!(self.g.tok(end - 1) & 63, k::LP | k::PLUS | k::LIFE) { self.err("expected a bound and `)`"); }
+                self.p += 1;
+            } k::IDENT | k::KW | k::NTO | k::PATH if self.t() != kw(s::WHERE) => {
                 let tk = self.p;
                 let part = self.t() & 63 == k::NTO;
                 if part { self.p += 1; }
@@ -479,6 +486,7 @@ impl<'g> Fx<'g> {
                     let args = self.tuple(&[a, ty]); out.push(Bound { tr: BIND | it, args });
                 }
             } _ => return }
+            if self.t() == k::ADDEQ { self.eqp = self.p; return; }
             if !self.eat(k::PLUS) { return; }
         }
     }
@@ -1243,7 +1251,7 @@ impl<'g> Fx<'g> {
     fn apply(&mut self, tk: u32, ty: Ty, l: &[Ty]) -> Ty {
         let np = if mods(ty) == 0 { match self.g.tys[ty as usize] { Tk::Struct(a) | Tk::Enum(a) => self.g.adts[a as usize].np, _ => 0 } } else { 0 };
         let full;
-        let l = if l.len() < np as usize && !l.is_empty() { let a = self.g.adts[self.adt_of(ty).unwrap() as usize]; let mut v = l.to_vec(); self.defaults(a.gt, a.module, None, &mut v); full = v; &full } else { l };
+        let l = if l.len() < np as usize { let a = self.g.adts[self.adt_of(ty).unwrap() as usize]; let mut v = l.to_vec(); self.defaults(a.gt, a.module, None, &mut v); full = v; &full } else { l };
         if np as usize != l.len() { fail(tk, format!("`{}` takes {np} generic arguments but {} were supplied", self.g.tyname(ty), l.len())); }
         if np == 0 { return ty; }
         let a = self.adt_of(ty).unwrap();
@@ -1262,7 +1270,8 @@ impl<'g> Fx<'g> {
         let (mut q, mut head, mut d) = (gt, true, 0);
         while q < end {
             let t = g.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push(t >> 6); vals.push(0); } k::EQ if d == 1 => *vals.last_mut().unwrap() = q + 1, _ => {} }
+            match t & 63 { k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push(t >> 6); vals.push(0); } _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => *vals.last_mut().unwrap() = q + 1, _ => {} }
             if q + 1 < end && t != k::LT { head = false; }
             q += 1;
         }

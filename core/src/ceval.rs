@@ -77,6 +77,7 @@ pub fn eval(g: &G, c: usize) {
         fx.store_init(ty);
         kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0);
     }
+    if kc.kind != 2 && mods(ty) != 0 && g.deref(ty).0 == MUTREF { fail(kc.tok + 1, "mutable borrows are not allowed in the final value of constants"); }
     if o0 == 0 { o0 = kc.obj; } else if kc.obj != o0 {
         // Something refers to it already.
         let (old, new) = unsafe { (&mut *g.objs[o0 as usize].cast_mut(), &mut *g.objs[kc.obj as usize].cast_mut()) };
@@ -305,7 +306,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     fn putv(tk: u32, mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
         let at = p.v as usize + off;
-        if p.obj == 0 || p.obj >= GLOB { fail(tk, "constant writes to global memory"); }
+        if p.obj == 0 || p.obj >= GLOB { fail(tk, "constant writes to global memory: modifying a static's initial value from another static's initializer"); }
         let m = &mut mem[p.obj as usize - 1];
         if m.bytes.len() < at + n { m.bytes.resize(at + n, 0); }
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
