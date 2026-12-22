@@ -1,0 +1,1 @@
+struct F<T>(T); impl Clone for F<u8> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<u8> {} fn e<T, const N: usize>(_: [F<T>; N]) -> T { loop {} } fn d<T>() -> T { loop {} } fn main() { let x = [F(d()); 2]; e(x).max(2); }
