@@ -325,34 +325,42 @@ impl Names {
     }
     #[inline]
     pub fn get(&self, owner: u32, sym: u32) -> &NameSlot { unsafe { &*self.slots.add(self.find(owner, sym)) } }
-    /// What the name stands for in one namespace, 0 = types, 1 = values: definition, and above it the visibility. Adds the name if it is new.
+    /// The entry of a name, to change it. Adds the name if it is new.
     #[inline]
-    fn word(&self, owner: u32, sym: u32, ns: usize) -> &AtomicU64 {
+    pub fn at(&self, owner: u32, sym: u32) -> Entry<'_> {
         let key = (owner as u64) << 32 | (sym as u64 + 1);
         loop {
             let i = self.find(owner, sym);
-            if self.key(i).load(Relaxed) == key || self.key(i).compare_exchange(0, key, Relaxed, Relaxed).is_ok() { return unsafe { AtomicU64::from_ptr((self.slots.add(i) as *mut u64).add(1 + ns)) }; }
+            if self.key(i).load(Relaxed) == key || self.key(i).compare_exchange(0, key, Relaxed, Relaxed).is_ok() { return Entry(unsafe { &*(self.slots.add(i) as *const [AtomicU64; 3]) }); }
         }
     }
+    pub fn set(&self, owner: u32, sym: u32, ns: usize, x: Def) { self.at(owner, sym).0[1 + ns].store(x as u64, Relaxed); }
+}
+/// A `NameSlot` that several threads may write: key, then what the name stands for as type (`ns` 0) and value (1). These are a definition, and above it its
+/// visibility or, for `IMPORT`, how many imports may still define the name.
+#[derive(Clone, Copy)]
+pub struct Entry<'a>(&'a [AtomicU64; 3]);
+impl Entry<'_> {
+    #[inline]
+    pub fn get(self, ns: usize) -> Def { self.0[1 + ns].load(Relaxed) as Def }
     /// Replaces the word `w` by `f(w)`, or leaves it: false.
     #[inline]
-    fn update(&self, owner: u32, sym: u32, ns: usize, f: impl Fn(u64) -> Option<u64>) -> bool {
-        let e = self.word(owner, sym, ns);
+    fn update(self, ns: usize, f: impl Fn(u64) -> Option<u64>) -> bool {
+        let e = &self.0[1 + ns];
         let mut w = e.load(Relaxed);
         loop { let Some(new) = f(w) else { return false }; match e.compare_exchange(w, new, Relaxed, Relaxed) { Ok(_) => return true, Err(x) => w = x } }
     }
-    pub fn set(&self, owner: u32, sym: u32, ns: usize, x: Def) { self.word(owner, sym, ns).store(x as u64, Relaxed); }
     /// Enters a definition; false if there is one already.
     #[inline]
-    pub fn define(&self, owner: u32, sym: u32, ns: usize, x: Def, vis: u32) -> bool { self.update(owner, sym, ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some(x as u64 | (vis as u64) << 32) } else { None }) }
+    pub fn define(self, ns: usize, x: Def, vis: u32) -> bool { self.update(ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some(x as u64 | (vis as u64) << 32) } else { None }) }
     /// Enters `x`, or makes it visible within `vis` too if it is there.
-    pub fn widen(&self, g: &G, owner: u32, sym: u32, ns: usize, x: Def, vis: u32) { self.update(owner, sym, ns, |w| if w == 0 || g.is_visible(vis, (w >> 32) as u32) { Some(x as u64 | (vis as u64) << 32) } else { None }); }
-    /// Notes that an import may define the name: `IMPORT`, and above it the number of such imports.
+    pub fn widen(self, g: &G, ns: usize, x: Def, vis: u32) { self.update(ns, |w| if w == 0 || g.is_visible(vis, (w >> 32) as u32) { Some(x as u64 | (vis as u64) << 32) } else { None }); }
+    /// Notes that an import may define the name.
     #[inline]
-    pub fn hold(&self, owner: u32, sym: u32, ns: usize) { self.update(owner, sym, ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some((w | mkdef(d::IMPORT, 0) as u64) + (1 << 32)) } else { None }); }
+    pub fn hold(self, ns: usize) { self.update(ns, |w| if w == 0 || dk(w as u32) == d::IMPORT { Some((w | mkdef(d::IMPORT, 0) as u64) + (1 << 32)) } else { None }); }
     /// One of them does not.
     #[inline]
-    pub fn release(&self, owner: u32, sym: u32, ns: usize) { self.update(owner, sym, ns, |w| if dk(w as u32) != d::IMPORT { None } else if w >> 32 == 1 { Some(0) } else { Some(w - (1 << 32)) }); }
+    pub fn release(self, ns: usize) { self.update(ns, |w| if dk(w as u32) != d::IMPORT { None } else if w >> 32 == 1 { Some(0) } else { Some(w - (1 << 32)) }); }
 }
 
 pub struct CompileError { pub tok: u32, pub msg: String }

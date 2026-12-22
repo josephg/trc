@@ -1393,7 +1393,7 @@ pub fn macro_imports(g: &G) -> bool {
         // `pub use` as opposed to `pub(crate) use`
         if im.up == 0 && g.tok(tk - 1) == kw(s::USE) && g.tok(tk - 2) == kw(s::PUB) && !macs.list[di(x)].exported { fail(tk, format!("`{}` is only public within the crate, and cannot be re-exported outside", g.name(sym))); }
         g.names.get_mut().reserve(1);
-        g.names.define(im.module, MACSYM | im.name, 0, x, im.vis); macs.paths.set(im.name as usize, 1); any = true;
+        g.names.at(im.module, MACSYM | im.name).define(0, x, im.vis); macs.paths.set(im.name as usize, 1); any = true;
     }
     any
 }

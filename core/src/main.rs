@@ -534,7 +534,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     for &(n, x) in g.items(im) {
         if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
         let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
-        if !g.names.define(TYOWN | owner, n, 1, y, 0) { clash.push((owner, n, x)); }
+        if !g.names.at(TYOWN | owner, n).define(1, y, 0) { clash.push((owner, n, x)); }
     }
 }
 /// Items of one name on one type are fine if they are for different arguments. Which of them got into the table first depends on
@@ -565,10 +565,11 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
     const N: usize = 128;
     let l = par::map(threads.min(n / (4 * N) + 1), n.div_ceil(N), |_| fx::Fx::new(g), |fx, b| {
         let (mut out, mut late) = (vec![], vec![]);
-        for i in b * N..n.min((b + 1) * N) {
-            (fx.nolazy, fx.deferred) = (true, false);
-            let r = guard(|| f(fx, i, &mut out));
-            match r { Ok(()) if !fx.deferred => {} Err(e) if !fx.deferred => { *fx = fx::Fx::new(g); return Err(e); } r => { late.push(i); if r.is_err() { *fx = fx::Fx::new(g); } } }
+        let (mut i, end) = (b * N, n.min((b + 1) * N));
+        while i < end {
+            let r = guard(|| while i < end { (fx.nolazy, fx.deferred) = (true, false); f(fx, i, &mut out); if fx.deferred { late.push(i); } i += 1; });
+            // What went wrong after a wrong guess does not count.
+            if let Err(e) = r { let d = fx.deferred; *fx = fx::Fx::new(g); if !d { return Err(e); } late.push(i); i += 1; }
         }
         Ok((out, late))
     });

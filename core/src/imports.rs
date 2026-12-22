@@ -74,22 +74,22 @@ impl Open {
     fn settle(&mut self, g: &G, new: [Def; 2], fin: bool, any: &mut bool) -> bool {
         let im = &g.imports[self.i as usize];
         let mut ok = true;
+        let e = g.names.at(im.module, im.name);
         for ns in 0..2 {
             let x = new[ns];
             if self.found[ns] != 0 || x == WAIT || x == 0 && !fin { continue; }
             let slot = im.name != s::UNDERSCORE && !(ns == 1 && im.flags & TYPE_ONLY != 0);
             *any = true;
-            if x == 0 { self.found[ns] = NO; if slot { g.names.release(im.module, im.name, ns); } continue; }
+            if x == 0 { self.found[ns] = NO; if slot { e.release(ns); } continue; }
             self.found[ns] = x;
             if !slot { continue; }
-            if !g.names.define(im.module, im.name, ns, x, im.vis) {
-                let e = g.names.get(im.module, im.name);
+            if !e.define(ns, x, im.vis) {
                 // The same thing twice does no harm, but a name cannot import itself.
-                if (if ns == 0 { e.ty } else { e.val }) != x || im.up == 0 && im.sym == im.name { ok = false; } else { g.names.widen(g, im.module, im.name, ns, x, im.vis); }
+                if e.get(ns) != x || im.up == 0 && im.sym == im.name { ok = false; } else { e.widen(g, ns, x, im.vis); }
             }
             if ns == 1 && matches!(dk(x), d::CONST | d::CTOR | d::VARIANT) { g.mark(im.name); }
         }
-        if dk(self.found[0]) == d::TRAIT && new[0] == self.found[0] { g.names.widen(g, im.module, SCOPE | di(new[0]) as u32, 0, new[0], im.vis); }
+        if dk(self.found[0]) == d::TRAIT && new[0] == self.found[0] { g.names.at(im.module, SCOPE | di(new[0]) as u32).widen(g, 0, new[0], im.vis); }
         ok
     }
     fn nothing(&self) -> bool { self.found.iter().all(|x| matches!(*x, 0 | NO)) }

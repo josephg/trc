@@ -15,14 +15,23 @@ const UP: u32 = 1 << 30; const ROOT: u32 = 2 << 30; const IN: u32 = 3 << 30;
 /// A name that an item defines in module `m`. `tok`: where it is written.
 #[derive(Clone, Copy)]
 struct Name { m: u32, sym: u32, ty: Def, val: Def, vis: u32, tok: u32 }
+/// What the walk knows of a fn and of a const: a third of `Func` and `Konst`, as writing to fresh memory is most of the work here.
+#[derive(Clone, Copy)]
+struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32 }
+#[derive(Clone, Copy)]
+struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
 /// chunk. `titems`: `next` is the name. `inh`: number of items in inherent impls.
 #[derive(Default)]
 struct Piece {
-    names: Vec<Name>, fns: Vec<Func>, consts: Vec<Konst>, adts: Vec<Adt>, variants: Vec<Variant>, aliases: Vec<Alias>, traits: Vec<Trait>, atys: Vec<AType>, titems: Vec<TItem>,
+    names: Vec<Name>, fns: Vec<Fun>, consts: Vec<Con>, adts: Vec<Adt>, variants: Vec<Variant>, aliases: Vec<Alias>, traits: Vec<Trait>, atys: Vec<AType>, titems: Vec<TItem>,
     impls: Vec<Impl>, assoc: Vec<(u32, Def)>, imports: Vec<Import>, steps: Vec<Step>, inh: u32, ntimpls: u32,
     /// The macro call that comes next.
     hole: Option<Hole>,
+}
+impl Piece {
+    /// With room for `n` fns: growing the lists step by step costs more than all else that a small macro does.
+    fn new(n: usize) -> Self { Piece { names: Vec::with_capacity(n), fns: Vec::with_capacity(n), ..Default::default() } }
 }
 /// A macro call between items, or an impl or trait with one inside, at token `p` in module `m`; where macros are looked up from there (see
 /// `Scope`), in how many expansions it is, and is there a `macro_rules` in its arguments?
@@ -41,6 +50,7 @@ pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32) -> Chunk {
     let mut c = Collect::new(g, p, UP, None);
+    c.o = Piece::new((end - p) as usize / 128);
     c.items(end);
     c.done.push(c.o);
     Chunk { mods: c.mods, end: c.m, marks: c.marks, pieces: c.done }
@@ -180,7 +190,7 @@ impl<'g> Collect<'g> {
                 let id = self.o.traits.len() as u32;
                 let mut a = Trait { name, module: self.m, gt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false };
                 while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
-                if !self.block(first, |c, e| c.trait_items(e, id, gt, n)) { return; }
+                if !self.block(first, |c, e| c.trait_items(e, id)) { return; }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
@@ -231,8 +241,8 @@ impl<'g> Collect<'g> {
         }
         true
     }
-    /// The items of trait `id`, which has `n` parameters at `gt`.
-    fn trait_items(&mut self, end: u32, id: u32, gt: u32, n: u32) -> bool {
+    /// The items of trait `id`.
+    fn trait_items(&mut self, end: u32, id: u32) -> bool {
         while self.p < end {
             let flags = self.attrs();
             let (nm, x);
@@ -241,16 +251,16 @@ impl<'g> Collect<'g> {
                 if !matches!(self.t(), k::COLON | k::SEMI) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
-            else if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); let c = &mut self.o.consts[di(x)]; (c.tr, c.self_ty, c.igt, c.np) = (id + 1, t::PARAM0, gt, n + 1); }
-            else if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.trait_items(e, id, gt, n); }); continue; }
-            else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); (nm, x) = self.func(2); let f = &mut self.o.fns[di(x)]; (f.tr, f.self_ty, f.igt) = (id + 1, t::PARAM0, gt); }
+            else if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); self.o.consts[di(x)].tr = id + 1; }
+            else if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.trait_items(e, id); }); continue; }
+            else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); (nm, x) = self.func(2); self.o.fns[di(x)].tr = id + 1; }
             self.o.titems.push(TItem { def: x, tr: id, next: nm });
         }
         true
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
-        self.o.consts.push(Konst { name, module: self.m, self_ty: NONE, tok: self.p, ty: 0, state: 0, kind, val: 0, obj: 0, scalar: false, igt: 0, tr: 0, np: 0, b0: 0, nb: 0 });
+        self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
         self.skip_to_semi();
         (name, mkdef(d::CONST, self.o.consts.len() as u32 - 1))
     }
@@ -262,7 +272,7 @@ impl<'g> Collect<'g> {
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); b } };
-        self.o.fns.push(Func { name, module: self.m, self_ty: NONE, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, import: 0, igt: 0, gt, tr: 0, b0: 0, nb: 0, nig: 0, np: 0 });
+        self.o.fns.push(Fun { name, module: self.m, sig, body, gt, tr: 0 });
         (name, mkdef(d::FN, self.o.fns.len() as u32 - 1))
     }
     /// What follows in a `use` after the path that ends with step `up`.
@@ -427,7 +437,7 @@ pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
-fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.define(0, MACSYM | name, 0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
+fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(0, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
 
 /// Goes through definitions and calls of macros in the order of the source, which gives the textual scope of each call, and fills the holes: those
 /// that may define macros at once, the others in parallel afterwards. That is a guess. If one of the others does define a macro, all are done one after the other.
@@ -512,8 +522,16 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
 fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let mut bad = vec![];
     let md = |m: u32| mods.get(g, m, 0);
-    for (i, x) in p.fns.iter().enumerate() { g.fns.set(b.fns as usize + i, Func { module: md(x.module), tr: if x.tr != 0 { x.tr + b.traits } else { 0 }, ..*x }); }
-    for (i, x) in p.consts.iter().enumerate() { g.consts.set(b.consts as usize + i, Konst { module: md(x.module), tr: if x.tr != 0 { x.tr + b.traits } else { 0 }, ..*x }); }
+    // Items of a trait have its parameters, `Self` first.
+    let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
+    for (i, x) in p.fns.iter().enumerate() {
+        let (tr, self_ty, igt, _) = of(x.tr);
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0 });
+    }
+    for (i, x) in p.consts.iter().enumerate() {
+        let (tr, self_ty, igt, np) = of(x.tr);
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, ty: 0, state: 0, kind: x.kind, val: 0, obj: 0, scalar: false, igt, tr, np, b0: 0, nb: 0 });
+    }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);
         g.adts.set(id as usize, Adt { module: md(x.module), ty, variants: x.variants + b.variants, ..*x });
@@ -523,7 +541,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     for (i, x) in p.variants.iter().enumerate() {
         g.variants.set(b.variants as usize + i, Variant { adt: x.adt + b.adts, ..*x });
         if x.kind == 2 { g.mark(x.name); }
-        if !g.names.define(TYOWN | b.ty + x.adt, x.name, 1, mkdef(d::VARIANT, b.variants + i as u32), 0) { bad.push((TYOWN | b.ty + x.adt, x.name)); }
+        if !g.names.at(TYOWN | b.ty + x.adt, x.name).define(1, mkdef(d::VARIANT, b.variants + i as u32), 0) { bad.push((TYOWN | b.ty + x.adt, x.name)); }
     }
     for (i, x) in p.aliases.iter().enumerate() { g.aliases.set(b.aliases as usize + i, Alias { module: md(x.module), ..*x }); }
     for (i, x) in p.traits.iter().enumerate() { g.traits.set(b.traits as usize + i, Trait { module: md(x.module), f0: x.f0 + b.fns, c0: x.c0 + b.consts, t0: x.t0 + b.atys, ..*x }); }
@@ -531,21 +549,22 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     for (i, x) in p.titems.iter().enumerate() {
         let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
         g.titems.set(b.titems as usize + i, TItem { def, tr, next: x.next });
-        if !g.names.define(TROWN | tr, x.next, (dk(def) != d::ATYPE) as usize, def, 0) { bad.push((TROWN | tr, x.next)); }
+        if !g.names.at(TROWN | tr, x.next).define((dk(def) != d::ATYPE) as usize, def, 0) { bad.push((TROWN | tr, x.next)); }
     }
     for (i, x) in p.impls.iter().enumerate() { g.impls.set(b.impls as usize + i, Impl { module: md(x.module), items: x.items + b.assoc, id: x.id + b.timpls, ..*x }); }
     for (i, x) in p.assoc.iter().enumerate() { g.assoc.set(b.assoc as usize + i, (x.0, b.item(x.1))); }
     for x in &p.names {
         let n = b.name(g, mods, x);
         if dk(n.val) == d::CONST && g.consts[di(n.val)].kind == 0 { g.mark(n.sym); }
-        if n.ty != 0 && !g.names.define(n.m, n.sym, 0, n.ty, n.vis) | (n.val != 0 && !g.names.define(n.m, n.sym, 1, n.val, n.vis)) || n.ty == 0 && !g.names.define(n.m, n.sym, 1, n.val, n.vis) { bad.push((n.m, n.sym)); }
-        if dk(n.ty) == d::TRAIT { g.names.widen(g, n.m, SCOPE | di(n.ty) as u32, 0, n.ty, n.vis); }
+let e = g.names.at(n.m, n.sym);
+        if (n.ty != 0 && !e.define(0, n.ty, n.vis)) | (n.val != 0 && !e.define(1, n.val, n.vis)) { bad.push((n.m, n.sym)); }
+        if dk(n.ty) == d::TRAIT { g.names.at(n.m, SCOPE | di(n.ty) as u32).widen(g, 0, n.ty, n.vis); }
     }
     for (i, x) in p.steps.iter().enumerate() { g.steps.set(b.steps as usize + i, Step { up: if x.up != 0 { x.up + b.steps } else { 0 }, ..*x }); }
     for (i, x) in p.imports.iter().enumerate() {
         let m = md(x.module);
         g.imports.set(b.imports as usize + i, Import { module: m, up: if x.up != 0 { x.up + b.steps } else { 0 }, vis: mods.get(g, x.vis, m), ..*x });
-        if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { g.names.hold(m, x.name, 0); if x.flags & TYPE_ONLY == 0 { g.names.hold(m, x.name, 1); } }
+        if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { let e = g.names.at(m, x.name); e.hold(0); if x.flags & TYPE_ONLY == 0 { e.hold(1); } }
     }
     bad
 }
