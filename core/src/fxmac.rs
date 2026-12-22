@@ -242,8 +242,17 @@ impl<'g> Fx<'g> {
         if self.p < end {
             let tk = self.p;
             let mut text = vec![];
+            // Until 2018, one argument alone is a value of any type, not a format string.
+            let old = self.g.edition_of(tk) < "2021";
+            if old && !self.texts(tk) {
+                let e = self.expr(NONE, ND);
+                self.rv(e);
+                if self.t() == k::COMMA { self.p += 1; }
+                if self.p != end { fail(tk, "format argument must be a string literal"); }
+            } else {
             self.x.module = self.module; self.x.live = self.scope[*self.g.nsym];
             self.p = self.x.piece(tk, false, &mut text);
+            let alone = old && (self.p == end || self.t() == k::COMMA && self.p + 1 == end);
             let mut args = vec![]; // (name, type)
             while self.p < end {
                 self.want(k::COMMA, "`,`");
@@ -255,13 +264,21 @@ impl<'g> Fx<'g> {
                 if self.sh(ty) != t::NEVER { self.addr_of(e); }
                 args.push((name, ty));
             }
-            self.message(tk, &text, &args);
+            if !alone { self.message(tk, &text, &args); }
+            }
         }
         if self.p != end { self.err("expected `)`"); }
         self.p += 1;
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         self.div = true;
         Self::never()
+    }
+    /// Is what starts at `q` a string literal, or a macro that gives one?
+    #[cold]
+    fn texts(&self, mut q: u32) -> bool {
+        while self.g.tok(q) & 63 == k::NTO { q += 1; }
+        let t = self.g.tok(q);
+        t & 63 == k::STR && !matches!(self.g.tok(q + 1) & 63, k::DOT | k::LB) || t & 63 == k::MACID && matches!(self.g.name(t >> 6), "concat" | "stringify" | "include_str" | "env" | "file" | "module_path")
     }
     /// Checks a format string against its arguments, as far as they have types that can be printed at all here.
     fn message(&mut self, tk: u32, text: &[u8], args: &[(Option<&str>, Ty)]) {
