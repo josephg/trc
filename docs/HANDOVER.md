@@ -7,8 +7,19 @@
 - Be creative and try lots of different design ideas while profiling and optimising.
 - Sub-agents were requested for the language spec and for downloading and researching existing fast compilers (both done).
 - Targets are eventually arm64 (this laptop) and x86_64. Later correction: focus on the performant core; no x86 emission
-  for now. Copying all of rustc's optimisations is not of interest yet.
-- Latest request: stop at a good point and write this report for an agent that will supervise the next step.
+  for now (**withdrawn 2026-12-22**, see next point). Copying all of rustc's optimisations is not of interest yet.
+- 2026-12-22: Linux/x86-64 and wasm are required targets (SPEC 0). `leaf` may be used again, for building, testing and benchmarks.
+- Speed: features may cost at most 5% in total; PGO iterations should take under 20 s.
+
+## Order of work (approved 2026-12-22)
+Goal: Rust's real standard library, preprocessed into a mapped blob with bodies compiled on demand (docs/research/next-features.md).
+1. Targets: a target description that the front end uses for widths and layouts; then the x86-64 ELF and wasm backends. First, because `cfg`,
+   layouts and the blob format all depend on the target, and the backend is at its smallest now.
+2. Several files and crates, `cfg`, dependency bodies on demand, blob format. Designed together with 1, built alongside the backends.
+3. A small core of our own: `?`, `for`, operator traits, derives, ranges, items in fns, `const fn`. 4. Inlining of tiny fns.
+5. `dyn`, unsized types, Box/Vec/String/Rc. 6. Formatting, floats, i128, const generics, `impl Trait`. 7. The real core/alloc/std.
+From 3 on, every feature is done when it works on all three targets.
+
 
 ## Where things stand
 `core/` (crate `derust`, ~4,800 lines) compiles all of Tier 0 of "Mini", a strict subset of Rust 2021, to signed arm64

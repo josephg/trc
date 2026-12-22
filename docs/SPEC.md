@@ -14,6 +14,23 @@ accept, this document is wrong.
 "Error" means a compile error. "Unchecked" means rustc rejects it but Mini need not; compiling such a program has no
 defined result, except that the compiler itself must not crash or hang.
 
+## 0. Targets
+
+derust must produce programs for all of these. A program accepted for one target means what `rustc --target` of the same name means.
+
+| Target | Output | Pointer width | Compiler runs there | State |
+|---|---|---|---|---|
+| `aarch64-apple-darwin` | signed Mach-O executable | 64 | yes | works |
+| `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | required, not started (the compiler itself runs there, as a cross-compiler) |
+| `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | required, not started |
+
+- Every host can compile for every target. The default target is the host. For a given target the output is byte-identical on every host
+  and for every `-j`.
+- `usize`/`isize`, pointers, references, layouts, `size_of`, constant evaluation and overflow checks follow the target's pointer width.
+  Wherever this document says that `usize` has 64 bits, read "on 64-bit targets".
+- `cfg(target_arch, target_os, target_pointer_width, target_family, ..)` follow the target, never the host.
+- Speed limits hold per target: a target must not slow down compiling for the others.
+
 ## 1. Program
 
 A program is one UTF-8 file: the crate root module. It must contain `fn main()` with no parameters and no return type.
