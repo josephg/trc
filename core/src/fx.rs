@@ -868,14 +868,21 @@ impl<'g> Fx<'g> {
     /// A trait applied to its own parameters.
     pub fn identity(&mut self, tr: u32) -> Ty { let np = self.g.traits[tr as usize].np; if np == 1 { t::PARAM0 } else { let l: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect(); self.intern_tuple(&l) } }
     /// Associated type `sym` of the trait of `b` or a supertrait: (item, arguments of its trait).
-    fn sup_type(&self, b: Bound, sym: u32) -> Option<(u32, Ty)> {
+    fn sup_type(&mut self, b: Bound, sym: u32) -> Option<(u32, Ty)> {
         let g = self.g;
         if b.tr & BIND != 0 { return None; }
         let e = g.names.get(TROWN | b.tr, sym).ty;
         if e != 0 { return Some((di(e) as u32, b.args)); }
         if g.traits[b.tr as usize].state == 0 { crate::trait_bounds(g, b.tr as usize); }
         let t = &g.traits[b.tr as usize];
-        g.bounds.slice(t.b0 as usize, t.ns as usize).iter().find_map(|s| if s.tr & BIND != 0 { None } else { self.sup_type(Bound { tr: s.tr, args: if b.args == NONE { NONE } else { g.subst(s.args, g.trargs(b.tr, &b.args)) } }, sym) })
+        g.bounds.slice(t.b0 as usize, t.ns as usize).iter().find_map(|s| {
+            if s.tr & BIND != 0 { return None; }
+            let args = if b.args == NONE { NONE } else if b.args & LOCAL == 0 { g.subst(s.args, g.trargs(b.tr, &b.args)) } else {
+                let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
+                let gv = self.ltl.len() as u32; self.ltl.extend(l); self.inst(s.args, gv)
+            };
+            self.sup_type(Bound { tr: s.tr, args }, sym)
+        })
     }
     /// `ty::sym`, a type; `kwself`: `ty` was written `Self`.
     #[inline(never)]
@@ -2575,9 +2582,9 @@ impl<'g> Fx<'g> {
     fn base(&mut self, e: E) -> ((Ref, u32), Ref) { if let F(a, m) = e.v() { ((a, 0), m) } else { (self.place(e), NOREF) } }
     /// The place of a field of type `ty` at `p + o`, of a value with metadata `m`, which is that of its last field.
     #[inline]
-    fn part_v(&mut self, ty: Ty, p: Ref, o: u32, m: Ref) -> V { if m != NOREF { return self.end_v(ty, p, o, m); } L(p, o) }
+    fn part_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { if m != NOREF { return self.end_v(of, ty, p, o, m); } L(p, o) }
     #[cold]
-    fn end_v(&mut self, ty: Ty, p: Ref, o: u32, m: Ref) -> V { let t = self.sh(ty); if mods(t) == 0 && (self.unsized_(t) || self.wide && self.open_base(t)) { let a = self.addr(p, o); let a = self.end_at(t, a, m); F(a, m) } else { L(p, o) } }
+    fn end_v(&mut self, of: Ty, ty: Ty, p: Ref, o: u32, m: Ref) -> V { let t = self.sh(ty); if mods(t) == 0 && (self.unsized_(t) || self.wide && self.open_base(t)) { let a = self.addr(p, o); let pack = if self.pk { self.adt_of(of).map_or(u8::MAX, |a| self.g.field_align(u8::MAX, self.g.adts[a as usize].repr)) } else { u8::MAX }; let a = self.end_at(t, pack, a, m); F(a, m) } else { L(p, o) } }
     fn place(&mut self, e: E) -> (Ref, u32) { match e.v() { M(..) if self.dr && self.nd(e.ty()) => { let e = self.own_temp(e, true); self.place(e) } L(p, o) | M(p, o) => (p, o), _ => match self.addr_of(e) { S(p) => (p, 0), _ => self.err("not a sized place") } } }
     /// `e.0.1`, where `0.1` is one token.
     #[cold]
@@ -2602,7 +2609,7 @@ impl<'g> Fx<'g> {
                         let f = &self.g.fields[(a.fields + i) as usize];
                         // One that is private does not hide those behind `Deref`.
                         if !self.g.open(f.vis) && f.vis != self.module && !self.g.sees(f.vis & !LEAK, self.module) { if let Some(x) = self.over_deref(e) { return self.field(x, name, idx); } }
-                        self.see_field(f, self.p - 1); if a.repr & crate::attr::UNION != 0 { let (p, o) = self.place(e); return self.union_field(ty, p, o, a.fields + i); } let ((p, o), m) = self.base(e); let (ty, p, o) = self.fplace(ty, p, o, a.fields + i); let v = self.part_v(ty, p, o, m); return E::new(ty, v); }
+                        self.see_field(f, self.p - 1); if a.repr & crate::attr::UNION != 0 { let (p, o) = self.place(e); return self.union_field(ty, p, o, a.fields + i); } let ((p, o), m) = self.base(e); let of = ty; let (ty, p, o) = self.fplace(ty, p, o, a.fields + i); let v = self.part_v(of, ty, p, o, m); return E::new(ty, v); }
                 }
             }
             if idx { if let Lt::Tuple(s, n) = self.lk(ty) { if name < n { let et = self.telem(ty, s, name); let (p, o) = self.place(e); return self.sub(p, o, ty, name, et); } } }
