@@ -9,6 +9,8 @@ use std::ptr::null_mut;
 /// other of its size, so all have the same alignment.
 const MAX: usize = 1 << LOG;
 const LOG: usize = 16;
+/// No list of ours is this large. An endless loop that fills one ends here ("memory allocation failed") instead of taking down the machine.
+const TOO_MUCH: usize = 2 << 30;
 const CHUNK: usize = 1 << 20;
 struct Heap { at: Cell<usize>, end: Cell<usize>, free: [Cell<*mut u8>; LOG + 1] }
 thread_local! { static HEAP: Heap = const { Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(null_mut()) }; LOG + 1] } }; }
@@ -34,12 +36,12 @@ unsafe impl GlobalAlloc for Global {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let n = size(l);
-        if n > MAX { return System.alloc(l); }
+        if n > MAX { return if l.size() > TOO_MUCH { null_mut() } else { System.alloc(l) }; }
         HEAP.with(|h| h.get(n).0)
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         let n = size(l);
-        if n > MAX { return System.alloc_zeroed(l); }
+        if n > MAX { return if l.size() > TOO_MUCH { null_mut() } else { System.alloc_zeroed(l) }; }
         let (p, zero) = HEAP.with(|h| h.get(n));
         if !zero { p.write_bytes(0, l.size()); }
         p
@@ -54,7 +56,7 @@ unsafe impl GlobalAlloc for Global {
         let to = Layout::from_size_align_unchecked(new, l.align());
         let (a, b) = (size(l), size(to));
         if a == b && a <= MAX { return p; }
-        if a > MAX && b > MAX { return System.realloc(p, l, new); }
+        if a > MAX && b > MAX { return if new > TOO_MUCH { null_mut() } else { System.realloc(p, l, new) }; }
         let q = self.alloc(to);
         if !q.is_null() { std::ptr::copy_nonoverlapping(p, q, l.size().min(new)); self.dealloc(p, l); }
         q
