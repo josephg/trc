@@ -399,7 +399,7 @@ impl Skim<'_> {
         let t = self.t(q);
         let u = self.t(q + 1);
         match t & 63 {
-            k::MACID | k::IDENT | k::KW if t & 63 != k::KW || path_kw(t) => {
+            k::MACID | k::IDENT | k::KW if (t & 63 != k::KW || path_kw(t)) && !(t == UNI && u & 63 == k::IDENT) => {
                 if t & 63 != k::MACID && u != k::PATH { return None; }
                 q = self.path(q, false);
                 if self.g.tok(q - 1) & 63 != k::MACID { return None; }
@@ -410,9 +410,9 @@ impl Skim<'_> {
                 q = self.group(q);
                 Some(if b { q } else { self.want(q, k::SEMI, "`;`") })
             }
-            k::KW => {
+            k::KW | k::IDENT => {
                 match t >> 6 {
-                    s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::STATIC | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => {}
+                    s::UNION | s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::STATIC | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => {}
                     s::UNSAFE if u & 63 != k::LC => {}
                     s::ASYNC if u == kw(s::FN) || u == kw(s::UNSAFE) => {}
                     s::CONST if u & 63 != k::LC => {}
@@ -440,7 +440,7 @@ impl Skim<'_> {
             if self.eats_eq(q) { q = self.expr(q + 1, false); if self.is(q, s::ELSE) { q = self.body(q + 1); } }
             return q;
         }
-        if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
+        if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.t(q) == UNI && self.t(q + 1) & 63 == k::IDENT || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
         if self.g.tok(q) & 63 == k::MACID && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LC { let e = self.group(q + 2); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
         if blocklike(self.t(q)) { let e = self.block_like(q); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
         self.expr(q, false)
