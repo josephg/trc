@@ -65,6 +65,19 @@ pub struct VArr<T> {
 unsafe impl<T> Sync for VArr<T> {}
 unsafe impl<T> Send for VArr<T> {}
 impl<T: Copy> VArr<T> {
+    /// For arrays that are filled front to back and may get large: on Linux everything after the first 2 MB uses huge
+    /// pages, so at most one is touched in vain, and only once 512 small ones were needed anyway.
+    pub fn large(cap: usize) -> Self {
+        const HUGE: usize = 2 << 20;
+        let p = reserve(cap * std::mem::size_of::<T>() + HUGE);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
+            let q = p.add(HUGE);
+            madvise(q.add(q.align_offset(HUGE)) as *mut c_void, (cap * std::mem::size_of::<T>()).saturating_sub(HUGE) & !(HUGE - 1), 14);
+        }
+        VArr { ptr: p as *mut T, len: AtomicUsize::new(0), cap }
+    }
     pub fn new(cap: usize) -> Self {
         VArr { ptr: reserve(cap * std::mem::size_of::<T>()) as *mut T, len: AtomicUsize::new(0), cap }
     }
