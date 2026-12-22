@@ -308,7 +308,7 @@ pub struct G {
     /// Items of impls: name and definition, of a type the token of its value; and where it is visible.
     pub assoc: VArr<(u32, Def, u32)>,
     pub names: Phase<Names>,
-    /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up.
+    /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2 = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
@@ -578,7 +578,7 @@ impl G {
     }
     /// Patterns must look `sym` up from now on. Racing workers write the same.
     #[inline]
-    pub fn mark(&self, sym: u32) { unsafe { AtomicU8::from_ptr(self.patsym.raw().add(sym as usize)).store(1, Relaxed) } }
+    pub fn mark(&self, sym: u32, bit: u8) { unsafe { AtomicU8::from_ptr(self.patsym.raw().add(sym as usize)).fetch_or(bit, Relaxed); } }
     #[inline]
     pub fn gp(&self, t: Ty) -> u8 { unsafe { AtomicU8::from_ptr(self.gp.raw().add(t as usize)).load(Relaxed) } }
     fn set_gp(&self, t: Ty, b: u8) { unsafe { AtomicU8::from_ptr(self.gp.raw().add(t as usize)).store(b, Relaxed) } }
