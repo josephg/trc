@@ -126,7 +126,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         let at = p.v as usize + off;
         let (bytes, rel) = if p.obj >= GLOB { let o = unsafe { &*g.objs[(p.obj - GLOB) as usize] }; (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
             else if p.obj != 0 { let m = &mem[p.obj as usize - 1]; (&m.bytes, m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1)) } else { fail(tk, "invalid constant expression") };
-        if n == 8 { if let Some(r) = rel { return r; } }
+        if n == g.pw as usize { if let Some(r) = rel { return r; } }
         let mut x = [0u8; 8];
         for i in 0..n { x[i] = *bytes.get(at + i).unwrap_or(&0); }
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
@@ -154,7 +154,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
             op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
             op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
             op::SET => loc[i.a as usize] = val!(i.b),
-            op::LOAD => { let k = if is_ptr(ty) { KPTR } else { kd(ty) }; tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
+            op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
             op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
             op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
             op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
@@ -173,7 +173,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
                 let so = if i.op == op::FILL { 0 } else { x[3] as usize };
                 if i.op == op::FILL && scalar && i.x == 0 { if src.v != 0 || src.obj != 0 { for _ in 0..n { putv(&mut mem, d, 0, l.size as usize, src); d.v += l.size as i64; } } }
                 else {
-                    let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align == 8 && l.size as usize - o >= 8 { 8 } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
+                    let words: Vec<(usize, usize, Cv)> = { let mut o = 0; let mut w = vec![]; while o < l.size as usize { let st = if l.align as u32 >= g.pw && l.size as usize - o >= g.pw as usize { g.pw as usize } else { 1 }; w.push((o, st, get(&mem, src, so + o, st, false))); o += st; } w };
                     for _ in 0..n { for &(o, st, v) in &words { putv(&mut mem, d, o, st, v); } d.v += l.size as i64; }
                 }
             }

@@ -9,6 +9,7 @@
 #   --skip A,B,..     leave these training programs out. A program that is rejected, crashes or takes over 10 s fails the build; all
 #                     rejected ones are listed, also in OUT/rejects. Builds that are to be compared need the same set, so skip them
 #                     in every one of these builds (tools/leaf.sh does).
+#   --targets A,B,..  train compiling for each of these targets (default: only for the compiler's own default)
 #   --list            print the training set and exit
 #   --seed N          first minigen seed (default 9000); only for measuring how much the choice of programs matters
 #   --recipe-id       print a hash of the recipe, its programs and the toolchain, for use as a cache key, and exit
@@ -16,9 +17,9 @@
 set -euo pipefail
 die() { echo "pgo.sh: $*" >&2; exit 1; }
 trap 'echo "pgo.sh: failed at line $LINENO, no binary was produced" >&2' ERR
-R=$(cd "$(dirname "$0")/.." && pwd) src= out= crate=core skip= list= release= seed=9000 id=
-while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; --crate) crate=$2; shift;; --seed) seed=$2; shift;;
-  --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,15p "$0"; exit 2;; esac; shift; done
+R=$(cd "$(dirname "$0")/.." && pwd) src= out= crate=core skip= list= release= seed=9000 id= tlist=default
+while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; --crate) crate=$2; shift;; --seed) seed=$2; shift;; --targets) tlist=$2; shift;;
+  --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,16p "$0"; exit 2;; esac; shift; done
 
 # --- The recipe. Never train on what the benchmarks measure: k10, k100, m1 and gen-s1..s3 (seeds 1-3) stay out. ---
 TESTS="run panic run_generics run_traits run_closures run_drop run_macros" # directories in tests/ whose programs all compile
@@ -107,7 +108,8 @@ file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.
 lap programs; raws=() par=() i=0; : > "$out/rejects.new"
 for n in "${names[@]}"; do
   f=$(file "$n") i=$((i + 1)) k=0
-  for j in $RUNS; do t="-j $j"; [ $crate = core ] || t= # baseline has no -j
+  for j in $RUNS; do for T in ${tlist//,/ }; do
+    t="-j $j"; [ "$T" = default ] || t="$t --target $T"; [ $crate = core ] || t= # baseline has no -j
     raw=$out/raw/$i.$k.profraw r=0
     LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t > /dev/null 2> "$out/run.log" || r=$?
     case $r in 0) ;; 142) die "$n: the instrumented compiler took over 10 s ($t)";;
@@ -115,8 +117,8 @@ for n in "${names[@]}"; do
          echo "pgo.sh: $n is rejected: $(head -1 "$out/run.log")" >&2; echo "$n" >> "$out/rejects.new"; break;;
       *) head -5 "$out/run.log" >&2; die "$n: the instrumented compiler crashed with status $r ($t)";; esac
     [ -s "$raw" ] || die "$n: no profile was written ($t)"
-    if [ $k = 0 ]; then raws+=("$raw"); else par+=("$raw"); fi; k=$((k + 1))
-  done
+    if [ "$j" != 4 ]; then raws+=("$raw"); else par+=("$raw"); fi; k=$((k + 1))
+  done; done
 done
 if [ -s "$out/rejects.new" ]; then mv "$out/rejects.new" "$out/rejects"; die "programs were rejected; for all builds to be compared, use --skip $(paste -sd, "$out/rejects")"; fi
 

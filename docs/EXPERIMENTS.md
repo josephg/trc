@@ -615,6 +615,61 @@ Before the changes 16 threads lost on r100 (7.9 against 7.6 ms at 8) and gained 
 **Measuring.** `perf` with call stacks, only the kernel's cycles, sorted by the first function in user space, showed all of the above at once, without kernel symbols (which need root). On leaf use `perf record -N`: without it perf
 copies every binary to `~/.debug`. A crash there leaves a core dump in `/var/lib/systemd/coredump`, and writing it slows the machine for seconds.
 
+## 30. Two more targets: x86-64 ELF and wasm32
+Design: docs/design/targets.md. Prototypes on branch `targets-design`. "Main" is 927942d. Machines and rustc as in 29. The arm64 output is identical to that of main on 763 files.
+
+**Compile time**, PGO, 182 training programs, leaf, 1 core pinned or 8; minimum ms of 25 runs (m1: 8), millions of user instructions at `-j 1`. "arm only": trained for arm64 only; the others are one binary, trained for all three.
+| | main | arm64, arm only | arm64 | x86-64 | wasm |
+|---|---|---|---|---|---|
+| k100 `-j 1` | 22.54 | 22.56 | 22.42 | 22.66 | 27.12 |
+| k100 `-j 8` | 5.58 | 5.54 | 5.56 | 5.61 | 6.38 |
+| k100, instructions | 195.8 | 196.7 | 195.4 | 200.0 | 248.4 |
+| r100 `-j 1` | 29.12 | 29.01 | 28.97 | 29.16 | 34.46 |
+| r100 `-j 8` | 7.60 | 7.45 | 7.58 | 7.84 | 8.81 |
+| r100, instructions | 249.0 | 250.0 | 249.0 | 253.4 | 311.4 |
+| r100m `-j 1` | 56.62 | 56.30 | 56.29 | 56.89 | 65.33 |
+| r100m `-j 8` | 13.78 | 13.88 | 13.85 | 13.75 | 15.85 |
+| r100m, instructions | 459.5 | 460.8 | 459.9 | 466.6 | 557.5 |
+| m1 `-j 1` | 231.5 | 232.8 | 231.0 | 235.1 | 278.4 |
+| m1 `-j 8` | 45.42 | 45.45 | 45.74 | 46.51 | 53.63 |
+| m1, instructions | 1931 | 1940 | 1927 | 1967 | 2440 |
+
+On the M1 (before the last merge; instructions of main, arm64, x86-64, wasm): k100 237.6, 237.9, 241.9, 287.1; r100 286.9, 287.5, 290.8, 345.7; m1 2198, 2200, 2234, 2675. Text of the compiler on leaf: 2.88 MB main, 3.15 trained for arm64, 3.46 for all.
+
+**Output**, bytes
+| | arm64 | x86-64 | wasm |
+|---|---|---|---|
+| k100 | 1,182,209 | 1,399,696 | 1,230,749 |
+| r100 | 1,477,697 | 1,838,208 | 1,642,265 |
+| r100m | 2,626,833 | 2,946,204 | 2,656,852 |
+| m1 | 11,343,729 | 13,352,880 | 11,773,660 |
+
+**Parts of the cost.** Plain builds, arm64, on the Mac: walker behind a trait +0.05% instructions, target in fields of `G` +0.1-0.2%. Wasm: `nest` (spans of blocks and loops, kinds of locals) run twice instead of once: k100 +3.0%, r100 +2.8%, m1 +3.2%.
+Reading the source instead of mapping it, to append the runtime, had cost 23 ms on m1: now only the last page is copied. Kinds of locals in the same scan as the nesting instead of one of its own was the other gain; together m1 293.7 -> 278.4 ms.
+
+**Sizes not taken.** Forward jumps of x86-64 that would fit one byte: 15,151 of the first 20,000 in k100, 15,735 in r100. Bytes lost to fixed-width LEBs: k100 74.7 KB (6.1%), r100 89.2 KB (5.4%).
+
+**Running time** on leaf, ms, best of 5 to the next 10 ms; wasm compiled ahead by wasmtime. All with overflow checks, `panic=abort`
+| | ours | rustc `-O0` | rustc `-O2` | wasm: ours | rustc `-O0` | rustc `-O2` |
+|---|---|---|---|---|---|---|
+| fib | 50 | 60 | 40 | 70 | 80 | 70 |
+| sieve | 40 | 140 | 30 | 50 | 70 | 30 |
+| matrix | 30 | 180 | 10 | 70 | 450 | 150 |
+| list of structs, generic | 140, now 122 | 100-117 | 50 | 50 | 100 | 20 |
+
+The list had 113 M loads that could not be forwarded from the store buffer (rustc's: 23 M): 24-byte structs copied by 16 right after being written by 4 and 8. By 8: 495 -> 296 M cycles in user mode (rustc's `-O0`: 372). The rest of the 122 ms is the kernel's, for
+fresh pages. For copies up to 64 bytes the code grew by 6-11%, up to 32 bytes by 4-7%; 32 was kept.
+
+Machine code of three profile programs (about 5,000 lines each), rustc `-O0` for x86-64 against ours: 415, 628, 805 KB against 166, 201, 239 KB.
+
+**Start of an ELF program**: `putchar` twice, 1000 runs, median us: ours 248 as PIE, 247 at a fixed address, clang dynamic 258, rustc 369, rustc with musl 106, clang with static glibc 146, two system calls without libc 76.
+
+**Symbol versions.** A preloaded library printed what the loader had bound. Without version tables: `realpath` 0x185970, `pthread_cond_signal` 0x99c60, `memcpy` 0xba970, all three `GLIBC_2.2.5`. With `GLIBC_2.3`, `2.3.2`, `2.14`: 0x46730, 0x9b0a0 and the fast `memcpy`.
+So the assumption in docs/research/zig-targets.md, that such references get the default version, does not hold for a file without any version table.
+
+**Bugs found on the way.** By minigen: x86-64, checked small multiply with its destination in the frame compared a register with itself (1 of 1,200 programs). On main, all targets: aggregates by value in `extern "C"` do not follow C: `ldiv(6510, 100)` should print `A`, newline
+and prints garbage. `cfg!` always said macOS. dropfuzz reported 5 differences on Linux that were none: rustc's program aborts and glibc drops its output; the tools now run it under `stdbuf`.
+
 ## 31. Files, cfg, crates and images
 Design: docs/design/crates.md. Lab and scripts: `experiments/crates`; the compiler with images is `experiments/crates/image.patch` on top of the commit "Symbol table in levels". M1 Pro as above, leaf = 7950X, Linux, pinned to 8 cores, under the lock. (29 and 30 are other experiments.)
 

@@ -1,0 +1,152 @@
+//! Direct writer of wasm modules, and the runtime that goes with them.
+//!
+//! Function numbers: imports, a few of our own (`OWN`), ordinary fns in source order, instances. Memory: stack, data, zeros, heap.
+use crate::{cg::*, glob::*, link::*, par::par, util::*, wasm::*};
+use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::*}};
+
+const STACK: usize = 1 << 20;
+const RT: &str = include_str!("wasmrt.rs");
+/// Text that is appended to every program for `t`.
+pub fn runtime(t: &crate::target::Target) -> &'static str {
+    if t.arch != crate::target::Arch::Wasm32 { return ""; }
+    if t.name == "wasm32-wasip1" { RT } else { RT.split_once("//---").unwrap().0 }
+}
+const OWN: [&str; 5] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base"];
+
+fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
+/// A constant expression or operand: `i32.const v`.
+fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !(-64..64).contains(&v) { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8 & 127); }
+fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
+fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
+/// The signature of an imported fn.
+fn sig_of(g: &G, f: &Func) -> Sig {
+    let t = |t: Ty| if mods(t) != 0 { 1 } else if t == t::NEVER { 0 } else { match g.layout(t).kind { 0 => 0, k => 1 + (k & 3 == 3) as u64 } };
+    let l = g.tylist.slice(f.params as usize, f.nparams as usize);
+    let mut s = t(f.ret) | (l.len() as u64) << 2;
+    for (i, p) in l.iter().enumerate() { if t(*p) == 2 { s |= 1 << (8 + i); } }
+    s
+}
+pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+    let lit = *g.nstr1 as usize;
+    let fnobjs = g.fnobjs.lock().unwrap();
+    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+    let wasi = g.target.name == "wasm32-wasip1";
+    let module = |f: usize| g.name(g.modules[g.fns[f].module as usize].name);
+    // Imported fns: those of the runtime, our own, or from outside.
+    let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| module(f).starts_with("__derust")).collect();
+    let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.name(g.fns[f].name) == n);
+    let ext: Vec<usize> = (NBF as usize..g.fns.len()).filter(|&f| g.fns[f].body == 0 && g.fns[f].tr == 0).collect();
+    let mut fidx = vec![0u32; g.fns.len()];
+    let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.name(g.fns[f].name); find(n).is_none() && !OWN.contains(&n) }).collect();
+    let mut imports: Vec<(&str, usize)> = vec![];
+    if !outside.is_empty() {
+        // Only those that something refers to: a module does not start if one of its imports does not exist.
+        let mut used = vec![false; g.fns.len()];
+        for b in &all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { let k = r.target >> 30; let t = r.target & 0x3fff_ffff; if (k == 0 || k == 3) && t & RINST == 0 { used[t as usize] = true; } } }
+        for x in fnobjs.iter() { if x.1 & RINST == 0 { used[x.1 as usize] = true; } }
+        for &f in &outside { if used[f] { let n = g.name(g.fns[f].name); let i = imports.iter().position(|x| x.0 == n).unwrap_or_else(|| { imports.push((n, f)); imports.len() - 1 }); fidx[f] = i as u32; } }
+    }
+    let base = imports.len() as u32;
+    // Fns in the order of the code.
+    let mut sigs: Vec<Sig> = vec![];
+    let mut first = Vec::with_capacity(all.len());
+    for (i, b) in all.iter().enumerate() {
+        first.push(base + (OWN.len() + sigs.len()) as u32);
+        let c = &cgs[b.worker as usize];
+        let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
+        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 { fidx[f as usize] = n; n += 1; } } }
+        sigs.extend(c.fns[x..y].iter().map(|f| f.1));
+    }
+    for &f in &ext { let n = g.name(g.fns[f].name); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
+    let help = [base, find(HELP[1]).map_or(0, |f| fidx[f]), find(HELP[2]).map_or(0, |f| fidx[f])];
+    let func = |t: u32| if t & RINST != 0 { first[ipos[(t & (RINST - 1)) as usize] as usize] } else { fidx[t as usize] };
+    // Fns whose address is taken, in the order of the code; 0 is not a fn.
+    let mut table: Vec<u32> = vec![];
+    let mut slot: HashMap<u32, u32> = HashMap::new();
+    let mut types: Vec<Sig> = vec![];
+    let mut tyof: HashMap<Sig, u32> = HashMap::new();
+    let mut ty = |s: Sig| *tyof.entry(s).or_insert_with(|| { types.push(s); types.len() as u32 - 1 });
+    let mut enter = |t: u32| { let f = func(t); *slot.entry(f).or_insert_with(|| { table.push(f); table.len() as u32 }) };
+    let imp_ty: Vec<u32> = imports.iter().map(|i| ty(sig_of(g, &g.fns[i.1]))).collect();
+    let mut sec_fn = vec![];
+    for s in [0, 0, 1 | 1 << 2, 1, 1].iter().chain(&sigs) { leb(&mut sec_fn, ty(*s) as usize); }
+    let mut oaddr = vec![0u32; g.objs.len()];
+    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = enter(x.1); } }
+    let mut ity: Vec<Vec<u32>> = cgs.iter().map(|c| vec![NONE; c.isigs.len()]).collect();
+    for b in &all {
+        let c = &cgs[b.worker as usize];
+        for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
+            if r.target >> 30 == 3 { enter(r.target & 0x3fff_ffff); }
+            else if r.target >> 29 == RSIG >> 29 { let i = (r.target & ((1 << 29) - 1)) as usize; let e = &mut ity[b.worker as usize][i]; if *e == NONE { *e = ty(c.isigs[i]); } }
+        }
+    }
+    // Data.
+    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let mut at = STACK;
+    let mut zeros = vec![];
+    for i in (1..lit).chain(lits.iter().copied()) {
+        if oaddr[i] != 0 { continue; }
+        let o = ob(i);
+        if i < lit && o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; }
+        at = a(at, o.align.max(1) as usize); oaddr[i] = at as u32; at += o.bytes.len();
+    }
+    let dend = at;
+    for &i in &zeros { at = a(at, 16); oaddr[i] = at as u32; at += ob(i).bytes.len(); }
+    let heap = a(at, 16);
+    if heap > 0x7fff_0000 { fail(0, "program too large"); }
+    // Everything in front of the code.
+    let mut o = b"\0asm\x01\0\0\0".to_vec();
+    let mut s = vec![];
+    for t in &types { s.push(0x60); let n = (t >> 2 & 63) as usize; leb(&mut s, n); for i in 0..n { s.push(0x7f - (t >> (8 + i) & 1) as u8); } s.extend(match t & 3 { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], _ => &[2, 0x7f, 0x7f] }); }
+    section(&mut o, 1, types.len(), &s);
+    s.clear();
+    for (i, t) in imports.iter().zip(&imp_ty) { str(&mut s, if module(i.1) == "__derust_c" { "wasi_snapshot_preview1" } else { "env" }); str(&mut s, i.0); s.push(0); leb(&mut s, *t as usize); }
+    if !imports.is_empty() { section(&mut o, 2, imports.len(), &s); }
+    section(&mut o, 3, OWN.len() + sigs.len(), &sec_fn);
+    if !table.is_empty() { s.clear(); s.extend([0x70, 1]); for _ in 0..2 { leb(&mut s, table.len() + 1); } section(&mut o, 4, 1, &s); }
+    s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
+    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); section(&mut o, 6, 1, &s);
+    s.clear(); str(&mut s, "memory"); s.extend([2, 0]); str(&mut s, if wasi { "_start" } else { "main" }); s.push(0); leb(&mut s, base as usize + 1); section(&mut o, 7, 2, &s);
+    if !table.is_empty() { s.clear(); s.push(0); cons(&mut s, 1); s.push(0xb); leb(&mut s, table.len()); for f in &table { leb(&mut s, *f as usize); } section(&mut o, 9, 1, &s); }
+    // Code: our own fns first.
+    let call = |s: &mut Vec<u8>, f: Option<usize>| if let Some(f) = f { s.push(0x10); leb(s, fidx[f] as usize); };
+    let mut c = vec![];
+    leb(&mut c, OWN.len() + sigs.len());
+    for i in 0..OWN.len() {
+        let mut f = vec![0];
+        match i { 0 => { call(&mut f, find("panic")); f.push(0); } 1 => { call(&mut f, Some(*g.main as usize)); call(&mut f, find("flush")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), _ => cons(&mut f, heap) }
+        f.push(0xb); leb(&mut c, f.len()); c.extend(f);
+    }
+    let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();
+    o.push(10); leb(&mut o, c.len() + code); o.extend(c);
+    let mut bases = Vec::with_capacity(all.len());
+    let mut at = o.len();
+    for b in &all { bases.push(at); at += (b.end - b.start) as usize; }
+    let mut d = vec![];
+    if dend > STACK { s.clear(); s.extend([1, 0]); cons(&mut s, STACK); s.push(0xb); leb(&mut s, dend - STACK); d.push(11); leb(&mut d, s.len() + dend - STACK); d.extend(&s); }
+    let data = at + d.len();
+    let total = data + dend - STACK;
+    let img = Img({ let p = reserve(total); all_used(threads, &[(p, total)]); p });
+    let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
+    put(0, &o); put(at, &d);
+    for i in 0..g.objs.len() {
+        if (oaddr[i] as usize) < STACK || oaddr[i] as usize >= dend { continue; }
+        let p = data + oaddr[i] as usize - STACK;
+        put(p, &ob(i).bytes);
+        for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &(oaddr[t as usize] + add as u32).to_le_bytes()); }
+    }
+    let next = AtomicUsize::new(0);
+    par(threads, |_| loop {
+        let i = next.fetch_add(1, Relaxed);
+        if i >= all.len() { break; }
+        let b = &all[i];
+        let c = &cgs[b.worker as usize];
+        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, (b.end - b.start) as usize); o };
+        for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
+            let x = r.target & 0x3fff_ffff;
+            let (v, n) = match r.target >> 30 { 0 => (func(x), 4), 1 => (oaddr[x as usize], 5), 3 => (slot[&func(x)], 5), _ if x >> 29 != 0 => (ity[b.worker as usize][(x & ((1 << 29) - 1)) as usize], 4), _ => (help[x as usize], 4) };
+            for j in 0..n { let last = j + 1 == n; unsafe { *o.add((r.at - b.start) as usize + j) = (v >> (7 * j)) as u8 & 127 | (!last as u8) << 7; } }
+        }
+    });
+    (img.0, total)
+}

@@ -71,17 +71,25 @@ pub fn reserve_more(bytes: usize, sure: usize, more: usize) -> *mut u8 {
 /// touches them first, which moves the cost of reading into the parallel lexer. The file must not
 /// be truncated while the compiler runs.
 /// `more` bytes that can be written to follow at the next multiple of `PAGE` after file and padding.
-pub fn map_file(path: &str, pad: usize, more: usize) -> std::io::Result<(&'static [u8], usize)> {
+/// `tail` is added at the end.
+pub fn map_file(path: &str, tail: &[u8], pad: usize, more: usize) -> std::io::Result<(&'static [u8], usize)> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;
     let md = f.metadata()?;
     if !md.is_file() { return Err(std::io::Error::other("not a regular file")); }
-    let len = md.len() as usize;
-    let p = reserve(len + pad + PAGE + more);
-    if len != 0 {
+    let mut len = md.len() as usize;
+    let p = reserve(len + tail.len() + pad + PAGE + more);
+    // With a tail, the last page is ours to write to and gets a copy of the end of the file.
+    let whole = if tail.is_empty() { len } else { len & !(PAGE - 1) };
+    if whole != 0 {
         // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
-        let q = unsafe { mmap(p as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
+        let q = unsafe { mmap(p as *mut c_void, whole, 1, 2 | 0x10, f.as_raw_fd(), 0) };
         if q as isize == -1 { return Err(std::io::Error::last_os_error()); }
+    }
+    if !tail.is_empty() {
+        std::os::unix::fs::FileExt::read_exact_at(&f, unsafe { std::slice::from_raw_parts_mut(p.add(whole), len - whole) }, whole as u64)?;
+        unsafe { *p.add(len) = b'\n'; std::ptr::copy_nonoverlapping(tail.as_ptr(), p.add(len + 1), tail.len()); }
+        len += 1 + tail.len();
     }
     // The rest of the file's last page reads as zeros, and the reservation continues after it.
     Ok((unsafe { std::slice::from_raw_parts(p, len + pad) }, len))
