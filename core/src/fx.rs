@@ -713,7 +713,7 @@ impl<'g> Fx<'g> {
     }
     /// The head of type `t` is needed but unknown: can bounds tell?
     #[inline]
-    fn learn(&mut self, t: Ty) -> bool { !self.pending.is_empty() && self.is_var(t) && { self.poll(true); !self.is_var(t) } }
+    fn learn(&mut self, t: Ty) -> bool { t & LOCAL != 0 && !self.pending.is_empty() && self.is_var(t) && { self.poll(true); !self.is_var(t) } }
     /// End of the body: decides all remaining bounds.
     #[inline(never)]
     fn drain(&mut self) {
