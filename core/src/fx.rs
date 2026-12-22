@@ -103,6 +103,7 @@ pub struct Fx<'g> {
     goals: Vec<(u32, Ty)>, // with variables, being selected
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
     binds: Vec<(u32, Ty)>, // set by `trait_ref`: `Item = Type`
+    used: bool, // the fields for traits and bounds need a reset
     halfo: bool, // the first `<` of a `<<` token has been consumed
     pending: Vec<Ob>,
     fuel: u32,
@@ -125,7 +126,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            own: NONE, owna: 0, inbody: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            own: NONE, owna: 0, inbody: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -165,10 +166,13 @@ impl<'g> Fx<'g> {
     }
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) { if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 { self.psc.clear(); self.half = false; self.halfo = false; if self.own & self.trown != NONE || self.kb.1 | self.pl | self.wh != 0 { self.unscope(); } } else { self.reset(); } }
+    /// Forgets all about traits; only if something of the kind was set since.
+    #[cold]
+    fn untrait(&mut self) { self.unscope(); (self.used, self.spec, self.coh, self.missed, self.projd, self.scand) = (false, false, false, 0, 0, 0); self.env.clear(); self.seenp.clear(); self.goals.clear(); self.binds.clear(); self.pending.clear(); self.tq.clear(); }
     fn unscope(&mut self) { (self.own, self.trown, self.kb, self.pl, self.wh, self.supq) = (NONE, NONE, (0, 0), 0, 0, 0); }
     pub fn reset(&mut self) {
         self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
-        self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.env.clear(); self.unscope(); self.inbody = false; self.spec = false; self.coh = false; self.missed = 0; self.projd = 0; self.scand = 0; self.seenp.clear(); self.goals.clear(); self.binds.clear(); self.halfo = false; self.pending.clear(); self.tq.clear(); self.plain = false;
+        self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.nostruct = false; self.need_safe = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
@@ -331,7 +335,7 @@ impl<'g> Fx<'g> {
     pub fn assume(&mut self, b: Bound) {
         let b = Bound { tr: b.tr, args: self.nz(b.args) };
         if self.env.contains(&b) { return; }
-        self.env.push(b);
+        self.used = true; self.env.push(b);
         if b.tr & BIND != 0 { return; }
         let g = self.g;
         let t = g.traits[b.tr as usize];
@@ -433,7 +437,7 @@ impl<'g> Fx<'g> {
         if self.conc(a) && *g.ready == 2 { return self.proj_conc(it, a, tk); }
         if let Some(t) = self.try_proj(it, a, tk) { return t; }
         let v = self.newvar(false);
-        if !self.spec { let args = self.tuple(&[a, v]); let watch = self.open_var(a); self.pending.push(Ob { tr: BIND | it, args, watch, tk }); }
+        if !self.spec { self.used = true; let args = self.tuple(&[a, v]); let watch = self.open_var(a); self.pending.push(Ob { tr: BIND | it, args, watch, tk }); }
         v
     }
     fn proj_conc(&mut self, it: u32, a: Ty, tk: u32) -> Ty { match self.g.try_proj(it, a) { Some(t) => t, None => self.noproj(it, a, tk) } }
@@ -498,7 +502,7 @@ impl<'g> Fx<'g> {
     fn inst_spec(&mut self, t: Ty, gv: u32) -> Ty { let old = std::mem::replace(&mut self.spec, true); let r = self.inst(t, gv); self.spec = old; r }
     /// Could both impls apply to one type?
     pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool {
-        self.reset(); self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
+        self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
         self.unify(s, t) && !(x..y + b.np).any(|i| self.unsized_(self.ltl[i as usize])) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))
@@ -529,15 +533,15 @@ impl<'g> Fx<'g> {
         self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
     }
     /// What item belongs to: `Func::tr`.
-    fn scope_item(&mut self, tr: u32) { if tr & IMPLF != 0 { let im = &self.g.timpls[(tr & !IMPLF) as usize]; (self.own, self.owna) = (im.tr, im.args); } else if tr != 0 { self.trown = tr - 1; } }
+    fn scope_item(&mut self, tr: u32) { self.used = true; if tr & IMPLF != 0 { let im = &self.g.timpls[(tr & !IMPLF) as usize]; (self.own, self.owna) = (im.tr, im.args); } else if tr != 0 { self.trown = tr - 1; } }
     pub fn enter_trait(&mut self, id: u32, t: &Trait) {
         self.reset(); (self.module, self.self_ty) = (t.module, NONE);
-        self.generics(t.gt, 0, true);
+        self.used = true; self.generics(t.gt, 0, true);
         (self.trown, self.pl, self.wh, self.supq) = (id, t.gt, self.g.find_where(t.tok), if self.g.tok(t.tok) == k::COLON { t.tok + 1 } else { 0 });
     }
     /// The bounds in an impl's header, and its trait if known.
-    pub fn enter_impl(&mut self, im: &Impl, tr: u32, args: Ty) { (self.own, self.owna, self.pl, self.wh) = (tr, args, im.gt, self.g.find_where(im.for_tok.max(im.ty_tok))); }
-    pub fn enter_adt(&mut self, a: &Adt) { self.reset(); (self.module, self.self_ty, self.pl, self.wh) = (a.module, NONE, a.gt, a.wh); self.generics(a.gt, 0, false); }
+    pub fn enter_impl(&mut self, im: &Impl, tr: u32, args: Ty) { self.used = true; (self.own, self.owna, self.pl, self.wh) = (tr, args, im.gt, self.g.find_where(im.for_tok.max(im.ty_tok))); }
+    pub fn enter_adt(&mut self, a: &Adt) { self.reset(); self.used = true; (self.module, self.self_ty, self.pl, self.wh) = (a.module, NONE, a.gt, a.wh); self.generics(a.gt, 0, false); }
     /// Reads the bounds of an associated type.
     pub fn item_bounds(&mut self, p: u32, me: Ty, out: &mut Vec<Bound>) { self.p = p; self.bound_list(me, out); if self.t() != k::SEMI { self.err("expected `;`"); } }
     /// Enters the scope of a const, with the cursor after its name.
@@ -679,7 +683,7 @@ impl<'g> Fx<'g> {
         }
         true
     }
-    fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { if !self.prove(tr, args, tk) { let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
+    fn oblige(&mut self, tr: u32, args: Ty, tk: u32) { if !self.prove(tr, args, tk) { self.used = true; let watch = self.open_var(args); self.pending.push(Ob { tr, args, watch, tk }); } }
     /// The first unsolved variable in a type.
     fn open_var(&self, t: Ty) -> u32 {
         let t = self.sh(t);
@@ -926,7 +930,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR) {
-            if self.t() & 63 == k::LIFE { self.p += 1; } else if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { let n = self.ident(); self.p += 1; let t = self.ty(); self.binds.push((n, t)); } else if self.eat(kw(s::UNDERSCORE)) { let v = self.newvar(false); l.push(v); } else { let t = self.ty(); l.push(t); }
+            if self.t() & 63 == k::LIFE { self.p += 1; } else if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { let n = self.ident(); self.p += 1; self.used = true; let t = self.ty(); self.binds.push((n, t)); } else if self.eat(kw(s::UNDERSCORE)) { let v = self.newvar(false); l.push(v); } else { let t = self.ty(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -1779,7 +1783,7 @@ impl<'g> Fx<'g> {
             self.p += 1;
             let l = self.targ_list();
             if self.t() != k::PATH { self.targs = l; return P::Def(cur, self.lookup(self.module, sym, 1)); }
-            if dk(cur) == d::TRAIT { self.tq = l; } else if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } else { self.pty = self.apply(start, di(cur) as u32, &l); }
+            if dk(cur) == d::TRAIT { self.used = true; self.tq = l; } else if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } else { self.pty = self.apply(start, di(cur) as u32, &l); }
         }
         if cur == 0 && sym == s::CORE && self.peek(1) == tok(k::IDENT, s::MEM) && self.peek(3) == tok(k::IDENT, s::SIZE_OF) {
             self.p += 4; self.want(k::PATH, "`::<`"); if !self.at_lt(0) { self.err("expected `<`"); } self.open_lt();
@@ -1798,7 +1802,7 @@ impl<'g> Fx<'g> {
             if self.t() == k::PATH && self.at_lt(1) {
                 self.p += 1;
                 let l = self.targ_list();
-                if self.t() == k::PATH { cur = self.member(cur, t >> 6, 0); if dk(cur) == d::TRAIT { self.tq = l; continue; } if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } self.pty = self.apply(start, di(cur) as u32, &l); continue; }
+                if self.t() == k::PATH { cur = self.member(cur, t >> 6, 0); if dk(cur) == d::TRAIT { self.used = true; self.tq = l; continue; } if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } self.pty = self.apply(start, di(cur) as u32, &l); continue; }
                 self.targs = l;
             }
             if self.t() != k::PATH {
@@ -1827,7 +1831,7 @@ impl<'g> Fx<'g> {
         if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
         if self.t() == k::PATH { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
         self.pty = ty;
-        if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
+        if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.used = true; self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
         P::Def(0, self.g.names.get(TROWN | b.tr, sym).val)
     }
     /// Rest of a path after a type that is not (just) a definition; the cursor is at `::`.
