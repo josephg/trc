@@ -109,7 +109,8 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     mark!("read");
     // Lex. Chunks split after a `}` in column 0; a chunk that does not lex cleanly on its own
     // means the guess was wrong, and the file is lexed serially instead.
-    let toks = reserve_sure((len + 1024) * 4, len / 2) as *mut u32; // typically 0.53 bytes of tokens per byte of source
+    // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
+    let toks = if threads > 1 && len < 4 << 20 { reserve((len + 1024) * 4) } else { reserve_sure((len + 1024) * 4, len / 2) } as *mut u32;
     let mut chunks = vec![];
     if threads > 1 {
         let want = (len / (threads * 4)).max(64 << 10);

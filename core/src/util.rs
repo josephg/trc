@@ -16,19 +16,24 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     p as *mut u8
 }
 
-/// Like `reserve`, for memory of which about the first `sure` bytes will certainly be written. Linux backs that
-/// part with huge pages: one fault per 2 MB instead of 512. (Advising more than gets used costs more than it saves.)
+/// Zeroing one huge page costs about as much as this many bytes' worth of faults on small ones.
+const SMALL: usize = 256 << 10;
+/// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written. Linux
+/// backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to pay for one, the first
+/// `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
 pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
     #[cfg(target_os = "linux")]
     {
         extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
         const HUGE: usize = 2 << 20;
-        if sure >= HUGE {
-            let p = reserve(bytes + HUGE);
+        let small = if sure >= 2 * SMALL { 0 } else { SMALL };
+        if bytes >= HUGE + small {
+            let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
             unsafe {
+                let p = reserve(bytes + HUGE).add(small);
                 let p = p.add(p.align_offset(HUGE));
-                madvise(p as *mut c_void, sure & !(HUGE - 1), 14); // MADV_HUGEPAGE; only a hint, so failure is fine
-                return p;
+                madvise(p as *mut c_void, n, 14); // MADV_HUGEPAGE; only a hint, so failure is fine
+                return p.sub(small);
             }
         }
     }
@@ -65,19 +70,8 @@ pub struct VArr<T> {
 unsafe impl<T> Sync for VArr<T> {}
 unsafe impl<T> Send for VArr<T> {}
 impl<T: Copy> VArr<T> {
-    /// For arrays that are filled front to back and may get large: on Linux everything after the first 2 MB uses huge
-    /// pages, so at most one is touched in vain, and only once 512 small ones were needed anyway.
-    pub fn large(cap: usize) -> Self {
-        const HUGE: usize = 2 << 20;
-        let p = reserve(cap * std::mem::size_of::<T>() + HUGE);
-        #[cfg(target_os = "linux")]
-        unsafe {
-            extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
-            let q = p.add(HUGE);
-            madvise(q.add(q.align_offset(HUGE)) as *mut c_void, (cap * std::mem::size_of::<T>()).saturating_sub(HUGE) & !(HUGE - 1), 14);
-        }
-        VArr { ptr: p as *mut T, len: AtomicUsize::new(0), cap }
-    }
+    /// For arrays that are filled front to back and may get large.
+    pub fn large(cap: usize) -> Self { VArr { ptr: reserve_sure(cap * std::mem::size_of::<T>(), 0) as *mut T, len: AtomicUsize::new(0), cap } }
     pub fn new(cap: usize) -> Self {
         VArr { ptr: reserve(cap * std::mem::size_of::<T>()) as *mut T, len: AtomicUsize::new(0), cap }
     }
