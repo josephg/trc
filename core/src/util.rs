@@ -56,44 +56,63 @@ pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
 /// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written. Linux
 /// backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to pay for one, the first
 /// `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
-pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(bytes, sure, 0) }
-/// The same with `more` bytes behind it that will hardly ever be used.
-pub fn reserve_more(bytes: usize, sure: usize, more: usize) -> *mut u8 {
+pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(0, bytes, sure, 0) }
+/// The same with `more` bytes behind it that will hardly ever be used, and `front` before it, a multiple of `PAGE`, that something else fills. Returns the start of all.
+pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> *mut u8 {
     #[cfg(target_os = "linux")]
     {
         let small = if sure >= 2 * SMALL { 0 } else { SMALL };
         if bytes >= HUGE + small {
             let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
             unsafe {
-                let p = reserve(bytes + more + HUGE).add(small);
+                let p = reserve(front + bytes + more + HUGE).add(front + small);
                 let p = p.add(p.align_offset(HUGE));
                 madvise(p as *mut c_void, n, 14); // MADV_HUGEPAGE; only a hint, so failure is fine
-                return p.sub(small);
+                return p.sub(front + small);
             }
         }
     }
     let _ = sure;
-    reserve(bytes + more)
+    reserve(front + bytes + more)
 }
 
-/// Maps a file read-only at the start of `size` bytes, of which the rest reads as zeros and can be written to from the next multiple of `PAGE` on.
+/// Maps a file read-only at offset `at`, a multiple of `PAGE`, of `size` bytes, of which the rest reads as zeros and can be written to from the next multiple of `PAGE` on.
 /// Pages are faulted in by whoever touches them first, which moves the cost of reading into the parallel lexer. The file must not
 /// be truncated while the compiler runs. Returns all of it and the length of the file.
-pub fn map_file(path: &str, size: usize) -> std::io::Result<(&'static [u8], usize)> {
+pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(&'static [u8], usize)> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;
     let md = f.metadata()?;
     if !md.is_file() { return Err(std::io::Error::other("not a regular file")); }
     let len = md.len() as usize;
-    if len + PAGE > size { return Err(std::io::Error::other("file too large")); }
+    if at + len + PAGE > size { return Err(std::io::Error::other("file too large")); }
     let p = reserve(size + HUGE);
     let p = unsafe { p.add(p.align_offset(HUGE)) };
     if len != 0 {
         // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
-        let q = unsafe { mmap(p as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
+        let q = unsafe { mmap(p.add(at) as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
         if q as isize == -1 { return Err(std::io::Error::last_os_error()); }
     }
     Ok((unsafe { std::slice::from_raw_parts(p, size) }, len))
+}
+
+/// The same for text that is in memory.
+pub fn copied(t: &[u8], at: usize, size: usize) -> (&'static [u8], usize) {
+    let p = reserve(size + HUGE);
+    unsafe { let p = p.add(p.align_offset(HUGE)); std::ptr::copy_nonoverlapping(t.as_ptr(), p.add(at), t.len()); (std::slice::from_raw_parts(p, size), t.len()) }
+}
+/// `n` bytes of a file from `at` on, to read.
+pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'static [u8]> {
+    use std::os::fd::AsRawFd;
+    let p = unsafe { mmap(std::ptr::null_mut(), n, 1, 2, f.as_raw_fd(), at as i64) };
+    if p as isize == -1 { return Err(std::io::Error::last_os_error()); }
+    Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
+}
+/// Puts them at `p`, over a reservation. What is written there does not get into the file.
+pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let p = unsafe { mmap(p as *mut c_void, n, 3, 2 | 0x10, f.as_raw_fd(), at as i64) };
+    if p as isize == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of
@@ -107,7 +126,7 @@ pub struct VArr<T> {
 #[repr(align(128))]
 #[derive(Default)]
 pub struct Alone<T>(pub T);
-const FRONT: usize = 128;
+pub const FRONT: usize = 128;
 /// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep.
 #[derive(Default)]
 pub struct Spin<T>(AtomicUsize, UnsafeCell<T>);
@@ -218,6 +237,7 @@ impl<T> Index<usize> for VArr<T> {
 }
 
 /// Phase-disciplined shared cell: written only in serial phases.
+#[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Phase<T> {}
 impl<T> Phase<T> {

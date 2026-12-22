@@ -1,0 +1,5 @@
+[workspace]
+members = ["io", "a", "b", "app"]
+resolver = "2"
+[profile.dev]
+panic = "abort"

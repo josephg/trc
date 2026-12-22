@@ -184,7 +184,7 @@ impl Fx<'_> {
         }
     }
     /// Start and end of each of the parts between commas from the cursor to `end`.
-    fn parts(&self, end: u32) -> Vec<(u32, u32)> {
+    pub(super) fn parts(&self, end: u32) -> Vec<(u32, u32)> {
         let (mut q, mut l, mut a) = (self.p, vec![], self.p);
         while q < end {
             let t = self.g.tok(q);

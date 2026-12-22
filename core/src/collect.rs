@@ -27,7 +27,7 @@ struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 #[derive(Default)]
 struct Piece {
     names: Vec<Name>, fns: Vec<Fun>, consts: Vec<Con>, adts: Vec<Adt>, variants: Vec<Variant>, aliases: Vec<Alias>, traits: Vec<Trait>, atys: Vec<AType>, titems: Vec<TItem>,
-    impls: Vec<Impl>, assoc: Vec<(u32, Def, u32)>, exports: Vec<(u32, u32)>, imports: Vec<Import>, steps: Vec<Step>, inh: u32, ntimpls: u32, hc: bool,
+    impls: Vec<Impl>, assoc: Vec<(u32, Def, u32)>, exports: Vec<(u32, u32)>, imports: Vec<Import>, steps: Vec<Step>, xcrates: usize, inh: u32, ntimpls: u32, hc: bool,
     /// The macro call that comes next.
     hole: Option<Hole>,
 }
@@ -41,8 +41,8 @@ impl Piece {
 struct Hole { p: u32, m: u32, scope: u32, depth: u32, order: u32, rules: bool }
 /// What matters for the textual scope of macros, in the order of the source. Of a module: `#[macro_use]`? and the position after it. Of a
 /// macro: its definition and the position after that.
-/// `Start`: a file, from this position on; with `#![macro_use]`?
-enum Mark { Open(bool), Close(u32), Macro(&'static Macro, u32), Hole, Start(u32, bool) }
+/// `Start`: a file, from this position on; with `#![macro_use]`? `Uses`: `#[macro_use] extern crate` of this name.
+enum Mark { Open(bool), Close(u32), Macro(&'static Macro, u32), Hole, Start(u32, bool), /* name, attributes from .. to */ Uses(u32, u32, u32) }
 /// What the walk of a chunk finds. `end`: the module at its end. `mod x;` counts as `mod x { .. }` and ends a chunk within, whatever is in the file.
 #[derive(Default)]
 pub struct Chunk {
@@ -70,7 +70,7 @@ impl Chunk {
     pub fn unname(&mut self) { self.pieces.last_mut().unwrap().names.pop(); }
 }
 /// What starts where a walk starts: nothing, the crate, a file of a module, what the target adds.
-pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub const EXTRA: u8 = 3; pub const OURS: u8 = 4;
+pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub const EXTRA: u8 = 3;
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, exports: Vec<(u32, u32, u32)>, leaks: bool }
 
@@ -86,7 +86,6 @@ pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> {
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
         if start == FILE { c.marks.push(Mark::Start(p, r & USED != 0)); }
         // A module without a name.
-        if start == OURS { c.mods.push(Module { name: s::CORE, parent: UP, core: true, ..Default::default() }); c.m = 0; }
         if start == EXTRA { c.mods.push(Module { name: s::UNDERSCORE, parent: UP, ..Default::default() }); c.m = 0; }
     }
     c.items(end);
@@ -191,7 +190,7 @@ impl<'g> Collect<'g> {
         if !self.eat(kw(s::PUB)) { return self.m; }
         if self.t() & 63 != k::LP { return AT; }
         let (a, one) = (self.g.tok(self.p + 1), self.t() >> 6 == 2);
-        let r = if a == kw(s::CRATE) && one { AT | ROOT } else if a == kw(s::SELF) && one { self.m } else if a == kw(s::SUPER) && one { IN | self.p + 1 } else if a == kw(s::IN) { IN | self.p + 2 } else { fail(self.p + 1, "incorrect visibility restriction") };
+        let r = if (a == kw(s::CRATE) || self.g.is_root(a)) && one { AT | *self.g.root } else if a == kw(s::SELF) && one { self.m } else if a == kw(s::SUPER) && one { IN | self.p + 1 } else if a == kw(s::IN) { IN | self.p + 2 } else { fail(self.p + 1, "incorrect visibility restriction") };
         self.skip_group();
         r
     }
@@ -231,7 +230,7 @@ impl<'g> Collect<'g> {
         let at = self.p;
         if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs and enums"); }
         match t >> 6 {
-            s::EXTERN if self.t() == kw(s::CRATE) => self.extern_crate(vis),
+            s::EXTERN if self.t() == kw(s::CRATE) => self.extern_crate(first, start, vis, flags),
             s::MOD => {
                 let name = self.ident();
                 if self.t() & 63 != k::LC { return self.file(first, start, at, name, vis, flags); }
@@ -318,20 +317,25 @@ impl<'g> Collect<'g> {
     }
     /// `extern crate name as other;`, with the cursor at `crate`.
     #[cold]
-    fn extern_crate(&mut self, vis: u32) {
+    fn extern_crate(&mut self, first: u32, start: u32, vis: u32, flags: u32) {
         self.p += 1;
-        let (g, at) = (self.g, self.p);
-        let me = self.eat(kw(s::SELF));
-        let of = if me { s::SELF } else { self.ident() };
-        let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { of };
+        let (g, tk, own) = (self.g, self.p, self.t() == kw(s::SELF));
+        let sym = if own { self.p += 1; s::CRATE } else { self.ident() };
+        let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
-        if me {
-            if name == of { fail(at, "`extern crate self;` requires renaming"); }
-            self.o.steps.push(Step { up: 0, sym: s::CRATE, tok: at });
-            return self.import(self.o.steps.len() as u32, name, vis, TYPE_ONLY);
+        // What there is of the library needs no crate yet.
+        if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
+            if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
+            return;
         }
-        if !matches!(g.name(of), "core" | "std" | "alloc") { fail(at, format!("can't find crate for `{}`", g.name(of))); }
-        if name != of && name != s::UNDERSCORE { fail(at, "unsupported: another name for a crate of the library"); }
+        if flags & USED != 0 {
+            if self.x.is_some() || self.m & UP == 0 { fail(start, "an `extern crate` loading macros into the current crate must be at the crate root"); }
+            self.marks.push(Mark::Uses(sym, first, start));
+        }
+        if !own { self.o.steps.push(Step { up: 0, sym: s::UNDERSCORE, tok: tk }); }
+        let up = if own { 0 } else { self.o.steps.len() as u32 };
+        self.o.imports.push(Import { module: self.m, up, sym, tok: tk, name, vis, flags: TYPE_ONLY | XCRATE });
+        self.o.xcrates += 1;
     }
     /// Notes the name for the linker of fn `f`, as the attributes at `p..end` say.
     #[cold]
@@ -468,8 +472,8 @@ impl<'g> Collect<'g> {
     }
     /// `kind`: 0 with a body, 1 extern, 2 in a trait.
     fn func(&mut self, kind: u32) -> (u32, Def) {
-        let name = self.ident(); let (gt, np) = self.skip_generics();
-        if kind == 1 && np != 0 { fail(self.p - 1, "foreign items may not have type parameters"); }
+        let at = self.p; let name = self.ident(); let (gt, np) = self.skip_generics();
+        if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
@@ -497,7 +501,7 @@ impl<'g> Collect<'g> {
                     let more = self.t() == k::PATH;
                     if !only { self.o.steps.push(Step { up, sym, tok: tk }); up = self.o.steps.len() as u32; }
                     if more { self.p += 1; continue; }
-                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { self.o.steps[up as usize - 1].sym };
+                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { let l = self.o.steps[up as usize - 1]; if self.g.tok(l.tok) & 63 == k::KW { fail(tk, "imports of a crate root or a parent module need to be explicitly named: `use .. as name`"); } l.sym };
                     return self.import(up, name, vis, if only || name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
                 }
                 _ => fail(tk, "expected path"),
@@ -586,10 +590,10 @@ impl Mods {
 }
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 fn within(g: &G, m: u32, mut q: u32) -> u32 {
-    if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && m != ROOT { return g.modules[m as usize].parent; }
+    if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && m != *g.root { return g.modules[m as usize].parent; }
     let mut up = vec![m];
-    while *up.last().unwrap() > ROOT { up.push(g.modules[*up.last().unwrap() as usize].parent); }
-    let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ => fail(q, "relative paths are not supported in visibilities") };
+    while *up.last().unwrap() != *g.root { up.push(g.modules[*up.last().unwrap() as usize].parent); }
+    let mut i = match g.tok(q) >> 6 { s::CRATE => up.len() - 1, s::SELF => 0, s::SUPER => 1, _ if g.is_root(g.tok(q)) => up.len() - 1, _ => fail(q, "relative paths are not supported in visibilities") };
     while g.tok(q + 1) == k::PATH {
         q += 2;
         let sym = g.tok(q) >> 6;
@@ -619,7 +623,7 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     if t & 63 != k::LP { return 0; }
     // `pub (T)` in a tuple struct is not a restriction.
     let (a, one) = (*q + 1, t >> 6 == 2);
-    let r = match g.tok(a) { x if x == kw(s::CRATE) && one => ROOT, x if x == kw(s::SELF) && one => m, x if x == kw(s::SUPER) && one => within(g, m, a), x if x == kw(s::IN) => within(g, m, a + 1), _ => return 0 };
+    let r = match g.tok(a) { x if (x == kw(s::CRATE) || g.is_root(x)) && one => *g.root, x if x == kw(s::SELF) && one => m, x if x == kw(s::SUPER) && one => within(g, m, a), x if x == kw(s::IN) => within(g, m, a + 1), _ => return 0 };
     *q += (g.tok(*q) >> 6) + 1;
     r
 }
@@ -639,21 +643,20 @@ fn ctor_vis(g: &G, a: &Adt) -> u32 {
 /// Enters all items of the crate, given what the walks of its chunks have found.
 pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
     // Modules, in the order of the source.
-    let mut cur = ROOT;
+    let root = *g.root;
+    let mut cur = root;
     let mut mods = vec![];
     for c in &chunks {
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
-        while cur > ROOT { cur = g.modules[cur as usize].parent; m.up.push(cur); }
+        while cur != root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
         for x in &c.mods { g.modules.push(Module { parent: m.get(g, x.parent, 0), ..*x }); }
         g.note_dirs(c, m.up[0], |x| m.get(g, x, 0));
         // What the target adds.
         if c.mods.first().is_some_and(|m| m.name == s::UNDERSCORE) { *g.files.rt.get_mut() = m.base; }
-        // Our core is a crate, not a part of this one.
-        if c.mods.first().is_some_and(|m| m.core) { *g.core.get_mut() = m.base; g.modules.at(m.base as usize).parent = 0; for i in m.base as usize..g.modules.len() { g.modules.at(i).core = true; } }
         cur = m.get(g, c.end, 0);
         mods.push(m);
     }
-    if *g.core != 0 { g.names.get_mut().reserve(3); for n in [s::CORE, s::STD, s::ALLOC] { g.names.at(0, n).define(0, mkdef(d::MOD, *g.core), 0); } }
+    macro_uses(g, &chunks);
     let own = chunks.len();
     mods.push(Mods::default());
     let mut filled = if g.syms.macs.load(Relaxed) { scopes(g, &chunks, &mods, threads) } else { vec![] }.into_iter();
@@ -681,12 +684,30 @@ pub fn collect(g: &G, chunks: Vec<Chunk>, threads: usize) {
     }
     if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; while g.tok(q) & 63 != k::MACID { q += 1; } x.missing(q); }
     im.check(g);
-    let f = g.names.get(ROOT, s::MAIN).val;
-    if dk(f) == d::FN && g.fns[di(f)].module == ROOT && g.fns[di(f)].body != 0 { *g.main.get_mut() = di(f) as u32; }
+    let f = g.names.get(root, s::MAIN).val;
+    if dk(f) == d::FN && g.fns[di(f)].module == root && g.fns[di(f)].body != 0 { *g.main.get_mut() = di(f) as u32; }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
-fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(ROOT, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
+/// Enters the macros of `#[macro_use] extern crate`.
+fn macro_uses(g: &G, chunks: &[Chunk]) {
+    for m in chunks.iter().flat_map(|c| &c.marks) {
+        let Mark::Uses(sym, first, start) = m else { continue };
+        let x = g.outside(*g.root, *sym);
+        if x == 0 { continue; }
+        let mut l = vec![];
+        g.names.each(|e| { let sym = e.key as u32 - 1; if (e.key >> 32) as usize == di(x) && sym & (EXT | SCOPE | MACSYM) == MACSYM && e.tvis == 0 { l.push((sym, e.ty)); } });
+        // `#[macro_use(a, b)]` takes these only.
+        if let Some(only) = attr::uses(g, *first, *start) {
+            if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) { fail(*q, "imported macro not found"); }
+            l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
+        }
+        g.names.get_mut().reserve(l.len());
+        for (s, x) in l { g.names.set(*g.root, EXT | s, 0, x); }
+        *g.mac.uses.get_mut() = true;
+    }
+}
+fn export(g: &G, name: u32, id: u32, at: u32) { g.names.get_mut().reserve(1); g.mac.paths.set(name as usize, 1); if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) { fail(at, format!("the name `{}` is defined multiple times", g.name(name))); } }
 
 /// Goes through definitions and calls of macros in the order of the source, which gives the textual scope of each call, and fills the holes: those
 /// that may define macros at once, the others in parallel afterwards. That is a guess. If one of the others does define a macro, all are done one after the other.
@@ -707,6 +728,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
                     Mark::Open(used) => sc.enter(*used),
                     Mark::Start(p, used) => sc.start(*p, *used),
                     Mark::Close(p) => sc.leave(*p),
+                    Mark::Uses(..) => {}
                     Mark::Macro(m, after) => {
                         let id = *id.next().unwrap();
                         m.order.store(order, Relaxed);
@@ -733,7 +755,7 @@ fn scopes(g: &G, chunks: &[Chunk], mods: &[Mods], threads: usize) -> Vec<Vec<Pie
         }
         let rest = expand(g, &holes, threads);
         if !serial && rest.iter().find_map(|r| match r { Err(_) => Some(false), Ok(r) if r.leaks => Some(true), _ => None }) == Some(true) {
-            for n in exports { g.names.set(ROOT, MACSYM | n, 0, 0); }
+            for n in exports { g.names.set(*g.root, MACSYM | n, 0, 0); }
             continue;
         }
         let mut rest = rest.into_iter();
@@ -755,7 +777,7 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
         b.titems += p.titems.len() as u32; b.impls += p.impls.len() as u32; b.timpls += p.ntimpls; b.assoc += p.assoc.len() as u32; b.imports += p.imports.len() as u32; b.steps += p.steps.len() as u32;
         // All that will ever be entered for these items, here, by imports (without the scopes of traits), and by impls.
         if p.hc { *g.hc.get_mut() = true; }
-        names += p.names.len() + p.traits.len() + p.variants.len() + p.titems.len() + p.imports.len() + (p.inh + p.ntimpls) as usize;
+        names += p.names.len() + p.traits.len() + p.variants.len() + p.titems.len() + p.imports.len() + p.xcrates + (p.inh + p.ntimpls) as usize;
         r
     }).collect();
     let slots = g.names.get_mut().reserve(names);
@@ -793,11 +815,11 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let vis = mods.get(g, x.vis, m);
         g.adts.set(id as usize, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
         g.new_adt(ty, id, x.kind == 3, vis);
-        if x.kind == 2 { g.mark(x.name); }
+        if matches!(x.kind, 1 | 2) { g.mark(x.name); }
     }
     for (i, x) in p.variants.iter().enumerate() {
         g.variants.set(b.variants as usize + i, Variant { adt: x.adt + b.adts, ..*x });
-        if x.kind == 2 { g.mark(x.name); }
+        if matches!(x.kind, 1 | 2) { g.mark(x.name); }
         if !g.names.at(TYOWN | b.ty + x.adt, x.name).define(1, mkdef(d::VARIANT, b.variants + i as u32), 0) { bad.push((TYOWN | b.ty + x.adt, x.name)); }
     }
     for (i, x) in p.aliases.iter().enumerate() { g.aliases.set(b.aliases as usize + i, Alias { module: md(x.module), ..*x }); }
@@ -815,7 +837,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     }
     for x in &p.names {
         let n = b.name(g, mods, x);
-        if dk(n.val) == d::CONST && g.consts[di(n.val)].kind == 0 { g.mark(n.sym); }
+        if dk(n.val) == d::CONST { g.mark(n.sym); }
         let e = g.names.at(n.m, n.sym);
         let vis = if dk(n.val) == d::CTOR { ctor_vis(g, &g.adts[di(n.val)]) } else { n.vis };
         if (n.ty != 0 && !e.define(0, n.ty, n.vis)) | (n.val != 0 && !e.define(1, n.val, vis)) { bad.push((n.m, n.sym)); }
@@ -825,6 +847,8 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     for (i, x) in p.imports.iter().enumerate() {
         let m = md(x.module);
         g.imports.set(b.imports as usize + i, Import { module: m, up: if x.up != 0 { x.up + b.steps } else { 0 }, vis: mods.get(g, x.vis, m), ..*x });
+        // In the root, it is a name for all of the crate.
+        if x.flags & XCRATE != 0 && m == *g.root && x.name != s::UNDERSCORE { let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.outside(m, x.sym) }; if t != 0 { g.names.set(m, EXT | x.name, 0, t); } }
         if x.flags & GLOB == 0 && x.name != s::UNDERSCORE { let e = g.names.at(m, x.name); e.hold(0); if x.flags & TYPE_ONLY == 0 { e.hold(1); } }
     }
     bad

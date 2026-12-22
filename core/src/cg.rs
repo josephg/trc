@@ -560,7 +560,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         // A fn pointer: found last, so that it needs no register of its own while the arguments are placed.
         if ptr.0 != NOREF { if ptr.1 == 0 { let r = self.reg(b, ptr.0, Self::B); self.mov(Self::B, r); } else { let (n, off) = self.base(b, ptr.0, Self::B); self.mem(false, KPTR, Self::B, n, off); for _ in 1..ptr.1 { self.mem(false, KPTR, Self::B, Self::B, 0); } } }
         if sret != NOREF { let (n, off) = self.base(b, sret, Self::SRET); self.addi(Self::SRET, n, off as i64); }
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
+        let target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         if target == NONE { self.call_reg(Self::B); } else { self.call_to(g, target); }
         self.free |= Self::ARGS;
         if let Some(r) = cres { return self.c_result(r); }
@@ -591,7 +591,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 })
             }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
-            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f, self.depth + 1) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
+            Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
     }
@@ -600,7 +600,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f, self.depth + 1), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].of_trait().is_some() { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }
@@ -661,9 +661,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
         }
-        let l = g.drop_fields(t);
+        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let l = g.open_fields(t, |i| kid(i).is_some());
         for f in l.chunk_by(|x, y| x.0 == y.0) {
-            let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             let mut skip = None;
             if f[0].0 != NONE {
