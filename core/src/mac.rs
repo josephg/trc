@@ -788,6 +788,8 @@ pub struct X<'g> {
     /// Expansions being read, one within the other.
     pub depth: u32,
     pub locals: Vec<LocalMac>,
+    /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
+    home_of: Vec<(u32, u32)>,
     /// Where names are looked up: the module, the last macro of the fn in scope (+ 1), and while items are being collected the textual scope.
     pub module: u32, pub live: u32, pub scope: Option<u32>,
     /// While items are collected: exported macros with a higher `Macro::order` come later, so they are not known yet.
@@ -798,11 +800,17 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], at: vec![], depth: 0, locals: vec![], module: 0, live: 0, scope: None, until: NONE, home: Cell::new((NONE, false)), known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, home: Cell::new((NONE, false)), known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); if !self.locals.is_empty() { self.locals.clear(); } }
+    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
+    /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
+    #[inline]
+    pub fn def_of(&self, c: u32) -> u32 {
+        let l = self.g.tok(c + 1) >> 6;
+        if l != GLOBAL || self.home_of.is_empty() { l } else { self.home_of.iter().rev().find(|x| x.0 == c).map_or(GLOBAL, |x| x.1) }
+    }
     #[inline]
     pub fn used(&self) -> bool { self.end != 0 || !self.locals.is_empty() }
 
@@ -910,9 +918,9 @@ impl<'g> X<'g> {
         // Those that made items are read as they are.
         if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {
             let x = self.g.mac.made[i];
-            // It was made before the fns were read, where macros in them have no number.
+            // It was made before the fns were read, so its contexts say `GLOBAL`. That is right for the items in it, whose bodies are read by others.
             let m = unsafe { &*m };
-            for i in 0..m.ctxs.len() as u32 { let q = x.1 - 2 * i - 1; if self.g.tok(q) != tok(63, m.at) { unsafe { *(self.g.toks as *mut u32).add(q as usize) = tok(63, m.at); } } }
+            if m.at != GLOBAL { for i in 1..=m.ctxs.len() as u32 { self.home_of.push((x.1 - 2 * i, m.at)); } }
             return (x.1, x.2, open + (self.g.tok(open) >> 6) + 1); } }
         // Neither the list of macros nor their boxes change while one is expanded.
         let (a, b) = self.expand(unsafe { &*m }, q, open);
