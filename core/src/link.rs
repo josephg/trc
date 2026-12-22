@@ -14,7 +14,7 @@ unsafe impl Sync for Img {}
 /// The fns from `extern` blocks: those of this crate that `o` refers to, or `all`, in the order of their declaration, those of other crates that `o` refers to in the order of the references.
 pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)], all: bool) -> Vec<u32> {
     let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f_| { let f = &g.fns[f_ as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 && (all || o.ext.used[f_ as usize - o.ext.lo]) }).collect();
-    if !*g.has_externs { return l; }
+    if !*g.has_externs || !all && !o.ext.far { return l; }
     let mut seen = vec![false; g.base.fns as usize];
     let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
     let taken = |ob: usize, add: &mut dyn FnMut(u32)| for x in fnobjs { if x.0 as usize == ob { add(x.1); } };
@@ -98,16 +98,16 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
 pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
-/// Which fns from `lo` on are referred to; the imported ones are among them.
-struct Ext { lo: usize, used: Vec<bool> }
+/// Which fns from `lo` on are referred to; the imported ones are among them. `far`: also an imported one of another crate, which is rare: core has some.
+struct Ext { lo: usize, used: Vec<bool>, far: bool }
 impl Ext {
     fn new(g: &G) -> Self {
         let is = |i: &usize| g.fns[*i].body == 0 && g.fns[*i].tr == 0;
-        let lo = (g.base.fns as usize..g.fns.len()).find(is).unwrap_or(0);
-        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)] }
+        let lo = (g.base.fns as usize..g.fns.len()).find(is).unwrap_or(g.fns.len());
+        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)], far: false }
     }
     #[inline]
-    fn note(&mut self, t: u32) { if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
+    fn note(&mut self, g: &G, t: u32) { if t < g.base.fns { self.far |= g.fns[t as usize].body == 0; } else if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
 }
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
@@ -119,7 +119,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let mut ipos = vec![u32::MAX; g.insts.len()];
     let mut seen = vec![false; g.objs.len()];
     // Code that the values of constants point to.
-    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(t & (RINST - 1)); };
+    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(g, t & (RINST - 1)); };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { add(RINST | fnpos[f as usize].1, &mut all); }
