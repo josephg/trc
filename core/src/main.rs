@@ -62,7 +62,7 @@ fn instances(g: &'static G, cgs: &Mutex<Vec<(usize, cg::Cg)>>, out: &VArr<macho:
                         let ins = g.inst_at(i);
                         let mut r = macho::Batch { worker: w as u32, start: c.code.n as u32, r0: c.relocs.len() as u32, ..Default::default() };
                         let e = guard(|| {
-                            if ins.f == FDROP { c.depth = ins.depth; return c.glue(g, ins.args); }
+                            if ins.f <= FDROP { c.depth = ins.depth; return if ins.f == FDROP { c.glue(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = unsafe { &*if ins.f & CLOF != 0 { g.clos[(ins.f & !CLOF) as usize].kept } else { g.gbodies.raw_get(ins.f) } }.instance(g, ins.args, &mut own);
                             c.depth = ins.depth;
                             c.func(g, &b, false);
@@ -155,7 +155,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         src, toks, syms: Phase::new(lex::Syms::new(len, 1, threads == 1)), path: input.to_string(), chunks: Phase::new(chunks(src, len, threads)),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), x0: x0 as u32, side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(x0, mac::text0(src.len()) + mac::PRELUDE.len() + 128, cap)),
     };
     let g: &'static G = Box::leak(Box::new(g));
@@ -389,7 +389,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     if g.tok(q) & 63 != k::LC && g.tok(q) != kw(s::WHERE) { fail(q, "expected `{`"); }
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
-    if tr < DROP { fail(im.ty_tok, if tr <= CLONE { "unsupported: impl of `Copy` or `Clone` other than by `derive`" } else { "manual implementations of `Fn` traits are not allowed" }); }
+    if tr > CLONE && tr < DROP { fail(im.ty_tok, "manual implementations of `Fn` traits are not allowed"); }
     if fx.p != im.for_tok { fail(fx.p, "expected `for`"); }
     fx.enter_impl(im, tr, args);
     fx.p = q;
@@ -425,6 +425,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
 fn link_impl(g: &'static G, im: &Impl) {
     let x = g.timpls.at(im.id as usize);
     if x.tr == DROP { drop_impl(g, x.args, im.id, x.np, im); }
+    if x.tr <= CLONE { hand_impl(g, x.tr, x.args, im); }
     let head = x.next;
     x.next = g.names.get(TROWN | x.tr, head).val;
     g.names.set(TROWN | x.tr, head, 1, im.id + 1);
@@ -440,6 +441,35 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     *g.dr.get_mut() = true;
+}
+/// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
+fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
+    let name = g.name(g.traits[tr as usize].name);
+    let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..), 0) = (g.tys[(ty & BASE) as usize], mods(ty)) else { fail(im.ty_tok, format!("the trait `{name}` may only be implemented for structs and enums")) };
+    let a = g.adts.at(a as usize);
+    if a.derive >> tr & 1 != 0 { fail(im.ty_tok, format!("conflicting implementations of trait `{name}` for type `{}`: it is derived too", g.tyname(ty))); }
+    a.derive |= 1 << (HAND + tr);
+    *g.hc.get_mut() = true;
+}
+/// What is `Copy` must be `Clone`, have no `drop`, and only fields that are `Copy`. For what is derived, only the first is checked here.
+fn copies(g: &'static G, fx: &mut fx::Fx) {
+    for i in 0..g.adts.len() {
+        let a = &g.adts[i];
+        if a.derive & 3 != 1 << COPY { continue; }
+        let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+        fx.enter_wf(a.b0, a.nb, None);
+        fx.assume_all(&l.iter().map(|t| Bound { tr: COPY, args: *t }).collect::<Vec<_>>());
+        fx.demand(CLONE, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
+    }
+    for i in 0..g.timpls.len() {
+        let im = g.timpls[i];
+        if im.tr != COPY { continue; }
+        let a = g.adt(im.args).unwrap();
+        if a.drop != 0 { fail(im.tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
+        let l = if let Tk::App(_, s, n) = g.tys[im.args as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
+        fx.enter_wf(im.b0, im.nb, None);
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if fx.builtin(COPY, t) != 2 { fail(im.tok, format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t))); } }
+    }
 }
 /// The bounds of an impl of `Drop` must follow from those of the type.
 fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
@@ -590,7 +620,7 @@ fn signatures(g: &'static G, threads: usize) {
     cands(g, &mut fx, &clash);
     for im in impls { if im.for_tok != 0 { link_impl(g, im); } }
     if *g.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, FDROP), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
-    let tr = tr || *g.dr;
+    let tr = tr || *g.dr || *g.hc;
     *g.ready.get_mut() = 1;
     if tr { for im in impls { if im.for_tok != 0 { impl_types(g, &mut fx, im, im.id as usize); } } }
     *g.ready.get_mut() = 2;
@@ -666,6 +696,7 @@ fn signatures(g: &'static G, threads: usize) {
     for i in 0..g.timpls.len() { fx.check_impl(&g.timpls[i]); }
     if *g.adtb { well_formed(g, &mut fx); }
     if *g.dr { drop_bounds(g, &mut fx); }
+    if *g.hc { copies(g, &mut fx); }
     let mf = g.fns[*g.main as usize];
     if mf.nparams != 0 || mf.ret != t::UNIT { fail(mf.sig, "`main` must take no arguments and return `()`"); }
     *g.nstr0.get_mut() = g.objs.len() as u32;

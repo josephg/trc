@@ -265,25 +265,35 @@ impl Fx<'_> {
         (self.d.lim, self.d.labs) = old;
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
+    pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.clone() }
+    /// Goes back to where `sch` was due and drops all of it since `m`, last what was to live as long as the variables; returns what was due instead.
+    pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
+        let new = std::mem::replace(&mut self.d.sch, sch);
+        self.leave(m);
+        if self.due() > m { for s in &mut self.d.sch[m..] { s.lim = u32::MAX; } self.leave(m); }
+        new
+    }
+    pub(super) fn due_again(&mut self, sch: Vec<Sch>) { self.d.sch = sch; }
     /// The value a pattern of a `let` takes apart. With a binding by `ref` in it, it lives as long as the variables.
     pub(super) fn let_scrut(&mut self, e: E, by_ref: bool) -> E { self.d.extm = by_ref; let e = self.own_temp(e, true); self.d.extm = false; e }
 
     // ------------------------------------------------------------ patterns
     #[inline]
     pub(super) fn pends(&self) -> usize { self.d.pend.len() }
-    /// Binds `name` to the value at `e`: a copy for now, since the pattern or a guard may still fail.
+    /// Binds `name` (or nothing, if `NONE`) to the value at `e`: a copy for now, since the pattern or a guard may still fail.
     #[inline(never)]
-    pub(super) fn bind_value(&mut self, name: u32, e: E) {
+    pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
         let src = self.path_at(e);
         if src != NONE && !self.dead { self.movable(src); }
         let v = self.pre0(e).v;
         let e = E { ty: e.ty, v };
-        let old = (self.bind_base..self.undo.len()).find(|&i| self.undo[i].0 == name).map(|_| self.vars[self.scope[name as usize] as usize - 1]);
+        let old = self.bound(name);
         let pl = match old { Some(x) => { self.must(x.ty, e.ty); x.v } None => self.storage(e.ty) };
         self.assign(E { ty: e.ty, v: pl }, e);
-        if old.is_none() { self.push_var(name, e.ty, pl); }
-        let p = match pl { L(p, _) => p, Var(l) => mk(ADDR, l), _ => return };
+        if old.is_none() && name != NONE { self.push_var(name, e.ty, pl); }
+        let p = match pl { L(p, _) => p, Var(l) => mk(ADDR, l), _ => return pl };
         self.d.pend.push(Pend { src, p, ty: e.ty, sel: vec![], done: false });
+        pl
     }
     /// Alternative `k` of an inner pattern with alternatives has matched, but the whole may still fail: remembers which it was.
     pub(super) fn select_alt(&mut self, from: usize, sel: &mut u32, k: u32) {

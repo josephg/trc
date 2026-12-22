@@ -450,3 +450,37 @@ The features still cost what they did; about as much was saved elsewhere. All ou
 **Measuring.** `--reps` keeps threads and memory warm: it hides what a process pays once (threads, `malloc`, faults), which is most of what was found here for `-j 8`.
 Use it to compare code on one thread, and `tools/bench.py` for everything else. A profile limited to one phase of many short runs showed `malloc` at once; total times had pointed to the phase only.
 **To be confirmed on leaf:** all of it. The allocator, the worker threads and the size of the name table have been neither run nor built on Linux.
+
+## 27. Closing the known gaps
+What was wrongly rejected or accepted, and why. Reference: rustc 1.100.1, `--edition 2021`.
+
+| Gap | Cause | Now |
+|---|---|---|
+| 3% of the programs of dropfuzz rejected | "diverges" was read off the code (is this place reachable?), rustc goes by types; and what only `!` was given to stayed open | `Fx::div` follows rustc's rule; such types become `!` at the end |
+| `Opt::None::<P>` | arguments were parsed and forgotten | used, or an error where there can be none |
+| `_ = x`, `(a, b) = ..` | missing | `assign.rs`: a scan finds the `=` behind the group, then value, pattern, stores |
+| seed 70008 | whether an expected `bool` is meant for the first operand of a comparison was asked without looking up a solved variable | looked up |
+| `_` in types | only as a whole argument | everywhere in bodies |
+| `Clone` and `Copy` by hand | `clone` was always a copy of the bits | calls, but only if the crate has such an impl |
+| `1u8 + x.conv()` | the left type was pushed into the right operand | the few bodies where that decided something are read again without it |
+| nested alternatives with a guard | the first match won | the arm is compiled once per choice, if several may match |
+
+Added after macros were merged: `let .. else` (the pattern gets a place to go to; there the `else` runs with names and drops as they were before), and `$p {` with a `path` fragment, which
+rustc takes in patterns, types and at the start of a statement only: such a fragment keeps its invisible brackets before a `{`, and paths can be read out of them.
+
+**The fallback is `!`, not `()`.** Older notes and the task said `()`. rustc 1.100.1 takes `!` in every edition: `g(return 2)` with `impl A for ()` is E0277, "`!: A`".
+
+**Not taken.** Pushing nothing into right operands at all would be simpler (not measured), but expected types also settle literals early, and all code would have open variables.
+Making the tests for `!` cheaper (a compare before the lookup) saved nothing with a profile and cost 0.3% without.
+
+**Cost**, instructions at `-j 1` against main, M1, minimum of 12 to 40 interleaved runs. The same directory for both: the path alone changes a plain build by up to 0.4%.
+
+| | r100 | r1m | k100 | m1 |
+|---|---|---|---|---|
+| plain, two series | -0.02, +0.08% | -0.30, +0.08% | -0.04, +0.17% | +0.03, +0.17% |
+| PGO, default seed | +0.76% | +0.72% | +0.51% | +0.62% |
+| PGO, three other training seeds | +0.45, +0.50, +0.65% | +0.50, +0.46, +0.69% | +0.29, +0.32, +0.60% | +0.41, +0.43, +0.77% |
+| after the merge of macros, against main with them: plain | +0.41% | +0.33% | +0.26% | +0.30% |
+| the same, PGO, three training seeds | +0.58, +0.50, +0.39% | +0.63, +0.97, +0.93% | +0.50, +0.41, +0.34% | +0.52, +0.48, +0.33% |
+
+With PGO the choice of training seed moves the result by 0.3%, so one build says little about a change of this size.

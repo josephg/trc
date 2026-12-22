@@ -21,11 +21,11 @@ struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32 }
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
-/// chunk. `titems`: `next` is the name. `inh`: number of items in inherent impls.
+/// chunk. `titems`: `next` is the name. `inh`: number of items in inherent impls. `hc`: see `G::hc`.
 #[derive(Default)]
 struct Piece {
     names: Vec<Name>, fns: Vec<Fun>, consts: Vec<Con>, adts: Vec<Adt>, variants: Vec<Variant>, aliases: Vec<Alias>, traits: Vec<Trait>, atys: Vec<AType>, titems: Vec<TItem>,
-    impls: Vec<Impl>, assoc: Vec<(u32, Def)>, imports: Vec<Import>, steps: Vec<Step>, inh: u32, ntimpls: u32,
+    impls: Vec<Impl>, assoc: Vec<(u32, Def)>, imports: Vec<Import>, steps: Vec<Step>, inh: u32, ntimpls: u32, hc: bool,
     /// The macro call that comes next.
     hole: Option<Hole>,
 }
@@ -171,6 +171,7 @@ impl<'g> Collect<'g> {
                     if a.kind != 0 { self.want(k::SEMI, "`;`"); }
                 }
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
+                self.o.hc |= flags & 3 == 1 << COPY;
                 self.o.adts.push(a);
             }
             s::IMPL => {
@@ -504,6 +505,7 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
         b.fns += p.fns.len() as u32; b.consts += p.consts.len() as u32; b.adts += p.adts.len() as u32; b.ty += p.adts.len() as u32; b.variants += p.variants.len() as u32; b.aliases += p.aliases.len() as u32; b.traits += p.traits.len() as u32; b.atys += p.atys.len() as u32;
         b.titems += p.titems.len() as u32; b.impls += p.impls.len() as u32; b.timpls += p.ntimpls; b.assoc += p.assoc.len() as u32; b.imports += p.imports.len() as u32; b.steps += p.steps.len() as u32;
         // All that will ever be entered for these items, here, by imports (without the scopes of traits), and by impls.
+        if p.hc { *g.hc.get_mut() = true; }
         names += p.names.len() + p.traits.len() + p.variants.len() + p.titems.len() + p.imports.len() + (p.inh + p.ntimpls) as usize;
         r
     }).collect();

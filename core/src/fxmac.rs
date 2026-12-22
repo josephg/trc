@@ -98,12 +98,29 @@ impl<'g> Fx<'g> {
         self.p += 1;
         r
     }
-    fn nt_kind(&self) -> u32 { self.g.tok(self.p + (self.t() >> 6)) >> 6 }
+    /// The path that is a fragment at `q`.
+    #[cold]
+    pub(super) fn path_in(&mut self, q: u32) -> P {
+        self.p = q;
+        if self.t() & 63 != k::NTO || self.nt_kind() != fr::PATH { self.err("expected expression"); }
+        let end = q + (self.t() >> 6);
+        self.p += 1;
+        let r = self.path();
+        if self.p != end { self.err("unexpected token in a macro fragment"); }
+        self.p += 1;
+        r
+    }
+    pub(super) fn nt_kind(&self) -> u32 { self.g.tok(self.p + (self.t() >> 6)) >> 6 }
     /// An operand that starts with a token only macros have.
     #[inline(never)]
     pub(super) fn mac_expr(&mut self, want: Ty, dst: Dst) -> E {
         let t = self.t();
-        if t & 63 == k::NTO { if matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK) { return self.inside(|s| s.expr(want, dst)); } self.err("expected expression, found a matched fragment"); }
+        if t & 63 == k::NTO {
+            let end = self.p + (t >> 6);
+            if self.g.tok(end + 1) == k::EQ && self.takes_apart(self.p) { return self.destructure(self.p, end + 1); }
+            if self.nt_kind() == fr::PATH && (self.nostruct || self.g.tok(end + 1) & 63 != k::LC) { return self.path_expr(want, dst); }
+            if matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK) { return self.inside(|s| s.expr(want, dst)); } self.err("expected expression, found a matched fragment");
+        }
         if t == odd::TRAP { return self.trap(); }
         if t & 63 != k::MACID && !(t == k::PATH && self.at_mac_path()) { self.err("expected expression"); }
         self.within("expression", |s| s.expr(want, dst))
@@ -239,6 +256,7 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `)`"); }
         self.p += 1;
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
+        self.div = true;
         Self::never()
     }
     /// Checks a format string against its arguments, as far as they have types that can be printed at all here.
