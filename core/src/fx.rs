@@ -1939,29 +1939,32 @@ impl<'g> Fx<'g> {
         let (iw, i_f) = (self.sh(iw), self.sh(i_f));
         if self.dynamic(iw) && iw != i_f && !self.is_var(i_f) { return self.to_dyn(e, w, iw, i_f); }
         if mods(iw) == 0 && mods(i_f) == 0 { if let (Lt::Slice(el), Lt::Array(fe, n)) = (self.lk(iw), self.lk(i_f)) { if !self.unify(el, fe) { return None; } let p = self.s(e); return Some(E::new(w, F(p, self.len_val(n)))); }
-            if let (Lt::App(x, ..), Lt::App(y, ..)) = (self.lk(iw), self.lk(i_f)) { if x == y && self.g.adts[x as usize].tail != t::UNIT && self.shrinks(iw, i_f) { let n = self.unsize_app(iw, i_f)?; let p = self.s(e); return Some(E::new(w, F(p, self.len_val(n)))); } } }
+            if let (Lt::App(x, ..), Lt::App(y, ..)) = (self.lk(iw), self.lk(i_f)) { if x == y && self.g.adts[x as usize].tail != t::UNIT && self.shrinks(iw, i_f) { let v = self.unsize_app(e, iw, i_f)?; return Some(E::new(w, v)); } } }
         if self.unify(iw, i_f) { return Some(e.typed(w)); }
         if kw_ <= MUTREF { self.coerce_ref(e, w) } else { None }
     }
     /// The argument of the struct `t` that is its last field, or `NONE`.
     fn end_arg(&mut self, t: Ty) -> Ty { let Lt::App(d, s, _) = self.lk(t) else { return NONE }; let x = self.g.adts[d as usize].tail; if x.wrapping_sub(t::PARAM0) >= t::NPARAM { return NONE; } let t = self.telem(t, s, x - t::PARAM0); self.sh(t) }
-    /// Does the struct `f` end in an array where `w`, the same struct, ends in a slice?
+    /// Does the struct `f` end in an array where `w`, the same struct, ends in a slice, or in anything where that ends in an object?
     #[cold]
     fn shrinks(&mut self, mut w: Ty, mut f: Ty) -> bool {
         loop {
             (w, f) = (self.end_arg(w), self.end_arg(f));
-            if w == NONE || f == NONE || mods(w) != 0 || mods(f) != 0 { return false; }
-            match (self.lk(w), self.lk(f)) { (Lt::Slice(_), Lt::Array(..)) => return true, (Lt::App(x, ..), Lt::App(y, ..)) if x == y => {} _ => return false }
+            if w == NONE || f == NONE || mods(w) != 0 { return false; }
+            if mods(f) != 0 { return self.dynamic(w); }
+            match (self.lk(w), self.lk(f)) { (Lt::Slice(_), Lt::Array(..)) => return true, (Lt::Dyn(x, _), Lt::Dyn(y, _)) => return x != y, (Lt::Dyn(..), Lt::Var) => return false, (Lt::Dyn(..), _) => return true, (Lt::App(x, ..), Lt::App(y, ..)) if x == y => {} _ => return false }
         }
     }
-    /// Unifies the rest, and gives the length.
-    fn unsize_app(&mut self, w: Ty, f: Ty) -> Option<u32> {
+    /// The pointer `e` to `f` with the metadata of `w`, whose other arguments must be the same.
+    #[cold]
+    fn unsize_app(&mut self, e: E, w: Ty, f: Ty) -> Option<V> {
+        if self.dynamic(w) { let t = self.ptr_to(f, REF); return Some(self.to_dyn(e.typed(t), t, w, f)?.v()); }
         match (self.lk(w), self.lk(f)) {
-            (Lt::Slice(x), Lt::Array(y, n)) => self.unify(x, y).then_some(n),
+            (Lt::Slice(x), Lt::Array(y, n)) => { if !self.unify(x, y) { return None; } let p = self.s(e); Some(F(p, self.len_val(n))) }
             (Lt::App(d, a, n), Lt::App(_, b, _)) => {
                 let i = self.g.adts[d as usize].tail - t::PARAM0;
                 for j in 0..n { if j != i { let (x, y) = (self.telem(w, a, j), self.telem(f, b, j)); if !self.unify(x, y) { return None; } } }
-                let (w, f) = (self.end_arg(w), self.end_arg(f)); self.unsize_app(w, f)
+                let (w, f) = (self.end_arg(w), self.end_arg(f)); self.unsize_app(e, w, f)
             }
             _ => None,
         }
