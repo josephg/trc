@@ -785,6 +785,7 @@ impl<'g> Fx<'g> {
             let mut c = g.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {
                 let im = g.timpls[c as usize - 1];
+                let m = self.lt.len();
                 let gv = self.ltl.len() as u32;
                 self.ltl.resize(self.ltl.len() + im.np as usize, NONE);
                 let mut ok = self.mat(im.args, args, gv) != 0;
@@ -794,7 +795,11 @@ impl<'g> Fx<'g> {
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
                     self.spec = old;
                 }
-                if ok { if n != 0 { return Pick::Maybe; } n = 1; hit = Pick::Impl(c - 1, gv); } else { self.ltl.truncate(gv as usize); }
+                if ok { if n != 0 { return Pick::Maybe; } n = 1; hit = Pick::Impl(c - 1, gv); } else {
+                    // Types made on the way that nobody uses now.
+                    for x in &mut self.lt[m..] { if matches!(*x, Lt::App(_, a, _) | Lt::Tuple(a, _) if a >= gv) { *x = Lt::Link(t::UNIT); } }
+                    self.ltl.truncate(gv as usize);
+                }
                 c = im.next;
             }
         }
@@ -3256,6 +3261,7 @@ impl<'g> Fx<'g> {
             let other = if self.g.tok(end) == kw(s::ELSE) { self.label() } else { 0 };
             let k0 = self.pn.len();
             self.pattern(E { ty, v }, 0, other);
+            if self.p != pe { self.err("expected `=`"); }
             if other != 0 { self.pn.truncate(k0); } else { self.irrefutable(ty, k0, pat, exh::LET); }
             if other != 0 { let mark = self.bind_base; self.commit(b0); let sch = if DR { let s = self.due_now(); self.end_let(m, old); s } else { vec![] }; self.enter(b0); self.p = end; self.let_else(pat, other, mark, m, sch); return; }
             if DR { self.commit(b0); self.end_let(m, old); self.enter(b0); }

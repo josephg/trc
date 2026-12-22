@@ -136,12 +136,33 @@ impl Fx<'_> {
         true
     }
     pub(super) fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) { let c = self.bin(o, ty, a, b); if fail_ != 0 { self.br(false, c, fail_); } }
-    pub(super) fn patlit(&mut self, ty: Ty) -> Ref {
-        let e = if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL) || matches!(self.t(), x if x == kw(s::SELFTY) || x == kw(s::SELF) || x == kw(s::CRATE) || x == kw(s::SUPER)) { self.path_pat_const() } else { self.unary_lit(ty) };
+    /// A literal, or a constant by its path: its value.
+    fn patlit(&mut self, ty: Ty) -> i64 {
+        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) {
+            let q = self.p;
+            match self.path() {
+                P::Def(_, v) if dk(v) == d::CONST => {
+                    let own = self.pty;
+                    if self.g.consts[di(v)].kind != 0 { fail(q, "statics cannot be referenced in patterns"); }
+                    self.learn(ty);
+                    let (t, v) = self.const_val(di(v), own, self.p - 1, ty);
+                    self.must(ty, t);
+                    let Cv::Num(v) = v else { fail(q, "only `char` and numeric types are allowed in range patterns") };
+                    return v;
+                }
+                P::MinMax(..) => self.p -= 3,
+                _ => self.err("expected constant in pattern"),
+            }
+            let e = self.path_expr(NONE, ND);
+            self.must(ty, e.ty);
+            let v = self.s(e);
+            return self.b.cval(v).unwrap();
+        }
+        let e = self.unary_lit(ty);
         self.must(ty, e.ty);
-        self.s(e)
+        let v = self.s(e);
+        self.b.cval(v).unwrap()
     }
-    fn path_pat_const(&mut self) -> E { match self.path() { P::Def(_, v) if dk(v) == d::CONST => { let own = self.pty; self.const_ref(di(v), own, self.p - 1) } P::MinMax(..) => { self.p -= 3; self.path_expr(NONE, ND) } _ => self.err("expected constant in pattern") } }
     fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if !matches!(self.t() & 63, k::INT | k::INTBIG | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
         loop { let t = self.sh(e.ty); e.ty = t; let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.g.deref(t).0; if kd > MUTREF { return (e, mode); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
@@ -280,9 +301,7 @@ impl Fx<'_> {
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
     fn patval(&mut self, ty: Ty) -> i64 {
         if self.t() & 63 == k::NTO { return self.inside(|s| s.patval(ty)); }
-        let q = self.p;
-        let v = self.patlit(ty);
-        match self.b.cval(v) { Some(v) => v, None => fail(q, "constant pattern cannot depend on generic parameters") }
+        self.patlit(ty)
     }
     /// A literal but a string, or a range.
     fn range_or_lit(&mut self, e: E, fl: u32) {
@@ -455,9 +474,7 @@ impl Fx<'_> {
             if slice { self.intern(Tk::Slice(t::U8)) } else { self.intern(Tk::Array(t::U8, b.len() as u32)) }
         } | REF << 24;
         let ty = self.sh(e.ty);
-        // A `&mut` can be matched too, as if it was borrowed again.
-        let have = if mods(ty) != 0 && self.g.deref(ty).0 == MUTREF { let i = self.g.deref(ty).1; self.g.ptr_to(i, REF) } else { ty };
-        self.must(have, want);
+        self.must(ty, want);
         self.p = q;
         self.p += 1;
         if self.t() & 63 == k::NTC { self.p += 1; }
@@ -484,13 +501,14 @@ impl Fx<'_> {
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind != 0 { fail(tk, "match bindings cannot shadow statics"); }
         self.learn(e.ty);
-        let (ty, v) = self.const_val(c, own, tk);
+        let (ty, v) = self.const_val(c, own, tk, e.ty);
         self.must(e.ty, ty);
         let ty = self.norm(ty, true);
+        if !self.matchable(ty) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", self.g.tyname(ty))); }
         self.cpat(E { ty: self.sh(e.ty), v: e.v }, ty, v, fl, tk);
     }
     /// Its type and value.
-    fn const_val(&mut self, c: usize, own: Ty, tk: u32) -> (Ty, Cv) {
+    fn const_val(&mut self, c: usize, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
         let g = self.g;
         if g.consts[c].np == 0 {
             if g.consts[c].state != 2 { crate::ceval::eval(g, c); }
@@ -498,7 +516,15 @@ impl Fx<'_> {
             return (c.ty, if c.scalar { Cv::Num(c.val) } else { Cv::At(c.obj, 0) });
         }
         let (a, ty) = self.const_args(c, own, tk);
-        if !self.conc(a) { fail(tk, "constant pattern cannot depend on generic parameters"); }
+        if self.norm(a, false) & LOCAL != 0 { self.must(want, ty); self.poll(true); }
+        let a = self.norm(a, false);
+        if a & LOCAL != 0 { fail(tk, "unsupported: a constant of a type that is not known yet in a pattern"); }
+        if !self.conc(a) {
+            // From an impl for all types it may still be the same for each.
+            let tr = g.consts[c].tr;
+            let open = tr != 0 && tr & IMPLF == 0 && { let me = g.tuple_of(a)[0]; !self.env.iter().any(|b| b.tr == tr - 1 && self.trself(b.tr, b.args) == me) };
+            fail(tk, if open { "unsupported: a constant from an impl for all types in a pattern" } else { "constant pattern cannot depend on generic parameters" });
+        }
         let x = &g.kinsts[crate::ceval::inst(g, c as u32, a) as usize];
         (ty, if x.scalar { Cv::Num(x.val) } else { Cv::At(x.obj, 0) })
     }
@@ -554,7 +580,6 @@ impl Fx<'_> {
             Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
-                if !self.structural(&a) { fail(tk, format!("constant of non-structural type `{}` in a pattern: it must be annotated with `#[derive(PartialEq)]`", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
                     let v = num(c, a.tag);
@@ -567,6 +592,18 @@ impl Fx<'_> {
                 self.noted(nd);
             }
             _ => fail(tk, "function pointers and raw pointers not derived from integers in patterns"),
+        }
+    }
+    /// Can constants of the type stand for patterns, as far as one can tell from it?
+    fn matchable(&self, ty: Ty) -> bool {
+        let g = self.g;
+        if mods(ty) != 0 { let (k, to) = g.deref(ty); return k > MUTREF || self.matchable(to); }
+        if ty < t::NPRIM { return true; }
+        match g.tys[ty as usize] {
+            Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
+            Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self.structural(g.adt(ty).unwrap()),
+            _ => true,
         }
     }
     /// Does `==` on the type compare what is in it? Only then do constants of it stand for a pattern.
