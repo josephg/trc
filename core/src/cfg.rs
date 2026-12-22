@@ -84,6 +84,17 @@ impl G {
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
     pub fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
     /// The end of the item at `q`, after its attributes.
+    /// Does an item start at `q`, where a statement may?
+    pub fn item_at(&self, q: u32) -> bool {
+        let (t, n) = (self.tok(q), self.tok(q + 1));
+        t & 63 == k::KW && match t >> 6 {
+            s::PUB | s::ENUM | s::FN | s::IMPL | s::MOD | s::STRUCT | s::TRAIT | s::TYPE | s::USE | s::EXTERN => true,
+            s::STATIC => n & 63 == k::IDENT || n == kw(s::MUT),
+            s::CONST => !matches!(n & 63, k::LC | k::OR | k::OROR) && n != kw(s::MOVE),
+            s::UNSAFE => n & 63 != k::LC,
+            _ => false,
+        }
+    }
     pub fn skip_item(&self, mut q: u32) -> u32 {
         self.attributed(q, NONE);
         // `d`: depth of `<`. Braces in there are arguments.

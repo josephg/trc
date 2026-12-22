@@ -25,7 +25,10 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
         else if x.globs != 0 { if strict { g.lookup_globs::<true, true>(m, sym, ns, from) } else { g.lookup_globs::<false, true>(m, sym, ns, from) } } else if strict && x.open != 0 { (WAIT, 0) } else { (0, 0) };
     if g.sees(r.1, from) { r } else { (0, 0) }
 }
+/// `sym`, not qualified, in namespace `ns`.
 fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
+    // Blocks see what is around them.
+    if g.modules[m as usize].block && !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { let r = look(g, m, sym, ns, strict, m); return if r.0 != 0 { r } else { first(g, g.modules[m as usize].parent, sym, ns, strict) }; }
     match sym {
         s::CRATE | s::SELF | s::SUPER => (g.first(m, sym, ns), 0),
         // `::`
@@ -66,7 +69,7 @@ fn alias_target(g: &G, a: Def) -> Def {
 fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let whole = im.flags & GLOB != 0 || matches!(im.sym, s::CRATE | s::SELF | s::SUPER);
     if im.up == 0 {
-        if !whole { return [first(g, im.module, im.sym, 0, strict), look(g, im.module, im.sym, 1, strict, im.module)]; }
+        if !whole { return [first(g, im.module, im.sym, 0, strict), first(g, im.module, im.sym, 1, strict)]; }
         let r = first(g, im.module, im.sym, 0, strict).0;
         return [(if dk(r) == d::ALIAS { alias_target(g, r) } else { r }, 0), (0, 0)];
     }

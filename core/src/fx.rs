@@ -108,6 +108,8 @@ pub struct Fx<'g> {
     /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how many it has.
     choosing: bool, choice: Vec<(u32, u32)>, chosen: usize,
     pub cmode: bool,
+    /// Blocks in what is read may have items in them.
+    pub inner: bool,
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
     pub nolazy: bool,
     pub deferred: bool,
@@ -204,7 +206,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            pk: false, unal: vec![], pn: vec![], pfi: 0, chk: vec![], own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -225,7 +227,7 @@ impl<'g> Fx<'g> {
         })
     }
     #[inline]
-    fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lookup(m, sym, ns); if r == 0 && *self.g.prel != 0 { self.lookup(*self.g.prel, sym, ns) } else { r } }
+    fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lookup(m, sym, ns); if r == 0 && self.g.modules[m as usize].block { return self.scoped(self.g.modules[m as usize].parent, sym, ns); } if r == 0 && *self.g.prel != 0 { self.lookup(*self.g.prel, sym, ns) } else { r } }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
         if r != 0 && self.g.modules[m as usize].globs != 0 && sym < SCOPE && self.g.clash(m, sym, ns) { fail(self.p.max(1) - 1, format!("`{}` is ambiguous: several glob imports have something of this name", self.g.name(sym))); }
@@ -308,7 +310,7 @@ impl<'g> Fx<'g> {
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
-        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
+        self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
     // ------------------------------------------------------------ tokens
@@ -485,7 +487,7 @@ impl<'g> Fx<'g> {
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             self.for_lifetimes();
-            match self.t() & 63 { k::LIFE => self.p += 1, k::IDENT if self.t() >> 6 == s::SIZED && self.lookup(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::IDENT | k::KW | k::NTO if self.t() != kw(s::WHERE) => {
+            match self.t() & 63 { k::LIFE => self.p += 1, k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::IDENT | k::KW | k::NTO if self.t() != kw(s::WHERE) => {
                 let tk = self.p;
                 let part = self.t() & 63 == k::NTO;
                 if part { self.p += 1; }
@@ -761,7 +763,7 @@ impl<'g> Fx<'g> {
     /// Enters the scope of a const, with the cursor after its name.
     pub fn enter_const(&mut self, c: &Konst) {
         self.reset(); self.inbody = true;
-        (self.p, self.module, self.self_ty) = (c.tok, c.module, c.self_ty);
+        (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
         if c.np | c.tr == 0 { return; }
         let tr = c.tr != 0 && c.tr & IMPLF == 0;
         self.gener = true;
@@ -3268,7 +3270,21 @@ impl<'g> Fx<'g> {
 
     // ---- blocks and statements
     #[inline]
-    fn block(&mut self, want: Ty, dst: Dst) -> E { if self.dr { self.block1::<true>(want, dst) } else { self.block1::<false>(want, dst) } }
+    fn block(&mut self, want: Ty, dst: Dst) -> E { if self.inner { self.block_items(want, dst) } else { self.block_(want, dst) } }
+    /// A block that may have items in it: their names hide variables around it.
+    #[cold]
+    fn block_items(&mut self, want: Ty, dst: Dst) -> E {
+        let m = self.g.names.get(0, BLOCK | self.p).ty;
+        if m == 0 { return self.block_(want, dst); }
+        let (old, mark) = (std::mem::replace(&mut self.module, di(m) as u32), self.undo.len());
+        for i in 0..mark { let sym = self.undo[i].0; if self.scope[sym as usize] != 0 && self.g.names.get(self.module, sym).val != 0 { self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = 0; } }
+        let r = self.block_(want, dst);
+        self.pop_scope(mark);
+        self.module = old;
+        r
+    }
+    #[inline]
+    fn block_(&mut self, want: Ty, dst: Dst) -> E { if self.dr { self.block1::<true>(want, dst) } else { self.block1::<false>(want, dst) } }
     fn block1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         // `end`, `want` and `dst` change while the expansions of macros that are statements are read in place: `up` is their number.
         let mut end = self.p + (self.t() >> 6);
@@ -3295,6 +3311,7 @@ impl<'g> Fx<'g> {
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
+            if t & 63 == k::KW && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
@@ -3707,6 +3724,7 @@ impl<'g> Fx<'g> {
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
+        self.inner = fun.inner;
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
         self.b.ret = fun.ret; self.b.cabi = fun.cabi;
         if self.cls(fun.ret) == Cls::Agg {

@@ -77,7 +77,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 #[derive(Clone, Copy)]
@@ -90,7 +90,7 @@ pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub f
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub inner: bool /* there are items in its body */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
@@ -366,6 +366,8 @@ impl<const P: usize> Ids<P> {
 /// Several threads may enter names at once, which are to be read when they are done; `reserve` has made room before, so the table never grows meanwhile.
 /// Below it may lie the table of an image, which nothing changes. It is asked about names in its own modules, types and traits.
 pub struct Names { slots: *mut NameSlot, mask: usize, n: usize, old: (*const NameSlot, usize, [u32; 3]) }
+/// With a token `{` as names of owner 0: the module of this block.
+pub const BLOCK: u32 = 1 << 31;
 pub const TYOWN: u32 = 1 << 31;
 /// Owner of a trait's items and, under `HEAD | G::head`, of its impls (index + 1).
 pub const TROWN: u32 = 1 << 30;
@@ -1222,18 +1224,24 @@ impl G {
     pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {
         match dk(x) { d::MOD => { let (r, v) = self.lookup_vis(di(x) as u32, sym, ns, from); if self.sees(v, from) { r } else { 0 } } d::TYPE => self.names.get(TYOWN | di(x) as u32, sym).val, _ => 0 }
     }
+    /// `lookup` in module `m`, and if that is a block, then in what is around it.
+    #[inline]
+    pub fn lexical(&self, mut m: u32, sym: u32, ns: usize) -> Def { loop { let r = self.lookup(m, sym, ns); if r != 0 || !self.modules[m as usize].block { return r; } m = self.modules[m as usize].parent; } }
+    /// The module that `self` is in `m`: itself, unless it is a block.
+    #[inline]
+    pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lookup(m, sym, ns); if r == 0 && *self.prel != 0 { self.lookup(*self.prel, sym, ns) } else { r } }
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lexical(m, sym, ns); if r == 0 && *self.prel != 0 { self.lookup(*self.prel, sym, ns) } else { r } }
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// The module around module `x`; 0 for a root.
-    pub fn up(&self, x: Def) -> Def { match self.modules[di(x)].parent { 0 => 0, p => mkdef(d::MOD, p) } }
+    pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.
     pub fn first(&self, m: u32, sym: u32, ns: usize) -> Def {
         match sym {
-            s::CRATE => mkdef(d::MOD, self.crate_of(m)), s::SELF => mkdef(d::MOD, m), s::SUPER => self.up(mkdef(d::MOD, m)),
+            s::CRATE => mkdef(d::MOD, self.crate_of(m)), s::SELF => mkdef(d::MOD, self.real(m)), s::SUPER => self.up(mkdef(d::MOD, m)),
             _ => { let r = self.scoped(m, sym, ns); if r == 0 && ns == 0 { self.global(m, sym) } else { r } }
         }
     }
