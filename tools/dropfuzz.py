@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep]
+Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
+closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
+import argparse, copy, os, random, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
+fn ch(c: i32) { unsafe { putchar(c); } }
+fn num(n: i32) { if n >= 10 { num(n / 10); } ch(48 + n % 10); }
+fn say(n: i32) { ch(46); num(n); ch(32); }
+static mut SEED: u32 = 0;
+fn c() -> bool { unsafe { SEED = SEED.wrapping_mul(1103515245).wrapping_add(12345); SEED >> 16 & 1 == 1 } }
+struct D(i32);
+impl Drop for D { fn drop(&mut self) { num(self.0); ch(32); } }
+struct P { a: D, b: D }
+struct G<T> { x: T, n: i32, y: D }
+struct O { d: D, e: P }
+impl Drop for O { fn drop(&mut self) { ch(79); num(self.d.0); ch(32); self.e.a = mk(900); } }
+struct H<T> { t: T }
+impl<T> Drop for H<T> { fn drop(&mut self) { ch(72); ch(32); } }
+enum E { A(D), B(P, i32), C }
+enum Opt<T> { None, Some(T) }
+trait Val { fn v(&self) -> i32; fn me(self) -> Self where Self: Sized; fn eat(self) where Self: Sized { ch(101); } }
+impl Val for D { fn v(&self) -> i32 { self.0 } fn me(self) -> D { self } }
+impl Val for P { fn v(&self) -> i32 { self.a.0 + self.b.0 } fn me(self) -> P { P { b: self.b, a: self.a } } }
+impl Val for (D, P) { fn v(&self) -> i32 { self.0.v() + self.1.v() } fn me(self) -> (D, P) { let (a, b) = self; (a, b) } }
+impl<T: Val> Val for G<T> { fn v(&self) -> i32 { self.x.v() + self.n } fn me(self) -> G<T> { if self.n > 50 { return G { n: 1, ..self }; } self } }
+impl Val for O { fn v(&self) -> i32 { self.d.0 } fn me(self) -> O { self } fn eat(self) { let _x = &self.e; ch(111); } }
+impl<T: Val> Val for H<T> { fn v(&self) -> i32 { self.t.v() } fn me(self) -> H<T> { self } }
+impl Val for E { fn v(&self) -> i32 { match self { E::A(d) => d.0, E::B(p, n) => p.v() + *n, E::C => 0 } } fn me(self) -> E { match self { E::A(d) => E::A(d), x => x } } }
+impl<T: Val> Val for Opt<T> { fn v(&self) -> i32 { match self { Opt::Some(x) => x.v(), _ => 7 } } fn me(self) -> Opt<T> { if let Opt::Some(x) = self { Opt::Some(x) } else { Opt::None } } }
+impl Val for [D; 2] { fn v(&self) -> i32 { self[0].0 - self[1].0 } fn me(self) -> [D; 2] { self } }
+fn mk(n: i32) -> D { ch(109); num(n); ch(32); D(n) }
+fn none<T>() -> Opt<T> { Opt::None }
+fn id<T>(x: T) -> T { x }
+fn sink<T>(_: T) { ch(115); }
+fn fst<T, U>(a: T, _b: U) -> T { ch(102); a }
+fn snd<T, U>(_: T, b: U) -> U { b }
+fn either<T>(a: T, b: T) -> T { if c() { a } else { b } }
+fn swap<T>(p: &mut T, x: T) { *p = x; }
+fn call<T, F: FnOnce() -> T>(f: F) -> T { ch(99); f() }
+fn call_mut<F: FnMut()>(mut f: F) { f(); f(); }
+fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
+'''
+PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
+TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
+
+class Gen:
+    def __init__(s, seed):
+        s.r = random.Random(seed); s.n = 0; s.vars = []; s.loops = []; s.ret = None; s.dead = False; s.fuel = 0; s.lab = 0; s.base = 0
+    def fresh(s): s.n += 1; return s.n
+    def pick(s, l): return s.r.choice(l)
+    def p(s, x): return s.r.random() < x
+    # ---- states: True there, False (maybe) not, or a dict per part
+    def full(s, st): return st is True or isinstance(st, dict) and all(s.full(x) for x in st.values())
+    def places(s, ty=None):
+        out = []
+        def go(path, t, st):
+            if s.full(st):
+                if ty is None or t == ty: out.append((path, t))
+            if t in PARTS and st is not False:
+                for f, ft in PARTS[t]: go(path + (f,), ft, True if st is True else st[f])
+        for i, v in enumerate(s.vars): go((i,), v[1], v[2])
+        return out
+    def put(s, path, val):
+        def go(t, st, p):
+            if not p: return val
+            st = {f: True for f, _ in PARTS[t]} if st is True else dict(st)
+            st[p[0]] = go(dict(PARTS[t])[p[0]], st[p[0]], p[1:]); return st
+        v = s.vars[path[0]]; v[2] = go(v[1], v[2], path[1:])
+    def name(s, path): return '.'.join([s.vars[path[0]][0]] + list(path[1:]))
+    def snap(s): return [v[2] for v in s.vars]
+    def load(s, st):
+        for v, x in zip(s.vars, st): v[2] = x
+    @staticmethod
+    def meet(a, b):
+        if a is False or b is False: return False
+        if a is True and b is True: return True
+        if a is True: a = {k: True for k in b}
+        if b is True: b = {k: True for k in a}
+        return {k: Gen.meet(a[k], b[k]) for k in a}
+    def merge(s, sts):
+        """Continues after branches that ended in these states (None: never)."""
+        sts = [x for x in sts if x is not None]
+        if not sts: s.dead = True; return
+        s.dead = False
+        r = sts[0]
+        for x in sts[1:]: r = [Gen.meet(a, b) for a, b in zip(r, x)]
+        s.load(r[:len(s.vars)])
+    def branches(s, fs):
+        start = s.snap(); ends = []; out = []
+        for f in fs:
+            s.load(start); s.dead = False; n = len(s.vars)
+            out.append(f()); del s.vars[n:]
+            ends.append(None if s.dead else s.snap())
+        s.merge(ends); return out
+    # ---- expressions
+    def ctor(s, ty, d):
+        e = lambda t: s.expr(t, d - 1)
+        n = s.fresh()
+        if ty == 'D': return s.pick([f'mk({n})', f'D({n})', f'mk({n})'])
+        if ty == 'P':
+            if d > 0 and s.p(.2): a = e('D'); b = e('P'); return s.pick(['P { a: %s, ..%s }']) % (a, b)
+            if s.p(.3): return 'P { b: %s, a: %s }' % (e('D'), e('D'))
+            return 'P { a: %s, b: %s }' % (e('D'), e('D'))
+        if ty == '(D, P)': return '(%s, %s)' % (e('D'), e('P'))
+        if ty[0] == 'G':
+            t = ty[2:-1]
+            if d > 0 and s.p(.2): return 'G { x: %s, ..%s }' % (e(t), e(ty))
+            return 'G { x: %s, n: %d, y: %s }' % (e(t), n, e('D'))
+        if ty == 'O': return 'O { d: %s, e: %s }' % (e('D'), e('P'))
+        if ty == 'H<P>': return 'H { t: %s }' % e('P')
+        if ty == 'E':
+            k = s.r.randrange(5)
+            return 'E::C' if k == 0 else 'E::B(%s, %d)' % (e('P'), n) if k < 3 else 'E::A(%s)' % e('D')
+        if ty[:3] == 'Opt': return f'none::<{ty[4:-1]}>()' if s.p(.3) else 'Opt::Some(%s)' % e(ty[4:-1])
+        if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
+        if ty == '()': return '()'
+        if ty == 'i32': return str(n)
+        raise Exception(ty)
+    def exit(s):
+        """An expression of type `!`."""
+        k = s.r.random()
+        l = [x for x in s.loops if x is not None]
+        if l and s.loops[-1] is not None and k < .6:
+            lp = s.pick(l) if s.p(.3) else l[-1]
+            lab = ' ' + lp['lab'] if lp['lab'] and (lp is not l[-1] or s.p(.3)) else ''
+            if lp is not l[-1] and not lab: lp = l[-1]
+            if k < .35 or s.snap()[:lp['n']] != lp['start']:
+                x = ''
+                if lp['ty']: x = ' ' + s.expr(lp['ty'], 1)
+                if not s.dead: lp['ends'].append(s.snap()[:lp['n']])
+                s.dead = True; return f'break{lab}{x}'
+            s.dead = True; return f'continue{lab}'
+        x = s.expr(s.ret, 1) if s.ret != '()' else ''
+        s.dead = True
+        return f'return {x}'.strip()
+    def expr(s, ty, d):
+        s.fuel -= 1
+        if d <= 0 or s.fuel < 0:
+            l = s.places(ty)
+            if l and s.p(.5): return s.move(s.pick(l)[0])
+            return s.leaf(ty)
+        k = s.r.random()
+        l = s.places(ty)
+        if l and k < .35: return s.move(s.pick(l)[0])
+        if k < .6 or ty == '()': return s.ctor(ty, d)
+        if k < .66: return s.pick(['id(%s)', '%s.me()']) % s.arg(ty, d) if ty not in ('i32',) else s.ctor(ty, d)
+        if k < .74:
+            a, b = s.branches([lambda: s.block(ty, d - 1), lambda: s.block(ty, d - 1)]); return f'(if {s.cond(d)} {a} else {b})' if False else f'(if c() {a} else {b})'
+        if k < .78: return '(%s)' % s.block(ty, d - 1)
+        if k < .84: return '(%s)' % s.match(ty, d)
+        if k < .90:
+            t = s.pick(TYPES); a = s.arg(t, d); x = s.other(ty, d); return f'snd({a}, {x})'
+        if k < .93: a = s.arg(ty, d); b = s.other(s.pick(TYPES), d); return f'fst({a}, {b})'
+        if k < .97: return s.closure(ty, d)
+        return '(%s)' % s.loop(ty, d)
+    def arg(s, ty, d): return s.expr(ty, d - 1)
+    def leaf(s, ty):
+        n = s.fresh()
+        return {'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
+            'H<P>': f'H {{ t: P {{ a: D({n}), b: D(2) }} }}', 'E': f'E::A(mk({n}))', 'Opt<D>': f'Opt::Some(mk({n}))', 'Opt<P>': 'none::<P>()', '[D; 2]': f'[mk({n}), D(3)]', '()': '()', 'i32': str(n)}.get(ty) or f'G {{ x: {s.leaf(ty[2:-1])}, n: {n}, y: D({n}) }}'
+    def other(s, ty, d):
+        """An argument that may leave instead."""
+        if s.p(.35) and not s.dead:
+            a, b = s.branches([lambda: s.exit(), lambda: s.expr(ty, d - 1)])
+            return f'if c() {{ {a} }} else {{ {b} }}'
+        return s.arg(ty, d)
+    def move(s, path): n = s.name(path); s.put(path, False); return n
+    def scalar(s, d):
+        """An `i32` from temporaries."""
+        t = s.pick(TYPES); k = s.r.random()
+        if k < .3:
+            l = s.places()
+            if l: return f'look(&{s.name(s.pick(l)[0])})'
+        if k < .7: return '%s.v()' % s.paren(s.expr(t, d - 1))
+        return 'look(&%s)' % s.expr(t, d - 1)
+    def paren(s, e): return f'({e})'
+    def head(s, e): return f'({e})' if '{' in e else e
+    def cond(s, d):
+        k = s.r.random()
+        if d <= 0 or k < .6: return 'c()'
+        if k < .8: return f'{s.scalar(d)} > {s.r.randrange(40)}'
+        a = s.scalar(d); st = s.snap(); b = s.scalar(d); s.merge([st, s.snap()] if not s.dead else [st])
+        return f'{a} > 3 {s.pick(["&&", "||"])} {b} > 9'
+    def block(s, ty, d, pre=()):
+        n = len(s.vars); out = list(pre)
+        for _ in range(s.r.randrange(3)):
+            if s.dead: break
+            out += s.stmt(d)
+        t = ''
+        if not s.dead:
+            if ty not in ('()',): t = s.expr(ty, d)
+            elif s.p(.2): t = s.scalar(d) + ';'
+        elif ty != '()' and not out: t = 'return'
+        del s.vars[n:]
+        return '{ ' + ' '.join(out + [t]) + ' }'
+    def bind(s, ty, mut=True): v = f'v{s.fresh()}'; s.vars.append([v, ty, True]); return ('mut ' if mut else '') + v
+    def pat(s, ty, d=2, refs=True, nob=False):
+        """An irrefutable pattern; binds by value, by reference, or not at all."""
+        k = s.r.random()
+        if nob: return '_'
+        if ty in PARTS and k < .6 and d > 0:
+            ps = PARTS[ty]
+            if ty[0] == '(': return '(%s, %s)' % tuple(s.pat(t, d - 1, refs) for _, t in ps)
+            l = [f'{f}: {s.pat(t, d - 1, refs)}' for f, t in ps if not s.p(.2)]
+            return ('P' if ty == 'P' else 'G') + ' { ' + ', '.join(l + ['..']) + ' }'
+        if k < .15: return '_'
+        if refs and k < .3: v = f'r{s.fresh()}'; return 'ref ' + v
+        return s.bind(ty)
+    def match(s, ty, d):
+        t = s.pick(['E', 'E', 'Opt<D>', 'Opt<P>', '(D, P)', 'P'])
+        l = s.places(t)
+        place = l and s.p(.5)
+        path = s.pick(l)[0] if place else None
+        e = s.name(path) if place else s.expr(t, d - 1)
+        if s.dead: return e
+        # A variable that is matched and has a binding that moves is gone afterwards.
+        g = lambda: s.pick(['', '', ' if c()', f' if {s.scalar(1)} > 20'])
+        if place: s.put(path, False)
+        arms = []
+        def arm(p):
+            def f():
+                x = p(); gd = ''
+                if s.p(.3): st = [v[:] for v in s.vars]; gd = ' if ' + s.pick(['c()', f'mk({s.fresh()}).v() > {s.r.randrange(40)}'])
+                b = s.block(ty, d - 1) if s.p(.6) or ty == '()' else s.expr(ty, d - 1)
+                return f'{x}{gd} => {b},'
+            return f
+        last = lambda: '_'
+        if t == 'E': ps = [arm(lambda: f'E::A({s.pat("D")})'), arm(lambda: f'E::B({s.pat("P")}, _)')]
+        elif t[:3] == 'Opt': ps = [arm(lambda: f'Opt::Some({s.pat(t[4:-1])})')]
+        else: ps = [arm(lambda: s.pat(t))]
+        if t == 'E' and s.p(.3): ps.append(arm(lambda: f'E::A({s.pat("D", nob=s.p(.5))}) | E::B(_, 77)' if False else 'E::C'))
+        if t == 'E' and s.p(.35):
+            def alt():
+                v = s.bind('D'); return s.pick([f'E::A({v}) | E::B(P {{ a: {v}, .. }}, _)', f'E::B(P {{ b: {v}, .. }}, 1..=50) | E::A({v}) | E::B(P {{ a: {v}, .. }}, _)'])
+            ps.insert(0, arm(alt))
+        def fin():
+            x = '_' if s.p(.5) else s.bind(t); b = s.block(ty, d - 1); return f'{x} => {b}'
+        arms = s.branches(ps + [fin])
+        return f'match {s.head(e)} {{ ' + ' '.join(arms) + ' }'
+    def closure(s, ty, d):
+        old = (s.loops, s.ret); s.loops, s.ret = [None], ty
+        mv = s.pick(['', 'move '])
+        b = s.block(ty, d - 1); s.dead = False
+        s.loops, s.ret = old
+        if mv:  # everything mentioned is gone
+            for i, v in enumerate(s.vars):
+                if v[0] in b.replace('.', ' ').replace(',', ' ').replace(')', ' ').replace('(', ' ').replace('&', ' ').replace(';', ' ').split(): v[2] = False
+        c = f'{mv}|| -> {ty} {b}'
+        f = f'f{s.fresh()}'
+        return s.pick([f'call({c})', f'{{ let {f} = {c}; {f}() }}', f'{{ let {f} = {c}; if c() {{ {f}() }} else {{ {s.leaf(ty)} }} }}'])
+    def loop(s, ty, d, stmt=False):
+        s.lab += 1
+        lab = f"'l{s.lab}" if s.p(.4) else ''
+        i = f'i{s.fresh()}'
+        lp = {'lab': lab, 'ty': None if ty == '()' else ty, 'ends': [], 'n': len(s.vars), 'start': s.snap()}
+        s.loops.append(lp)
+        n = len(s.vars); kind = 'loop' if ty != '()' else s.pick(['loop', 'while', 'for', 'let'])
+        head = ''
+        if kind == 'while': head = f'{s.pick(["", "mk(%d).v() < 600 && " % s.fresh()])}{i} < {s.r.randrange(1, 4)}'
+        if kind == 'let':
+            t = s.pick(['D', 'P']); x = s.leaf(t); head = f'let Opt::Some({s.pat(t)}) = (if {i} < {s.r.randrange(1, 4)} {{ Opt::Some({x}) }} else {{ Opt::None }})'
+        out = [f'{i} += 1;'] if kind != 'for' else []
+        for _ in range(s.r.randrange(1, 4)):
+            if s.dead: break
+            out += s.stmt(d - 1)
+        if kind == 'loop' and not s.dead:
+            def leave():
+                x = ' ' + s.expr(ty, 1) if ty != '()' else ''
+                if not s.dead: lp['ends'].append(s.snap()[:lp['n']])
+                s.dead = True; return f'break{x}'
+            a, _ = s.branches([leave, lambda: ''])
+            out.append(f'if {i} > 1 {{ {a}; }}')
+        # What was moved out of variables from outside comes back.
+        if not s.dead:
+            for v, st in zip(s.vars[:n], lp['start']):
+                if v[2] != st:
+                    if st is True or s.full(st): out.append(f'{v[0]} = {s.leaf(v[1])};'); v[2] = st
+                    else:
+                        def fix(p, t, a, b):
+                            if a == b or b is False: return
+                            if a is False: out.append(f'{p} = {s.leaf(t)};') if b is True else out.append('return_impossible')
+                            else:
+                                for f, ft in PARTS[t]: fix(f'{p}.{f}', ft, True if a is True else a[f], True if b is True else b[f])
+                        fix(v[0], v[1], v[2], st); v[2] = st
+        del s.vars[n:]
+        s.loops.pop()
+        ends = lp['ends'] + ([lp['start']] if kind != 'loop' else [])
+        s.merge(ends or [None])
+        lb = lab + ': ' if lab else ''
+        body = '{ ' + ' '.join(out) + ' }'
+        if kind == 'for': return f'{lb}for {i} in 0..{s.r.randrange(1, 4)} {body}'
+        h = {'loop': 'loop', 'while': 'while ' + head, 'let': 'while ' + head}[kind]
+        return f'{{ let mut {i} = 0; {lb}{h} {body} }}'
+    def stmt(s, d):
+        s.fuel -= 1
+        k = s.r.random(); ty = s.pick(TYPES)
+        if s.fuel < 0: k *= .5
+        if k < .22: e = s.expr(ty, d); t = f': {ty}' if s.p(.3) else ''; return [f'let {s.bind(ty)}{t} = {e};'] if not s.dead else [f'let _x: {ty} = {e};']
+        if k < .29: e = s.expr(ty, d); return [f'let {s.pat(ty)} = {e};'] if not s.dead else [e + ';']
+        if k < .33: v = f'v{s.fresh()}'; s.vars.append([v, ty, False]); return [f'let mut {v}: {ty};']
+        if k < .45 and s.vars:
+            v = s.pick(s.vars[s.base:] or s.vars)
+            path = (s.vars.index(v),); t, st = v[1], v[2]
+            while t in PARTS and st is not False and s.p(.6):
+                f, ft = s.pick(PARTS[t]); path += (f,); st = True if st is True else st[f]; t = ft
+            e = s.expr(t, d)
+            # The parent may have gone while the new value was made.
+            q = s.vars[path[0]][2]
+            for f in path[1:]:
+                if q is False: return [f'sink({e});'] if not s.dead else [e + ';']
+                q = True if q is True else q[f]
+            if s.dead: return [e + ';']
+            whole = s.full(q)
+            if whole and s.p(.25): return [f'swap(&mut {s.name(path)}, {e});']
+            s.put(path, True); return [f'{s.name(path)} = {e};']
+        if k < .50: return [s.expr(ty, d) + ';']
+        if k < .54: return [s.scalar(d) + ';']
+        if k < .57: return [f'let _ = {s.expr(ty, d)};'] if s.p(.7) or not s.places() else [f'let _ = {s.name(s.pick(s.places())[0])};']
+        if k < .61:
+            v = f'r{s.fresh()}'; e = s.expr(ty, d); x = s.pick(['&%s', '(&%s)', '{ &%s }']) % e
+            if s.dead: return [e + ';']
+            return [f'let {v} = {x}; look({v});'] if s.places is None or not any(vv[0] == e.split('.')[0] for vv in s.vars) else [f'sink({e});']
+        if k < .66:
+            m = s.cond(d)
+            if s.dead: return [m + ';']
+            a, b = s.branches([lambda: s.block('()', d - 1), lambda: s.block('()', d - 1) if s.p(.6) else '']); return [f'if {s.head(m)} {a}' + (f' else {b}' if b else '')]
+        if k < .72:
+            t = s.pick(['E', 'Opt<P>', 'Opt<D>']); e = s.expr(t, d - 1)
+            if s.dead: return [e + ';']
+            head = lambda: 'E::A(%s)' % s.pat('D') if t == 'E' else 'Opt::Some(%s)' % s.pat(t[4:-1])
+            box = []
+            def yes(): h = head(); box.append(h); return s.block('()', d - 1)
+            def no():
+                if s.p(.5): return s.block('()', d - 1)
+                t2 = s.pick(['Opt<P>', 'Opt<D>']); e2 = s.leaf(t2)
+                h = []
+                def y2(): h.append('Opt::Some(%s)' % s.pat(t2[4:-1])); return s.block('()', d - 1)
+                a, b = s.branches([y2, lambda: s.block('()', d - 1) if s.p(.5) else ''])
+                return f'if let {h[0]} = {s.head(e2)} {a}' + (f' else {b}' if b else '')
+            a, b = s.branches([yes, no]); return [f'if let {box[0]} = {s.head(e)} {a} else {b}']
+        if k < .78: return [s.match('()', d)]
+        if k < .84: return [s.loop('()', d)]
+        if k < .88: return [f'sink({s.expr(ty, d)});'] if s.p(.5) else [f'{s.paren(s.expr(ty, d))}.eat();']
+        if k < .92:
+            l = [p for p in s.places('D')]
+            if l:
+                p = s.pick(l)[0]; n = s.name(p); return [f'call_mut({s.pick(["", ""])}|| {{ {n} = mk({s.fresh()}); }});'] if s.p(.5) else [f'{{ let g = || look(&{n}); g(); g(); }}']
+        if k < .96:
+            x = s.exit() if s.p(.4) else None
+            if x: return [x + ';']
+        return [f'say({s.fresh()});']
+    def fn(s, name):
+        s.vars, s.loops, s.dead, s.fuel = [], [], False, s.r.choice([12, 25, 45])
+        s.ret = s.pick(['()', 'i32', 'D', 'P', 'E', '(D, P)', 'G<P>'])
+        ps = []; calls = []
+        for _ in range(s.r.randrange(3)):
+            t = s.pick(TYPES); ps.append(f'{s.pat(t, 2, True) if s.p(.4) else s.bind(t)}: {t}'); calls.append(s.leaf(t))
+        body = []
+        for _ in range(s.r.randrange(2, 8)):
+            if s.dead: break
+            body += s.stmt(3)
+        t = s.expr(s.ret, 2) if not s.dead and s.ret != '()' else ''
+        return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
+
+def program(seed):
+    g = Gen(seed); out = HEAD; main = ''
+    for i in range(4):
+        f, a = g.fn(f'f{i}'); out += f
+        main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
+    return out + 'fn main() {\n' + main + '    ch(10);\n}\n'
+
+def run(cmd, **k): return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **k)
+def one(a, seed):
+    b = f'{a.tmp}/d{seed}'
+    open(b + '.rs', 'w').write(program(seed))
+    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort', b + '.rs', '-o', b + '.ref'])
+    if r.returncode: res = 'rejected', r.stderr.decode()
+    else:
+        m = run([a.cc, b + '.rs', '-o', b + '.out'])
+        if m.returncode: res = 'COMPILE', m.stderr.decode()
+        else:
+            try: x, y = run([b + '.ref'], timeout=20), run([b + '.out'], timeout=20); res = ('ok', '') if (x.stdout, x.returncode) == (y.stdout, y.returncode) else ('DIFF', '')
+            except subprocess.TimeoutExpired: res = 'timeout', ''
+    if res[0] in ('ok', 'rejected') and not a.keep:
+        for e in ('.rs', '.ref', '.out'):
+            if os.path.exists(b + e): os.remove(b + e)
+    return seed, res
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
+    p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true')
+    a = p.parse_args(); os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    count = {}
+    with ThreadPoolExecutor(a.j) as ex:
+        for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):
+            count[k] = count.get(k, 0) + 1
+            if k not in ('ok', 'rejected') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
+    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE')))

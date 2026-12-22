@@ -1360,7 +1360,7 @@ impl<'g> Fx<'g> {
         let clean = self.pos() == n0;
         self.p += 1;
         let mut path = if self.dr { self.path_at(e) } else { NONE };
-        if !clean && self.dr { self.forget(d0.0); self.trim_recs(d0.1); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
+        if !clean && self.dr { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
         if !clean { self.b.insts.truncate(n0 as usize); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
         let agg = self.cls(lty) == Cls::Agg;
         let shift = t == k::SHLEQ || t == k::SHREQ;
@@ -2831,6 +2831,7 @@ impl<'g> Fx<'g> {
         let nt = self.g.tok(q);
         let simple = nt & 63 == k::IDENT && matches!(self.g.tok(q + 1), k::EQ | k::COLON | k::SEMI) && self.g.patsym.raw_get(nt >> 6) == 0;
         if simple { self.p = q + 1; } else { while !matches!(self.t(), k::EQ | k::COLON | k::SEMI) { if matches!(self.t() & 63, k::LP | k::LC | k::LB) { self.p += self.t() >> 6; } if self.t() == k::EOF { self.err("bad let"); } self.p += 1; } }
+        let pe = self.p;
         let mut ty = NONE;
         if self.eat(k::COLON) { ty = self.ty(); }
         if self.eat(k::SEMI) {
@@ -2853,7 +2854,7 @@ impl<'g> Fx<'g> {
             self.push_var(nt >> 6, ty, v);
             if self.dr { self.end_let(m, old); self.declare(ty, v, true); }
         } else {
-            let e = if self.dr && self.nd(e.ty) { let by_ref = (pat..self.p).any(|q| self.g.tok(q) == kw(s::REF)); match e.v { Done => self.let_scrut(E { ty: e.ty, v: M(d.p, 0) }, by_ref), M(..) => self.let_scrut(e, by_ref), _ => e } } else { e };
+            let e = if self.dr && self.nd(e.ty) { let by_ref = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)); match e.v { Done => self.let_scrut(E { ty: e.ty, v: M(d.p, 0) }, by_ref), M(..) => self.let_scrut(e, by_ref), _ => e } } else { e };
             let (ty, v) = if self.sh(e.ty) == t::NEVER { (e.ty, Unit) } else if e.v == Done { (e.ty, L(d.p, 0)) } else { let e = self.scrut(e); (e.ty, e.v) };
             self.tagc = (NOREF, 0, NOREF);
             self.p = pat;

@@ -83,7 +83,7 @@ impl Fx<'_> {
     }
     fn child(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
         let mut q = self.d.kids[par as usize].0;
-        while q != NONE { if self.b.paths[q as usize].fld == fld { return q; } q = self.d.kids[q as usize].1; }
+        while q != NONE { if self.b.paths[q as usize].fld == fld { let a = &mut self.d.at[q as usize]; if a.0 == NOREF { *a = at; } return q; } q = self.d.kids[q as usize].1; }
         self.new_path(par, fld, ty, at)
     }
     /// Makes the value in local `p` (its address, or a pointer to it) one whose moves are tracked.
@@ -115,6 +115,8 @@ impl Fx<'_> {
     pub(super) fn recs(&self) -> usize { self.d.recs.len() }
     #[inline]
     pub(super) fn trim_recs(&mut self, n: usize) { self.d.recs.truncate(n); }
+    /// Instructions from `n` on are gone.
+    pub(super) fn trim_paths(&mut self, n: u32) { for a in &mut self.d.at { if rk(a.0) == TMP && ri(a.0) as u32 >= n { a.0 = NOREF; } } }
     fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); if o == op::MOVEP { self.d.moves += 1; } } }
     /// The value at this place is used up by whoever reads it now.
     #[inline(never)]
@@ -187,7 +189,7 @@ impl Fx<'_> {
     }
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline(never)]
-    pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: self.d.tail, own: Own::Part, cond: false }); } }
+    pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false }); } }
     #[inline]
     pub(super) fn land(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.own != Own::Part }); } }
     #[inline(never)]
@@ -324,7 +326,7 @@ impl Fx<'_> {
     pub(super) fn note_captured(&mut self, i: u32, e: E) {
         let L(p, o) = e.v else { return };
         if !self.nd(e.ty) { return; }
-        let q = match self.d.roots.iter().find(|r| r.0 == i) { Some(r) => r.1, None => { let q = self.new_path(NONE, LIVE_IN, e.ty, (p, o)); self.d.roots.push((i, q)); q } };
+        let q = match self.d.roots.iter().find(|r| r.0 == i) { Some(r) => { let q = r.1; if self.d.at[q as usize].0 == NOREF { self.d.at[q as usize] = (p, o); } q } None => { let q = self.new_path(NONE, LIVE_IN, e.ty, (p, o)); self.d.roots.push((i, q)); q } };
         self.d.recs.push((p, o, e.ty, q));
     }
     /// Paths of the body with a place each has been seen at.
@@ -339,9 +341,8 @@ impl Fx<'_> {
         l
     }
     /// Path `own[k]` is what capture `k` holds by value: a part of the closure, whose type is `clo`.
-    pub(super) fn end_env(&mut self, own: &[u32], clo: Ty, kind: u8) {
-        self.d.chains.clear();
-        for &q in own { let l = self.chain(q); self.d.chains.push(l); }
+    pub(super) fn end_env(&mut self, own: &[u32], ways: Vec<Vec<(u32, Ty)>>, clo: Ty, kind: u8) {
+        self.d.chains = ways;
         for (k, &q) in own.iter().enumerate() { if q != NONE { let x = &mut self.b.paths[q as usize]; (x.par, x.fld) = (0, k as u32); } }
         self.b.paths[0].ty = clo;
         for i in 0..self.b.insts.len() { let x = &mut self.b.insts[i]; if x.op == op::DROP && x.ty == NONE { if kind == 1 { x.ty = clo; } else { *x = Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }; self.b.ncalls -= 1; self.b.ndrops -= 1; } } }

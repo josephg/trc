@@ -20,8 +20,10 @@ pub struct Notes {
     taken: Vec<u32>,
     /// Reads that move nothing, whatever the type.
     peeks: Vec<u32>,
+    /// With drops, whose order this decides: the variables as they are first mentioned.
+    order: Vec<u32>,
 }
-impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); } }
+impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty), Elem }
@@ -481,7 +483,7 @@ impl Fx<'_> {
             let r = self.load(t::USIZE, r, 0);
             self.notes.roots.push((ri(r) as u32, i));
             let e = E { ty: x.ty, v: L(r, 0) };
-            if self.dr { self.note_captured(i, e); }
+            if self.dr { if !self.notes.order.contains(&i) { self.notes.order.push(i); } self.note_captured(i, e); }
             return e;
         }
         if let Var(l) = x.v { let t = self.norm(x.ty, false); if t & LOCAL == 0 && self.cls(t) == Cls::Agg { let y = &mut self.b.locals[l as usize]; y.ty = t; y.flags |= MEM; x.v = L(mk(ADDR, l), 0); } }
@@ -531,7 +533,7 @@ impl Fx<'_> {
     /// Works out from the finished body what it captures, makes its accesses use the captured values, and tells which `Fn` traits it has.
     /// The rules are those of edition 2021.
     fn captures(&mut self, mv: bool, clo: Ty) -> (Vec<Node>, Vec<Item>, u8) {
-        if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], clo, 3); } return (vec![], vec![], 3); }
+        if self.notes.roots.is_empty() { self.notes.clear(); if self.dr { self.end_env(&[], vec![], clo, 3); } return (vec![], vec![], 3); }
         let mut notes = std::mem::take(&mut self.notes);
         let mut b = std::mem::take(&mut self.b);
         self.b.paths = std::mem::take(&mut b.paths);
@@ -598,7 +600,8 @@ impl Fx<'_> {
         // One variable at a time, in the order in which they first occur.
         let mut items: Vec<Item> = vec![];
         blank(&mut of, notes.roots.len(), NONE);
-        let mut vars: Vec<u32> = vec![];
+        let mut vars: Vec<u32> = std::mem::take(&mut notes.order);
+        vars.retain(|v| notes.roots.iter().any(|r| r.1 == *v));
         for r in &notes.roots { if !vars.contains(&r.1) { vars.push(r.1); } }
         if vars.len() > 1 { uses.sort_by_key(|u| vars.iter().position(|v| *v == u.it.var)); }
         for us in uses.chunk_by(|x, y| x.it.var == y.it.var) {
@@ -619,7 +622,9 @@ impl Fx<'_> {
             // A reference to all that one points to is a copy of that one.
             if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: if self.is_fat(t) { 16 } else { 8 }, ty: t }, val: true, reborrow: true, ..*it }; }
         }
-        let mut own: Vec<u32> = if self.dr { items.iter().map(|it| if it.val { self.path_for(&im, &lm, it.at) } else { NONE }).collect() } else { vec![] };
+        let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_for(&im, &lm, it.at)).collect() } else { vec![] };
+        let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| self.chain(*q)).collect();
+        for (q, it) in own.iter_mut().zip(&items) { if !it.val { *q = NONE; } }
         if own.iter().filter(|q| **q != NONE).count() > 1 {
             // The parts of one variable are dropped in the order of their fields.
             for v in &vars {
@@ -627,8 +632,8 @@ impl Fx<'_> {
                 let mut m = l.clone();
                 m.sort_by_key(|&i| self.chain(own[i]).iter().map(|x| x.0).collect::<Vec<_>>());
                 if m == l { continue; }
-                let (i0, o0) = (items.clone(), own.clone());
-                for (&to, &from) in l.iter().zip(&m) { items[to] = i0[from]; own[to] = o0[from]; }
+                let (i0, o0, w0) = (items.clone(), own.clone(), ways.clone());
+                for (&to, &from) in l.iter().zip(&m) { items[to] = i0[from]; own[to] = o0[from]; ways[to] = w0[from].clone(); }
                 for o in &mut of { if let Some(k) = m.iter().position(|x| *x as u32 == *o) { *o = l[k] as u32; } }
             }
         }
@@ -658,7 +663,7 @@ impl Fx<'_> {
         self.scratch = Scratch { im, lm, nset, peek, taken, uses, of };
         b.paths = std::mem::take(&mut self.b.paths);
         self.b = b;
-        if self.dr { self.end_env(&own, clo, kind); }
+        if self.dr { self.end_env(&own, ways, clo, kind); }
         (nodes, items, kind)
     }
     /// The path whose value is at a captured place.
@@ -744,10 +749,12 @@ impl Fx<'_> {
         loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
         let mut v = e.v;
         if !chain.is_empty() {
+            // Notes the path on the way, though a reference will not point to it but to the variable.
             let ((mut p, mut o), mut t) = (self.place(e), e.ty);
             for &(f, ft) in chain { (p, o) = if self.adt_of(self.sh(t)).is_some() { let r = self.fplace(t, p, o, f); (r.1, r.2) } else { let L(p, o) = self.sub(p, o, t, f, ft).v else { unreachable!() }; (p, o) }; t = ft; }
-            v = L(p, o);
-        } else { for n in path.iter().rev().skip(1) {
+            if it.val { v = L(p, o); }
+        }
+        if chain.is_empty() || !it.val { for n in path.iter().rev().skip(1) {
             let n = nodes[*n as usize];
             v = shift(v, n.off);
             let r = match n.step {

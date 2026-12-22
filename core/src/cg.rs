@@ -250,6 +250,7 @@ impl Cg {
     fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         let leaf = b.ncalls == 0;
         let n = b.locals.len();
+        let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear(); self.home.resize(n, i32::MAX);
         self.kinds.clear(); self.kinds.resize(n, KPTR);
         self.keys.clear();
@@ -286,7 +287,7 @@ impl Cg {
             let mut l = b.locals[i as usize];
             let lp = b.loops[l.loopid as usize];
             if lp.end > l.end { l.end = lp.end; l.call_e = lp.calls; }
-            let crosses = l.call_s != l.call_e && !leaf; // a leaf may have had drops that turned out to do nothing
+            let crosses = l.call_s != l.call_e && !quiet;
             let mut got = 32;
             if !crosses { let mut m = avail; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
             if got == 32 { let mut m = CALLEE; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
