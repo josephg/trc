@@ -31,7 +31,9 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         Tk::Closure(c, a) => { let c = &g.clos[c as usize]; for i in 0..c.ncaps { leaves(g, g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f); } }
         _ => {
             let (a, l) = (g.adt(t).unwrap(), if let Tk::App(_, s, n) = g.tys[t as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] });
-            if a.kind == 3 { f(off, a.tag); }
+            // Around a niche: that is in the largest variant.
+            let e = g.enc(t);
+            if a.kind == 3 && e.one == NONE && e.big == NONE { f(off, e.kind); }
             for i in a.f0..a.f0 + a.nf { leaves(g, g.subst(g.fields[i as usize].ty, l), off + g.field_off(t, i) as u32, f); }
         }
     }

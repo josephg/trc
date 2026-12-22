@@ -1,0 +1,1 @@
+trait Super<T> { fn get(&self) -> T; } trait The: Super<<Self as The>::Item> { type Item; } impl The for i32 { type Item = u32; } impl Super<u32> for i32 { fn get(&self) -> u32 { *self as u32 } } fn foo<T: The<Item = u32>>(t: &T) -> u32 { t.get() } fn main() { assert!(foo::<i32>(&22) == 22); }

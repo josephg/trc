@@ -45,7 +45,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
     match n {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
-        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
+        "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
@@ -179,9 +179,26 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
-    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.hasj(f.ty) && !g.plain(f.ty) || g.plain(f.ty) && g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
+    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
+    /// Has `t` neither size nor alignment, whatever its parameters are, and will it stay so? Not promised by `repr(C)` and types of other crates with private fields.
+    #[cold]
+    fn empty(&self, t: Ty) -> bool {
+        if self.hasj(t) { return true; }
+        if mods(t) != 0 || self.plain(t) && { let l = self.layout(t); (l.size, l.align) != (0, 1) } { return false; }
+        match self.tys[t as usize] {
+            Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
+            Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
+            Tk::Struct(i) | Tk::Enum(i) | Tk::App(i, ..) => {
+                if i == self.lang[La::PHANTOM as usize] { return true; }
+                let a = &self.adts[i as usize];
+                let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
+                a.repr & C == 0 && (self.plain(t) || a.repr & ALIGNED == 0 && (a.kind != 3 || a.nvariants < 2)) && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| !(i < self.base.adts && f.vis != 0) && self.empty(self.subst(f.ty, l)))
+            }
+            _ => self.plain(t),
+        }
+    }
     /// Is what `what` says anywhere in a value of type `t`, not behind pointers?
     #[cold]
     pub fn inside(&self, t: Ty, what: u32) -> bool {

@@ -1,6 +1,6 @@
 //! Global program tables: types, items, names. Written in serial phases (or under `lock`), then
 //! read lock-free by the body workers.
-use crate::{attr, lex::*, mac::*, util::*};
+use crate::{attr, ir::wrap, layout::{self, *}, lex::*, mac::*, util::*};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
@@ -39,6 +39,11 @@ pub mod t {
 /// `Closure(c, args)`: closure `clos[c]`, with the arguments of the fn it is in.
 #[repr(u32)]
 pub enum Tk { Prim, Struct(u32), Enum(u32), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), Ptr(Ty), Param(u32), App(u32, u32, u32), Proj(u32, Ty), FnDef(u32, Ty), FnPtr(Ty), Closure(u32, Ty), Val(Ty, u32, u32) }
+/// How to tell that an enum is of a variant: the scalar at an offset, of a kind, is one (or none) of so many from a value on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Is { Always, Never, In(u32, u8, i64, u32), Out(u32, u8, i64, u32) }
+/// Is `x`, of kind `k`, one of the `n` values from `s` on?
+pub fn holds(k: u8, x: i64, s: i64, n: u32) -> bool { (x.wrapping_sub(s) as u64) << (64 - (8 << (k & 3))) >> (64 - (8 << (k & 3))) < n as u64 }
 /// Scalar kind: log2(size) | signed << 2 | 8, of a float also `FL`. Zero means "not a scalar".
 #[derive(Clone, Copy)]
 pub struct Layout { pub size: u32, pub align: u8, pub kind: u8 }
@@ -51,7 +56,16 @@ impl Layout {
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
-const ACTIVE: Layout = Layout { size: u32::MAX, align: 1, kind: 0 };
+thread_local!(static LAYING: std::cell::RefCell<Vec<Ty>> = const { std::cell::RefCell::new(vec![]) });
+/// A type whose layout this thread is computing.
+struct Inside;
+impl Inside {
+    fn enter(g: &G, t: Ty, a: &Adt) -> Self {
+        LAYING.with_borrow_mut(|l| if l.len() > 200 || l.contains(&t) { fail(a.tok, format!("recursive type `{}` has infinite size", g.name(a.name))) } else { l.push(t) });
+        Inside
+    }
+}
+impl Drop for Inside { fn drop(&mut self) { LAYING.with_borrow_mut(|l| l.pop()); } }
 
 #[inline]
 pub fn mods(t: Ty) -> u32 { t >> 24 }
@@ -96,7 +110,7 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
@@ -105,11 +119,11 @@ pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
-langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" PHANTOM "phantom_data" ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
+langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_NULL "non_null" PHANTOM "phantom_data" ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" }
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -130,10 +144,12 @@ pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub 
 pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
 /// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
 pub const FDROP: u32 = 3;
-/// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
 /// The same for a value at an address that is not aligned for it, in or as a field of something packed: moves it to one that is.
 pub const FMOVED: u32 = 4;
-pub const FRT: u32 = 5; pub const NBF: u32 = FRT + crate::routines::N;
+/// What a fn of `FnPtr` without a body does: gives the fn pointer as the type that is its argument, also if that is a struct of one pointer.
+pub const FADDR: u32 = 5;
+/// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
+pub const FRT: u32 = 6; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
@@ -145,6 +161,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
     pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
+    pub const PER: u8 = 250; pub const FIXED: u8 = 251; /* only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED` */
     pub const UNIT: u8 = 255; /* only in `SIZEOF`: size of an element of a slice or `str` */ }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
@@ -155,7 +172,7 @@ impl Func {
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool, pub uns: bool /* `unsafe trait` */ }
+pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
@@ -189,7 +206,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub holds: u8, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
-pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub np: u32 }
+pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32, pub np: u32 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
 #[derive(Clone, Copy)]
 pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
@@ -202,7 +219,7 @@ pub const GLOB: u8 = 1; pub const TYPE_ONLY: u8 = 2;
 pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait: its place in `G::timpls`.
 #[derive(Clone, Copy)]
-pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, pub uns: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
+pub struct Impl { pub module: u32, pub gt: u32, pub lt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32, pub neg: bool, pub uns: bool, pub inert: bool /* `rustc_drops_only_contents` */ }
 
 /// Static data object (string, static, promoted constant).
 pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
@@ -222,6 +239,9 @@ pub struct G {
     pub syms: Phase<Syms>,
     pub path: String,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
+    /// Tokens of lifetimes named in bodies.
+    pub lifes: Mutex<Vec<u32>>,
+    pub lifeq: Mutex<[Vec<u32>; 4]>,
     pub vispaths: std::sync::Mutex<Vec<(u32, u32, u32)>>,
     pub files: crate::load::Files,
     pub tys: VArr<Tk>,
@@ -234,6 +254,8 @@ pub struct G {
     /// Per `App` type with a layout: start of its field offsets in `offs`.
     pub appoff: VArr<u32>,
     pub offs: VArr<u32>,
+    /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
+    pub lxi: VArr<u32>, pub lxs: VArr<Lx>,
     pub insts: VArr<Instance>,
     pub instmap: Ids<16>,
     pub cands: VArr<Cand>,
@@ -295,6 +317,8 @@ pub struct G {
     pub selmap: Ids,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
+    /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
+    pub wbodies: Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>,
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
@@ -721,6 +745,7 @@ impl G {
         let r = if !*self.dr { 0 } else { match self.tys[t as usize] {
             Tk::Param(_) | Tk::Proj(..) => 1,
             Tk::Array(e, n) => if n == 0 { 0 } else { self.nd(e) },
+            Tk::Slice(e) => self.nd(e),
             Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] => 0,
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].drop != 0 => 2,
             Tk::App(a, ..) if a == self.lang[La::MAYBE_UNINIT as usize] => 0,
@@ -735,6 +760,8 @@ impl G {
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         match what as u8 {
             intr::ALIGN | intr::UNIT => { let e = if mods(t) != 0 { t } else if t == t::STR { t::U8 } else if let Tk::Slice(e) = self.tys[t as usize] { e } else { t }; let y = self.layout(e); if what == intr::ALIGN as u32 { y.align as i64 } else { y.size as i64 } }
+            intr::PER => if self.no_size(t) { self.about(intr::UNIT as u32, t) } else { 0 },
+            intr::FIXED => if self.no_size(t) { 0 } else { self.layout(t).size as i64 },
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(l[0]), self.tyname(l[1]))); } 0 }
             _ => self.layout(t).size as i64,
@@ -817,6 +844,7 @@ impl G {
     pub fn drop_target(&self, t: Ty, depth: u32) -> (u32, u32) {
         let w = self.dtarget.read(t);
         if w != 0 { return ((w >> 32) as u32, w as u32 - 1); }
+        if self.no_size(t) { fail(0, format!("unsupported: dropping a value of type `{}` in place", self.tyname(t))); }
         let (mut u, mut off) = (t, 0);
         let r = loop {
             if let Tk::Array(e, n) = self.tys[u as usize] { if n == 1 { u = e; continue; } break NONE; }
@@ -1033,7 +1061,7 @@ impl G {
             while c != 0 {
                 let im = self.timpls[c as usize - 1];
                 let mut b = vec![NONE; im.np as usize];
-                if self.mat(im.args, args, &mut b) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
+                if self.matr(im.args, args, &mut b, im.rlx) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
                 c = im.next;
             }
             false
@@ -1041,6 +1069,8 @@ impl G {
     }
     #[inline]
     pub fn is_auto(&self, tr: u32) -> bool { tr >= NBT && tr & BIND == 0 && self.traits[tr as usize].auto }
+    /// Is this `FnPtr`, which exactly the fn pointers implement?
+    pub fn fn_ptr_trait(&self, tr: u32) -> bool { self.traits[tr as usize].lang == La::FNPTR as u8 + 1 }
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor decides; without one, it is what
     /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one, or found to hold. One that comes up again holds.
     pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
@@ -1056,6 +1086,7 @@ impl G {
         r
     }
     fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+        if self.fn_ptr_trait(tr) { return matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) as u8 * 2; }
         let h = self.head(t);
         for h in [h, ANY] {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
@@ -1078,6 +1109,7 @@ impl G {
         let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen)); if r == 0 { break; } } r };
         if mods(t) != 0 { return all(&[self.deref(t).1]); }
         match self.tys[t as usize] {
+            Tk::Prim if t == t::STR => all(&[self.intern(Tk::Slice(t::U8))]),
             Tk::Prim | Tk::Val(..) | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
             // An opaque type has those of the type it is, which is known after all bodies.
             Tk::Proj(it, a) if self.opaque(it) => if shown() { self.auto(tr, self.reveal(it, a), env, caps, seen) } else { GRANTED.set(true); 2 },
@@ -1118,7 +1150,7 @@ impl G {
     #[inline]
     fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
         let mut b = vec![NONE; im.np as usize];
-        (self.mat(im.args, args, &mut b) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
+        (self.matr(im.args, args, &mut b, im.rlx) && (!b.contains(&NONE) || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b)) && (!self.hasj(im.args) || self.subst(im.args, &b) == args) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.holds(x.tr, self.subst(x.args, &b), depth + 1))).then_some(b)
     }
     /// Does impl `c` specialize impl `p` (numbers + 1)?
     #[cold]
@@ -1194,10 +1226,10 @@ impl G {
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
         if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
+        if t.auto && self.fn_ptr_trait(tr) && self.holds(tr, ta, 0) { let f0 = &self.fns[f as usize]; return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) }; }
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
         let (m, iargs) = self.slot(&s, f - t.f0);
         if m == 0 {
-            if own[0] == t::STR || mods(own[0]) == 0 && matches!(self.tys[own[0] as usize], Tk::Slice(_)) { fail(0, "unsupported: provided method on an unsized type"); }
             return (f, args);
         }
         let Tk::Tuple(a, n) = self.tys[iargs as usize] else { unreachable!() };
@@ -1224,6 +1256,9 @@ impl G {
         if t & LOCAL != 0 { fail(0, "pointer to inferred type nested too deeply"); }
         self.intern(Tk::Ptr(t)) | m << 24
     }
+    /// Has a value of this (global) type no size of its own?
+    #[inline]
+    pub fn no_size(&self, t: Ty) -> bool { t == t::STR || mods(t) == 0 && t >= t::NPRIM && matches!(self.tys[t as usize], Tk::Slice(_)) }
     /// Types passed in no register at all (must agree with the body pass).
     pub fn is_unit(&self, t: Ty) -> bool { t <= t::NEVER }
     /// Pops the outermost pointer level: (kind, pointee).
@@ -1240,74 +1275,110 @@ impl G {
         // Exactly one pointer level over str or a slice.
         mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b == t::STR || b & LOCAL == 0 && b >= t::NPRIM && matches!(self.tys[b as usize], Tk::Slice(_)) }
     }
+    #[inline]
     pub fn layout(&self, t: Ty) -> Layout {
         if is_ptr(t) { return if self.is_fat(t) { Layout { size: 2 * self.pw, align: self.pw as u8, kind: 0 } } else { Layout { size: self.pw, align: self.pw as u8, kind: self.pk } }; }
         let l = Layout::unpack(self.lay.read(t));
         if l.align > 1 || l.size != u32::MAX { return l; }
         self.compute_layout(t)
     }
+    /// Whatever else is known of a type.
+    pub fn lx(&self, t: Ty) -> Lx {
+        if mods(t) != 0 { return if self.deref(t).0 <= MUTREF { Lx { niche: self.nonnull(0), ..PLAIN } } else { PLAIN }; }
+        match t {
+            t::BOOL => return Lx { niche: Some(Niche { off: 0, lg: 0, lo: 0, hi: 1 }), ..PLAIN },
+            t::CHAR => return Lx { niche: Some(Niche { off: 0, lg: 2, lo: 0, hi: 0x10ffff }), ..PLAIN },
+            t::NEVER => return Lx { un: true, ..PLAIN },
+            _ => {}
+        }
+        if t < t::NPRIM { return PLAIN; }
+        if let Tk::FnPtr(_) = self.tys[t as usize] { return Lx { niche: self.nonnull(0), ..PLAIN }; }
+        self.layout(t);
+        match self.lxi.read(t) { 0 => PLAIN, i => self.lxs[i as usize - 1] }
+    }
+    fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: self.pk & 3, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
+    #[inline]
+    pub fn enc(&self, t: Ty) -> &Enc {
+        static NO: Enc = NOENC;
+        let mut i = self.lxi.read(t);
+        if i == 0 { self.layout(t); i = self.lxi.read(t); }
+        if i == 0 { &NO } else { &self.lxs[i as usize - 1].enc }
+    }
+    /// How to tell from an enum of concrete type `t` whether it is of variant `v`.
+    pub fn is_variant(&self, t: Ty, v: u32) -> Is {
+        let e = self.enc(t);
+        let i = v - self.adt(t).unwrap().variants;
+        if e.one != NONE { return if e.one == i { Is::Always } else { Is::Never }; }
+        if e.big == NONE { return Is::In(e.off, e.kind, wrap(self.disc(v as usize), e.kind), 1); }
+        if e.big == i { Is::Out(e.off, e.kind, e.start, e.n) } else if i.wrapping_sub(e.from) < e.n { Is::In(e.off, e.kind, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), 1) } else { Is::Never }
+    }
+    /// What to write so that an enum of concrete type `t` is of variant `v`, if anything: where, of which kind, the value, and whether 8 more bytes of its sign follow.
+    pub fn says(&self, t: Ty, v: u32) -> Option<(u32, u8, i64, bool)> {
+        let e = self.enc(t);
+        let i = v - self.adt(t).unwrap().variants;
+        if e.one != NONE || e.big == i { return None; }
+        if e.big == NONE { return Some((e.off, e.kind, wrap(self.disc(v as usize), e.kind), e.wide)); }
+        // One that cannot be needs none.
+        if i.wrapping_sub(e.from) >= e.n { return None; }
+        Some((e.off, e.kind, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), e.wide))
+    }
+    /// The variant of an enum of concrete type `t`, by what is at an offset in it: `None` is an address, which is not 0.
+    pub fn variant_of(&self, t: Ty, at: impl Fn(u32, u8) -> Option<i64>) -> Option<u32> {
+        let (e, a) = (self.enc(t), self.adt(t).unwrap());
+        if e.one != NONE { return Some(a.variants + e.one); }
+        let x = at(e.off, e.kind);
+        (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
+    }
+    fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.align, x.un, x.niche) }
+    /// Any worker may do this; those that race write equal values.
     #[cold]
+    #[inline(never)]
     fn compute_layout(&self, ty: Ty) -> Layout {
         let i = ty as usize;
+        let mut of = vec![];
+        let mut x = PLAIN;
         let l = match self.tys[i] {
-            Tk::Tuple(a, n) => { let mut sz = 0u64; let mut al = 1; for j in 0..n { let f = self.layout(self.tylist[(a + j) as usize]); sz = up(sz, f.align) + f.size as u64; al = al.max(f.align); } self.lay_ok(up(sz, al), al) }
+            Tk::Tuple(a, n) => {
+                let p: Vec<Part> = self.tylist.slice(a as usize, n as usize).iter().map(|t| self.part(*t)).collect();
+                let l = layout::fields(&p, 0, Shape::Tail, &mut of);
+                self.appoff.publish(i, self.offs.extend(&of));
+                (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
+                self.lay_ok(l.size, l.align)
+            }
             Tk::FnDef(..) => Layout { size: 0, align: 1, kind: 0 },
             Tk::Closure(c, a) => {
                 let c = &self.clos[c as usize];
                 let a = self.tuple_of(a);
-                let (mut sz, mut al) = (0, 1);
-                // The most aligned captures first: no padding between them.
-                let ls: Vec<Layout> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.layout(self.subst(*t, a))).collect();
-                let mut of = vec![0u32; ls.len()];
-                for q in [16, 8, 4, 2, 1] { for (o, l) in of.iter_mut().zip(&ls) { if l.align == q { *o = sz as u32; sz += l.size as u64; al = al.max(q); } } }
+                let p: Vec<Part> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.part(self.subst(*t, a))).collect();
+                let l = layout::fields(&p, 0, Shape::Sized, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
-                self.lay_ok(up(sz, al), al)
+                (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
+                self.lay_ok(l.size, l.align)
             }
-            Tk::Array(e, n) => { let f = self.layout(e); self.lay_ok(f.size as u64 * n as u64, f.align) }
+            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok(f.size as u64 * n as u64, f.align) }
             Tk::Struct(a) | Tk::Enum(a) => {
                 crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
-                if Layout::unpack(self.lay.read(ty)).align == 1 { fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
-                self.lay.publish(i, ACTIVE.pack());
+                let _in = Inside::enter(self, ty, &ad);
                 if ad.np != 0 { fail(ad.tok, format!("missing generic arguments for `{}`", self.name(ad.name))); }
-                if ad.kind != 3 { let (sz, al) = self.lay_fields(ad.fields, ad.nfields, 0, ad.repr); self.lay_adt(&ad, sz, al) } else {
-                    let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
-                    let kind = self.enum_tag(a);
-                    let lg = kind & 3;
-                    if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { Layout { size: 1 << lg, align: 1 << lg, kind } } else {
-                        let (mut ms, mut ma) = (1u64 << lg, 1u8 << lg);
-                        let start = if ad.repr & attr::C != 0 { let al = vs.iter().map(|v| self.lay_fields(v.fields, v.nfields, 0, 0).1).max(); up(ms, al.unwrap_or(1)) } else { ms };
-                        for v in vs { let (s, a) = self.lay_fields(v.fields, v.nfields, start, 0); ms = ms.max(s); ma = ma.max(a); }
-                        self.lay_adt(&ad, ms, ma)
-                    }
-                }
+                let p: Vec<Part> = self.fields.slice(ad.f0 as usize, ad.nf as usize).iter().map(|f| self.part(f.ty)).collect();
+                let l; (l, x) = self.lay_adt(a, &p, &mut of);
+                for (j, o) in of.iter().enumerate() { self.fields.at(ad.f0 as usize + j).off = *o; }
+                l
             }
             Tk::App(a, s, n) => {
-                // Computed on demand by any worker; racing workers write equal values. There is no
-                // ACTIVE marker (another thread's would look like recursion), only a depth limit.
-                thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
                 crate::ceval::fields(self, a);
-                let mut ad = self.adts[a as usize];
-                if ad.kind == 3 && ad.tag == 0 { ad.tag = self.enum_tag(a); }
-                if DEPTH.get() > 200 { DEPTH.set(0); fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
-                DEPTH.set(DEPTH.get() + 1);
+                let ad = self.adts[a as usize];
+                let _in = Inside::enter(self, ty, &ad);
                 let args = self.tylist.slice(s as usize, n as usize);
-                let mut of = Vec::with_capacity(ad.nf as usize);
-                let run = |of: &mut Vec<u32>, f: u32, n: u32, start: u64| { let (mut sz, mut al) = (start, 1u8); for j in f..f + n { let l = self.layout(self.subst(self.fields[j as usize].ty, args)); let fa = self.field_align(l.align, ad.repr); sz = up(sz, fa); if ad.repr & attr::UNION != 0 { of.push(0); sz = sz.max(l.size as u64); } else { of.push(sz as u32); sz += l.size as u64; } al = al.max(fa); } (sz, al) };
-                let r = if ad.kind != 3 { let (sz, al) = run(&mut of, ad.fields, ad.nfields, 0); self.lay_adt(&ad, sz, al) } else {
-                    let lg = ad.tag & 3;
-                    let (mut ms, mut ma) = (1u64 << lg, 1u8 << lg);
-                    let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
-                    let start = if ad.repr & attr::C != 0 { let al = vs.iter().map(|v| run(&mut vec![], v.fields, v.nfields, 0).1).max(); up(ms, al.unwrap_or(1)) } else { ms };
-                    for v in vs { let (s, a) = run(&mut of, v.fields, v.nfields, start); ms = ms.max(s); ma = ma.max(a); }
-                    self.lay_adt(&ad, ms, ma)
-                };
+                let p: Vec<Part> = self.fields.slice(ad.f0 as usize, ad.nf as usize).iter().map(|f| self.part(self.subst(f.ty, args))).collect();
+                let l; (l, x) = self.lay_adt(a, &p, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
-                DEPTH.set(DEPTH.get() - 1);
-                r
+                l
             }
             _ => fail(0, "type has no size"),
         };
+        if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x]) + 1); }
         // `align > 1 || size != MAX` marks completion.
         self.lay.publish(i, l.pack());
         l
@@ -1322,52 +1393,49 @@ impl G {
     fn unit_only(&self, a: u32) -> bool {
         let vs = || { let a = &self.adts[a as usize]; self.variants.slice(a.variants as usize, a.nvariants as usize).iter() };
         if vs().any(|v| v.kind != 2) { crate::ceval::fields(self, a); }
-        self.adts[a as usize].drop == 0 && self.adts[a as usize].repr & attr::ALIGNED == 0 && self.adts[a as usize].np == 0 && vs().all(|v| v.nfields == 0)
+        self.adts[a as usize].drop == 0 && self.adts[a as usize].repr & attr::ALIGNED == 0 && self.adts[a as usize].np == 0 && vs().all(|v| v.nfields == 0) && (vs().len() > 1 || self.adts[a as usize].repr & attr::C != 0 || self.adts[a as usize].repr >> 8 != 0)
     }
     /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
     #[cold]
     pub fn early(&self, a: u32) {
         crate::ceval::fields(self, a);
         let x = self.adts[a as usize];
-        if x.np != 0 { if x.kind == 3 && x.tag == 0 { self.enum_tag(a); } } else if !self.is_cenum(x.ty) { self.layout(x.ty); }
+        if x.np != 0 { if x.kind == 3 { self.discs(a); } } else if !self.is_cenum(x.ty) { self.layout(x.ty); }
     }
-    /// Chooses and records the tag type of an enum.
-    pub fn enum_tag(&self, a: u32) -> u8 {
-        let ad = self.adts[a as usize];
-        let (lo, hi) = (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).fold((0, 0), |(l, h), v| (v.min(l), v.max(h)));
-        let lg = if lo >= -128 && hi <= 127 || lo >= 0 && hi <= 255 { 0 } else if lo >= -32768 && hi <= 32767 || lo >= 0 && hi <= 65535 { 1 } else if lo >= i32::MIN as i64 && hi <= i32::MAX as i64 || lo >= 0 && hi <= u32::MAX as i64 { 2 } else { 3 };
-        let mut kind = 8 | lg | ((lo < 0) as u8) << 2;
-        // As C does it: at least an `int`.
-        if ad.repr & attr::C != 0 { kind = kind.max(10 | kind & 4); }
-        if ad.repr >> 8 != 0 { kind = self.layout(ad.repr >> 8).kind; }
-        self.adts.at(a as usize).tag = kind;
-        kind
-    }
+    /// Makes sure that all discriminants of an enum are known.
+    pub fn discs(&self, a: u32) { let a = self.adts[a as usize]; for v in a.variants..a.variants + a.nvariants { self.disc(v as usize); } }
     /// Byte offset of a tuple element, or of a field (global index) of an applied generic type.
     pub fn field_off(&self, t: Ty, i: u32) -> u64 {
         match self.tys[t as usize] {
-            Tk::Tuple(a, _) => { let mut o = 0; for j in 0..=i { let l = self.layout(self.tylist[(a + j) as usize]); o = up(o, l.align); if j < i { o += l.size as u64; } } o }
             Tk::App(a, ..) => { self.layout(t); self.offs[(self.appoff.read(t) + i - self.adts[a as usize].f0) as usize] as u64 }
             Tk::Array(e, _) => i as u64 * self.layout(e).size as u64,
-            Tk::Closure(..) => { self.layout(t); self.offs[(self.appoff.read(t) + i) as usize] as u64 }
+            Tk::Closure(..) | Tk::Tuple(..) => { self.layout(t); self.offs[(self.appoff.read(t) + i) as usize] as u64 }
             Tk::Struct(_) | Tk::Enum(_) => { self.layout(t); self.fields[i as usize].off as u64 }
             _ => 0,
         }
     }
     fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= 1 << 31 { fail(0, "type too large"); } Layout { size: size as u32, align, kind: 0 } }
-    /// Of a struct or enum the fields of which end at `size`.
-    fn lay_adt(&self, a: &Adt, size: u64, mut align: u8) -> Layout {
-        if a.repr & attr::ALIGNED != 0 { align = align.max(1 << (a.repr & 7)); }
-        self.lay_ok(up(size, align), align)
+    /// A struct or enum with these fields, those of all variants one after the other.
+    fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>) -> (Layout, Lx) {
+        let ad = &self.adts[a as usize];
+        if ad.repr & attr::UNION != 0 { let l = layout::overlaid(p, ad.repr, of); return (self.lay_ok(l.size, l.align), PLAIN); }
+        if ad.kind != 3 {
+            let l = layout::fields(p, ad.repr, Shape::Sized, of);
+            let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
+            // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
+            if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
+            return (self.lay_ok(l.size, l.align), x);
+        }
+        let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
+        let ps: Vec<&[Part]> = vs.iter().map(|v| &p[(v.fields - ad.f0) as usize..][..v.nfields as usize]).collect();
+        let ds: Vec<i64> = (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect();
+        let (l, x) = layout::variants(&ps, &ds, ad.repr, if ad.repr >> 8 != 0 { self.layout(ad.repr >> 8).kind } else { 0 }, of);
+        let mut y = self.lay_ok(l.size, l.align);
+        if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { y.kind = x.enc.kind; }
+        (y, x)
     }
     #[inline]
     fn field_align(&self, al: u8, repr: u32) -> u8 { if repr & attr::PACKED != 0 { al.min(1 << (repr & 7)) } else { al } }
-    fn lay_fields(&self, f: u32, n: u32, start: u64, repr: u32) -> (u64, u8) {
-        let (mut sz, mut al) = (start, 1);
-        if repr & attr::UNION != 0 { for j in f..f + n { let l = self.layout(self.fields[j as usize].ty); sz = sz.max(l.size as u64); al = al.max(self.field_align(l.align, repr)); } return (sz, al); }
-        for j in f..f + n { let l = self.layout(self.fields[j as usize].ty); let fa = self.field_align(l.align, repr); sz = up(sz, fa); self.fields.at(j as usize).off = sz as u32; sz += l.size as u64; al = al.max(fa); }
-        (sz, al)
-    }
     pub fn tyname(&self, t: Ty) -> String {
         if t == NONE { return "?".into(); }
         if is_ptr(t) { let (k, i) = self.deref(t); return format!("{}{}", ["", "&", "&mut ", "*const ", "*mut "][k as usize], self.tyname(i)); }
@@ -1405,6 +1473,19 @@ impl G {
             if d <= 0 { return q; }
         }
     }
+    /// The lifetime parameter at `q` of the list at `q0`.
+    fn lifetime(&self, q0: u32, q: u32) {
+        let t = self.tok(q);
+        if t >> 6 == s::STATIC || t >> 6 == s::UNDERSCORE { fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t >> 6))); }
+        self.life(q);
+        let mut p = q;
+        while p > q0 { p -= 1; if self.tok(p) == t && self.tok(p - 1) & 63 != k::COLON && self.tok(p - 1) != k::PLUS { fail(q, format!("the name `'{}` is already used for a generic parameter in this item's generic parameters", self.name(t >> 6))); } }
+    }
+    /// The lifetime at `q` has a name that one can have.
+    /// Notes that life.rs must look at something: 0 impl, 1 struct or enum, 2 fn, 3 const.
+    #[cold]
+    pub fn note_life(&self, kind: usize, i: usize) { self.lifeq.lock().unwrap()[kind].push(i as u32); }
+    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE { fail(q, "lifetimes cannot use keyword names"); } }
     /// Walks a generic parameter list at `<`, reporting type parameter names: (count, token after `>`).
     /// The second argument of `f` is the token of the name; before that of a constant is `const`.
     pub fn generics(&self, q: u32, mut f: impl FnMut(u32, u32)) -> (u32, u32) {
@@ -1415,7 +1496,7 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head && n != 0 => fail(q, "lifetime parameters must be declared prior to type and const parameters"), k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { if head { fail(q, "expected a generic parameter, found `,`"); } head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
             match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;

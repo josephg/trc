@@ -63,7 +63,9 @@ pub fn eval(g: &G, c: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
+        fx.lf = 0;
         kc.ty = head(g, fx, kc);
+        if fx.lf & 1 != 0 { g.note_life(3, c); }
         if kc.import != 0 { return None; }
         if kc.kind != 0 { reserve(g, c); }
         if !fx.at_eq() { fail(fx.p, "expected `=`"); }
@@ -138,8 +140,9 @@ fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) { if ty >= t::NPRIM || ty == t::BOO
 fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
     // What is behind an address without anything there: of size 0.
     let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
-    let (mut todo, mut seen) = (vec![(ty, o, 0u32)], std::collections::HashSet::new());
-    while let Some((t, ob, off)) = todo.pop() {
+    let (mut todo, mut seen) = (vec![(ty, o, 0u32, false)], std::collections::HashSet::new());
+    // `loose`: in a `ManuallyDrop`, where a reference may be to what is gone.
+    while let Some((t, ob, off, loose)) = todo.pop() {
         let bad = |m: &str| -> ! { fail(tk, format!("constructing invalid value of type `{}`: encountered {m}", g.tyname(t))) };
         let unset = |n: u32, what: &str| if !ob.unset.is_empty() && ob.unset.iter().any(|r| r.0 < off + n && off < r.1) { bad(&format!("uninitialized memory, but expected {what}")) };
         let word = |off: u32, n: u32| { let mut x = [0; 8]; x[..n as usize].copy_from_slice(&ob.bytes[off as usize..(off + n) as usize]); u64::from_le_bytes(x) };
@@ -156,18 +159,18 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             let size = n as u128 * l.size as u128;
             if size >= 1 << (8 * pw - 1) { bad("invalid reference metadata: slice is bigger than largest supported object"); }
             let Some(&(_, x, at)) = rel(off) else {
-                match word(off, pw) { 0 => bad("a null reference"), v if size != 0 => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % l.align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if n != 0 { todo.push((slice.unwrap_or(to), &none, 0)); } continue } }
+                match word(off, pw) { 0 => bad("a null reference"), v if size != 0 && !loose => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % l.align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if n != 0 && size == 0 { todo.push((slice.unwrap_or(to), &none, 0, false)); } continue } }
             };
             let to_ob = unsafe { &*g.objs[x as usize] };
             // A static may not have its value yet, and is checked for itself.
-            if to_ob.own != NONE { continue; }
+            if to_ob.own != NONE || loose { continue; }
             if at as u128 + size > to_ob.bytes.len() as u128 { bad("a dangling reference (going beyond the bounds of its allocation)"); }
             if at % l.align.max(1) as u32 != 0 { bad("an unaligned reference"); }
-            if size == 0 { if n != 0 && to != t::STR { todo.push((slice.unwrap_or(to), &none, 0)); } continue; }
+            if size == 0 { if n != 0 && to != t::STR { todo.push((slice.unwrap_or(to), &none, 0, false)); } continue; }
             if !seen.insert((x, at, to, n)) { continue; }
             if to == t::STR {
                 if to_ob.unset.iter().any(|r| r.0 < at + n as u32 && at < r.1) { bad("uninitialized data in str"); }
-            } else if let Some(el) = slice { if !numbers(g, el, to_ob) { for i in 0..n as u32 { todo.push((el, to_ob, at + i * l.size)); } } } else { todo.push((to, to_ob, at)); }
+            } else if let Some(el) = slice { if !numbers(g, el, to_ob) { for i in 0..n as u32 { todo.push((el, to_ob, at + i * l.size, false)); } } } else { todo.push((to, to_ob, at, false)); }
             continue;
         }
         match t {
@@ -179,7 +182,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
             _ => {}
         }
         match g.tys[t as usize] {
-            Tk::Array(el, n) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n } { todo.push((el, ob, off + i * z)); } } }
+            Tk::Array(el, n) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n } { todo.push((el, ob, off + i * z, loose)); } } }
             Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
@@ -187,13 +190,17 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 if let Some(a) = g.adt(t).filter(|a| a.kind == 3) {
                     if a.nvariants == 0 { bad("a value of an uninhabited type"); }
                     if a.nvariants > 1 {
-                        let n = 1 << (a.tag & 3);
-                        unset(n, "a valid enum tag");
-                        let v = wrap(word(off, n) as i64, a.tag | 8);
-                        if rel(off).is_some() || (a.variants..a.variants + a.nvariants).all(|i| g.disc(i as usize) != v) { bad(&format!("{:#x}, but expected a valid enum tag", word(off, n))); }
+                        // The tag may be in a field, where an address says one of them as well.
+                        let is = g.variant_of(t, |at, k| {
+                            let (at, n) = (off + at, 1 << (k & 3));
+                            if ob.unset.iter().any(|r| r.0 < at + n && at < r.1) { bad("uninitialized memory, but expected a valid enum tag"); }
+                            if rel(at).is_some() { None } else { Some(wrap(word(at, n) as i64, k)) }
+                        });
+                        if is.is_none() { bad("no valid enum tag"); }
                     }
                 }
-                for (ft, at) in live(g, t, ob, off) { todo.push((ft, ob, at)); }
+                let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize]);
+                for (ft, at) in live(g, t, ob, off) { todo.push((ft, ob, at, loose)); }
             }
         }
     }
@@ -202,8 +209,8 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
 fn numbers(g: &G, t: Ty, ob: &Obj) -> bool { ob.unset.is_empty() && ob.relocs.is_empty() && mods(t) == 0 && match t { t::NEVER | t::BOOL | t::CHAR | t::STR => false, _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)) } }
 /// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
 fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
-    let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
-    g.all_fields(t).into_iter().filter(|f| f.0 == NONE || tag.is_none_or(|x| g.disc(f.0 as usize) == x)).map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32)).collect()
+    let is = if g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants > 1) { g.variant_of(t, |at, k| { let at = off + at; if ob.relocs.iter().any(|r| r.0 == at) { return None; } let n = 1usize << (k & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[at as usize..at as usize + n]); Some(wrap(i64::from_le_bytes(x), k)) }) } else { None };
+    g.all_fields(t).into_iter().filter(|f| f.0 == NONE || is.is_none_or(|x| x == f.0)).map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32)).collect()
 }
 /// What is in the value of type `ty` at `off` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
 /// also of an `Option<Cell<_>>`. rustc looks at the expressions instead and knows less, but where it differs nobody can tell.
@@ -217,6 +224,7 @@ fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 {
         match g.tys[t as usize] {
             Tk::Array(el, n) => { let z = g.layout(el).size; todo.extend((0..n as u32).map(|i| (el, off + i * z))); }
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => r |= m,
+            _ if g.is_union(t) => r |= m,
             Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => { r |= 1; todo.extend(live(g, t, ob, off)); }
             _ => { if g.adt(t).is_some_and(|a| a.drop != 0) { r |= 2; } todo.extend(live(g, t, ob, off)); }
         }
@@ -320,6 +328,7 @@ fn read_fields(g: &G, adt: u32) {
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
     let mut l: Vec<Field> = vec![];
     if a.gt != 0 { fx.enter_adt(&a); }
+    fx.lf = 0;
     let mut list = |mut p: u32, kind: u8| -> (u32, u32) {
         let first = l.len();
         if kind == 2 { return (first as u32, 0); }
@@ -355,6 +364,7 @@ fn read_fields(g: &G, adt: u32) {
             p += 1;
         }
     }
+    if fx.lf != 0 || a.lt != 0 { g.note_life(1, adt as usize); }
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
@@ -542,6 +552,8 @@ impl Vm<'_> {
         x[..n].copy_from_slice(&bytes[at..at + n]);
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0, un }
     }
+    /// The variant of the enum of type `t` at `p`.
+    fn variant(&self, p: Cv, t: Ty) -> u32 { self.g.variant_of(t, |o, k| { let x = self.get(p, o as usize, 1 << (k & 3), k & 4 != 0); if x.un != 0 { self.unset(); } if x.obj != 0 { None } else { Some(x.v) } }).unwrap_or_else(|| self.bad("an enum without a valid variant is used in a constant")) }
     /// The memory at `p` to write `n` bytes to, and where in it; what is there is no address any more.
     fn room(&mut self, p: Cv, off: usize, n: usize) -> (&mut Mem, usize) {
         if p.un != 0 { self.unset(); }
@@ -668,6 +680,9 @@ impl Vm<'_> {
                 op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); self.put(p, i.x as usize, 1 << (kd(ty) & 3), v); }
                 op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
+                op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
+                op::DISC => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: g.disc(v as usize), obj: 0, un: 0 }; }
+                op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
                 op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
@@ -710,8 +725,8 @@ impl Vm<'_> {
                         if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..n { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
                         let a = g.adt(t);
                         if a.is_some_and(|a| a.drop != 0) { bad() }
-                        let tag = a.filter(|a| a.kind == 3).map(|a| self.get(p, 0, 1 << (a.tag & 3), a.tag & 4 != 0).v);
-                        for (v, f, ft) in g.drop_fields(t) { if v != NONE && tag != Some(g.variants[v as usize].disc) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
+                        let is = if a.is_some_and(|a| a.kind == 3) { Some(self.variant(p, t)) } else { None };
+                        for (v, f, ft) in g.drop_fields(t) { if v != NONE && is != Some(v) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
                     }
                 }
                 op::JMP => { let to = c.labels[i.a as usize] as usize; if to <= pc { self.step(); } pc = to; continue; }

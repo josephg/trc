@@ -6,7 +6,7 @@ rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to im
 Variadic C fns too; on macOS that is `snprintf`."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
+INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
 class Gen:
@@ -50,12 +50,13 @@ class Gen:
         if t.k == 'arr': return [s.val(t.e) for _ in range(t.n)]
         if t.rs == 'bool': return s.r.randint(0, 1)
         if t.rs[0] == 'f': return s.r.choice([-3, 7, 1 << 20, 12345, -999999]) / 4 + s.r.randint(0, 99)
-        n = 8 * t.size; v = s.r.choice([s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
+        n = 8 * t.size; v = s.r.choice([0] * (t.rs[0] == 'O') + [s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
     def lit(s, t, v, rs):
         if t.k == 'un': n, f = t.f[v[0]]; x = s.lit(f, v[1], rs); return f'{t.rs} {{ {n}: {x} }}' if rs else f'({t.c}){{.{n} = {x}}}'
         if t.k == 'st': a = [s.lit(f, x, rs) for (_, f), x in zip(t.f, v)]; return f'{t.rs} {{ ' + ', '.join(f'{n}: {x}' for (n, _), x in zip(t.f, a)) + ' }' if rs else f'({t.c}){{' + ', '.join(a) + '}'
         if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
         if t.rs[0] == 'f': return f'{v}{t.rs if rs else "f" if t.rs == "f32" else ""}'
+        if rs and t.rs[0] == 'O': return f'opt::<{t.rs}>({v})'
         if rs: return ['false', 'true'][v] if t.rs == 'bool' else f'{v}usize as *const u8' if t.rs[0] == '*' else f'{v}'
         v &= (1 << 128) - 1; h = f'({t.c})'
         return f'({h}{v >> 64:#x}ull << 64 | {h}{v & (1 << 64) - 1:#x}ull)' if t.size == 16 else f'({t.c}){v & (1 << 64) - 1:#x}ull'
@@ -63,6 +64,7 @@ class Gen:
         if t.k == 'un': n, f = t.f[v[0]]; l = s.checks(f, v[1], f'{at}.{n}', rs); return [c if c.startswith('unsafe') else f'unsafe {{ {c} }}' for c in l] if rs else l
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]
+        if rs and t.rs[0] == 'O': return [f'if usz({at}) != {v} {{ bad(@); }} if {at}.is_none() != {["false", "true"][v == 0]} {{ bad(@); }}']
         return [f'if {at} != {"(" + s.lit(t, v, 1) + ")" if t.rs[0] == "*" else s.lit(t, v, 1)} {{ bad(@); }}' if rs else f'if ({at} != {s.lit(t, v, 0)}) bad(@);']
     def body(s, l, i): return ' '.join(x.replace('@', str(i)) for x in l)
     def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
@@ -82,7 +84,7 @@ class Gen:
             o.append(f'{f.ret.c if f.ret else "void"} c_v{f.i}({ps}, ...) {{ va_list l; va_start(l, a{len(f.p) - 1}); {ck} va_end(l); {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
         return '\n'.join(o) + '\n'
     def rs(s, dl):
-        o = ['#![allow(warnings)]\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
+        o = ['#![allow(warnings)]\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
         if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
         for t in s.structs: o.append(f'#[repr(C)] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
         d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
