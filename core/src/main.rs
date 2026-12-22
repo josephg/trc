@@ -109,7 +109,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     mark!("read");
     // Lex. Chunks split after a `}` in column 0; a chunk that does not lex cleanly on its own
     // means the guess was wrong, and the file is lexed serially instead.
-    let toks = reserve((len + 1024) * 4) as *mut u32;
+    let toks = reserve_sure((len + 1024) * 4, len / 2) as *mut u32; // typically 0.53 bytes of tokens per byte of source
     let mut chunks = vec![];
     if threads > 1 {
         let want = (len / (threads * 4)).max(64 << 10);
@@ -121,7 +121,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         }
     } else { chunks.push((0, len, 0)); }
     let mut scale = 1;
-    let mut syms = lex::Syms::new(len, scale);
+    let mut syms = lex::Syms::new(len, scale, chunks.len() == 1);
     let mut lexerr = None;
     loop {
         let res: Vec<Mutex<Option<(usize, lex::Loose)>>> = chunks.iter().map(|_| Mutex::new(None)).collect();
@@ -130,7 +130,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         if chunks.len() == 1 { match lex::lex(&src, 0, len, toks, &syms, None, None) { Ok(n) => chunks[0].2 = n, Err(e) => { if !syms.full.load(Relaxed) { lexerr = Some(e); } } } } else {
             par(threads.min(chunks.len()), |_| loop { let i = next.fetch_add(1, Relaxed); if i >= chunks.len() { break; } let (s, e, _) = chunks[i]; let mut l = lex::Loose::default(); if let Ok(n) = lex::lex(&src, s, e, unsafe { (tp as *mut u32).add(s + i) }, &syms, None, Some(&mut l)) { *res[i].lock().unwrap() = Some((n, l)); } });
         }
-        if syms.full.load(Relaxed) { scale *= 8; syms = lex::Syms::new(len, scale); lexerr = None; continue; }
+        if syms.full.load(Relaxed) { scale *= 8; syms = lex::Syms::new(len, scale, chunks.len() == 1); lexerr = None; continue; }
         if chunks.len() == 1 || stitch(toks, &mut chunks, res.into_iter().map(|r| r.into_inner().unwrap()).collect()) { break; }
         chunks = vec![(0, len, 0)];
     }
@@ -141,7 +141,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let nsym = syms.count();
     let g = G {
         src, toks, syms, path: input.to_string(), chunks,
-        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap),
+        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: Phase::new(vec![]), impls: Phase::new(vec![]), names: Phase::new(Names::new(nt / 64)), patsym: VArr::new(nsym + 1), objs: VArr::new(1 << 24), strs: Default::default(), nimports: AtomicU32::new(0), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
     };
@@ -187,7 +187,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let cgs: Mutex<Vec<(usize, cg::Cg)>> = Mutex::new(vec![]);
     par(threads.min(batches.len()), |w| {
         let mut fx = fx::Fx::new(g);
-        let mut c = cg::Cg::new(cap * 16 + (1 << 20));
+        let mut c = cg::Cg::new(cap * 16 + (1 << 20), len / 5 / threads);
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= batches.len() { break; }
@@ -197,7 +197,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
                 if g.fns[f as usize].body == 0 { continue; }
                 if g.fns[f as usize].np != 0 {
                     // Generic: check once, keep the IR; instances are generated later.
-                    match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, Box::into_raw(Box::new(std::mem::take(&mut fx.b)))), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } errs.lock().unwrap().push(e); fx = fx::Fx::new(g); } }
+                    match guard(|| fx.func(f as usize)) { Ok(()) => g.gbodies.set(f as usize, fx.b.keep(g)), Err(mut e) => { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } errs.lock().unwrap().push(e); fx = fx::Fx::new(g); } }
                     continue;
                 }
                 let r = guard(|| { fx.func(f as usize); fx.p = 0; c.depth = 0; c.func(g, &mut fx.b, f == *g.main) });

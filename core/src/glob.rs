@@ -93,7 +93,7 @@ pub struct G {
     pub lay: VArr<Layout>,
     pub tylist: VArr<Ty>,
     pub tymap: Mutex<HashMap<Tk, Ty, Bh>>,
-    /// Per type: 1 if a generic parameter occurs in it.
+    /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`.
     pub gp: VArr<u8>,
     /// Per `App` type with a layout: start of its field offsets in `offs`.
     pub appoff: VArr<u32>,
@@ -101,7 +101,8 @@ pub struct G {
     pub insts: VArr<Instance>,
     pub instmap: Mutex<HashMap<(u32, Ty), u32, Bh>>,
     /// IR of generic fns, indexed by fn.
-    pub gbodies: VArr<*const crate::ir::Body>,
+    pub gbodies: VArr<*const crate::ir::Kept>,
+    pub arena: VArr<u64>,
     pub modules: VArr<Module>,
     pub globs: VArr<Glob>,
     pub fields: VArr<Field>,
@@ -195,7 +196,11 @@ impl G {
     }
     /// Does a generic parameter occur in this (global) type?
     #[inline]
-    pub fn hasp(&self, t: Ty) -> bool { self.gp[(t & BASE) as usize] != 0 }
+    pub fn hasp(&self, t: Ty) -> bool { self.gp[(t & BASE) as usize] & 1 != 0 }
+    /// Is this (global, pointer-free) type a generic type applied to exactly the parameters `0..n`, as `Self` is in most impls?
+    /// Substituting its arguments then changes nothing.
+    #[inline]
+    pub fn canon(&self, t: Ty) -> bool { self.gp[t as usize] & 2 != 0 }
     pub fn intern_tuple(&self, l: &[Ty]) -> Ty { self.intern_list(NONE, l) }
     pub fn intern_app(&self, adt: u32, l: &[Ty]) -> Ty { self.intern_list(adt, l) }
     /// Tuple (`adt == NONE`) or applied generic type.
@@ -214,7 +219,8 @@ impl G {
             }
             let a = self.tylist.extend(l);
             self.lay.push(UNSET);
-            self.gp.push(l.iter().any(|t| self.hasp(*t)) as u8);
+            let canon = adt != NONE && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
+            self.gp.push(l.iter().any(|t| self.hasp(*t)) as u8 | (canon as u8) << 1);
             let t = self.tys.push(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) });
             m.insert(key, t);
             return t;
@@ -686,3 +692,11 @@ fn alias_target(g: &G, a: Def) -> Def {
 }
 #[allow(dead_code)]
 pub fn next_import(g: &G) -> u32 { g.nimports.fetch_add(1, SeqCst) }
+/// Resolves inferred types and those that depend on generic parameters (see `Body::keep`).
+#[inline]
+pub fn res(g: &G, b: &crate::ir::Body, t: Ty) -> Ty {
+    if t & LOCAL == 0 { return t; }
+    let r = b.ltres[(t & (LOCAL - 1)) as usize];
+    let m = mods(t);
+    if m == 0 { r } else { let r = g.ptr_to(r, m & 7); if m >> 3 != 0 { g.ptr_to(r, m >> 3) } else { r } }
+}

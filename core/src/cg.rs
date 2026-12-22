@@ -7,11 +7,16 @@
 use crate::{glob::*, ir::*};
 
 /// Growable raw code buffer in reserved memory.
-pub struct Code { pub p: *mut u32, pub n: usize, cap: usize }
+pub struct Code { pub p: *mut u32, pub n: usize, cap: usize, hi: usize } // hi: words before this may be nonzero
 unsafe impl Send for Code {}
 unsafe impl Sync for Code {}
 impl Code {
-    pub fn new(cap: usize) -> Self { Code { p: crate::util::reserve(cap * 4) as *mut u32, n: 0, cap } }
+    /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
+    /// `sure`: bytes of code to expect at least.
+    pub fn new(cap: usize, sure: usize) -> Self { Code { p: unsafe { crate::util::reserve_sure(crate::macho::HDR + cap * 4, sure).add(crate::macho::HDR) } as *mut u32, n: 0, cap, hi: 0 } }
+    pub fn bytes(&self) -> usize { self.cap * 4 }
+    /// Erases what abandoned attempts left after the end.
+    pub fn clear_tail(&self) { if self.hi > self.n { unsafe { std::ptr::write_bytes(self.p.add(self.n), 0, self.hi - self.n) } } }
     #[inline(always)]
     fn w(&mut self, x: u32) { unsafe { *self.p.add(self.n) = x; } self.n += 1; }
     #[inline(always)]
@@ -96,8 +101,8 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
 }
 
 impl Cg {
-    pub fn new(cap: usize) -> Self {
-        Cg { code: Code::new(cap), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, use_backup: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
+    pub fn new(cap: usize, sure: usize) -> Self {
+        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, use_backup: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
     }
     #[inline(always)]
     fn w(&mut self, x: u32) { self.code.w(x) }
@@ -237,7 +242,7 @@ impl Cg {
             if cap == 0 { self.go(g, b, is_main); } else { let saved = std::mem::take(&mut self.use_backup); for (i, u) in b.insts.iter_mut().zip(&saved) { i.uses = *u; } self.use_backup = saved; self.go(g, b, is_main); }
             if !self.overflow { break; }
             cap = self.nspill + 8;
-            self.code.n = n0; self.relocs.truncate(r0);
+            self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         self.stats.insts += b.insts.len(); self.stats.words += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
@@ -433,7 +438,7 @@ impl Cg {
         let h = self.home[l];
         if h == i32::MAX { return; }
         match p >> 30 {
-            PM_LO => { let k = if g.is_fat(b.locals[l].ty) { KPTR } else { g.layout(res(g, b, b.locals[l].ty)).kind }; self.mem(true, k, r, SP, !h); }
+            PM_LO => { let k = if g.is_fat(res(g, b, b.locals[l].ty)) { KPTR } else { g.layout(res(g, b, b.locals[l].ty)).kind }; self.mem(true, k, r, SP, !h); }
             PM_HI => self.mem(true, KPTR, r, SP, !h + 8),
             _ => { let n = g.layout(res(g, b, b.locals[l].ty)).size; if r == B { self.mov(A, B); self.copy(SP, !h, A, 0, n); } else { self.copy(SP, !h, r, 0, n); } }
         }
@@ -642,7 +647,7 @@ impl Cg {
             self.owner[j] = u32::MAX;
         }
         if sret != NOREF { let (n, off) = self.base(b, sret, X8); self.addi(X8, n, off as i64); }
-        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; RFN | RINST | self.instance(g, f, &b.gargs[s as usize..(s + n) as usize]) };
+        let target = if ins.a & GENF == 0 { RFN | ins.a } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | RINST | self.instance(g, f, t) };
         self.relocs.push(Reloc { at: self.code.n as u32, target });
         self.w(0x94000000);
         self.free |= 0xff;
@@ -657,8 +662,7 @@ impl Cg {
             else if ins.uses != 0 { self.free &= !1; self.owner[0] = i as u32; self.loc[i] = Loc { k: Lk::Reg, own: true, r: 0, off: 0 }; if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 { self.free &= !2; let r = self.alloc(i as u32); self.mov(r, 0); self.loc[i].r = r as u8; self.free |= 3; } }
         }
     }
-    fn instance(&mut self, g: &G, f: u32, args: &[Ty]) -> u32 {
-        let t = g.intern_tuple(args);
+    fn instance(&mut self, g: &G, f: u32, t: Ty) -> u32 {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 255;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
@@ -733,10 +737,3 @@ impl Cg {
 }
 #[inline]
 fn cross(b: &Body, i: usize) -> usize { let h = b.insts[i].x & HINT; if h != HINT { h as usize } else { b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1 as usize } }
-#[inline]
-fn res(g: &G, b: &Body, t: Ty) -> Ty {
-    if t & LOCAL == 0 { return t; }
-    let r = b.ltres[(t & (LOCAL - 1)) as usize];
-    let m = mods(t);
-    if m == 0 { r } else { let r = g.ptr_to(r, m & 7); if m >> 3 != 0 { g.ptr_to(r, m >> 3) } else { r } }
-}

@@ -16,6 +16,26 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     p as *mut u8
 }
 
+/// Like `reserve`, for memory of which about the first `sure` bytes will certainly be written. Linux backs that
+/// part with huge pages: one fault per 2 MB instead of 512. (Advising more than gets used costs more than it saves.)
+pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
+        const HUGE: usize = 2 << 20;
+        if sure >= HUGE {
+            let p = reserve(bytes + HUGE);
+            unsafe {
+                let p = p.add(p.align_offset(HUGE));
+                madvise(p as *mut c_void, sure & !(HUGE - 1), 14); // MADV_HUGEPAGE; only a hint, so failure is fine
+                return p;
+            }
+        }
+    }
+    let _ = sure;
+    reserve(bytes)
+}
+
 /// Maps a file read-only, followed by at least `pad` zero bytes. Pages are faulted in by whoever
 /// touches them first, which moves the cost of reading into the parallel lexer. The file must not
 /// be truncated while the compiler runs.
@@ -45,6 +65,19 @@ pub struct VArr<T> {
 unsafe impl<T> Sync for VArr<T> {}
 unsafe impl<T> Send for VArr<T> {}
 impl<T: Copy> VArr<T> {
+    /// For arrays that are filled front to back and may get large: on Linux everything after the first 2 MB uses huge
+    /// pages, so at most one is touched in vain, and only once 512 small ones were needed anyway.
+    pub fn large(cap: usize) -> Self {
+        const HUGE: usize = 2 << 20;
+        let p = reserve(cap * std::mem::size_of::<T>() + HUGE);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
+            let q = p.add(HUGE);
+            madvise(q.add(q.align_offset(HUGE)) as *mut c_void, (cap * std::mem::size_of::<T>()).saturating_sub(HUGE) & !(HUGE - 1), 14);
+        }
+        VArr { ptr: p as *mut T, len: AtomicUsize::new(0), cap }
+    }
     pub fn new(cap: usize) -> Self {
         VArr { ptr: reserve(cap * std::mem::size_of::<T>()) as *mut T, len: AtomicUsize::new(0), cap }
     }
@@ -66,6 +99,12 @@ impl<T: Copy> VArr<T> {
         assert!(n + v.len() <= self.cap, "table full");
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
         n as u32
+    }
+    /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
+    pub fn alloc(&self, n: usize) -> *mut T {
+        let i = self.len.fetch_add(n, AcqRel);
+        assert!(i + n <= self.cap, "table full");
+        unsafe { self.ptr.add(i) }
     }
     #[inline]
     pub fn set(&self, i: usize, v: T) {

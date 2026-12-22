@@ -203,7 +203,7 @@ impl<'g> Fx<'g> {
     fn newlt(&mut self, l: Lt) -> Ty { self.lt.push(l); LOCAL | (self.lt.len() as u32 - 1) }
     fn mkslice(&mut self, e: Ty) -> Ty { let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::Slice(e)) } else { self.newlt(Lt::Slice(e)) } }
     /// `n` fresh inference variables in `ltl`; returns where they start.
-    fn fresh(&mut self, n: u32) -> u32 { let s = self.ltl.len() as u32; for _ in 0..n { let v = self.newvar(false); self.ltl.push(v); } s }
+    fn fresh(&mut self, n: u32) -> u32 { let s = self.ltl.len() as u32; self.fresh_more(n); s }
     /// Instantiates a global type with the arguments at `ltl[gv..]`.
     fn inst(&mut self, t: Ty, gv: u32) -> Ty {
         if t == NONE || !self.g.hasp(t) { return t; }
@@ -219,6 +219,24 @@ impl<'g> Fx<'g> {
         };
         self.remod(r, mods(t))
     }
+    /// Type arguments in `ltl` for a call of `f`, a generic fn of an impl, on type `own`; false if the impl is not for that type.
+    fn callee_args(&mut self, f: &Func, own: Ty) -> (u32, bool) {
+        if mods(f.self_ty) == 0 && self.g.canon(f.self_ty) {
+            // `impl<A, B> X<A, B>`: the parameters are the type's own arguments.
+            let own = self.sh(own);
+            if let (Tk::App(d, _, n), Lt::App(e, a, _)) = (self.g.tys[f.self_ty as usize], self.lk(own)) {
+                if d != e { return (0, false); }
+                let gv = self.ltl.len() as u32;
+                for i in 0..n { let t = self.telem(own, a, i); self.ltl.push(t); }
+                self.fresh_more(f.np - n);
+                return (gv, true);
+            }
+        }
+        let gv = self.fresh(f.np);
+        let st = self.inst(f.self_ty, gv);
+        (gv, self.unify(st, own))
+    }
+    fn fresh_more(&mut self, n: u32) { for _ in 0..n { let v = self.newvar(false); self.ltl.push(v); } }
     /// Copies the arguments of applied type `t` to consecutive `ltl` slots.
     fn app_args(&mut self, t: Ty) -> u32 {
         let t = self.sh(t);
@@ -237,6 +255,7 @@ impl<'g> Fx<'g> {
         let f = self.g.fields[fi as usize];
         let ty = self.sh(ty);
         if ty & LOCAL == 0 && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return (f.ty, p, off + f.off); }
+        if ty & LOCAL == 0 && self.g.canon(ty) { let q = self.addr(p, off); return (f.ty, self.e1(op::FIELD, ty, q, fi), 0); }
         let gv = self.app_args(ty);
         let fty = self.inst(f.ty, gv);
         let n = self.norm(ty, false);
@@ -914,9 +933,8 @@ impl<'g> Fx<'g> {
                         if !f.has_self { fail(nt, "associated function called as a method"); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
-                            let gv = self.fresh(f.np);
-                            let st = self.inst(f.self_ty, gv);
-                            if !self.unify(st, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); }
+                            let (gv, ok) = self.callee_args(f, ty);
+                            if !ok { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); }
                             self.bind_targs(nt, f.nig, f.np, gv);
                             pt = self.inst(pt, gv);
                             gv
@@ -1135,8 +1153,8 @@ impl<'g> Fx<'g> {
                 if self.cmode { self.err("calls are not allowed in constants"); }
                 let f = &self.g.fns[di(vd)];
                 let gv = if f.np != 0 {
-                    let gv = self.fresh(f.np);
-                    if own != NONE { let st = self.inst(f.self_ty, gv); if !self.unify(st, own) { fail(tk, "associated function is not implemented for this type"); } }
+                    let (gv, ok) = if own != NONE { self.callee_args(f, own) } else { (self.fresh(f.np), true) };
+                    if !ok { fail(tk, "associated function is not implemented for this type"); }
                     self.bind_targs(tk, f.nig, f.np, gv);
                     gv
                 } else { 0 };
@@ -1181,8 +1199,7 @@ impl<'g> Fx<'g> {
         if self.adt_of(ty).is_some_and(|a| self.g.adts[a as usize].np == 0) { let f = self.g.fields[fi as usize]; return self.init(f.ty, Dst { p: ds.p, off: ds.off + f.off }); }
         // The offset may depend on what this very expression infers, so evaluate first.
         let f = self.g.fields[fi as usize];
-        let gv = self.app_args(ty);
-        let fty = self.inst(f.ty, gv);
+        let fty = if ty & LOCAL == 0 && self.g.canon(ty) { f.ty } else { let gv = self.app_args(ty); self.inst(f.ty, gv) };
         let e = self.expr(fty, ND);
         let e = self.coerce(e, fty);
         let e = self.rv(e);
