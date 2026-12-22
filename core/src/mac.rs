@@ -729,7 +729,7 @@ impl Def_<'_> {
             if a & START != 0 { m2 |= STMT; }
             if match self.arm.vars[v as usize].kind { fr::TY | fr::PATH => b != !0 && (b & m(&[k::LT, k::SHL, k::PATH]) != 0 || b & m(&[k::LC]) != 0 && a & m(&[k::SEMI, k::LC, k::RC]) == 0 /* no struct literal, unless as a statement */), fr::EXPR | fr::EXPR21 | fr::LITERAL => b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::BLOCK => b != !0 && b & m(&[k::DOT, k::LP, k::LB]) != 0, fr::PAT | fr::PATP => a & m(&[k::AND, k::ANDAND, k::AT, k::KW]) != 0, _ => false } { m2 |= WRAP; }
             if b != !0 && b & m(&[k::EQEQ, k::NE, k::LT, k::GT, k::LE, k::GE]) != 0 { m2 |= CMP; }
-            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && matches!(self.arm.out[i - 1], Out::Run(s, n) if self.g.tok(s + n - 1) == kw(s::UNSAFE)) || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
+            if self.arm.vars[v as usize].kind == fr::BLOCK && i > 0 && match self.arm.out[i - 1] { Out::Run(s, n) => { let t = self.g.tok(s + n - 1); t == kw(s::UNSAFE) || t == k::COLON && if n > 1 { self.g.tok(s + n - 2) & 63 == k::LIFE } else { i > 1 && matches!(self.arm.out[i - 2], Out::Var(l, _) if self.arm.vars[l as usize].kind == fr::LIFETIME) } } _ => false } || self.arm.vars[v as usize].kind == fr::PATH && b == 1 << k::BANG { m2 |= UNFIT; }
             self.arm.out[i] = Out::Var(v, m2);
         }
     }
@@ -1136,6 +1136,7 @@ impl<'g> X<'g> {
         let raw = matches!(kind, fr::TT | fr::IDENT | fr::LIFETIME);
         let whole = |x: u32| s < e && g.tok(s) & 63 == x && s + (g.tok(s) >> 6) + 1 == e;
         if mode & INARG != 0 { return if raw || whole(k::NTO) { self.copy(s, e) } else { self.wrapped(s, e, if kind == fr::EXPR21 { fr::EXPR } else if kind == fr::PATP { fr::PAT } else { kind }) }; }
+        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 { fail(s, format!("unexpected token: `{}` metavariable", PRE[(s::FR_BLOCK + kind) as usize])); }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
             if whole(k::NTO) && mode & WRAP != 0 { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }

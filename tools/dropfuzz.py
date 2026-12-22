@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--edition E]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, copy, os, random, signal, subprocess, sys, tempfile
@@ -56,6 +56,7 @@ PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
 CORE = False # `for` over iterators, `?`: with our core
+LABELS = False # labelled blocks
 LET_ELSE = False # without it, a seed means the same program as before
 class Gen:
     def __init__(s, seed):
@@ -135,6 +136,14 @@ class Gen:
         """An expression of type `!`."""
         k = s.r.random()
         l = [x for x in s.loops if x is not None]
+        if LABELS and l and s.loops[-1] is not None and k < .6:
+            top = max([i for i, x in enumerate(l) if x.get('block')], default=-1)
+            l = [x for i, x in enumerate(l) if i >= top or x['lab']]; lp = s.pick(l) if s.p(.4) else l[-1]
+            if k < .4 or lp.get('block') or s.snap()[:lp['n']] != lp['start']:
+                x = ' ' + s.expr(lp['ty'], 1) if lp['ty'] else ''
+                if not s.dead: lp['ends'].append(s.snap()[:lp['n']])
+                s.dead = True; return ('break ' + lp['lab']).strip() + x
+            s.dead = True; return ('continue ' + lp['lab']).strip()
         if l and s.loops[-1] is not None and k < .6:
             lp = s.pick(l) if s.p(.3) else l[-1]
             lab = ' ' + lp['lab'] if lp['lab'] and (lp is not l[-1] or s.p(.3)) else ''
@@ -157,6 +166,7 @@ class Gen:
         if CORE and s.p(.2):
             if s.tries and s.p(.7): x = s.expr(ty, d - 1); return '%s?' % ('res(%s, %d)' % (x, s.fresh()) if s.tries[0] == 'R' else f'opt({x})') if not s.dead else x
             return s.try_(ty, d)
+        if LABELS and ty != '()' and s.p(.2): return '(%s)' % s.labelled(ty, d)
         k = s.r.random()
         l = s.places(ty)
         if l and k < .35: return s.move(s.pick(l)[0])
@@ -287,6 +297,14 @@ class Gen:
         c = f'{mv}|| -> {ty} {b}'
         f = f'f{s.fresh()}'
         return s.pick([f'call({c})', f'{{ let {f} = {c}; {f}() }}', f'{{ let {f} = {c}; if c() {{ {f}() }} else {{ {s.leaf(ty)} }} }}'])
+    def labelled(s, ty, d):
+        s.lab += 1; lp = {'lab': f"'b{s.lab}", 'ty': None if ty == '()' else ty, 'ends': [], 'n': len(s.vars), 'start': None, 'block': True}
+        s.loops.append(lp)
+        pre = []
+        if s.p(.7): x, _ = s.branches([s.exit, lambda: '']); pre = [f'if c() {{ {x}; }}']
+        b = s.block(ty, d - 1, pre); s.loops.pop()
+        s.merge(lp['ends'] + ([] if s.dead else [s.snap()]))
+        return f"{lp['lab']}: {b}"
     def loop(s, ty, d, stmt=False):
         s.lab += 1
         lab = f"'l{s.lab}" if s.p(.4) else ''
@@ -444,11 +462,11 @@ def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
 def one(a, seed):
     b = f'{a.tmp}/d{seed}'
-    open(b + '.rs', 'w').write(program(seed))
-    r = run(['rustc', '--edition', '2021', '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort'] + a.t + [b + '.rs', '-o', b + '.ref'])
+    open(b + '.rs', 'w').write(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed))
+    r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort'] + a.t + [b + '.rs', '-o', b + '.ref'])
     if r.returncode: res = 'rejected', r.stderr.decode()
     else:
-        m = run([a.cc] + a.t + [b + '.rs', '-o', b + '.out'])
+        m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
             try: x, y = run(a.ref + [b + '.ref'], timeout=20), run(a.run + [b + '.out'], timeout=20); res = ('ok', '') if same(a, (x.returncode, x.stdout), (y.returncode, y.stdout)) else ('DIFF', '')
@@ -461,8 +479,9 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
+    p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; CORE = a.core; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):
