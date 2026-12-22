@@ -245,7 +245,7 @@ impl<'g> Fx<'g> {
             let (ft, _, _) = self.fplace(rt, d.p, d.off, bad.fields);
             let (et, ft) = (self.sh(et), self.sh(ft));
             let mut e = E { ty: et, v: L(ep, eo) };
-            if self.same(et, ft) == 2 || self.is_var(ft) { self.unify(et, ft); } else {
+            if self.same(et, ft) == 2 { self.unify(et, ft); } else {
                 let base = self.args.len();
                 self.push_val(e);
                 e = self.call_tr(self.lang(La::CFROM), 0, &[ft, et], base, ND, NONE);
@@ -260,6 +260,8 @@ impl<'g> Fx<'g> {
         self.dead = true;
         self.bind(ok);
         let (gt, gp, go) = self.fplace(ty, p, o, self.g.variants[(a.variants + good) as usize].fields);
+        // As for the `match` that this is, one arm of which returns: nothing says what the value is, then it is `()`.
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
         E { ty: gt, v: L(gp, go) }
     }
 
