@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """bench.py [-n RUNS] [-j THREADS,..] [-c CPUS] [-m 1] compiler[,compiler..] file...  : per-phase minimum over runs (ms).
--c pins to a taskset CPU list; on Linux, -j 1 is pinned to CPU 2 by default. -m 1 adds phase medians. Then: median, quartiles, max, ns per token."""
+-c pins to a taskset CPU list; on Linux the default is CPU 2 for -j 1 and 0-7 up to -j 8. -m 1 adds phase medians. Then: median, quartiles, max, ns per token."""
 import subprocess,sys,re,os,tempfile,shutil
 a=sys.argv[1:]; n=15; js=['1','8']; cpus=None; meds=False
 while a and a[0].startswith('-'):
@@ -9,11 +9,15 @@ while a and a[0].startswith('-'):
     if a[0]=='-c': cpus=a[1]
     if a[0]=='-m': meds=a[1]=='1'
     a=a[2:]
+def label(c): # the last telling part of the path, and the kind of build: binaries of tools/pgo.sh are called *-pgo
+    kind='pgo' if c.endswith('-pgo') else 'plain'
+    l=([p for p in c.split('/') if p not in ('core','baseline','target','release','derust','derust-pgo')] or [c])[-1]
+    return l if kind in l else f'{l} ({kind})'
 out=os.path.join(tempfile.gettempdir(),'bench.out')
 for f in a[1:]:
     print(os.path.basename(f))
     for j in js:
-        acc={}; pin=cpus or (j=='1' and shutil.which('taskset') and '2'); pre=['taskset','-c',pin] if pin else []
+        acc={}; pin=cpus or (shutil.which('taskset') and ('2' if j=='1' else '0-7' if int(j)<9 else None)); pre=['taskset','-c',pin] if pin else []
         for r in range(n):            # interleave compilers so that noise hits all of them
             for c in a[0].split(','):
                 e=subprocess.run(pre+[c,f,'-o',out,'-j',j,'--time'],capture_output=True,text=True)
@@ -24,5 +28,5 @@ for f in a[1:]:
         for c,(m,err) in acc.items():
             lines=int(re.search(r'(\d+) lines',err)[1]); t=sorted(m['total'])
             code=re.search(r'code (\d+)',err)
-            print(f"  -j{j:2} "+'  '.join(f"{k} {min(v):.2f}" for k,v in m.items())+f"  med {t[len(t)//2]:.2f} q {t[len(t)//4]:.2f}-{t[len(t)*3//4]:.2f} max {t[-1]:.2f} | {min(t)*1e6/int(re.search(r'(\d+) tokens',err)[1]):.2f} ns/tok {lines/min(t)/1e3:.1f} Ml/s code {int(code[1])//1024 if code else '?'}K  {([p for p in c.split('/') if p not in ('core','target','release','derust')] or [c])[-1]}")
+            print(f"  -j{j:2} "+'  '.join(f"{k} {min(v):.2f}" for k,v in m.items())+f"  med {t[len(t)//2]:.2f} q {t[len(t)//4]:.2f}-{t[len(t)*3//4]:.2f} max {t[-1]:.2f} | {min(t)*1e6/int(re.search(r'(\d+) tokens',err)[1]):.2f} ns/tok {lines/min(t)/1e3:.1f} Ml/s code {int(code[1])//1024 if code else '?'}K  {label(c)}")
             if meds: print('   median '+'  '.join(f"{k} {sorted(v)[len(v)//2]:.2f}" for k,v in m.items()))

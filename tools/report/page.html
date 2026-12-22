@@ -31,11 +31,11 @@ mark{background:var(--blue);color:var(--bg);padding:0 5px}
 @media(max-width:600px){.row{grid-template-columns:minmax(0,1fr) 3em;gap:4px 10px}.track{grid-row:2;grid-column:1/-1;height:18px}.row small{grid-column:1/-1;text-align:left}}
 </style></head><body>
 <header><h1>How to compile 1.57 million lines in a quarter of a second</h1>
-<p class=lead>A from-scratch compiler for a subset of Rust takes 247 ms on one thread and 62 ms on eight to turn 55 MB of source into a signed executable (Ryzen 9 7950X, plain build). This report holds what another engineer or agent needs to reproduce that. It does not yet cover traits, closures, macros, drops or borrow checking.</p>
+<p class=lead>A from-scratch compiler for a subset of Rust takes 230 ms on one thread and 59 ms on eight to turn 55 MB of source into a signed executable (Ryzen 9 7950X, profile-guided build). This report holds what another engineer or agent needs to reproduce that. The compiler has generics and traits, but no closures, macros, drops or borrow checking yet, and the main benchmark uses neither generics nor traits.</p>
 <button id=copy>Copy the report as Markdown</button> <span id=done class=note role=status></span>
 {{PENDING}}
 <figure><figcaption>Half of all cycles go to one fused pass over each function</figcaption>{{FIG}}
-<p class=note>Cycles per source token, one thread, Ryzen 9 7950X, commit 8ead3a9, a little older than the state behind the times above. The kernel adds 26 cycles.</p></figure></header>
+<p class=note>Cycles per source token, one thread, Ryzen 9 7950X, commit 8ead3a9, a plain build and older than the state behind the times above. The kernel adds 26 cycles.</p></figure></header>
 <nav aria-label="Sections"><div>{{NAV}}</div></nav>
 <main>
 {{BODY}}

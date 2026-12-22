@@ -1,0 +1,8 @@
+// E0061: a fn pointer is called with too few arguments
+fn g(x: i64) -> i64 {
+    x
+}
+fn main() {
+    let f: fn(i64) -> i64 = g;
+    f();
+}
