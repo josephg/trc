@@ -133,3 +133,64 @@ M1, one thread, Go 1.26.3 (`compile -c=1`, `GOMAXPROCS=1`), Apple Clang, plain b
 
 On its own `go/types` (24,024 lines, `-N -l`, dependencies prebuilt) Go takes 0.81 s, ~30,000 lines/s, much like the synthetic figure. This is not like for like:
 Go also emits debug info, stack maps, write barriers and export data and always builds SSA; Mini has no library, macros, borrow checking or drops yet.
+
+## 19. Profile-guided builds, and benchmarks that use them
+
+`tools/pgo.sh` builds an instrumented compiler, runs it on 66 programs (`tests/run`, `panic`, `run_generics`, `run_traits`, and 16 from minigen
+with seeds from 9000; never a benchmark input) and builds again. Sources of 23a91b4 (current main), minimum total ms, leaf 21 runs at `-j 1`
+and 31 at `-j 8`, M1 21 runs on a shared machine (load 4-5, so its `-j 8` is only indicative):
+
+| | leaf -j 1 plain | PGO | | leaf -j 8 plain | PGO | | M1 -j 1 plain | PGO | | M1 -j 8 plain | PGO |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| k100 | 24.73 | 22.61 | -8.6% | 7.32 | 6.86 | -6.3% | 28.49 | 25.78 | -9.5% | 8.32 | 8.11 |
+| m1 | 252.1 | 229.5 | -9.0% | 62.4 | 58.9 | -5.7% | 282.2 | 255.3 | -9.5% | 85.8 | 79.6 |
+| traits l1-k1-s1 | 16.52 | 14.69 | -11.1% | 6.15 | 5.98 | -2.8% | 18.87 | 16.77 | -11.1% | 11.56 | 10.93 |
+| the same by hand | 13.06 | 11.45 | -12.3% | 3.93 | 3.67 | -6.6% | 15.20 | 13.12 | -13.7% | 5.50 | 5.24 |
+| traits l2-k1-s1 | 18.18 | 16.33 | -10.2% | 6.98 | 6.93 | -0.7% | 20.03 | 17.89 | -10.7% | 13.94 | 13.48 |
+| the same by hand | 14.78 | 12.97 | -12.2% | 4.78 | 4.26 | -10.9% | 17.08 | 14.70 | -13.9% | 6.61 | 6.38 |
+| traits l1-k8-s1 | 20.91 | 18.66 | -10.8% | 8.41 | 8.23 | -2.1% | 24.16 | 21.36 | -11.6% | 18.87 | 13.04 |
+| traits l2-k8-s1 | 23.08 | 20.76 | -10.1% | 9.57 | 9.37 | -2.1% | 26.33 | 23.53 | -10.6% | 22.66 | 18.77 |
+
+leaf, m1, `-j 1`, user mode, per token: 341 -> 279 instructions (-18%), 179 -> 164 cycles (-8.9%), 2.39 -> 2.46 branch misses.
+`baseline` gains about as much (m1 928 -> 851 ms on leaf, 610 -> 571 on the M1; trained on the 34 of 44 programs it accepted), so PGO against
+PGO `core` is 3.8x faster on leaf, against 3.7x plain.
+
+**The recent gains hold.** 729d017 -> b2e0b12, both PGO, 25 runs (41 at `-j 8`), first full recipe (44 programs, LTO):
+
+| | k100 | m1 | s1-k1-g | s1-k1-h | s1-k8-g | s1-k8-h |
+|---|---|---|---|---|---|---|
+| -j 1, plain | 25.45 -> 24.55 | 265.5 -> 249.9 | 24.62 -> 18.18 | 13.98 -> 13.78 | 49.87 -> 36.44 | 66.67 -> 64.08 |
+| -j 1, PGO | 23.14 -> 22.38 | 242.1 -> 227.7 | 21.59 -> 15.65 | 11.74 -> 11.65 | 44.96 -> 32.19 | 57.38 -> 55.22 |
+| -j 8, plain | 7.23 -> 7.20 | 64.2 -> 63.8 | 11.50 -> 8.82 | 3.65 -> 3.67 | 39.57 -> 17.93 | 14.36 -> 14.45 |
+| -j 8, PGO | 6.57 -> 6.65 | 58.1 -> 58.3 | 11.37 -> 8.47 | 3.24 -> 3.22 | 40.28 -> 17.66 | 12.91 -> 13.14 |
+
+**Noise between builds.** Counts of a run at `-j 1` are exact, those of a parallel run are not, and any difference changes the binary. So parallel
+runs contribute only functions that serial runs never enter, rounded to powers of two; value profiles are off. Rebuilding then gives the same
+binary (6 of 6, and 3 of 3 for the current recipe, on leaf). What remains is chance: other minigen seeds, the same source.
+
+| Spread of `-j 1` medians on leaf | k100 | m1 | generics k1 | generics k8 | traits l1, l2 |
+|---|---|---|---|---|---|
+| one binary, measured 2-3 times | 0.1% | 0.2% | 0.2% | 0.3% | 0.3%, 0.1% |
+| 5 other seeds, full recipe | 0.7% | 0.6% | 1.5% | 1.8% | |
+| 4 other seeds, current recipe | 0.4% | 0.3% | | 1.5% | 0.3%, 0.4% |
+
+**Build time.** The two rustc runs are nearly all of it; the training programs are not worth cutting.
+
+| Seconds | instrumented | minigen | programs, training, merge | final | check | total |
+|---|---|---|---|---|---|---|
+| leaf, first version (44 programs) | 6.2 | 0 | 0.6 | 10.3 | 0.1 | 17 |
+| leaf, now (66 programs, traits) | 5.0 | 1.4 (new recipe only) | 0.7 | 8.7 | - | 16 |
+| M1, first version (44 programs) | 10.4 | 0 | 3.6 | 16.5 | 1.3 | 32 |
+| M1, now (66 programs) | 8.8 | 1.1 | 3.7 | 15.6 | - | 29 |
+
+- Without link-time optimisation in either build, on leaf: 2.5 s less for the instrumented build and the same profile; 2.6 s less for the final
+  build and the same speed (within 0.5% on four files). On the M1, 2-3 s less for each; two files the same, one generic file 1.5-2.5% slower, near the noise.
+- Turn LTO and debug info off with rustc flags, never with cargo's profile settings. Those are part of the symbol names, so the profile silently fits
+  nothing: the final build then takes half the time and is no faster than a plain one. `pgo.sh` stops when LLVM reports functions without a profile.
+- Training with several threads changes no timing (under 0.5% at `-j 8`). It is kept, at 4 threads, so that parallel-only code is not treated as cold.
+- An old profile saves 5 s but costs 0.8-1.5% two core commits later and 3-6% seven commits later. That counts against newer code, so: not used.
+- Builds on cores 8-15 leave timings on cores 0-7 alone. With four builds running, medians move by +0.2% (k100) and +0.6% (m1) at `-j 1`, -0.1% and
+  +0.3% at `-j 8`. So builds have their own lock. A comparison of three commits on k100 and m1 took 28 s in all, 14.6 s of it building.
+
+Correctness of the PGO binary (23a91b4): the same bytes as the plain build for all 51 benchmark files at `-j 1` and 8 on the M1, and all tests pass.
+For b2e0b12, also all 27 files of that time on leaf.
