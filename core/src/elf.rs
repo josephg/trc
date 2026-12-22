@@ -129,7 +129,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;
-            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => panic, _ => code(x) };
+            let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => panic, _ => code(x) };
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });
