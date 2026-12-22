@@ -454,7 +454,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
 - A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
-- Not checked: `Sync` of statics. Missing: statics in `extern` blocks ("unsupported").
+- Not checked: `Sync` of statics.
 
 ## 8. Evaluation
 
