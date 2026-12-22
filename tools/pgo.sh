@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; 
   --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,16p "$0"; exit 2;; esac; shift; done
 
 # --- The recipe. Never train on what the benchmarks measure: k10, k100, m1 and gen-s1..s3 (seeds 1-3) stay out. ---
-TESTS="run panic run_generics run_traits run_closures run_drop run_macros" # directories in tests/ whose programs all compile
+TESTS="run panic run_generics run_traits run_closures run_drop run_macros run_privacy run_files" # directories in tests/ whose programs all compile; one may be a directory with a main.rs
 programs() { cat <<P
 normal    --profile normal --lines 24000
 huge_fn   --profile huge_fn --lines 6000
@@ -54,9 +54,9 @@ P
 RUNS="1 4"                               # thread counts, one training run each
 # ---
 
-if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do cat tests/$d/*.rs; done; cat tools/gen/Cargo.* tools/gen/src/*.rs; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
+if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do find tests/$d -name '*.rs' | sort | xargs cat; done; cat tools/gen/Cargo.* tools/gen/src/*.rs; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
 names=() all=" " # tests as directory/name, minigen programs as minigen/name
-for d in $TESTS; do for f in "$R"/tests/$d/*.rs; do [ -f "$f" ] || die "no programs in tests/$d"; f=${f##*/}; all="$all$d/${f%.rs} "; done; done
+for d in $TESTS; do n=0; for f in "$R"/tests/$d/*.rs "$R"/tests/$d/*/main.rs; do [ -f "$f" ] || continue; f=${f#"$R"/tests/}; all="$all${f%.rs} "; n=1; done; [ $n = 1 ] || die "no programs in tests/$d"; done
 while read -r n _; do all="${all}minigen/$n "; done < <(programs)
 for n in ${skip//,/ }; do [ "${all/ $n / }" != "$all" ] || die "--skip: no training program $n"; done
 for n in $all; do case ",$skip," in *",$n,"*) ;; *) names+=("$n");; esac; done

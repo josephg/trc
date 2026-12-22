@@ -139,16 +139,15 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
 fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
     if room.te - room.t < file.e - p + 2 { room.toks(g, (file.e - p + 2).max(PIECE)); }
     let base = room.t;
-    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).map_err(|e| lex_err(g, file, p, e))?;
-    utf8(g, file, p, file.e)?;
+    let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).and_then(|n| utf8(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
     room.t += n + 1;
     Ok(Box::leak(Box::new(Cut { s: p, e: file.e, base: base as u32, n: n as u32, file, offs: OnceLock::new() })))
 }
 /// Text must be UTF-8. The lexer sees that only outside of comments and literals.
-fn utf8(g: &G, file: &'static File, s: usize, e: usize) -> Result<(), CompileError> {
+fn utf8(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
     let t = &g.src[s..e];
     if t.is_ascii() { return Ok(()); }
-    std::str::from_utf8(t).map(|_| ()).map_err(|x| CompileError { tok: 0, msg: "the file is not valid UTF-8".into(), at: Some((file, s + x.valid_up_to())) })
+    std::str::from_utf8(t).map(|_| ()).map_err(|x| LexErr(s + x.valid_up_to(), "the file is not valid UTF-8"))
 }
 /// The error with its place, which for some takes another go.
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
@@ -243,6 +242,7 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
             let out = unsafe { (tp as *mut u32).add(base) };
             if !one { soon_used(out as *mut u8, (e - s) / 2); }
             let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) })?;
+            utf8(g, s, e)?;
             if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
             Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }))))
         });
@@ -278,6 +278,11 @@ impl Files {
         l.sort_by_key(|f| (f.rank.load(Relaxed), &f.path)); l.dedup_by_key(|f| (f.rank.load(Relaxed), &f.path));
         l
     }
+}
+/// A rule for make: the program and all files it was made from.
+pub fn dep_info(g: &G, out: &str) -> String {
+    let l: Vec<String> = g.files.list().iter().filter(|f| f.path != "<runtime>").map(|f| f.path.replace(' ', "\\ ")).collect();
+    format!("{}: {}\n\n{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>())
 }
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
 pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {

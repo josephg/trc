@@ -1,11 +1,11 @@
 #!/bin/bash
-# Quick local differential run: tests/quick.sh <compiler> files...   (oracle output cached)
+# Quick local differential run: tests/quick.sh <compiler> files...   (oracle output cached). A test may be a directory with a main.rs.
 cc=$1; shift
 S=${TMPDIR:-/tmp}/derust-quick; mkdir -p $S; export cc S
-one() { f=$1; k=$(echo "$f" | tr '/' '_')
-  if [ ! -f $S/$k.exp ] || [ $f -nt $S/$k.exp ]; then rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort $f -o $S/$k.rs 2>$S/$k.rerr || { echo "ORACLE-REJECTS $f"; exit; }; $S/$k.rs >$S/$k.exp 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >>$S/$k.exp; fi
+one() { f=$1; new=$f; [ -d $f ] && { f=${f%/}/main.rs; new=$(ls -t $(find $1 -type f) | head -1); }; ulimit -t 20; k=$(echo "$f" | tr '/' '_')
+  if [ ! -f $S/$k.exp ] || [ $new -nt $S/$k.exp ]; then rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort $f -o $S/$k.rs 2>$S/$k.rerr || { echo "ORACLE-REJECTS $f"; exit; }; $S/$k.rs >$S/$k.exp 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >>$S/$k.exp; fi
   perl -e 'alarm 10; exec @ARGV' $cc $f -o $S/$k.out 2>$S/$k.err || { echo "COMPILE-FAIL $f: $(head -2 $S/$k.err | tr '\n' ' ')"; exit; }
   perl -e 'alarm 10; exec @ARGV' $S/$k.out >$S/$k.got 2>/dev/null; echo "exit $?" >>$S/$k.got
   cmp -s $S/$k.exp $S/$k.got && echo "ok $f" || { echo "FAIL $f"; diff -a $S/$k.exp $S/$k.got | head -${LINES_:-6}; }; }
 export -f one
-printf '%s\n' "$@" | xargs -P 6 -I{} bash -c 'one {}' 2>/dev/null | sort
+printf '%s\n' "$@" | xargs -P ${JOBS:-4} -I{} bash -c 'one {}' 2>/dev/null | sort
