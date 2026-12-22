@@ -19,6 +19,9 @@ const DROP_IMPLS: f64 = 0.00024;
 const OWNED_VARS: f64 = 0.075;
 const OWNED_PARAMS: f64 = 0.011;
 const OWNER_TYPES: f64 = 0.0022;
+/// Items of `numbers.rs`, and calls of them, for the rates of experiments/measure/numbers.py.
+const NUMBER_ITEMS: f64 = 0.0016;
+const NUMBER_CALLS: f64 = 0.0032;
 
 pub const CLOSURE_PRELUDE: &str = include_str!("extras_closures.txt");
 pub const DROP_PRELUDE: &str = include_str!("extras_drop.txt");
@@ -91,6 +94,9 @@ pub struct Extra {
     no_return: bool,
     pub text: String,
     macros: Macros,
+    /// With the number of calls.
+    numbers: Vec<(crate::numbers::Item, usize)>,
+    calls: usize,
 }
 
 const ELEMS: [P; 5] = [P::U8, P::U16, P::U32, P::U64, P::Usize];
@@ -112,7 +118,7 @@ impl<'w> Gen<'w> {
     }
     /// Makes the items of the module that the statements use.
     pub fn extra_items(&mut self) {
-        if self.x.ready || !self.w.cfg.closures && !self.w.cfg.drops && !self.w.cfg.macros {
+        if self.x.ready || !self.w.cfg.extras() {
             return;
         }
         self.x.ready = true;
@@ -144,6 +150,17 @@ impl<'w> Gen<'w> {
                 self.x.takers.push(t);
             }
         }
+        if w.cfg.numbers {
+            self.extra_names();
+            for _ in 0..self.quota(NUMBER_ITEMS) {
+                let k = self.rng.weighted(&crate::numbers::REAL);
+                let taken = &mut self.taken;
+                let i = crate::numbers::item(&mut self.rng, k, &mut |r, ty| World::fresh(taken, || if ty { names::type_name(r) } else { names::fn_name(r) }).into());
+                self.code_lines += i.text.lines().filter(|l| !l.is_empty()).count();
+                self.x.text += &i.text;
+                self.x.numbers.push((i, 0));
+            }
+        }
         if w.cfg.drops {
             // A small module has none, and uses the types of the prelude.
             for _ in 0..self.quota(OWNER_TYPES) {
@@ -154,6 +171,22 @@ impl<'w> Gen<'w> {
                 self.own_fn();
             }
         }
+    }
+
+    fn number_stmt(&mut self, out: &mut Vec<St>) -> R<()> {
+        self.afford(1, 400)?;
+        let i = (0..self.x.numbers.len()).min_by_key(|&i| self.x.numbers[i].1)?;
+        let (f, params, ret) = { let n = &mut self.x.numbers[i]; n.1 += 1; (leak(n.0.name.clone()), n.0.params.clone(), n.0.ret) };
+        self.x.calls += 1;
+        self.callee(f);
+        let args = params.iter().map(|&t| {
+            let e = E::C(self.gen(Ty::P(P::U32), 1, false).e.bx(), t);
+            if t.starts_with('f') { E::B("/", e.bx(), E::A("16.0").bx()) } else { e }
+        }).collect();
+        let e = E::Call(f, args);
+        let t = Ty::P(P::U32);
+        self.declare(t, X { iv: self.inv(t), ..val(if ret == "u32" { e } else { E::C(e.bx(), "u32") }) }, out, false);
+        Some(())
     }
 
     // ---- closures ----
@@ -903,6 +936,9 @@ impl<'w> Gen<'w> {
                 }
                 out.append(&mut self.pre);
             }
+        }
+        if cfg.numbers && (self.x.calls as f64) < NUMBER_CALLS * lines && self.rng.pct(45) && self.number_stmt(out).is_some() {
+            return true;
         }
         if cfg.closures && (self.x.closures as f64) < CLOSURES * lines && self.rng.pct(45) && self.closure_stmt(out).is_some() {
             return true;
