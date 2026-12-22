@@ -103,6 +103,14 @@ impl Cg<Arm64> {
         while m != 0 { let a = m.trailing_zeros(); m &= m - 1; let c = if m != 0 { m.trailing_zeros() } else { a ^ 1 }; m &= !(1 << c); self.w(op | 0x44000000 | a | c << 10 | FP << 5 | off << 15); off += 2; } // stp d, d
     }
 }
+/// `d` = `n` rotated right by the constant `v`, of which only the low bits count; `s` is the bit for 64 bits.
+fn ror(s: u32, d: u32, n: u32, v: i64) -> u32 { 0x13800000 | s | s >> 9 | n << 16 | (v as u32 & if s != 0 { 63 } else { 31 }) << 10 | n << 5 | d }
+#[test]
+fn rotations() {
+    assert_eq!(ror(0, 1, 2, 8), 0x1382_2041); // ror w1, w2, #8
+    assert_eq!(ror(1 << 31, 1, 2, 40), 0x93c2_a041); // ror x1, x2, #40
+    assert_eq!((ror(0, 1, 2, 40), ror(1 << 31, 1, 2, 104), ror(0, 1, 2, -24)), (ror(0, 1, 2, 8), ror(1 << 31, 1, 2, 40), ror(0, 1, 2, 8)));
+}
 impl Emit for Cg<Arm64> {
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, insts, threads) }
     const TEMPS: u64 = 0b1111 << 9; // x9-x12
@@ -330,7 +338,7 @@ impl Emit for Cg<Arm64> {
             }
             op::ROR => {
                 let n = self.reg(b, x, A);
-                if let Some(v) = b.cval(y) { let d = self.dst(b, i); self.w(0x13800000 | s | s >> 9 | n << 16 | (v as u32) << 10 | n << 5 | d); return self.fin(b, i, d); }
+                if let Some(v) = b.cval(y) { let d = self.dst(b, i); self.w(ror(s, d, n, v)); return self.fin(b, i, d); }
                 let m = self.reg(b, y, B); let d = self.dst(b, i);
                 self.w(rrr(0x1ac02c00 | s, d, n, m)); self.fin(b, i, d);
             }
