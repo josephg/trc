@@ -89,7 +89,7 @@ impl Gen for Wasm {
     fn depth(&mut self, d: u32) { self.depth = d; }
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { let _ = fnpos; crate::wasmlink::link(g, cgs, batches, insts, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
-        assert!(self.code.n + b.insts.len() * 96 + 16384 < self.code.bytes(), "code buffer full");
+        if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
         let r0 = self.relocs.len();
         self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));

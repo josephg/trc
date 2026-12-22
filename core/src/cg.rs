@@ -154,7 +154,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         debug_assert!(b.params.iter().all(|p| *p != PARAMT));
         let (n0, r0) = (self.code.n, self.relocs.len());
-        assert!(n0 + b.insts.len() * 96 + 16384 < self.code.cap, "code buffer full");
+        if n0 + b.insts.len() * 96 + 16384 >= self.code.cap { fail(0, "program too large"); }
         let mut cap = 0; self.out = 0;
         loop {
             self.overflow = false;

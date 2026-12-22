@@ -16,7 +16,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let o = opts::parse(&args);
     // Never unwind, drop or free anything on the way out.
-    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { let mut c = 0; for _ in 0..o.reps { c = drive(&o); } c }).unwrap().join().unwrap_or(101);
+    let code = std::thread::Builder::new().stack_size(256 << 20).spawn(move || { par::low(64 << 20); let mut c = 0; for _ in 0..o.reps { c = drive(&o); } c }).unwrap().join().unwrap_or(101);
     std::process::exit(code);
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
@@ -556,9 +556,10 @@ pub fn trait_bounds(g: &G, i: usize) {
     // Those on `Self` in a `where` are supertraits too.
     let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
     let ns = sup.len() as u32;
-    sup.extend(rest); fx.param_bounds(t.gt, &mut sup);
+    sup.extend(rest); fx.param_bounds(t.gt, &mut sup, true);
     let x = g.traits.at(i);
     (x.b0, x.ns, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, sup.len() as u32, 2, fx.sized);
+    if let Some(m) = sup_cycle(g, i, i, i, &mut vec![]) { let t = g.traits[m]; fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name))); }
     let (b0, nb) = (x.b0 + ns, x.nb - ns);
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
     for c in t.c0..t.c0 + t.nc { let c = g.consts.at(c as usize); (c.b0, c.nb) = (b0, nb); }
@@ -571,19 +572,17 @@ pub fn trait_bounds(g: &G, i: usize) {
         let x = g.atys.at(a as usize); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
     }
 }
+/// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that of the way so far.
+fn sup_cycle(g: &G, i: usize, at: usize, min: usize, seen: &mut Vec<u32>) -> Option<usize> {
+    let t = g.traits[at];
+    g.bounds.slice(t.b0 as usize, t.ns as usize).iter().filter(|b| b.tr & BIND == 0).find_map(|b| {
+        if b.tr as usize == i { return Some(min); }
+        if seen.contains(&b.tr) { return None; }
+        seen.push(b.tr); sup_cycle(g, i, b.tr as usize, min.min(b.tr as usize), seen)
+    })
+}
 fn traits(g: &'static G) {
     for i in g.base.traits as usize..g.traits.len() { trait_bounds(g, i); }
-    // Supertraits must not form a cycle.
-    let mut state = vec![0u8; g.traits.len()];
-    fn visit(g: &G, i: usize, state: &mut [u8]) {
-        let t = g.traits[i];
-        if state[i] == 1 { fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name))); }
-        if state[i] == 2 { return; }
-        state[i] = 1;
-        for b in g.bounds.slice(t.b0 as usize, t.ns as usize) { if b.tr & BIND == 0 { visit(g, b.tr as usize, state); } }
-        state[i] = 2;
-    }
-    for i in g.base.traits as usize..state.len() { visit(g, i, &mut state); }
 }
 /// An impl of a trait of another crate must be for a type of this one: some type in the trait reference, with no type parameter before it that is not within another type.
 fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
@@ -625,7 +624,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.enter_impl(im, tr, args);
     fx.p = q;
     let mut l = vec![];
-    fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l);
+    fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false);
     if fx.deferred { return; }
     if !g.settled(args, np, &l) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); }
     let t = g.traits[tr as usize];
@@ -718,7 +717,7 @@ fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     }
 }
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
-fn has_init(g: &G, mut q: u32) -> bool { loop { match g.tok(q) & 63 { lex::k::EQ => return true, lex::k::SEMI => return false, lex::k::LP | lex::k::LB => q += g.tok(q) >> 6, _ => {} } q += 1; } }
+fn has_init(g: &G, mut q: u32) -> bool { loop { match g.tok(q) & 63 { lex::k::EQ | lex::k::GE | lex::k::SHREQ => return true, lex::k::SEMI => return false, lex::k::LP | lex::k::LB => q += g.tok(q) >> 6, _ => {} } q += 1; } }
 /// Reads the associated types of impl `id`, once all impls are entered.
 fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
     if !g.items(im).iter().any(|x| dk(x.1) == d::ATYPE) { return; }
@@ -729,7 +728,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
     for &(n, x, _) in g.items(im) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
-        let ty = fx.ty();
+        let ty = fx.ty_unsized();
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if !g.in_core(g.traits[ti.tr as usize].module) && (ty == t::STR || mods(ty) == 0 && ty & LOCAL == 0 && matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
         if g.tok(fx.p) != lex::k::SEMI { fail(fx.p, "expected `;`"); }
@@ -792,7 +791,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     let ty = if own { fx.ty_unsized() } else { fx.ty() };
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
     let mut l = vec![];
-    if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l); }
+    if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l, false); }
     if fx.deferred { return; }
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
     if mods(ty) != 0 && !(own && g.deref(ty).0 > MUTREF) || mods(ty) == 0 && !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) && !(own && matches!(g.tys[ty as usize], Tk::Prim | Tk::Slice(_))) { fail(im.ty_tok, "impl target must be a struct or enum"); }
@@ -881,7 +880,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         let mut l = vec![];
         fx.enter_adt(&a);
         if a.wh != 0 { fx.p = a.wh; fx.where_bounds(&mut l); }
-        fx.param_bounds(a.gt, &mut l);
+        fx.param_bounds(a.gt, &mut l, true);
         if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; g.wfs.store(true, Relaxed); }
     }
     subt("impls");
@@ -893,6 +892,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
     subt("layouts");
     *g.ready.get_mut() = 3;
+    for i in 0..g.adts.len() { if g.adts[i].repr & attr::TRANSPARENT != 0 { attr::thin(g, &g.adts[i]); } }
     let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);

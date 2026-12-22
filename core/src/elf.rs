@@ -36,7 +36,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
-    let (mut names, exit) = imports(g, &externs(g, cgs, &o, &fnobjs));
+    let (mut names, exit) = imports(g, &externs(g, cgs, &o, &fnobjs, false));
     let start = names.len();
     names.push("__libc_start_main");
     let mut parts = vec![]; // import, the one behind it, code

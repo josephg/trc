@@ -161,9 +161,15 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     if r & TRANSPARENT != 0 && r != TRANSPARENT { fail(p, "transparent type cannot have other repr hints"); }
     if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
     if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
+    if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
     if en && r & TRANSPARENT != 0 { fail(p, "unsupported: `repr(transparent)` on an enum"); }
     if r & PACKED != 0 { g.packed.store(true, Relaxed); }
     r
+}
+/// Has a `transparent` type at most one field that is not empty?
+#[cold]
+pub fn thin(g: &G, a: &Adt) {
+    if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.hasj(f.ty) && !g.plain(f.ty) || g.plain(f.ty) && g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
     /// Is what `what` says anywhere in a value of type `t`, not behind pointers?

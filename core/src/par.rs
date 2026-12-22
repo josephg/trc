@@ -15,9 +15,15 @@ static SEATS: [Seat; MAX] = [const { Seat { job: AtomicPtr::new(null_mut()), thr
 /// How many workers exist or are being started, with the caller as number 0.
 static SIZE: AtomicUsize = AtomicUsize::new(1);
 
+/// Below this address the stack of this thread is nearly full.
+pub fn low(size: usize) -> usize { thread_local!(static LOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }); if size != 0 { LOW.set(here() - size + (24 << 20)); } LOW.get() }
+/// About where the stack ends now.
+#[inline(always)]
+pub fn here() -> usize { let x = 0u8; &raw const x as usize }
 /// Starts worker `i`, which starts numbers `2 i` and `2 i + 1` below `n`: the caller has better things to do.
 fn spawn(i: usize, n: usize) {
     let r = Builder::new().stack_size(64 << 20).spawn(move || {
+        low(64 << 20);
         for c in 2 * i..(2 * i + 2).min(n) { spawn(c, n); }
         work(&SEATS[i], i)
     });

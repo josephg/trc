@@ -1,0 +1,5 @@
+macro_rules! m { ($e:expr) => { -$e } } macro_rules! l { ($e:literal) => { -$e } }
+fn f(x: i8) -> i8 { x } #[repr(i8)] enum E { A = -128, B = 127 } const C: i8 = -128; const D: i64 = -9223372036854775808; const U: u64 = 18446744073709551615; const H: u32 = 0xffff_ffff;
+fn main() { let a = -128i8; let b: i8 = -(128); let c: i8 = -((128)); let d = -2147483648; let e: i16 = m!(32768); let g: i8 = l!(128); let v = 255; let w: u8 = v; let k = -128; assert!(f(k) == a && b == c && d == i32::MIN && e == i16::MIN && g == a && w == 255);
+  assert!(match a { -128 => true, _ => false }); assert!(match 200u8 { 128..=255 => true, _ => false }); assert!(match a { -128..=-1 => true, _ => false }); assert!(C == a && D == i64::MIN && U == u64::MAX && H == u32::MAX); assert!(E::A as i8 as i32 == -128 && E::B as i32 == 127);
+  let s: u64 = 1 << 200 % 64; let t = 300 as u16 as u8; assert!(t == 44 && s == 256); let x = 200 as char as u32; assert!(x == 200); let z: usize = 4294967295; assert!(z == 0xffffffff); let q = 128; assert!(-q == -128i32); let p: [u8; 256] = [255; 256]; assert!(p[255] == 255); }
