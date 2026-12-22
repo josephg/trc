@@ -8,6 +8,8 @@ use crate::{glob::*, ir::*};
 /// Marks where a loop starts and ends: `a` = 1 or 2; 3: local `b` is there from here on, though parts of it may get their first value in a loop.
 const MARK: u8 = op::NOP;
 /// Largest bodies taken in, and how much a fn may grow to.
+/// The same for fns of core, derived ones and closures.
+pub static HINTED: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("HINTED").ok().and_then(|x| x.parse().ok()).unwrap_or(100));
 pub static SMALL: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("SMALL").ok().and_then(|x| x.parse().ok()).unwrap_or(40));
 const LARGE: usize = 3000;
 const DEEP: u32 = 12;
@@ -208,7 +210,7 @@ impl<'g> Inl<'g> {
         };
         if let Some((f, t)) = to {
             let k = if depth < DEEP && self.ins.len() < LARGE && !self.stack.contains(&(f, t)) { self.kept(f) } else { None };
-            if let Some(k) = k.filter(|k| self.took < *CALLS && k.insts.len() <= *SMALL && Self::fit(k)) {
+            if let Some(k) = k.filter(|k| self.took < *CALLS && k.insts.len() <= if f & CLOF != 0 || g.is_lazy(f as usize) { *HINTED } else { *SMALL } && Self::fit(k)) {
                 let mut own = Own::default();
                 let c = k.instance(g, t, &mut own);
                 let mut args = self.args(b, i, m);

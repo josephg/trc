@@ -329,7 +329,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
                 let r = guard(|| { fx.func(f as usize);
                     if inlines {
                         // To be gone through again once all bodies are there, or to be taken in by others.
-                        let again = fx.b.ncalls != 0 && inline::Inl::fit(&fx.b.ir());
+                        let again = (if *inline::SMALL == 0 { !fx.b.gcalls.is_empty() } else { fx.b.ncalls != 0 }) && inline::Inl::fit(&fx.b.ir());
                         if again || fx.b.insts.len() <= *inline::SMALL { g.gbodies.set(f as usize, fx.b.keep(g)); }
                         if again { let i = g.instance(f, g.intern_tuple(&[]), 0); return (u32::MAX, i); }
                     }
