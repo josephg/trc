@@ -172,7 +172,7 @@ impl Syms {
             if cur == key {
                 loop {
                     let id = s.id.load(Acquire);
-                    if id != 0 { return Some(id - 1); }
+                    if id != 0 { debug_assert!(self.same(id - 1, off), "two names have the same hash"); return Some(id - 1); }
                     std::hint::spin_loop();
                 }
             }
@@ -187,6 +187,23 @@ impl Syms {
             i += 1;
         }
         None
+    }
+    /// For the build with assertions: names are told apart by hash alone, so is the text of symbol `id` the one at `off`? Numbers are not compared, which may have a suffix, nor
+    /// what is not ASCII, which has more than one spelling.
+    fn same(&self, id: u32, off: u32) -> bool {
+        if self.text == 0 { return true; }
+        let at = |o: u32, i: usize| unsafe { *((self.text + o as usize + i) as *const u8) };
+        let of = |i: usize| if id < s::NPRE { PRE[id as usize].as_bytes().get(i).copied().unwrap_or(0) } else { at(self.names.raw_get(id), i) };
+        let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        if at(off, 0).is_ascii_digit() { return true; }
+        let mut i = 0;
+        loop {
+            let (a, b) = (of(i), at(off, i));
+            if a > 127 || b > 127 { return true; }
+            if a != b { return i > 0 && !part(a) && !part(b); }
+            if i > 0 && !part(a) { return true; }
+            i += 1;
+        }
     }
     /// The symbol of a name, if it occurs.
     pub fn find(&self, n: &str) -> Option<u32> {
