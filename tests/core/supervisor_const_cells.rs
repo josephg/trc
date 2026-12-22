@@ -1,0 +1,2 @@
+use std::cell::Cell; extern "C" { fn putchar(c: i32) -> i32; } static X: u8 = 5; enum E { S(&'static u8, Cell<u8>), N } const A: [E; 3] = [E::N, E::S(&X, Cell::new(0)), E::N]; const B: [Option<(&'static u8, Cell<u8>)>; 2] = [None, Some((&X, Cell::new(0)))];
+fn main() { for _ in 0..2 { let a = &A; if let E::S(_, c) = &a[1] { c.set(c.get() + 1); unsafe { putchar(48 + c.get() as i32); } } let b = &B; if let Some((_, c)) = &b[1] { c.set(c.get() + 2); unsafe { putchar(48 + c.get() as i32); } } } }
