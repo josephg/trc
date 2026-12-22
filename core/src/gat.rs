@@ -117,9 +117,10 @@ impl Fx<'_> {
         let (n, m) = if gt | x.np != 0 { self.generics(im.gt, gt, false) } else { (0, 0) };
         if m - n != x.np { fail(at - 1, format!("type `{}` has {} generic parameters but its trait declaration has {}", g.name(x.name), m - n, x.np)); }
         if (gt | x.gt) & GC != 0 && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.tr as usize].module) { fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name))); }
+        let mut l = vec![];
+        self.where_bounds(&mut l);
         self.want(k::EQ, "`=`");
         let p = self.p;
-        let mut l = vec![];
         if gt != 0 { self.param_bounds(gt, &mut l, false); }
         self.p = p;
         let _ = self.ty_unsized();

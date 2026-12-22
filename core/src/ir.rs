@@ -36,6 +36,8 @@ ops! {
   LABEL JMP BRT BRF // a = label | a = label | a = cond, b = label
   RET       // a, b = values or NOREF
   RETG      // ty = generic return type, a = address of the value, b = saved sret pointer
+  // Of the enum of type ty at address a: is it of variant b (of all) | its discriminant, as 64 bits | says that it is of variant b; at a + x
+  ISVAR DISC SETVAR
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
@@ -66,7 +68,7 @@ pub const ST_DEAD: u32 = u32::MAX; pub const ST_LIVE: u32 = u32::MAX - 1;
 /// Bits of `Inst::x` for value-producing instructions; the low 14 bits are a placement hint.
 pub const CROSS: u16 = 1 << 15; // value outlives its register scope: lives in local `hint`
 pub const DEADB: u16 = 1; // of a NOP: here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the same
-pub const FUSED: u16 = 1 << 14; // compare consumed by the branch right after it
+pub const FUSED: u16 = 1 << 14; // compare (or `ISVAR`) consumed by the branch right after it
 pub const HINT: u16 = FUSED - 1;
 pub const HARG: u16 = 1; // hints 1..=8: argument register; HLOC + n: local n
 pub const HLOC: u16 = 16;
@@ -236,7 +238,7 @@ impl<'a> Ir<'a> {
             s += &match x.op {
                 op::CALL | op::CALLG => { let e = &self.extra[x.b as usize..]; let k = (e[0] & NARGS) as usize; let f = if x.a & GENF != 0 { let c = self.gcalls[(x.a & !GENF) as usize]; format!("{}<{}>", if c.0 >> 31 != 0 { "closure".into() } else { g.name(g.fns[c.0 as usize].name).to_string() }, if c.2 == TUPLE { ty(c.1) } else { self.gargs[c.1 as usize..(c.1 + c.2) as usize].iter().map(|t| ty(*t)).collect::<Vec<_>>().join(",") }) } else { g.name(g.fns[x.a as usize].name).to_string() }; format!(" {f}({}) sret {}{}", e[2..2 + k].iter().enumerate().map(|(j, a)| if x.op == op::CALLG && e[2 + k + j] != u32::MAX { format!("{}:{}", r(*a), ty(e[2 + k + j])) } else { r(*a) }).collect::<Vec<_>>().join(", "), r(e[1]), if e[0] & GRET != 0 { " gret" } else { "" }) }
                 op::LABEL | op::JMP => format!(" L{}", x.a), op::BRT | op::BRF => format!(" {} L{}", r(x.a), x.b),
-                op::LOAD => format!(" [{} + {}]", r(x.a), x.b), op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)), op::PADD => format!(" {} + {}", r(x.a), x.b), op::FIELD => format!(" {} .{}", r(x.a), x.b), op::CAST => format!(" {} from {}", r(x.a), ty(x.b)), op::SET => format!(" l{} = {}", x.a, r(x.b)),
+                op::LOAD => format!(" [{} + {}]", r(x.a), x.b), op::STORE => format!(" [{} + {}] = {}", r(x.a), x.x, r(x.b)), op::PADD => format!(" {} + {}", r(x.a), x.b), op::ISVAR | op::DISC | op::SETVAR => format!(" {} v{}", r(x.a), x.b), op::FIELD => format!(" {} .{}", r(x.a), x.b), op::CAST => format!(" {} from {}", r(x.a), ty(x.b)), op::SET => format!(" l{} = {}", x.a, r(x.b)),
                 op::COPY => { let e = &self.extra[x.a as usize..]; format!(" [{} + {}] = [{} + {}]", r(e[0]), e[1], r(e[2]), e[3]) }
                 op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)), _ if x.op <= op::GE || x.op == op::ELEM || x.op == op::CHKIDX || x.op == op::CHKLE => format!(" {} {}", r(x.a), r(x.b)), _ => format!(" {:x} {:x}", x.a, x.b) };
             if x.x != 0 && x.op != op::STORE { s += &format!("   x{:x}", x.x); }

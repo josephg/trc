@@ -53,8 +53,7 @@ pub mod std {
         pub trait Send {} impl<T> Send for T {}
         pub trait Sync {} impl<T> Sync for T {}
         pub trait Unpin {} impl<T> Unpin for T {}
-        pub struct PhantomData<T>;
-        impl<T> Clone for PhantomData<T> { fn clone(&self) -> Self { PhantomData } } impl<T> Copy for PhantomData<T> {}
+        pub use core::marker::PhantomData;
     }
     pub mod ops {}
     pub mod fmt { pub trait Debug {} impl<T> Debug for T {} pub trait Display {} impl<T> Display for T {} }
