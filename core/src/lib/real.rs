@@ -2377,10 +2377,6 @@ fn slice_error_fail_rt(s: &str, begin: usize, end: usize) -> ! {
 }
 impl str {
 #[inline]
-    pub const fn len(&self) -> usize {
-        self.as_bytes().len()
-    }
-#[inline]
     pub const fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -2445,10 +2441,6 @@ pub const fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> {
             debug_assert!(i <= index + 3);
             i
         }
-    }
-#[inline]
-    pub const fn as_bytes(&self) -> &[u8] {
-        unsafe { mem::transmute(self) }
     }
 #[inline]
     pub const unsafe fn as_bytes_mut(&mut self) -> &mut [u8] {

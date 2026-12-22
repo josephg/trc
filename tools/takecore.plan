@@ -66,7 +66,7 @@ PLAN = [
             use iter::{EscapeDebug
             use lossy::
             use crate::char::
-            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode substr_range as_str copy_from_str eq_ignore_case_unnormalized
+            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes substr_range as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
             impl !crate::error::Error for''', change=[('; it is inside {ch:?} (bytes {range:?} of string)', '', 2), ('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
         + write('count', ('', file('str/count.rs')))
