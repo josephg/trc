@@ -24,6 +24,8 @@ derust must produce programs for all of these. A program accepted for one target
 | `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | required, not started (the compiler itself runs there, as a cross-compiler) |
 | `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | required, not started |
 
+- **One compiler binary contains all targets** and writes working programs for each of them, chosen at run time (`--target`), as Zig does.
+  It needs nothing else on the host: no linker, assembler, SDK, sysroot, target libc or separately installed library per target.
 - Every host can compile for every target. The default target is the host. For a given target the output is byte-identical on every host
   and for every `-j`.
 - `usize`/`isize`, pointers, references, layouts, `size_of`, constant evaluation and overflow checks follow the target's pointer width.

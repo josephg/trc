@@ -42,7 +42,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let total = mfile + msize;
     let c0 = cgs[batches[0].worker as usize].code();
     let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
-    let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(crate::macho::HDR) } } else { reserve(total) });
+    let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(crate::macho::HDR) } } else { let p = reserve(total); all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };
     // Headers.

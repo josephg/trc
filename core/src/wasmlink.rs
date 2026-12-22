@@ -126,7 +126,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     if dend > STACK { s.clear(); s.extend([1, 0]); cons(&mut s, STACK); s.push(0xb); leb(&mut s, dend - STACK); d.push(11); leb(&mut d, s.len() + dend - STACK); d.extend(&s); }
     let data = at + d.len();
     let total = data + dend - STACK;
-    let img = Img(reserve(total));
+    let img = Img({ let p = reserve(total); all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     put(0, &o); put(at, &d);
     for i in 0..g.objs.len() {

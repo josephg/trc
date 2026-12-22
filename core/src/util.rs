@@ -20,6 +20,30 @@ pub fn reserve(bytes: usize) -> *mut u8 {
 pub const PAGE: usize = 1 << 16;
 /// Zeroing one huge page costs about as much as this many bytes' worth of faults on small ones.
 const SMALL: usize = 256 << 10;
+#[cfg(target_os = "linux")]
+extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
+const HUGE: usize = 2 << 20;
+/// This thread will soon write about these bytes of a reservation. On Linux one call gets all the pages, instead of a fault for each.
+#[inline]
+pub fn soon_used(p: *mut u8, bytes: usize) {
+    #[cfg(target_os = "linux")]
+    { let s = p as usize & !4095; unsafe { madvise(s as *mut c_void, (p as usize + bytes).next_multiple_of(4096) - s, 23); } } // MADV_POPULATE_WRITE; may fail
+    let _ = (p, bytes);
+}
+/// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the pages, each thread its
+/// own part: faults of several threads close to each other wait for one another, and on a huge page each clears one and all but one are thrown away.
+pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
+    if cfg!(target_os = "linux") && threads > 1 {
+        let mut parts = vec![];
+        for &(p, n) in l {
+            let (mut s, e) = (p as usize, p as usize + n);
+            #[cfg(target_os = "linux")]
+            { let (a, b) = (s.next_multiple_of(HUGE), e & !(HUGE - 1)); if a < b { unsafe { madvise(a as *mut c_void, b - a, 14); } } } // MADV_HUGEPAGE
+            while s < e { let t = e.min((s + 1).next_multiple_of(HUGE)); parts.push((s, t)); s = t; }
+        }
+        crate::par::map(threads, parts.len(), |_| (), |_, i| soon_used(parts[i].0 as *mut u8, parts[i].1 - parts[i].0));
+    }
+}
 /// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written. Linux
 /// backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to pay for one, the first
 /// `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
@@ -28,8 +52,6 @@ pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(bytes, 
 pub fn reserve_more(bytes: usize, sure: usize, more: usize) -> *mut u8 {
     #[cfg(target_os = "linux")]
     {
-        extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
-        const HUGE: usize = 2 << 20;
         let small = if sure >= 2 * SMALL { 0 } else { SMALL };
         if bytes >= HUGE + small {
             let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
@@ -145,6 +167,12 @@ impl<T: Copy> VArr<T> {
     pub fn slice(&self, s: usize, n: usize) -> &[T] {
         debug_assert!(s + n <= self.len());
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
+    }
+    /// Makes the array longer, up to `n` elements. Returns the memory of the new ones, for the caller to write.
+    pub fn lengthen(&self, n: usize) -> (*mut u8, usize) {
+        let old = self.len();
+        self.set_len(n);
+        (unsafe { self.ptr.add(old) } as *mut u8, (n - old) * std::mem::size_of::<T>())
     }
     pub fn set_len(&self, n: usize) {
         assert!(n <= self.cap);

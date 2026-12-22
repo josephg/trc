@@ -313,13 +313,15 @@ pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
     pub fn new() -> Self { let c = 1024; Names { slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, mask: c - 1, n: 0 } }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70% that takes four probes more.
-    pub fn reserve(&mut self, more: usize) {
+    /// Returns its memory if it is new.
+    pub fn reserve(&mut self, more: usize) -> (*mut u8, usize) {
         self.n += more;
         let old = (self.slots, self.mask);
-        if self.n * 3 <= (self.mask + 1) * 2 { return; }
+        if self.n * 3 <= (self.mask + 1) * 2 { return (std::ptr::null_mut(), 0); }
         let c = (self.n * 2).next_power_of_two();
         (self.slots, self.mask) = (reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, c - 1);
         for i in 0..=old.1 { let e = unsafe { *old.0.add(i) }; if e.key != 0 { unsafe { *self.slots.add(self.find((e.key >> 32) as u32, e.key as u32 - 1)) = e; } } }
+        (self.slots as *mut u8, c * std::mem::size_of::<NameSlot>())
     }
     #[inline]
     fn key(&self, i: usize) -> &AtomicU64 { unsafe { AtomicU64::from_ptr(&raw mut (*self.slots.add(i)).key) } }

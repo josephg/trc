@@ -222,7 +222,7 @@ and r30, r100, r1m. The four files of the table give the same bytes at `-j 1`, 3
 annotations needed". The generator writes `Opt::<u32>::None`.
 
 ## 21. Closures and fn values
-Design and the rejected alternatives: docs/design/closures.md. All numbers from the M1, which other work shared; **to be confirmed on leaf**.
+Design and the rejected alternatives: docs/design/closures.md. All numbers from the M1, which other work shared; not repeated on leaf (29 measures all features together).
 
 Programs without closures, instructions at `-j 1` (minimum of 5), PGO builds trained on equal programs. "main" is 137525b, 23a91b4 plus the fix of the layout race.
 
@@ -298,7 +298,7 @@ So equal time is not the target. My estimate of the least for l1-k1 is about 7% 
 
 Closures at K=1 need 7% more instructions than by hand, before 15% (plain). Against b2e0b12, before traits, code without traits takes 1.1-1.6% more cycles, closures included.
 On leaf, only up to 235700f, against main without closures: l1-k1 14.57 -> 12.97 ms (by hand 11.38 -> 10.79), l1-k8 18.58 -> 16.32, l2-k8 20.64 -> 18.30, gen k1 15.51 -> 13.86, gen k8 31.07 -> 27.62, k100 22.38 -> 22.13, m1 228.9 -> 227.9.
-**To be confirmed on leaf:** everything after that commit, above all r100 and r1m at `-j 1` and 8, and the 1% on k100 and m1.
+Measured on leaf since, as part of the whole only: 29.
 
 **A race that produced wrong code.** Looking for output that depends on threads, 4 of 4500 parallel compilations of gen-s1-k1 were wrong, also with older compilers: a layout was stored in two parts (see traits.md, "What several workers share").
 Two runs per file and thread count, as in `tools/check.sh`, miss that nearly always. ThreadSanitizer reports it in a single run, and found a second, harmless one.
@@ -314,7 +314,7 @@ tracked values instead of those that need one: code +5 to +10%.
 lost its own `drop` whenever one of its fields was mentioned. The generator only ever moved values; once it also read, borrowed, matched and
 assigned parts, it found that within minutes, and a bug on main without any `Drop`: a `move` closure that calls a method through a reference to part of a captured
 variable captured that part twice and changed only one copy (`tests/run_closures/parts_by_reference.rs`). Generate uses of a value, not only its life.
-**To be confirmed on leaf:** all times, r100 and r1m at `-j 1` and 8 above all, and k100 and m1 against b2e0b12.
+On leaf: 29 (k100 and m1 against b2e0b12; Drop alone was not measured there).
 **Checked again at the merge** (b081458, M1, PGO as shipped, minimum of 40 runs, 12 for the large files). Time against main before: r100 +1.8%, r1m +1.8%, k100 +1.7%, m1 +1.4%
 at `-j 1`; -0.6%, +0.3%, +0.2%, +1.1% at `-j 8`. Against b2e0b12: **k100 +4.9%, m1 +4.2%** at `-j 1` (limit 5%: used up), +0.8%, +2.9% at `-j 8`.
 Drops against clean-up by hand: k1-s1 14.49 against 13.47 ms (+8%), k8-s1 16.26 against 15.31 (+6%) at `-j 1`, but **6.97 against 5.80 (+20%) and 7.86 against 7.00 (+12%) at
@@ -449,7 +449,7 @@ The features still cost what they did; about as much was saved elsewhere. All ou
 
 **Measuring.** `--reps` keeps threads and memory warm: it hides what a process pays once (threads, `malloc`, faults), which is most of what was found here for `-j 8`.
 Use it to compare code on one thread, and `tools/bench.py` for everything else. A profile limited to one phase of many short runs showed `malloc` at once; total times had pointed to the phase only.
-**To be confirmed on leaf:** all of it. The allocator, the worker threads and the size of the name table have been neither run nor built on Linux.
+On leaf: 29. The allocator had a bug that only showed there.
 
 ## 27. Closing the known gaps
 What was wrongly rejected or accepted, and why. Reference: rustc 1.100.1, `--edition 2021`.
@@ -535,3 +535,82 @@ Size of the chunks (PGO, 20 runs, `-j 8`), 64 KB to 1 MB: r1m 85.7-87.5 ms, m1 5
 **Checked at the merge** (M1, PGO as shipped, load 6-8, minimum of 10-30 runs, ms, before -> after). `-j 8`: r1m 100.4 -> 81.8, m1 60.9 -> 53.7, r100 9.67 -> 9.09, k100 6.85 -> 6.39,
 r100m 16.8 -> 15.2 (by hand 13.9: +9%). `-j 1`: r1m 346 -> 342, m1 251.8 -> 252.8, r100 30.5 -> 30.6, k100 24.6 -> 24.6, macros/k1-s1 5.79 -> 6.03 (+4%). b2e0b12, same runs: k100 24.5 and 7.98, m1 250.3 and 66.4.
 Peak memory on r1m 143 -> 153 MB. 445 programs give the same bytes as before at `-j` 1, 3 and 8, whole and cut into chunks of 40, 777 and 5000 bytes.
+
+## 29. Linux again: a crash, page faults, and what limits 16 threads
+Everything since closures had only run on the Mac. leaf (Ryzen 7950X, Linux 6.8, rustc 1.100.0), PGO, trained on the same programs within each table. "Main" is 69c1a32 with only the
+crash fixed (19e151f), "now" is fdc9bf8.
+
+**What was broken.** It built, and all tests passed, but with several threads nearly every file from 1.3 MB on (r30, r100, r1m, k100, m1, `drop/`, most of `traits/`) crashed or hung. `heap.rs` sorted freed blocks by size
+only, so a block aligned to 16 bytes could be reused for `G`, which is aligned to 128. x86-64 writes such types with aligned vector moves and faults; arm64 does not care, so no test on the Mac could show it.
+The bug is as old as the allocator (e2075de); 730a98b and 91590a0 did not crash in twenty runs of k100, by luck. Now whatever needs more than 16 bytes comes from the system.
+
+**Checked** (now, PGO build on leaf, plain build on the Mac): 1,248 files (all of `tests/`, `target/bench` with traits, macros, drop, closures, generics) at `-j` 1, 2, 3, 8, 16, 32: 7,488 runs, output or error text
+byte-identical to the Mac's. 818 reject tests: same verdicts and messages. `race.py`, 12 files at `-j` 2, 3, 8, 16, 32 for 70 s, 12,566 runs: none wrong. The programs themselves cannot run on leaf.
+
+**Changes**, by `total` (minimum, or median where it says so), leaf:
+
+| Change | Effect | |
+|---|---|---|
+| `-j 1` lexes the file as one chunk, not in pieces of 1 MB: with gaps between the chunks most tokens were outside of the part with huge pages | `-j 1`: k100 -2.3%, r100 -1.9%, m1 -4.2%, r1m -3.0%; M1 0 | kept |
+| `-j` > 1: `MADV_POPULATE_WRITE` for the expected tokens of a chunk, instead of a fault per page | medians `-j 8`: k100 -4%, m1 -3%, r1m -1%; `-j 16`: k100 -7%, m1 -3% | kept |
+| Tables whose size is known (items, names) and the output file: huge pages, and each thread gets its own part of them before anyone writes | r1m -4% at `-j 8`, -7% at 16; m1 -3%, -4% | kept |
+| Each thread keeps generic bodies in 128 KB parts of the arena of its own | r1m -3% at `-j 8`, **-12%** at 16; r100 -6%, -10%; r100m +2%, +1% | kept |
+| Huge pages for those tables without dividing them first | faults -8%, time 0 to +1% at `-j 8` | dropped |
+| `heap.rs` populates 64 KB at a time | 0 | dropped |
+| Expect 5/8 byte of tokens per byte of source, not 1/2; populate the mapped source too | 0 (noisy run) | dropped |
+
+Why the third and fourth help: threads that fault close to each other wait for one another, and on a new huge page each of them clears 2 MB and all but one throw theirs away. That was 27% of the kernel's time for the arena
+and 21% for the output on r1m at `-j 16`. The number of faults alone says little: see the first dropped line.
+
+r1m, millions of cycles in the kernel (user cycles):
+
+| | `-j 1` | 8 | 16 |
+|---|---|---|---|
+| 91590a0 | 181 (1630) | 484 (1907) | 1493 (2788) |
+| main | 231 (1622) | 637 (1906) | 1805 (2838) |
+| now | 200 (1612) | 371 (1845) | 720 (2643) |
+
+**Result**, ms, minimum / median of 21 runs (25 against b2e0b12):
+
+| | `-j 1` 730a98b | 91590a0 | main | now | `-j 8` 730a98b | 91590a0 | main | now |
+|---|---|---|---|---|---|---|---|---|
+| r100 | 28.4 / 28.6 | 28.5 / 28.7 | 29.3 / 29.4 | 28.8 / 28.9 | 9.07 / 9.41 | 9.04 / 9.33 | 7.70 / 7.90 | 7.37 / 7.63 |
+| r1m | 324.7 / 327.8 | 325.5 / 328.2 | 333.8 / 336.4 | 326.1 / 327.2 | 96.2 / 97.2 | 96.4 / 98.1 | 73.5 / 74.0 | 67.2 / 68.1 |
+| k100 | 21.6 / 21.8 | 21.9 / 22.0 | 22.7 / 22.8 | 22.3 / 22.3 | 6.22 / 6.41 | 6.09 / 6.47 | 5.51 / 5.81 | 5.25 / 5.65 |
+| m1 | 222.6 / 223.8 | 224.5 / 225.6 | 237.5 / 238.7 | 228.2 / 229.9 | 54.8 / 55.7 | 55.0 / 56.2 | 45.1 / 45.5 | 42.8 / 43.6 |
+| r100m | (no macros) | 54.4 / 55.1 | 55.6 / 56.0 | 55.1 / 55.5 | | 16.8 / 17.2 | 13.4 / 13.6 | 13.0 / 13.6 |
+
+| against b2e0b12 | `-j 1` b2e0b12 | main | now | `-j 8` b2e0b12 | main | now |
+|---|---|---|---|---|---|---|
+| k100 | 22.4 / 22.5 | 22.3 / 23.2 | 21.9 / 22.0 | 6.64 / 6.95 | 5.53 / 5.80 | 5.24 / 5.58 |
+| m1 | 227.1 / 228.5 | 235.6 / 236.6 | 225.5 / 227.8 | 56.2 / 56.7 | 44.7 / 45.1 | 42.5 / 43.2 |
+
+("Main" was timed in an earlier series than the other columns; the old commits differed by up to 0.5% at `-j 1` and 3% at `-j 8` between the two.) All features together: -2% and -1% at `-j 1`, -21% and -24% at `-j 8`; the limit was +5%. Parallel collection made `-j 8` 9-24% faster than
+91590a0, and `-j 1` 2-6% slower; of that 0-2% are left. On the M1 the four changes are neutral (11-21 runs, all medians within 1.3%, load 3-4).
+
+**16 threads.** Now, minimum total, ms:
+
+| | 1 | 2 | 4 | 8 | 16 on 8 cores | 16 on 16 cores | 32 |
+|---|---|---|---|---|---|---|---|
+| k100 | 24.5 | 14.2 | 8.8 | 5.8 | 4.6 | 5.2 | 5.6 |
+| r100 | 28.6 | 17.1 | 10.7 | 7.2 | 6.5 | 7.3 | 8.1 |
+| r100m | 55.5 | 31.4 | 19.1 | 13.1 | 11.7 | 13.3 | 14.9 |
+| m1 | 229.1 | 126.2 | 70.5 | 42.7 | 35.6 | 35.2 | 32.8 |
+| r1m | 325.5 | 182.7 | 105.2 | 66.7 | 57.4 | 59.0 | 54.7 |
+
+Before the changes 16 threads lost on r100 (7.9 against 7.6 ms at 8) and gained little on r1m (71.0 against 73.6); now 10% and 15%. What still stops it:
+- Two threads on one core share it: 43% more user cycles for the same instructions on r1m.
+- The second half of the cores is on another chiplet. Only m1 and r1m gain from it, at 32 threads; the smaller files lose.
+- Signatures hardly scale: 12.6 ms of r1m at 8 threads, 12.3 at 16. A fifth of the time there.
+- The kernel still takes a fifth of all cycles at 16 threads.
+
+**Left, larger, not started.**
+- *After `total`.* The process as a whole takes longer than `total`: k100 at `-j 8` 7.3 ms against 5.3, r1m 76.8 against 67.2, as measured from outside (starting it included). Part of that is giving memory back at exit
+  (not measured separately). Fewer pages, or an exit that does not make the caller wait, would show there.
+- Signatures: consts, fields and discriminants in parallel.
+- By default threads are not pinned, and 8 of them then take 7-18% longer than on one chiplet. The compiler could pin itself.
+- Grow the parts of the arena, then use huge pages, for programs with macros (r100m has 2,400 more faults with the parts than without).
+- glibc's `realloc` for lists above 64 KB: 69 calls of `mprotect` on r1m at `-j 8`. Not estimated.
+
+**Measuring.** `perf` with call stacks, only the kernel's cycles, sorted by the first function in user space, showed all of the above at once, without kernel symbols (which need root). On leaf use `perf record -N`: without it perf
+copies every binary to `~/.debug`. A crash there leaves a core dump in `/var/lib/systemd/coredump`, and writing it slows the machine for seconds.

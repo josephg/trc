@@ -91,10 +91,12 @@ pub struct Body {
     pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
-    /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
     /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order written.
     pub hops: Vec<(u32, u32)>,
+    /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
     pub paths: Vec<Path>, pub lroot: Vec<u32>, pub ndrops: u32,
+    /// What is left of this thread's part of the arena.
+    room: Option<(*mut u64, usize)>,
 }
 /// A finished body as codegen reads it. That of a generic fn is an exact copy in the shared arena, so that the buffers it was
 /// built in stay with the body pass, already grown and mapped; its instances read it in place, with their own `ltres` and `params`.
@@ -165,7 +167,10 @@ impl Body {
         self.slot_types(g);
         let head = std::mem::size_of::<Kept>() / 8;
         let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.paths) + words(&self.hops);
-        let k = g.arena.alloc(n);
+        // Each thread fills a part of its own, so that their page faults do not meet.
+        const PART: usize = 16 << 10;
+        let (k, left) = match self.room { Some(r) if r.1 >= n => r, _ => { let n = n.max(PART); let p = g.arena.alloc(n); crate::util::soon_used(p as *mut u8, n * 8); (p, n) } };
+        self.room = Some((unsafe { k.add(n) }, left - n));
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),

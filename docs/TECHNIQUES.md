@@ -288,15 +288,17 @@ The rest of the file's last page reads as zeros, and the anonymous reservation c
 
 *Mechanism.* `madvise(MADV_HUGEPAGE)`, applied only to memory that is certain to be written:
 
-- Token buffer: the first `len / 2` bytes. Tokens take about 0.53 bytes per source byte.
+- Token buffer, one thread: the first `len / 2` bytes. Tokens take about 0.53 bytes per source byte. The file is one chunk then, so they lie together.
 - Code buffer of each worker: the first `len / 5 / threads` bytes. Code is about 0.2 bytes per source byte.
-- Arena of generic bodies: everything after the first 2 MB. At most one huge page is then wasted, and only once 512 small pages were needed anyway.
+- Arena of generic bodies, one thread: everything after the first 2 MB. At most one huge page is then wasted, and only once 512 small pages were needed anyway.
 
 If the certain part is at least 2 MB, over-reserve by 2 MB, align the start to 2 MB, and advise `sure & ~(2 MB - 1)` bytes. Otherwise do nothing.
 
 *Effect.* Ryzen, commit `71a626f`, `-j 1`: m1 -4.3 to -5.4%, k100 -1.9 to -2.6%. No change at `-j 8`. For the arena (`6e05bea`): -2.5% on the one-instance generic program and -1.7% with eight instances. No effect on macOS.
 
-*Pitfall.* Advising more memory than is used costs more than it saves, because the kernel must zero 2 MB per fault.
+*Pitfall.* Advising more memory than is used costs more than it saves, because the kernel must zero 2 MB per fault. And threads that touch the same new huge page at once each zero one, of which all but one are thrown away.
+
+*Several threads* (EXPERIMENTS 29). Faults close to each other also wait for one another. So each thread gets the pages for its own part with one `madvise(MADV_POPULATE_WRITE)`: tokens per chunk, 128 KB parts of the arena, and for tables of known size and the output 2 MB pieces on huge pages, divided among the threads before anyone writes. r1m: -9% at `-j 8`, -20% at `-j 16`.
 
 #### 4.1.4 No teardown
 
@@ -947,7 +949,7 @@ The features added 3.9% more instructions on k100, spread thinly over the body p
 
 Repeating a compilation inside one process hides start-up costs such as threads, `malloc` and page faults, which made up most of what was found at `-j 8`. Measure whole processes.
 
-*Not verified on Linux.* The allocator, the worker threads and the new table size have only been run on macOS.
+*On Linux* (EXPERIMENTS 29) the allocator crashed at first: it reused blocks for types that need more alignment, which arm64 does not notice. Fixed; all of this has now been run there, but the changes were not timed one by one.
 
 ---
 

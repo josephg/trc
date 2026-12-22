@@ -22,39 +22,41 @@ From 3 on, every feature is done when it works on all three targets.
 
 
 ## Where things stand
-`core/` (crate `derust`, ~4,800 lines) compiles all of Tier 0 of "Mini", a strict subset of Rust 2021, to signed arm64
-Mach-O executables with no external linker, plus the first part of Tier 1: generic fns, structs, enums, inherent impls,
-turbofish, `size_of::<T>()`, raw pointer `read`/`write`.
+`core/` (crate `derust`, ~12,000 lines) compiles "Mini", a growing strict subset of Rust 2021, to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
+Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
-Speed on `target/bench/m1.rs` (1.57M lines, 55 MB), source file to executable, machine under load:
+It runs on macOS/arm64 and on Linux/x86-64 (there as a cross-compiler: same bytes, but the programs cannot run on `leaf`). There is no x86-64 or wasm backend yet.
 
-| | 1 thread | 8 threads |
-|---|---|---|
-| first working version | 332 ms | 182 ms |
-| build `d7` (before generics) | ~302-312 ms | 68 ms best seen, 80-88 in later runs |
-| `baseline/` (conventional AST compiler) | 626 ms | single-threaded only |
+Speed, PGO, source file to executable, minimum ms. leaf: fdc9bf8, quiet, pinned (EXPERIMENTS 29). M1: the same code, shared machine.
 
-So 2.1x the baseline on one thread, about 7.8x on eight (80 ms vs 626 ms, same interleaved run).
+| | leaf `-j 1` | `-j 8` | `-j 16` | M1 `-j 1` | `-j 8` |
+|---|---|---|---|---|---|
+| `r100` (4.8 MB, traits at real rates) | 28.8 | 7.4 | 6.5 | 30.3 | 9.0 |
+| `r1m` (50 MB, the same) | 326 | 67 | 57 | 358 | 83 |
+| `k100` (no traits) | 22.3 | 5.3 | 4.6 | 24.4 | 6.4 |
+| `m1` (1.57M lines, 55 MB, no traits) | 228 | 43 | 36 | 259 | 55 |
+| `r100m` (closures, `Drop`, macros too) | 55 | 13.0 | 11.7 | 50 | 15.5 |
 
-Checks at the stopping point, all on the current build:
-- 24/24 of `tests/run` + `tests/panic` + the 10k workload, 2/2 `tests/run_generics`, and the 100k workload match rustc.
-- 120/120 random minigen programs match rustc.
-- Output is byte-identical across `-j 1,2,3,8` for k10, k100, m1 (and `-j 1,8` for one generic test).
-- `m1` output was only checked for determinism, not against rustc.
+Against b2e0b12, before traits, all features together cost nothing on leaf (k100 and m1: -2% and -1% at `-j 1`, over 20% faster at `-j 8`); the limit is +5%. `baseline/` (conventional
+AST compiler, one thread) took 851 ms for m1 on leaf with PGO.
+
+Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with rustc, and 1,248 files give the same output or error on both machines at `-j` 1 to 32.
 
 ## Files
 - `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
-- `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
-  pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `par.rs` worker threads;
-  `heap.rs` allocator for short lists; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
-- `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
+- `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
+  pass, with `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
+  `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
+- `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (see "In flight"). `experiments/` one-off measurements.
+- `tests/run*`, `panic`, `spec_*` must behave as with rustc; `reject*`, `spec_*_err` must be rejected (`tests/reject.sh`); `tests/chunks.sh`: the place of the cuts between chunks does not matter.
 - `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
   run against rustc.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
-- `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
+- `tools/race.py COMPILER files..` compiles again and again with several threads and compares the outputs.
+- `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. On Linux give `-c 0-7,16-23` for `-j 16`: above 8 threads it does not pin. `tools/prof.sh compiler file [threads] [lines]`.
 - `tools/leaf.sh COMMIT,COMMIT files..` PGO builds of commits, timed on `leaf`; `--plain`, `--both`.
-- `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`; saved builds `d1`..`d7`; `src_before_generics/`.
+- `target/bench/`: frozen inputs `r30.rs`, `r100.rs`, `r1m.rs` (traits at real rates), `r100c.rs`, `r100cd.rs`, `r100m.rs` (plus closures, `Drop`, macros), `k10.rs`, `k100.rs`, `m1.rs` (no traits), unpacked from `bench/inputs/`; `traits/`, `closures/`, `drop/`, `macros/`, `generics/` stress tests; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
 
@@ -86,6 +88,8 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Repeating the front end costs ~2x repeating codegen, so shared IR should make an extra instance ~3x cheaper than
   recompiling from tokens. Predicted from a proxy, not yet measured on generic code.
 - About a third of body time is first-pass cost (cold branches/caches); ~340 instructions per token at IPC ~2.4.
+- Several threads that write fresh memory close to each other wait in the kernel; on Linux divide it among them first (`util::all_used`, EXPERIMENTS 29).
+- Run every change to memory layout or threads on leaf too: x86-64 faults on misaligned vector moves, arm64 does not.
 - One contended atomic next to hot read-only pointers made parallel signature resolution 3.5x slower.
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
@@ -105,7 +109,6 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
 - `pub use` of something that is only `pub(crate)` is accepted (rustc: E0364, E0365).
 - Diagnostics are minimal and there is no borrow checking.
-- 8-thread timing after generics is unresolved (97 vs 88 ms, noisy machine).
 
 ## In flight
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
@@ -128,7 +131,6 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 ## Ideas not yet tried
 - Add `dyn` and `?` to profile `real` (closures, `Drop` and macros are options of it) when the compiler gets them; their real rates are in SPEC 13.4.
 - Generic-heavy workload from minigen, to test the 3x prediction; then dedup of instances with equal layouts.
-- Traits next (static dispatch through the same instance mechanism), as the next test of the "extends to Rust" goal.
 - Fields, discriminants and consts in parallel (~7 of 85 ms on r1m at 8T).
 - Forward vs backward codegen; registers vs all-in-memory; in-process `MAP_JIT` run mode (avoids the ~240 ms first-run OS
   check on new executables); prebuilt std blob.
