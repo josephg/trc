@@ -69,6 +69,19 @@ impl G {
         }
         end
     }
+    /// The same for a generic parameter with the attributes at `q`: where it starts, or after it.
+    #[cold]
+    pub fn generic_attrs(&self, q: u32) -> u32 {
+        let (mut q, r) = crate::collect::attrs(self, q);
+        if matches!(self.tok(q), k::GT | k::COMMA) { fail(q - 1, "expected something after this attribute"); }
+        if r & OFF == 0 { return q; }
+        let mut d = 0;
+        loop {
+            let t = self.tok(q);
+            match t & 63 { k::COMMA if d == 0 => return q + 1, k::GT | k::SHR if d == 0 => return q, k::LP | k::LB | k::LC => q += t >> 6, k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, _ => {} }
+            q += 1;
+        }
+    }
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
     pub fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
     /// The end of the item at `q`, after its attributes.

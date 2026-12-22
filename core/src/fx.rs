@@ -405,6 +405,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let mut l = vec![];
         while self.p < end {
+            if self.t() == k::HASH { self.elem(); continue; }
             // Names of parameters mean nothing.
             if self.peek(1) == k::COLON && (self.t() & 63 == k::IDENT || self.t() == kw(s::UNDERSCORE)) { self.p += 2; }
             l.push(self.ty());
@@ -450,6 +451,7 @@ impl<'g> Fx<'g> {
         if q == 0 { return; }
         self.p = q + 1;
         loop {
+            if self.t() == k::HASH { self.p = self.g.generic_attrs(self.p); continue; }
             let t = self.t();
             self.p += 1;
             if t & 63 != k::LIFE && t & 63 != k::IDENT { break; }
@@ -899,6 +901,7 @@ impl<'g> Fx<'g> {
         let bad = |m: &str| fail(f.sig - 1, format!("method `{}` {m}", g.name(f.name)));
         if tf.np - tf.nig != f.np - f.nig { bad("has the wrong number of type parameters for its trait"); }
         if tf.has_self != f.has_self { bad("and its declaration in the trait differ in `self`"); }
+        if tf.cabi != f.cabi { bad("has an incompatible type for its trait: one of them is `extern \"C\"`"); }
         if tf.nparams != f.nparams { bad("has the wrong number of parameters for its trait"); }
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((f.nig..f.np).map(|i| t::PARAM0 + i as u32));
@@ -1796,6 +1799,21 @@ impl<'g> Fx<'g> {
     }
     fn group_skip(&mut self) -> u32 { self.p += (self.t() >> 6) + 1; self.p }
 
+    /// Reads attributes in front of an element of a list, and skips it if they cut it out, and so on.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn elem(&mut self) {
+        while self.t() == k::HASH {
+            let (q, r) = crate::collect::attrs(self.g, self.p);
+            self.p = q;
+            if matches!(self.t() & 63, k::RP | k::RB | k::RC | k::COMMA) { self.err("expected something after this attribute"); }
+            if r & crate::collect::OFF == 0 { return; }
+            loop {
+                match self.t() & 63 { k::RP | k::RB | k::RC | k::EOF => return, k::COMMA => { self.p += 1; break; } k::LP | k::LB | k::LC | k::NTO => self.p += (self.t() >> 6) + 1, k::PATH if self.at_lt(1) => self.p = self.g.skip_angles(self.p + 1), _ => self.p += 1 }
+            }
+        }
+    }
+
     // ---- calls
     /// Evaluates one argument for a parameter of type `pt`, queueing its registers.
     fn arg(&mut self, pt: Ty) {
@@ -1834,6 +1852,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let mut obliged = false;
         for i in skip..fun.nparams {
+            if self.t() == k::HASH { self.elem(); }
             if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
@@ -1841,6 +1860,7 @@ impl<'g> Fx<'g> {
             self.arg(pt);
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
+        if self.t() == k::HASH { self.elem(); }
         if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
         // The expected type is only a hint, so it comes last, for results nothing else determines.
@@ -2311,6 +2331,7 @@ impl<'g> Fx<'g> {
                 s::UNDERSCORE if self.peek(1) == k::EQ => self.destructure(tk, tk + 1),
                 _ => self.err("expected expression"),
             },
+            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if r & crate::collect::OFF != 0 { self.err("removing an expression is not supported in this position"); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }
@@ -2461,6 +2482,7 @@ impl<'g> Fx<'g> {
         let mut cnt = 0;
         let mut guess = 0;
         while self.p < end {
+            if self.t() == k::HASH { self.elem(); continue; }
             if self.eat(k::DOT2) {
                 let b = self.expr(ty, ND);
                 let b = if self.sh(b.ty) == t::NEVER { self.coerce(b, ty) } else { self.must(ty, b.ty); b };
@@ -2493,6 +2515,7 @@ impl<'g> Fx<'g> {
         if self.g.tok(end + 1) == k::EQ && self.takes_apart(self.p) { return self.destructure(self.p, end + 1); }
         self.p += 1;
         if self.p == end { self.p += 1; return Self::unit(); }
+        if self.t() == k::HASH && crate::collect::attrs(self.g, self.p).1 & crate::collect::OFF != 0 { self.err("unsupported: `cfg` that removes the first element of a tuple"); }
         let ns = std::mem::replace(&mut self.nostruct, false);
         // Tuple or parenthesised? The comma after the first element tells. Only if a tuple is expected,
         // which either could be, must that be known before parsing it.
@@ -2510,6 +2533,7 @@ impl<'g> Fx<'g> {
             let mut fix = vec![];
             let mut off = 0u64;
             while self.p < end {
+                if self.t() == k::HASH { self.elem(); continue; }
                 let i = tys.len() as u32;
                 let mut et = NONE;
                 if known { let Tk::Tuple(a, n) = self.g.tys[w as usize] else { unreachable!() }; if i >= n { self.err("tuple has too many elements"); } et = self.g.tylist[(a + i) as usize]; }
@@ -2576,6 +2600,7 @@ impl<'g> Fx<'g> {
         let (ds, v) = self.aggdst(NONE, dst);
         let mut n = 0u32;
         while self.p < end {
+            if self.t() == k::HASH { self.elem(); continue; }
             let ne = self.norm(el, false);
             let d = if n == 0 { Dst { p: ds.p, off: ds.off } } else if self.conc(ne) { Dst { p: ds.p, off: ds.off + n * self.g.layout(ne).size } } else { let q = self.addr(ds.p, ds.off); let i = self.imm(n as i64); Dst { p: self.e2(op::ELEM, ne, q, i), off: 0 } };
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
@@ -2783,7 +2808,7 @@ impl<'g> Fx<'g> {
         let out = self.label();
         let ns = std::mem::replace(&mut self.nostruct, false);
         while self.p < end {
-            if self.t() == k::HASH { self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end)); continue; }
+            if self.t() == k::HASH { if self.peek(1) == k::BANG && self.g.tok(self.p - 1) & 63 == k::LC { self.p = crate::collect::inner(self.g, self.p).0; continue; } self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end)); continue; }
             let f = self.label();
             let mark = self.undo.len();
             self.bind_base = mark;
@@ -3420,6 +3445,7 @@ impl<'g> Fx<'g> {
                 if nx == k::LP && kind != 1 || nx == k::LC && kind == 1 && self.t() & 63 != k::INT && self.t() != k::DOT2 { self.err("wrong kind of pattern for this constructor"); }
                 let mut cnt = 0;
                 while self.p < end {
+                    if self.t() == k::HASH { self.elem(); continue; }
                     if self.eat(k::DOT2) { cnt = n; break; }
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
@@ -3590,6 +3616,7 @@ impl<'g> Fx<'g> {
         let base = out.len();
         let mut n = 0;
         while self.p < end {
+            if self.t() == k::HASH { self.elem(); continue; }
             if n == 255 { self.err("too many parameters"); }
             if n == 0 && fun.self_ty != NONE {
                 let q = self.p;
@@ -3665,6 +3692,7 @@ impl<'g> Fx<'g> {
             pls.push(v);
         }
         for i in 0..fun.nparams {
+            if self.t() == k::HASH { self.elem(); }
             let ty = ptys[i as usize];
             let v = pls[i as usize];
             if i == 0 && fun.has_self { while self.t() != k::COMMA && self.t() != k::RP { self.p += 1; } let n = self.bsym(self.p - 1, s::SELF); self.push_var(n, ty, v); if self.dr { self.declare(ty, v, true); } self.eat(k::COMMA); continue; }

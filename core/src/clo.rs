@@ -303,6 +303,7 @@ impl Fx<'_> {
     /// Evaluates arguments up to the `)`.
     fn args_from(&mut self, ps: &[Ty]) {
         for (i, &pt) in ps.iter().enumerate() {
+            if self.t() == k::HASH { self.elem(); }
             if self.t() == k::RP { self.err("this function takes more arguments"); }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
@@ -403,6 +404,7 @@ impl Fx<'_> {
         if !self.eat(k::OROR) {
             self.want(k::OR, "`|`");
             while !self.eat(k::OR) {
+                if self.t() == k::HASH { self.elem(); }
                 pats.push(self.p);
                 loop { let t = self.t(); match t & 63 { k::COLON | k::COMMA | k::OR => break, k::LP | k::LB | k::LC => { self.group_skip(); } k::PATH if self.at_lt(1) => self.p = g.skip_angles(self.p + 1), k::EOF | k::SEMI | k::RP | k::RC | k::RB | k::OROR => self.err("expected `|`"), _ => self.p += 1 } }
                 let e = eps.as_ref().and_then(|l| l.get(tys.len()).copied());
