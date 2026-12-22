@@ -60,6 +60,13 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `CHUNK=n` (bytes per chunk; tests/chunks.sh).
 - Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored; the frozen inputs are in git as `bench/inputs/*.xz`.
 
+## Keeping the machine alive
+On 2026-12-22 an endless loop in several copies of an unmerged build filled 88 GB of swap and the Mac had to be restarted. Since then:
+- `tools/memguard.py -d SCRATCH` runs in the background whenever tests or fuzzers run on the Mac. It kills programs of this project above 3 GB, and orphans.
+- A time limit must hold for the children too: `ulimit -t 20` in the shell that starts them survives the death of the script, a `timeout=` in Python does not.
+- A program that hangs or grows is looked at in one copy, never in a stress loop. Stress tests of unmerged builds run on `leaf`, or on the Mac with at most 2 at a time.
+- The compiler gives up when a single list passes 2 GB (`heap.rs`).
+
 ## Benchmarking
 **Inputs.** Decide on performance with `r100` and `r1m`: traits and generics at the rates of real Rust (SPEC 13.4). `k100` and `m1` are the trait-free
 control, also needed to compare with older results. The files in `target/bench/traits` are deliberately trait-heavy: a stress test, not a basis for decisions.
