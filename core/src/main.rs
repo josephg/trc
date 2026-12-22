@@ -165,7 +165,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool, cfgs: &[String]) 
         for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
         for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (1, 12), (2, 13), (4, 14), (8, 15), (8, 15), (1, 8), (2, 9), (4, 10), (8, 11), (8, 11), (u32::MAX, 0)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
         for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
-        g.modules.push(Module::default());
+        for _ in 0..=ROOT { g.modules.push(Module::default()); }
         g.objs.push(Box::into_raw(Box::new(Obj { bytes: vec![], relocs: vec![], align: 1, cst: false })));
         // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
         let own = Trait { name: lex::s::COPY, module: 0, gt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, nb: 1, state: 2, sized: true };
@@ -178,7 +178,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool, cfgs: &[String]) 
         g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
         let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0 }));
         g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
-        let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true }));
+        let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, vis: 0 }));
         g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
         for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, ..g.fns[FCLONE as usize] }); }
         g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
@@ -288,7 +288,7 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     }
     fx.nolazy = false;
     let base = g.tylist.extend(&out);
-    for f in fs { g.fns.at(f).params += base; }
+    for f in fs { let f = g.fns.at(f); f.params += base; }
     if !fx.sigf.is_empty() {
         let base = g.bounds.extend(&fx.sigb);
         for &(f, b, n) in &fx.sigf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (base + b, n as u16); }
@@ -402,7 +402,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let id = im.id;
     let mut items = vec![0; (t.nf + t.nc + t.nt) as usize];
     let b0 = g.bounds.extend(&l);
-    for &(n, x) in g.items(im) {
+    for &(n, x, _) in g.items(im) {
         let tx = { let e = g.names.get(TROWN | tr, n); if dk(x) == d::ATYPE { e.ty } else { e.val } };
         if tx == 0 || dk(tx) != dk(x) { fail(im.ty_tok, format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
         match dk(x) {
@@ -496,10 +496,11 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
     fx.reset(); (fx.module, fx.self_ty) = (im.module, g.trargs(ti.tr, &ti.args)[0]);
     if im.gt != 0 { fx.generics(im.gt, 0, false); }
     fx.enter_impl(im, ti.tr, ti.args);
-    for &(n, x) in g.items(im) {
+    for &(n, x, _) in g.items(im) {
         if dk(x) != d::ATYPE { continue; }
         fx.p = di(x) as u32;
         let ty = fx.ty();
+        g.check_area(ti.tr, ti.args, ty, fx.p - 1);
         if ty == t::STR { fail(fx.p - 1, "the size of `str` is not known, as an associated type must be"); }
         if g.tok(fx.p) != lex::k::SEMI { fail(fx.p, "expected `;`"); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);
@@ -562,8 +563,8 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
     if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) { fail(im.ty_tok, "impl target must be a struct or enum"); }
     let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else { ty };
-    for &(n, x) in g.items(im) {
-        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
+    for &(n, x, vis) in g.items(im) {
+        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
         let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
         if !g.names.at(TYOWN | owner, n).define(1, y, 0) { clash.push((owner, n, x)); }
     }
@@ -646,13 +647,15 @@ fn signatures(g: &'static G, threads: usize) {
         while p < end {
             p = g.present(p, end, |q| g.skip_elem(q, end, true));
             if p >= end { break; }
-            if g.tok(p) == lex::kw(lex::s::PUB) { p += 1; if g.tok(p) & 63 == lex::k::LP && matches!(g.tok(p + 1), x if x == lex::kw(lex::s::CRATE) || x == lex::kw(lex::s::SUPER) || x == lex::kw(lex::s::SELF) || x == lex::kw(lex::s::IN)) { p += (g.tok(p) >> 6) + 1; } }
+            // Fields of variants are as visible as the enum.
+            let vis = if a.kind != 3 { collect::vis_at(g, m, &mut p) } else if g.tok(p) == lex::kw(lex::s::PUB) { fail(p, "visibility qualifiers are not permitted here") } else { 0 };
             let name = if kind == 0 { if g.tok(p) & 63 != lex::k::IDENT || g.tok(p + 1) != lex::k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { n };
             if gt != 0 { fx.enter_adt(a); } else { fx.reset(); }
             (fx.p, fx.module, fx.self_ty) = (p, m, if gt == 0 { ty } else { NONE });
             let fty = fx.ty();
             if kind == 0 { for j in first..first + n { if g.fields[j as usize].name == name { fail(p - 2, "field is already declared"); } } }
-            g.fields.push(Field { name, ty: fty, off: 0 });
+            let leak = g.hidden(fty, if a.kind == 3 { a.vis } else { vis }).is_some();
+            g.fields.push(Field { name, ty: fty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
             n += 1; p = fx.p;
             if p < end { if g.tok(p) != lex::k::COMMA { fail(p, "expected `,`"); } p += 1; }
         }

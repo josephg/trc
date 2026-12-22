@@ -814,11 +814,11 @@ impl<'g> X<'g> {
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && g.first(self.module, g.tok(a) >> 6, 0) == 0 { return (core(), q, q + 2); } }
-            let mut x = g.first(self.module, g.tok(a) >> 6, 0);
+            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || g.first(self.module, g.tok(a) >> 6, 0) == 0) { return (core(), q, q + 2); } }
+            let mut x = if a != p { g.names.get(0, g.tok(a) >> 6).ty } else { g.first(self.module, g.tok(a) >> 6, 0) };
             a += 2;
-            while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { mkdef(d::MOD, g.modules[di(x)].parent) } else { g.member(x, t >> 6, 0) }; a += 2; }
-            if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, self.module, q)) } else { std::ptr::null() }
+            while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, self.module) }; a += 2; }
+            if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, self.module, q).0) } else { std::ptr::null() }
         };
         (m, q, q + 2)
     }
@@ -1184,10 +1184,10 @@ pub const PTOKS: usize = 4096;
 const NEAR: u32 = 4096;
 impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
-    fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> Def {
-        let e = self.names.get(x, MACSYM | sym);
-        if e.ty != 0 && !self.is_visible(e.tvis, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
-        self.lookup(x, MACSYM | sym, 0)
+    fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
+        let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
+        if !self.sees(v, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
+        (r, v)
     }
     /// The `side` word of a token in an expansion.
     #[inline]
@@ -1258,7 +1258,7 @@ impl G {
         self.new_text(&v)
     }
     fn module_path(&self, m: u32) -> String {
-        if m != 0 { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        if m != ROOT { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         std::path::Path::new(&self.path).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))
     }
     pub fn tok_text(&self, t: u32) -> String {
@@ -1354,22 +1354,24 @@ pub fn macro_imports(g: &G) -> bool {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
         if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 { continue; }
+        let mut v = 0;
         let x = if im.up == 0 {
             let mut x = g.lookup(im.module, MACSYM | sym, 0);
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && (l.0 >= g.x0) == (tk >= g.x0)).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
-            if dk(cur) == d::MOD { g.mac_at(di(cur) as u32, sym, im.module, tk) } else { 0 }
+            if dk(cur) == d::MOD { let x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); x } else { 0 }
         };
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;
         if old == x { continue; }
         if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
-        // `pub use` as opposed to `pub(crate) use`
-        if im.up == 0 && g.tok(tk - 1) == kw(s::USE) && g.tok(tk - 2) == kw(s::PUB) && !macs.list[di(x)].exported { fail(tk, format!("`{}` is only public within the crate, and cannot be re-exported outside", g.name(sym))); }
+        // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
+        let own = if im.up != 0 { v } else if macs.list[di(x)].exported { 0 } else { ROOT };
+        let vis = if g.is_visible(own, im.vis) { im.vis } else { own };
         g.names.get_mut().reserve(1);
-        g.names.at(im.module, MACSYM | im.name).define(0, x, im.vis); macs.paths.set(im.name as usize, 1); any = true;
+        g.names.at(im.module, MACSYM | im.name).define(0, x, vis); macs.paths.set(im.name as usize, 1); any = true;
     }
     any
 }

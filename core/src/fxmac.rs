@@ -151,7 +151,7 @@ impl<'g> Fx<'g> {
         self.p = after;
     }
     /// Is the path at the cursor one to a macro?
-    fn at_mac_path(&self) -> bool { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
+    pub(super) fn at_mac_path(&self) -> bool { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
     /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
     /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
