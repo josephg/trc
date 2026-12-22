@@ -194,9 +194,11 @@ impl Fx<'_> {
         self.unify(ty, t);
         if !self.pending.is_empty() { self.poll(true); }
     }
-    /// `&pat` or `&mut pat` for a value of unknown type; the cursor is after that.
+    /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
+    fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
+    /// `&pat` or `&mut pat` for a value of unknown type.
     #[cold]
-    fn ref_shape(&mut self, ty: Ty) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, if self.g.tok(self.p - 1) == kw(s::MUT) { MUTREF } else { REF }); self.unify(ty, r); r }
+    fn ref_shape(&mut self, ty: Ty, m: u32) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, m); self.unify(ty, r); r }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
         if crate::par::here() < self.low { self.deep(); }
         let t = self.t();
@@ -205,14 +207,14 @@ impl Fx<'_> {
             k::KW if t == kw(s::REF) || t == kw(s::MUT) => {
                 let m;
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
-                let q = self.p; let n = self.ident(); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
+                let q = self.p; let n = self.ident(); self.no_shadow(q, n); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
             k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
-                self.p += 1; self.eat(kw(s::MUT));
+                self.p += 1; let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let q = self.p;
                 let mut e = e;
-                for _ in 0..if t == k::ANDAND { 2 } else { 1 } { let ty = self.sh(e.ty); let ty = if self.is_var(ty) { self.ref_shape(ty) } else { ty }; if mods(ty) == 0 { self.err("expected reference in pattern"); } e = self.deref(e); }
+                for &m in &[REF, m][(t != k::ANDAND) as usize..] { let ty = self.sh(e.ty); let ty = if self.is_var(ty) { self.ref_shape(ty, m) } else { ty }; if mods(ty) == 0 || self.der(ty).0 != m { let m = format!("mismatched types: expected `{}`, found a reference pattern", self.tn(ty)); self.err(m); } e = self.deref(e); }
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0 && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ)) && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID) && self.g.tok(self.p - 1) & 63 != k::RP && self.g.tok(self.p - 1) & 63 != k::RC && self.g.tok(q + 1) != k::AT { fail(q, "the range pattern here has ambiguous interpretation"); }
             }

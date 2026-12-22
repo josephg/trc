@@ -669,6 +669,8 @@ impl<'g> Collect<'g> {
                 k::STAR => { self.p += 1; if up == 0 { fail(tk, "bare glob"); } return self.import(up, 0, vis, GLOB); }
                 k::LC => {
                     let end = self.p + (t >> 6); self.p += 1;
+                    // `a::{}`: there must be an `a`.
+                    if self.p == end && up != 0 && self.g.tok(self.o.steps[up as usize - 1].tok) & 63 == k::IDENT { self.import(up, s::UNDERSCORE, vis, TYPE_ONLY); }
                     while self.p < end { self.use_tree(up, vis); if self.p < end { self.want(k::COMMA, "`,`"); } }
                     self.p = end + 1; return;
                 }

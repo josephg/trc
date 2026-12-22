@@ -441,7 +441,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                     while CLASS[at!(p) as usize] & 1 != 0 { p += 1; }
                     let mut sym = 0;
                     if matches!(at!(p), b'\'' | b'#' | 128..) && !(at!(p) == b'#' && !syms.strict) {
-                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; }
+                        if at!(p) == b'#' && p == st + 2 && d == b'r' && named(src, p + 1) { (sym, p) = raw_name(src, p + 1, syms)?; if sym < NKW { sym = syms.intern(key_of(src, st + 1, p - st - 1), st as u32 + 1); } } // `'r#loop` is another than `'loop`, which nothing may be called
                         else if at!(p) == b'#' { return Err(LexErr(st, PREFIX)); }
                         else if at!(p) == b'\'' { return Err(LexErr(st, ONE)); }
                         // Else the name goes on, see `wide`.

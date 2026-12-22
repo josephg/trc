@@ -159,16 +159,17 @@ fn derives(g: &'static G) {
         }
     }
 }
+/// `f` of each associated type in `t` that depends on parameters.
+fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
+    match g.tys[(t & BASE) as usize] {
+        Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
+        Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
+        Tk::Tuple(a, n) | Tk::App(_, a, n) => for e in g.tylist.slice(a as usize, n as usize) { projs(g, *e, f); },
+        _ => {}
+    }
+}
 /// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
 fn derived_bounds(g: &'static G, from: usize) {
-    fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
-        match g.tys[(t & BASE) as usize] {
-            Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => projs(g, e, f),
-            Tk::Tuple(a, n) | Tk::App(_, a, n) => for e in g.tylist.slice(a as usize, n as usize) { projs(g, *e, f); },
-            _ => {}
-        }
-    }
     for i in from..g.timpls.len() {
         let im = g.timpls[i];
         if im.np == 0 { continue; }
@@ -787,6 +788,51 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if fx.builtin(COPY, t) != 2 { fail(im.tok, format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t))); } }
     }
 }
+/// What derives `Copy` or `Clone` must have fields that are that, given that its parameters are.
+fn derived_copies(g: &'static G, fx: &mut fx::Fx) {
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
+        for tr in [COPY, CLONE] {
+            if a.derive >> tr & 1 == 0 || a.nf == 0 { continue; }
+            fx.enter_wf(a.b0, a.nb, None);
+            if a.np != 0 { let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect(); for f in g.fields.slice(a.f0 as usize, a.nf as usize) { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } fx.assume_all(&l); }
+            for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
+                let t = fx.nz(f.ty);
+                if tr == CLONE { fx.demand(CLONE, t, a.tok - 1); } else if fx.builtin(COPY, t) != 2 { fail(a.tok - 1, format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t))); }
+            }
+        }
+    }
+}
+/// Each type parameter of a type must occur in it, and not only as an argument for one that does not.
+fn occur(g: &G) {
+    let b = g.base.adts as usize;
+    if (b..g.adts.len()).all(|i| g.adts[i].np == 0) { return; }
+    let mut seen = vec![0u64; g.adts.len() - b];
+    fn of(g: &G, seen: &[u64], t: Ty) -> u64 {
+        if t & BASE < t::NPRIM || !g.hasv(t) { return 0; }
+        let all = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | of(g, seen, *t));
+        match g.tys[(t & BASE) as usize] {
+            Tk::Param(i) => 1 << i,
+            Tk::App(d, a, n) if d >= g.base.adts => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize])),
+            Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => of(g, seen, e),
+            _ => 0,
+        }
+    }
+    loop {
+        let mut more = false;
+        for i in b..g.adts.len() { let a = &g.adts[i]; if a.np != 0 { let m = g.fields.slice(a.f0 as usize, a.nf as usize).iter().fold(seen[i - b], |m, f| m | of(g, &seen, f.ty)); more |= m != seen[i - b]; seen[i - b] = m; } }
+        if !more { break; }
+    }
+    for i in b..g.adts.len() {
+        let a = &g.adts[i];
+        if a.np == 0 || seen[i - b].count_ones() == a.np || i as u32 == g.lang[La::PHANTOM as usize] { continue; }
+        // `F: Fn() -> T` says what `T` is, if there is an `F`.
+        let any = vec![!0; seen.len()];
+        for _ in 0..a.nb { for x in g.bounds.slice(a.b0 as usize, a.nb as usize) { if x.tr & BIND != 0 { let (k, v) = g.pair(x.args); if of(g, &any, k) & !seen[i - b] == 0 { seen[i - b] |= of(g, &any, v); } } } }
+        let mut n = 0;
+        g.generics(a.gt, |sym, q| { if seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) { fail(q, format!("type parameter `{}` is never used", g.name(sym))); } n += 1; });
+    }
+}
 /// The bounds of an impl of `Drop` must follow from those of the type.
 fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
@@ -977,6 +1023,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("impls");
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
+    occur(g);
     subt("fields");
     if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }
@@ -999,8 +1046,12 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2) { well_formed(g, &mut fx); }
     if *g.dr { drop_bounds(g, &mut fx); }
+    derived_copies(g, &mut fx);
     if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }
-    if !lib { let mf = g.fns[*g.main as usize]; if mf.nparams != 0 || mf.ret != t::UNIT { fail(mf.sig, "`main` must take no arguments and return `()`"); } }
+    if !lib { let mf = g.fns[*g.main as usize]; 
+        if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
+        if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
+        if mf.nparams != 0 || mf.ret != t::UNIT && mf.ret != t::NEVER { fail(mf.sig, "`main` must take no arguments and return `()`"); } }
     *g.nstr0.get_mut() = g.objs.len() as u32;
     ceval::all(g);
     let sync = g.lang[La::SYNC as usize];
