@@ -1,7 +1,7 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
 use crate::util::*;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
 
 macro_rules! kinds { ($($n:ident)*) => { #[allow(non_camel_case_types, clippy::upper_case_acronyms)] #[repr(u32)] enum K_ {$($n),*} pub mod k { use super::K_; $(pub const $n: u32 = K_::$n as u32;)* } } }
 kinds! { EOF IDENT KW INT INTBIG CHAR BYTE STR BSTR LIFE
@@ -43,8 +43,9 @@ pub const fn kw(sym: u32) -> u32 {
 /// Lock-free symbol table. Names of up to 8 bytes are their own key (exact); longer ones use a
 /// 63-bit hash with the top bit set. Ids are dense but schedule-dependent: never order by them.
 pub struct Syms {
-    slots: *mut Slot,
-    mask: u64,
+    slots: AtomicPtr<Slot>, // these two change only in `grow`
+    mask: AtomicU64,
+    solo: bool,
     next: AtomicU32,
     pub names: VArr<u32>,
     pub full: std::sync::atomic::AtomicBool,
@@ -57,13 +58,15 @@ struct Slot {
 unsafe impl Sync for Syms {}
 unsafe impl Send for Syms {}
 impl Syms {
-    pub fn new(src_len: usize, scale: usize) -> Self {
+    /// `solo`: only one thread will add symbols, so the table can grow in place. Otherwise it reports `full`.
+    pub fn new(src_len: usize, scale: usize, solo: bool) -> Self {
         let cap = (src_len / 400 * scale).max(4096).next_power_of_two();
         let t = Syms {
-            slots: reserve(cap * 16) as *mut Slot,
-            mask: cap as u64 - 1,
+            slots: AtomicPtr::new(reserve(cap * 16) as *mut Slot),
+            mask: AtomicU64::new(cap as u64 - 1),
+            solo,
             next: AtomicU32::new(0),
-            names: VArr::new(cap + 1),
+            names: VArr::new(if solo { src_len + PRE.len() + 2 } else { cap + 1 }),
             full: false.into(),
         };
         for (i, n) in PRE.iter().enumerate() {
@@ -76,11 +79,30 @@ impl Syms {
     pub fn count(&self) -> usize {
         self.next.load(Relaxed) as usize
     }
+    /// Moves to a table four times the size. Ids stay the same.
+    #[cold]
+    #[inline(never)]
+    fn grow(&self) {
+        let (old, n) = (self.slots.load(Relaxed), self.mask.load(Relaxed) + 1);
+        let new = reserve(n as usize * 4 * 16) as *mut Slot;
+        for i in 0..n as usize {
+            let s = unsafe { &*old.add(i) };
+            let key = s.key.load(Relaxed);
+            if key == 0 { continue; }
+            let mut i = key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
+            let d = loop { let d = unsafe { &*new.add((i & (n * 4 - 1)) as usize) }; if d.key.load(Relaxed) == 0 { break d; } i += 1; };
+            d.key.store(key, Relaxed);
+            d.id.store(s.id.load(Relaxed), Relaxed);
+        }
+        self.slots.store(new, Relaxed);
+        self.mask.store(n * 4 - 1, Relaxed);
+    }
     #[inline]
     pub fn intern(&self, key: u64, off: u32) -> u32 {
         let mut i = key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
         loop {
-            let s = unsafe { &*self.slots.add((i & self.mask) as usize) };
+            let mask = self.mask.load(Relaxed);
+            let s = unsafe { &*self.slots.load(Relaxed).add((i & mask) as usize) };
             let cur = s.key.load(Acquire);
             if cur == key {
                 loop {
@@ -100,7 +122,13 @@ impl Syms {
                     continue;
                 }
                 let id = self.next.fetch_add(1, Relaxed);
-                if id as u64 > self.mask / 4 * 3 {
+                if id as u64 > mask / 4 * 3 {
+                    if self.solo {
+                        self.names.set(id as usize, off);
+                        s.id.store(id + 1, Release);
+                        self.grow();
+                        return id;
+                    }
                     self.full.store(true, Relaxed);
                     s.id.store(1, Release);
                     return 0;

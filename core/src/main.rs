@@ -121,7 +121,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         }
     } else { chunks.push((0, len, 0)); }
     let mut scale = 1;
-    let mut syms = lex::Syms::new(len, scale);
+    let mut syms = lex::Syms::new(len, scale, chunks.len() == 1);
     let mut lexerr = None;
     loop {
         let res: Vec<Mutex<Option<(usize, lex::Loose)>>> = chunks.iter().map(|_| Mutex::new(None)).collect();
@@ -130,7 +130,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
         if chunks.len() == 1 { match lex::lex(&src, 0, len, toks, &syms, None, None) { Ok(n) => chunks[0].2 = n, Err(e) => { if !syms.full.load(Relaxed) { lexerr = Some(e); } } } } else {
             par(threads.min(chunks.len()), |_| loop { let i = next.fetch_add(1, Relaxed); if i >= chunks.len() { break; } let (s, e, _) = chunks[i]; let mut l = lex::Loose::default(); if let Ok(n) = lex::lex(&src, s, e, unsafe { (tp as *mut u32).add(s + i) }, &syms, None, Some(&mut l)) { *res[i].lock().unwrap() = Some((n, l)); } });
         }
-        if syms.full.load(Relaxed) { scale *= 8; syms = lex::Syms::new(len, scale); lexerr = None; continue; }
+        if syms.full.load(Relaxed) { scale *= 8; syms = lex::Syms::new(len, scale, chunks.len() == 1); lexerr = None; continue; }
         if chunks.len() == 1 || stitch(toks, &mut chunks, res.into_iter().map(|r| r.into_inner().unwrap()).collect()) { break; }
         chunks = vec![(0, len, 0)];
     }
