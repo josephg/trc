@@ -183,16 +183,17 @@ def auxiliary(t, shim):
             if p not in done:
                 done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)
                 if u.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"|^\s*extern crate proc_macro', u.src, re.M): return ('gap', 'proc macros')
+                if u.skip: return ('skip', u.skip)
+                m = re.search(r'^\s*#!\[crate_name\s*=\s*"(\w+)"', u.src, re.M); name = m.group(1) if m else os.path.basename(p)[:-3].replace('-', '_')
                 deps = build(u, top)
                 if isinstance(deps, tuple): return deps
                 # rustc finds those built before in the same directory
-                deps = sum((['--extern', '='.join(x)] for x in done.values() if x), []) + deps
+                deps = sum((['--extern', '='.join(x)] for x in done.values() if x and x[0] != name), []) + deps
                 src = p
                 if shim:
                     import upstream_shim
                     new = upstream_shim.apply(u.src)
                     if new is not None: src = os.path.join(d, f'shim{len(done)}.rs'); open(src, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
-                m = re.search(r'^\s*#!\[crate_name\s*=\s*"(\w+)"', u.src, re.M); name = m.group(1) if m else os.path.basename(p)[:-3].replace('-', '_')
                 lib = os.path.join(d, f'{len(done)}-{name}')
                 kind, msg, line, *_ = compile_(u, src, args + ['--crate-type', 'lib', '--crate-name', name] + deps, out=lib)
                 if kind != 'ok': return ('gap' if kind == 'error' else 'wrong-' + kind, f'in {os.path.basename(p)}: {msg}')

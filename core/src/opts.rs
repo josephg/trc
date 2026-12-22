@@ -26,7 +26,7 @@ pub fn error(msg: &str, at: &str) {
 }
 /// Tells that `file` is written.
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
-fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(2) }
+fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--time]";
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
@@ -157,7 +157,7 @@ pub fn parse(args: &[String]) -> Opts {
         externs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
-    if o.name.is_empty() || !o.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') || o.name.as_bytes()[0].is_ascii_digit() { if lib || has("--crate-name") { bad(format!("invalid crate name `{}`", o.name)); } }
+    if o.name.is_empty() || !o.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') { if lib || has("--crate-name") { bad(format!("invalid crate name `{}`", o.name)); } }
     for e in all("--extern") {
         // `[priv,noprelude,..:]name[=file]`
         let (n, f) = e.split_once('=').unwrap_or((e, ""));

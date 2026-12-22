@@ -493,7 +493,7 @@ impl<'g> Collect<'g> {
                     let more = self.t() == k::PATH;
                     if !only { self.o.steps.push(Step { up, sym, tok: tk }); up = self.o.steps.len() as u32; }
                     if more { self.p += 1; continue; }
-                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { self.o.steps[up as usize - 1].sym };
+                    let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else { let l = self.o.steps[up as usize - 1]; if self.g.tok(l.tok) & 63 == k::KW { fail(tk, "imports of a crate root or a parent module need to be explicitly named: `use .. as name`"); } l.sym };
                     return self.import(up, name, vis, if only || name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
                 }
                 _ => fail(tk, "expected path"),
