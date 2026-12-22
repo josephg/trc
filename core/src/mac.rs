@@ -111,8 +111,12 @@ macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p
 pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"), ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
     ("decl_macro", DECL, "`macro` is experimental"), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
     ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"), ("impl_restriction", IMPLR, "`impl` restrictions are experimental"), ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
-    ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`")];
+    ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
+    ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
+    ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"), ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"), ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
+    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("optimize_attribute", OPTIMIZE, "the `optimize` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature")];
 pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
+pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const OPTIMIZE: u32 = 1 << 16; pub const SANITIZE: u32 = 1 << 17;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -417,7 +421,7 @@ impl Skim<'_> {
         let t = self.t(q);
         let u = self.t(q + 1);
         match t & 63 {
-            k::MACID | k::IDENT | k::KW if t & 63 != k::KW || path_kw(t) => {
+            k::MACID | k::IDENT | k::KW if (t & 63 != k::KW || path_kw(t)) && !(t == UNI && u & 63 == k::IDENT) => {
                 if t & 63 != k::MACID && u != k::PATH { return None; }
                 q = self.path(q, false);
                 if self.g.tok(q - 1) & 63 != k::MACID { return None; }
@@ -428,9 +432,9 @@ impl Skim<'_> {
                 q = self.group(q);
                 Some(if b { q } else { self.want(q, k::SEMI, "`;`") })
             }
-            k::KW => {
+            k::KW | k::IDENT => {
                 match t >> 6 {
-                    s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::STATIC | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => {}
+                    s::UNION | s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::STATIC | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => {}
                     s::MACRO if u & 63 == k::IDENT => {}
                     s::UNSAFE if u & 63 != k::LC => {}
                     s::ASYNC if u == kw(s::FN) || u == kw(s::UNSAFE) => {}
@@ -440,7 +444,7 @@ impl Skim<'_> {
                 // Braces after a `<` are arguments.
                 let mut d = 0;
                 // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
-                let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE) || t == kw(s::CONST) && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN));
+                let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE) || t == kw(s::CONST) && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN) || x == kw(s::TRAIT) || x == kw(s::IMPL) || x == tok(k::IDENT, s::AUTO));
                 loop {
                     match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::GE if d > 0 => { d -= 1; q += 1 } k::SHREQ if d > 0 => { d -= 2; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
                 }
@@ -459,7 +463,7 @@ impl Skim<'_> {
             if self.eats_eq(q) { q = self.expr(q + 1, false); if self.is(q, s::ELSE) { q = self.body(q + 1); } }
             return q;
         }
-        if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
+        if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.t(q) == UNI && self.t(q + 1) & 63 == k::IDENT || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
         if self.g.tok(q) & 63 == k::MACID && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LC { let e = self.group(q + 2); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
         if blocklike(self.t(q)) { let e = self.block_like(q); if self.t(e) != k::DOT && self.t(e) != odd::QUEST { return e; } }
         self.expr(q, false)

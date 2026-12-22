@@ -250,6 +250,8 @@ pub struct G {
     /// Our core, if there is one: its module (or 0) and how many it has; the module of its prelude; what has a `lang` attribute.
     pub core: Phase<(u32, u32)>,
     pub prel: Phase<u32>,
+    /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
+    pub intrm: Phase<u32>,
     pub lang: Phase<[u32; LANGS.len()]>,
     /// The first fn without text of this crate, see `Func::derived`.
     pub dfn0: Phase<u32>,
@@ -258,6 +260,8 @@ pub struct G {
     pub dr: Phase<bool>,
     /// Is any struct `repr(packed)`?
     pub packed: AtomicBool,
+    /// Is there a union in this crate?
+    pub unions: AtomicBool,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
@@ -755,7 +759,7 @@ impl G {
         }
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
-    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }
+    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| self.nd(t) != 0) }
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the runs between them, last first.
     pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
         let Tk::Array(e, n) = self.tys[t as usize] else { return self.drop_fields(t) };
@@ -779,6 +783,8 @@ impl G {
         if ad.kind != 3 { add(NONE, ad.fields, ad.nfields); } else { for v in ad.variants..ad.variants + ad.nvariants { let x = &self.variants[v as usize]; add(v, x.fields, x.nfields); } }
         l
     }
+    /// What is in a union is never dropped or looked at.
+    pub fn is_union(&self, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.repr & attr::UNION != 0) }
     pub fn all_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |_| true) }
     /// Does `clone` just copy the bits of concrete type `t`?
     pub fn flat(&self, t: Ty) -> bool {
@@ -791,7 +797,7 @@ impl G {
         }
     }
     /// The fields whose `clone` does more, as in `drop_fields`.
-    pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| !self.flat(t)) }
+    pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| !self.flat(t)) }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
@@ -1253,7 +1259,7 @@ impl G {
                 DEPTH.set(DEPTH.get() + 1);
                 let args = self.tylist.slice(s as usize, n as usize);
                 let mut of = Vec::with_capacity(ad.nf as usize);
-                let run = |of: &mut Vec<u32>, f: u32, n: u32, start: u64| { let (mut sz, mut al) = (start, 1u8); for j in f..f + n { let l = self.layout(self.subst(self.fields[j as usize].ty, args)); let fa = self.field_align(l.align, ad.repr); sz = up(sz, fa); of.push(sz as u32); sz += l.size as u64; al = al.max(fa); } (sz, al) };
+                let run = |of: &mut Vec<u32>, f: u32, n: u32, start: u64| { let (mut sz, mut al) = (start, 1u8); for j in f..f + n { let l = self.layout(self.subst(self.fields[j as usize].ty, args)); let fa = self.field_align(l.align, ad.repr); sz = up(sz, fa); if ad.repr & attr::UNION != 0 { of.push(0); sz = sz.max(l.size as u64); } else { of.push(sz as u32); sz += l.size as u64; } al = al.max(fa); } (sz, al) };
                 let r = if ad.kind != 3 { let (sz, al) = run(&mut of, ad.fields, ad.nfields, 0); self.lay_adt(&ad, sz, al) } else {
                     let lg = ad.tag & 3;
                     let (mut ms, mut ma) = (1u64 << lg, 1u8 << lg);
@@ -1324,6 +1330,7 @@ impl G {
     fn field_align(&self, al: u8, repr: u32) -> u8 { if repr & attr::PACKED != 0 { al.min(1 << (repr & 7)) } else { al } }
     fn lay_fields(&self, f: u32, n: u32, start: u64, repr: u32) -> (u64, u8) {
         let (mut sz, mut al) = (start, 1);
+        if repr & attr::UNION != 0 { for j in f..f + n { let l = self.layout(self.fields[j as usize].ty); sz = sz.max(l.size as u64); al = al.max(self.field_align(l.align, repr)); } return (sz, al); }
         for j in f..f + n { let l = self.layout(self.fields[j as usize].ty); let fa = self.field_align(l.align, repr); sz = up(sz, fa); self.fields.at(j as usize).off = sz as u32; sz += l.size as u64; al = al.max(fa); }
         (sz, al)
     }
@@ -1513,6 +1520,9 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
+    /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
+    #[cold]
+    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.

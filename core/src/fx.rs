@@ -148,6 +148,7 @@ pub struct Fx<'g> {
     /// Blocks in what is read may have items in them.
     pub inner: bool,
     uns: bool, // in an unsafe block or fn
+    uasg: u32, // the `=` that makes a field of a union a place to write to
     rawp: u32, // here begins the operand of a `&raw`, which may be `*p` or a static
     /// Parallel signature pass: give up (set `deferred`) instead of evaluating constants or resolving aliases.
     pub nolazy: bool,
@@ -211,6 +212,7 @@ pub struct Fx<'g> {
     rdst: Dst, // where an in-memory return value goes
     gret: Ref, // saved sret pointer if the return type is a bare parameter
     asked: std::cell::RefCell<Vec<u32>>, // type variables whose pointers were taken as thin, or as fat if they are in `fatv`
+    pub(super) rems: (Vec<(u32, Ty)>, bool), // the `%` of floats whose type an earlier reading only found out later; was one found in this?
     fatv: Vec<u32>, // type variables that an earlier reading of this body found to stand for `str` or a slice
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
@@ -266,6 +268,7 @@ pub struct Fx<'g> {
 const NCB: u32 = 11;
 /// In a key of `ncache`: seen from outside the module.
 const FAR: u32 = 1 << 29;
+const UREAD: &str = "access to union field";
 /// `Ob::tr` of an operator on operands not known yet: this plus the operation; the arguments are the types of both and of the result.
 const OPQ: u32 = BIND | 1 << 29;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
@@ -279,10 +282,10 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            asked: Default::default(), fatv: vec![], pk: false, jl: vec![(0, 0)], unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
+            asked: Default::default(), fatv: vec![], rems: (vec![], false), pk: false, jl: vec![(0, 0)], unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, rawp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false,
@@ -337,6 +340,8 @@ impl<'g> Fx<'g> {
     fn inside_of(&self, m: u32, sym: u32, ns: usize) -> Result<Def, ()> {
         // All of a module around this one can be seen.
         if self.g.sees(m, self.module) { return Ok(self.lookup(m, sym, ns)); }
+        // Not in what is cached: core's own fns may be read here before.
+        if m == *self.g.intrm && !self.g.in_core(self.module) && self.g.gated(m, sym) && self.g.lookup_vis(m, sym, ns, self.module).0 != 0 { fail(self.p.max(1) - 1, format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(sym))); }
         // Under a key of its own is what every module can see.
         let mut v = 0;
         let r = self.cached(m | FAR, sym, ns, || { let r; (r, v) = self.g.lookup_vis(m, sym, ns, self.module); self.one(m, sym, ns, r); if self.g.open(v) { r } else { 0 } });
@@ -394,7 +399,7 @@ impl<'g> Fx<'g> {
         t
     }
     /// `reset` between signatures, most of which only read types.
-    pub fn reset_sig(&mut self) { if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 { self.psc.clear(); self.half = false; self.halfo = false; if self.own & self.trown != NONE || self.kb.1 | self.pl | self.wh != 0 { self.unscope(); } } else { self.reset(); } }
+    pub fn reset_sig(&mut self) { if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 { self.x.reset(); self.psc.clear(); self.half = false; self.halfo = false; if self.own & self.trown != NONE || self.kb.1 | self.pl | self.wh != 0 { self.unscope(); } } else { self.reset(); } }
     /// Forgets all about traits; only if something of the kind was set since.
     #[cold]
     fn untrait(&mut self) { self.unscope(); (self.used, self.spec, self.coh, self.missed, self.projd, self.scand) = (false, false, false, 0, 0, 0); self.env.clear(); self.seenp.clear(); self.goals.clear(); self.proofs.clear(); self.waits = 0; self.binds.clear(); self.pending.clear(); self.tq.clear(); }
@@ -546,18 +551,18 @@ impl<'g> Fx<'g> {
         }
         again
     }
-    pub(crate) fn unfat(&mut self) { self.fatv.clear(); }
+    pub(crate) fn unfat(&mut self) { self.fatv.clear(); if !self.rems.0.is_empty() { self.rems.0.clear(); } self.rems.1 = false; }
     /// Reads a body again, by `f`, until all pointers in it were taken for what they are.
     #[inline]
     pub(crate) fn settle_fat<R>(&mut self, mut r: R, mut f: impl FnMut(&mut Self) -> R) -> R {
         let mut n = 0;
-        while !self.asked.get_mut().is_empty() && self.late_fat() {
+        while std::mem::take(&mut self.rems.1) | (!self.asked.get_mut().is_empty() && self.late_fat()) {
             n += 1;
             if n > 8 { fail(self.p.saturating_sub(1), "type annotations needed"); }
             r = f(self);
             if self.need_safe && !self.safe { self.safe = true; r = f(self); }
         }
-        self.fatv.clear();
+        self.unfat();
         r
     }
     fn newlt(&mut self, l: Lt) -> Ty { self.lt.push(l); LOCAL | (self.lt.len() as u32 - 1) }
@@ -1833,7 +1838,7 @@ impl<'g> Fx<'g> {
     }
     /// `%` of floats: always that of `f64`, for which exact is exact.
     #[cold]
-    fn frem(&mut self, ty: Ty, a: Ref, b: Ref) -> Ref {
+    pub(super) fn frem(&mut self, ty: Ty, a: Ref, b: Ref) -> Ref {
         let t = self.sh(ty);
         let v = [a, b].map(|x| E::new(t::F64, S(if t == t::F64 { x } else { self.e1(op::CAST, t::F64, x, ty) })));
         let r = self.rt(crate::routines::FMOD, &v, t::F64);
@@ -2147,6 +2152,7 @@ impl<'g> Fx<'g> {
                 self.p += 1;
                 if DR { self.d.ext = self.d.under; }
                 let e = self.unary::<DR>(NONE, ND);
+                if self.uasg == self.p { self.risky(UREAD, tk0); }
                 let mut ty = self.sh(e.ty());
                 if mods(ty) == 0 && self.learn(ty) { ty = self.sh(ty); }
                 if mods(ty) == 0 { if let Some(e) = self.over_deref(e) { return e; } let m = format!("type `{}` cannot be dereferenced", self.tn(ty)); self.err(m); }
@@ -2201,7 +2207,7 @@ impl<'g> Fx<'g> {
             }
             _ => {
                 // No destination for a number: this may be the left side of an operator that makes one of a struct.
-                let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else if want < t::NPRIM || want != NONE && want & LOCAL != 0 && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
+                let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
                 if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
@@ -2298,7 +2304,7 @@ impl<'g> Fx<'g> {
                 let a = self.g.adts[a as usize];
                 if idx == (a.kind == 1) && a.kind != 3 {
                     let i = if idx { if name < a.nfields { name } else { a.nfields } } else { self.g.fields.slice(a.fields as usize, a.nfields as usize).iter().position(|f| f.name == name).map_or(a.nfields, |x| x as u32) };
-                    if i < a.nfields { self.see_field(&self.g.fields[(a.fields + i) as usize], self.p - 1); let (p, o) = self.place(e); let (ty, p, o) = self.fplace(ty, p, o, a.fields + i); return E::new(ty, L(p, o)); }
+                    if i < a.nfields { self.see_field(&self.g.fields[(a.fields + i) as usize], self.p - 1); let (p, o) = self.place(e); if a.repr & crate::attr::UNION != 0 { return self.union_field(ty, p, o, a.fields + i); } let (ty, p, o) = self.fplace(ty, p, o, a.fields + i); return E::new(ty, L(p, o)); }
                 }
             }
             if idx { if let Lt::Tuple(s, n) = self.lk(ty) { if name < n { let et = self.telem(ty, s, name); let (p, o) = self.place(e); return self.sub(p, o, ty, name, et); } } }
@@ -2307,6 +2313,33 @@ impl<'g> Fx<'g> {
         if let Some(x) = self.over_deref(e) { return self.field(x, name, idx); }
         self.p -= 1;
         let m = format!("no field `{}` on type `{}`", if idx { name.to_string() } else { self.g.name(name).to_string() }, self.tn(ty)); self.err(m)
+    }
+    /// Field `fi` of the union of type `ty` at `p + off`. To read it is unsafe, not to assign to it or to a field of it, nor to take its raw address.
+    #[cold]
+    fn union_field(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> E {
+        let tk = self.p - 1;
+        // A closure takes all of it.
+        let (p, off) = if self.incl { self.note_all(p, off, ty); (self.addr(p, off), 0) } else { (p, off) };
+        let (ty, p, o) = self.fplace(ty, p, off, fi);
+        let mut e = E::new(ty, L(p, o));
+        if self.uns { return e; }
+        let g = self.g;
+        let raw = self.rawp < self.p && (self.rawp..self.p).all(|q| matches!(g.tok(q) & 63, k::IDENT | k::DOT | k::INT) || g.tok(q) == kw(s::SELF));
+        let mut q = self.p;
+        loop { match g.tok(q) & 63 { k::DOT if matches!(g.tok(q + 1) & 63, k::IDENT | k::INT) && g.tok(q + 2) & 63 != k::LP && g.tok(q + 2) != k::PATH => q += 2, _ => break } }
+        if if raw { matches!(g.tok(q) & 63, k::DOT | k::LB) } else { g.tok(q) != k::EQ } { self.risky(UREAD, tk); }
+        while self.p < q {
+            let (t, name) = (self.sh(e.ty()), g.tok(self.p + 1) >> 6);
+            if mods(t) != 0 { self.risky(UREAD, tk); }
+            // Not a field behind a `Deref`.
+            let has = match self.adt_of(t) { Some(a) => { let a = g.adts[a as usize]; a.kind == 1 && name < a.nfields || a.kind == 0 && g.fields.slice(a.fields as usize, a.nfields as usize).iter().any(|f| f.name == name) } None => true };
+            if !has { self.risky(UREAD, tk); }
+            let idx = g.tok(self.p + 1) & 63 == k::INT;
+            self.p += 2;
+            e = self.field(e, name, idx);
+        }
+        if !raw { self.uasg = q; }
+        e
     }
     fn index(&mut self, e: E) -> E {
         let mut e = self.autoderef(e);
@@ -3293,7 +3326,9 @@ impl<'g> Fx<'g> {
         if self.p != end { self.err("expected `}`"); }
         self.d.ext = false;
         self.land(s0);
-        if cnt < n { self.err(format!("missing fields in initializer of `{}`", self.g.tyname(ty))); }
+        let uni = kind == 0 && n != 0 && self.g.adts[self.adt_of(self.sh(ty)).unwrap() as usize].repr & crate::attr::UNION != 0 && dk(x) != d::VARIANT;
+        if uni && (seen.count_ones() != 1 || self.g.tok(end - 1) & 63 == k::DOT2 || cnt != 1) { self.err("union expressions should have exactly one field"); }
+        if cnt < n && !uni { self.err(format!("missing fields in initializer of `{}`", self.g.tyname(ty))); }
         self.p += 1;
         self.nostruct = ns;
         E::new(ty, v)
@@ -3985,7 +4020,7 @@ impl<'g> Fx<'g> {
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
-            if t & 63 == k::KW && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
+            if (t & 63 == k::KW || t == UNI) && (ITEMS | 1 << s::PUB | 1 << s::UNSAFE) >> (t >> 6) & 1 != 0 && self.g.item_at(at) { if up != 0 && at >= self.g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed) || !self.inner { self.err("unsupported: an item that a macro makes in a fn"); } self.p = self.g.skip_item(at); continue; }
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
@@ -4443,7 +4478,7 @@ impl<'g> Fx<'g> {
     fn func_(&mut self, f: usize) {
         self.strict = false;
         self.safe = false;
-        self.fatv.clear();
+        self.unfat();
         self.func1(f);
         if self.guess { let safe = self.need_safe; self.strict = true; self.func1(f); self.strict = false; if !safe { self.func1(f); } self.need_safe |= safe; }
         if self.need_safe { self.safe = true; self.func1(f); }

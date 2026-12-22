@@ -30,11 +30,12 @@ syms! { NPRE:
   SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract" OVERRIDE "override" PRIV "priv" TRY "try"
   TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
   UNDERSCORE "_"
+  UNION "union"
   BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
-  READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" UNION "union"
+  READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
   FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
   MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
   // Kinds of macro fragments, in the order of `mac::fr`
@@ -43,13 +44,15 @@ syms! { NPRE:
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" }
-/// Keywords that items begin with, as bits.
-pub const ITEMS: u64 = 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
-/// Is `t` one of the first 16 keywords, as all in `ITEMS` are? For many tokens at once.
+/// `union`, which only the name after it makes the begin of an item.
+pub const UNI: u32 = tok(k::IDENT, s::UNION);
+/// What items begin with, as bits.
+pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
+/// Is `t` one of the first 16 keywords, as all in `ITEMS` are, or `union`? For many tokens at once.
 #[inline]
-pub const fn itemlike(t: u32) -> bool { t.wrapping_sub(k::KW) & !(15 << 6) == 0 }
-const _: () = assert!(ITEMS >> 16 == 0);
-pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
+pub const fn itemlike(t: u32) -> bool { (t.wrapping_sub(k::KW) & !(15 << 6) == 0) | (t == UNI) }
+const _: () = assert!((ITEMS & !(1 << s::UNION)) >> 16 == 0);
+pub const NKW: u32 = s::UNION; // `_` counts as a keyword
 
 #[inline]
 pub const fn tok(kind: u32, payload: u32) -> u32 {

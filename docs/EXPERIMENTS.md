@@ -909,6 +909,10 @@ Time (5abe8c6, PGO, leaf, median ms, `-j 1` / `-j 8`): r100n 67.9 / 16.6, r100m 
 **Constants shared by value.** `&CONST` is one object if the value holds no `UnsafeCell` and nothing that needs drop (`ceval::holds`, once per constant), else a copy. e5f2d64 against 5abe8c6, PGO, leaf, `-j 1`, median ms:
 k100 26.52 / 26.57, m1 275.8 / 273.1, r100 33.76 / 33.98, r1m 385.1 / 386.8, r100m 67.35 / 67.18.
 
+**libm.** 1,150 results of the functions of `f64` and 1,056 of `f32`, bit for bit against rustc: on macOS all equal; on Linux all but `cbrt`, which rustc takes from compiler_builtins and not from glibc (it is in core now); on wasm 11 differ by one unit in the last place,
+since wasi-libc has newer algorithms than rust-lang/libm, and `acosh` of a negative number is NaN here and -1.6 there. Text of core for this: 246 KB; the image for wasm grows by 0.2 MB, others by nothing to speak of.
+`%` in a closure whose operands only turn out to be floats later: the body is read again (`Fx::rems`), as for pointers that turn out fat.
+
 ## 36. Several crates, images, core as an image
 Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
 
@@ -1015,6 +1019,11 @@ locals. The edition is that of the crate the code comes from, so bodies of libra
 
 **`offset_of!`** is written in core as in the real one, `builtin # offset_of(..)`; it is the address of the field in a value at address 0, made with the same instructions as any place, so generic types need nothing more.
 
+**Unions** are structs with one bit in `Adt::repr`: all offsets 0, nothing to drop, nothing known to be valid. Items in fns are found by looking at all tokens of a file; the word `union`, which
+is no keyword, is one more comparison there. `u.a = x` is safe and `u.a += 1` is not, which only shows behind the place: the few tokens after an access outside of `unsafe` are looked at.
+`tools/abifuzz.py` makes unions too: no difference to clang on arm64 (400 programs) and wasm (400). On x86-64 (500) the programs that differ from clang 18 are those in which rustc does too, but for one; that one (seed 9469) is clang 18
+putting an integer on the stack behind an `i128` that did not fit, though a register is left; rustc and we use the register, and rustc's program only happens to find the right bit there. **Derived `Copy` and `Clone`** now need fields that have them.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 
@@ -1036,6 +1045,7 @@ Points of cycles that each step took off the distance to 4e0b906, in the order m
 | The code generator reads instructions by reference | 0.9 | 1.5 | 1.5 | 1.3 |
 
 No gain, left out: remembering that a name does not exist; lists of types filled in place; copying runs of a string at once, and a table of which fns have code for the linker; `E` with a packed `V` (+6% instructions).
+What is left is not explained. 8 to 9 points of instructions came between 05a014e and d6b253d, after the measurements above, and nobody has looked for them yet. Random function orders, to tell layout from work, have not been run for this.
 Where the 8 to 9 points of instructions between 05a014e and d6b253d came from: nearly all were there at 75a9367, that is with floats, 128-bit integers and the whole lexical grammar. On m1, in points of the instructions of 4e0b906 (cycles in brackets):
 
 | | lexer | bodies | code | items | rest |
