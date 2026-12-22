@@ -264,7 +264,8 @@ impl<'w> Gen<'w> {
         self.hit(K::Match);
         let hoist = std::mem::replace(&mut self.hoist, false);
         let mut arms: Vec<Arm> = vec![];
-        let mut k = (self.arm_count()).min((budget - 2).max(2) as usize);
+        let many = if self.w.real() { 1 + self.rng.below(2) } else { 1 };
+        let mut k = (many * self.arm_count()).min((budget - 2).max(2) as usize);
         let wide = self.w.cfg.profile == "wide_match" && self.rng.pct(20) && budget > 20;
         if wide {
             k = self.rng.range(100, 700) as usize;
@@ -315,7 +316,7 @@ impl<'w> Gen<'w> {
                 _ => self.pat(t, depth.max(2), &mode, true, &mut p),
             }
             i += 1;
-            let guard = if self.rng.pct(8) && rest { Some(self.guard(&mode)) } else { None };
+            let guard = if self.rng.pct(if self.w.real() { 3 } else { 8 }) && rest { Some(self.guard(&mode)) } else { None };
             // Vary the size of the arms.
             let b = (share as f64 * (0.4 + 1.2 * self.rng.f())) as i32;
             let e = body(self, b.max(1));
@@ -500,7 +501,7 @@ impl<'w> Gen<'w> {
     fn stmt(&mut self, budget: i32, out: &mut Vec<St>) -> bool {
         // Comments and blank lines, as far as the program is short of them.
         let code = self.code_lines as f64 + 20.0;
-        if (self.blanks as f64) < code * 0.10 && !self.first && self.rng.pct(35) {
+        if (self.blanks as f64) < code * if self.w.real() { 0.13 } else { 0.10 } && !self.first && self.rng.pct(35) {
             self.blanks += 1;
             out.push(St::Blank);
         }
@@ -1321,13 +1322,17 @@ impl<'w> Gen<'w> {
         let fu = self.w.func(f);
         self.hoist = true;
         let mut recv = None;
+        let d = if self.w.real() { 0 } else { 1 };
         let x = if fu.recv != Recv::None {
-            let i = self.hoisted(Ty::Adt(fu.of.unwrap()), fu.recv == Recv::Mut);
+            let t = Ty::Adt(fu.of.unwrap());
+            // One value per type is enough for a compiler.
+            let old = if self.w.real() { self.find(48, |g, q| q.ty == t && q.n == 0 && !q.deref && (fu.recv != Recv::Mut || g.mutable(q))) } else { None };
+            let i = old.map_or_else(|| self.hoisted(t, fu.recv == Recv::Mut || self.w.real()), |q| q.l as usize);
             recv = Some(i);
-            let p = Pl { l: i as u16, n: 0, path: [0; 2], deref: false, ty: Ty::Adt(fu.of.unwrap()) };
-            self.call_method(p, f, 1)
+            let p = Pl { l: i as u16, n: 0, path: [0; 2], deref: false, ty: t };
+            self.call_method(p, f, d)
         } else {
-            self.call_fn(f, 1)
+            self.call_fn(f, d)
         };
         out.append(&mut self.pre);
         let Some(acc) = acc else {
@@ -1368,7 +1373,7 @@ impl<'w> Gen<'w> {
         // Uncalled fns first, then others, as far as time allows.
         own.sort_by_key(|&f| self.sh.called[f as usize].load(Relaxed));
         let uncalled = own.iter().filter(|&&f| !self.sh.called[f as usize].load(Relaxed)).count();
-        let max = md.lines as usize / 110 + 2;
+        let max = if self.w.real() { md.lines as usize / 300 + 1 } else { md.lines as usize / 110 + 2 };
         let mut run = vec![];
         let mut left = budget;
         let mut rest = vec![];
@@ -1396,7 +1401,7 @@ impl<'w> Gen<'w> {
             for &f in fs {
                 g.exercise(f, acc, v);
                 g.flush(v, out, ind);
-                if g.locals.len() > base + 16 {
+                if g.locals.len() > base + if g.w.real() { 48 } else { 16 } {
                     // Bounds the bookkeeping. The names stay in scope in the output, which is just shadowing.
                     for l in &mut g.locals[base..] {
                         l.dead = true;

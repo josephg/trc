@@ -236,6 +236,8 @@ pub struct Cfg {
     pub seed: u64,
     pub lines: usize,
     pub profile: S,
+    /// Profile `real`: factor on the instances per generic item; 0 gives each a single one.
+    pub instances: f64,
 }
 
 pub struct World {
@@ -526,7 +528,7 @@ impl World {
         for m in 1..self.mods.len() {
             let mut taken = self.taken(m);
             let friends = self.friends(rng, m);
-            let want = Self::count(rng, 16.0, self.mods[m].lines);
+            let want = Self::count(rng, if self.real() { 7.0 } else { 16.0 }, self.mods[m].lines);
             let mut near: Vec<AdtId> = self.mods[m].adts.clone();
             let mut done = 0;
             let mut glob = None;
@@ -598,13 +600,13 @@ impl World {
 
     /// Each module mostly uses a few scalar types, so that values and parameters often match.
     pub fn prim(&self, rng: &mut Rng, m: ModId) -> P {
-        if rng.pct(20) {
+        if rng.pct(if self.real() { 8 } else { 20 }) {
             return rng.pick(SCALARS);
         }
         let mut own = Rng::stream(self.cfg.seed, 900_000 + m as u64);
         let k = rng.below(7);
         let mut p = Bool;
-        for _ in 0..k.min(4) {
+        for _ in 0..k.min(if self.real() { 2 } else { 4 }) {
             p = own.pick(SCALARS);
         }
         p
@@ -648,7 +650,7 @@ impl World {
                 continue;
             }
             let is_enum = self.adt(id).is_enum;
-            let lifetime = if self.real() { self.may_borrow(id) && rng.pct(30) } else { rng.pct(16) };
+            let lifetime = if self.real() { self.may_borrow(id) && rng.pct(60) } else { rng.pct(16) };
             let mut variants = vec![];
             let mut size = 0u32;
             if is_enum {
@@ -931,7 +933,7 @@ impl World {
                 if !free {
                     // An existing impl block, or a new one; some for imported types.
                     let own = self.mods[m].impls.len();
-                    host = if own > 0 && rng.pct(84) {
+                    host = if own > 0 && rng.pct(if self.real() { 94 } else { 84 }) {
                         rng.zipf(own)
                     } else {
                         let own_adts = &self.mods[m].adts;
@@ -1064,8 +1066,8 @@ impl World {
             self.real_finish(rng);
         }
         // Scale the sizes so that the total comes out right. Constructors, items and imports take the rest.
-        let fixed: f64 = self.adts.iter().map(|a| a.variants.iter().map(|v| v.fields.len().min(3) + 1).sum::<usize>() as f64 * 1.6 + 9.0).sum::<f64>()
-            + self.cfg.lines as f64 * 0.105;
+        let fixed: f64 = self.adts.iter().filter(|a| a.module > 0 && a.g.kind == real::Kind::Item).map(|a| a.variants.iter().map(|v| v.fields.len().min(3) + 1).sum::<usize>() as f64 * 1.6 + 9.0).sum::<f64>()
+            + self.cfg.lines as f64 * if self.real() { 0.25 } else { 0.105 };
         let want = (self.cfg.lines as f64 - fixed).max(self.cfg.lines as f64 * 0.3);
         let have: f64 = self.fns.iter().map(|f| f.lines as f64).sum();
         let k = (want / have).clamp(0.5, 2.5);
@@ -1087,7 +1089,7 @@ impl World {
         for m in 1..self.mods.len() {
             let mut taken = self.taken(m);
             let friends = self.friends(rng, m);
-            let want = Self::count(rng, 9.0, self.mods[m].lines);
+            let want = Self::count(rng, if self.real() { 5.0 } else { 9.0 }, self.mods[m].lines);
             for _ in 0..want {
                 if friends.is_empty() {
                     break;

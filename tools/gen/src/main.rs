@@ -2,6 +2,7 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
+       minigen --profile real --lines N [--instances F] [--seed S] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
@@ -10,6 +11,9 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
   --lines    code lines (without comments and blank lines)
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits real
              (real: the mix of normal plus traits and generics at the rates of real code)
+ real only:
+  --instances    factor on the number of instances per generic item, whose distribution is that of three
+                 applications (default 1; 0 gives every item one instance)
  traits only (--lines counts the generated modules, without drivers, vocabulary and extras; --instances, --uses and
  --handwritten as for generics; the hand-written form has neither traits nor type parameters):
   --level         1: required, provided and static methods, supertraits, bounds, where-clauses, generic impls (default)
@@ -70,13 +74,17 @@ fn main() {
     }
     let generics = profile == "generics" && !fuzz;
     let traits = profile == "traits" && !fuzz;
+    let real = profile == "real" && !fuzz;
+    if real && (uses.is_some() || handwritten || paren_commas) {
+        die("of the options for generics, profile real has only --instances");
+    }
     if !traits && (level.is_some() || extra_impls + extra_traits > 0 || decoys) {
         die("--level, --extra-impls, --extra-traits and --decoys need --profile traits");
     }
     if traits && paren_commas {
         die("--paren-commas needs --profile generics");
     }
-    if !generics && !traits && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
+    if !generics && !traits && !real && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
         die("--instances, --uses, --handwritten and --paren-commas need --profile generics or traits");
     }
     let text = if fuzz {
@@ -103,7 +111,7 @@ fn main() {
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::traits::program(&minigen::traits::Cfg { seed, lines, level, instances, uses, handwritten, extra_impls, extra_traits, decoys })
     } else {
-        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), profile: Box::leak(profile.into_boxed_str()) })
+        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), profile: Box::leak(profile.into_boxed_str()) })
     };
     match out {
         Some(f) => std::fs::write(&f, text).unwrap_or_else(|e| die(&format!("{f}: {e}"))),

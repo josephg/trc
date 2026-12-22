@@ -167,7 +167,7 @@ impl<'w> Gen<'w> {
     }
     /// Above 1 if this kind is rarer than its target so far.
     fn want(&self, k: K) -> f64 {
-        let t = TARGET[k as usize].1;
+        let t = if self.w.real() { TARGET_REAL[k as usize] } else { TARGET[k as usize].1 };
         let r = t * (self.tot as f64 + 150.0) / (self.cnt[k as usize] as f64 * 1000.0 + t * 150.0);
         (r * r * r).clamp(0.02, 12.0)
     }
@@ -524,9 +524,16 @@ impl<'w> Gen<'w> {
     }
     fn choose_method(&mut self, v: &[(Pl, FnId)]) -> (Pl, FnId) {
         let mut best = v[self.rng.below(v.len())];
+        if self.w.real() {
+            // Generic code mostly uses its parameters.
+            let on: Vec<(Pl, FnId)> = v.iter().copied().filter(|x| matches!(x.0.ty, Ty::Adt(a) if self.w.adt(a).g.kind == Kind::Stand)).collect();
+            if !on.is_empty() && on.len() < v.len() && self.rng.pct(75) {
+                return self.choose_method(&on);
+            }
+        }
         if v.len() > 1 {
             let mut score = self.awkward(best.1);
-            for _ in 0..3 {
+            for _ in 0..if self.w.real() { 8 } else { 3 } {
                 let x = v[self.rng.below(v.len())];
                 let s = self.awkward(x.1);
                 if s < score {
@@ -1164,7 +1171,7 @@ impl<'w> Gen<'w> {
         let b = if p == P::Char {
             let x = self.gen(Ty::P(p), 0, true).e;
             x
-        } else if self.rng.pct(40) {
+        } else if self.rng.pct(if self.w.real() { 25 } else { 40 }) {
             self.int_lit(p, false, 1000).e
         } else {
             self.num(p, d - 1, true).e

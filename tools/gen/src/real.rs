@@ -106,13 +106,13 @@ const SINK: AdtId = 3;
 
 /// Distinct type arguments per generic item, from the instances rustc makes for three applications.
 const INSTANCES: &[(f64, f64)] = &[(0.0, 1.0), (0.56, 1.0), (0.75, 2.0), (0.9, 4.5), (0.95, 8.0), (0.99, 20.0), (1.0, 40.0)];
-const IMPLS: &[(f64, f64)] = &[(0.0, 1.0), (0.45, 1.6), (0.5, 2.0), (0.75, 4.4), (0.9, 8.4), (0.95, 14.0), (0.99, 42.0), (1.0, 120.0)];
+const IMPLS: &[(f64, f64)] = &[(0.0, 1.0), (0.4, 1.6), (0.5, 2.4), (0.75, 5.0), (0.9, 9.4), (0.95, 16.0), (0.99, 42.0), (1.0, 120.0)];
 const IMPL_FN_LINES: &[(f64, f64)] = &[(0.0, 3.0), (0.5, 3.0), (0.75, 7.0), (0.9, 15.0), (0.95, 26.0), (0.99, 72.0), (1.0, 300.0)];
 
 /// Stand-ins for the traits of `std` and of other crates, with impls per 1000 lines.
 const STD: &[(S, f64)] = &[
-    ("Convert", 1.65), ("Display", 1.45), ("Inspect", 1.0), ("Initial", 0.65), ("Advance", 0.7), ("Same", 0.5), ("Failure", 0.2),
-    ("Settled", 1.1), ("Encode", 1.15), ("Decode", 0.6), ("Shown", 0.0),
+    ("Convert", 1.65), ("Display", 1.45), ("Inspect", 1.0), ("Initial", 0.65), ("Advance", 0.95), ("Same", 0.5), ("Failure", 0.2),
+    ("Settled", 1.1), ("Encode", 1.45), ("Decode", 0.6), ("Shown", 0.0),
 ];
 const DISPLAY: TraitId = 1;
 const INSPECT: TraitId = 2;
@@ -277,6 +277,8 @@ pub(crate) trait Advance {
     type Item: Copy;
 
     fn advance(&mut self) -> Opt<Self::Item>;
+
+    fn remaining(&self) -> usize;
 }
 
 /// Stands for `PartialEq`.
@@ -299,6 +301,8 @@ pub(crate) trait Encode {
     type Error: Copy;
 
     fn encode(&self, out: &mut Sink) -> Res<(), Self::Error>;
+
+    fn encoded_len(&self) -> usize;
 }
 
 /// Stands for `Deserialize`.
@@ -343,6 +347,10 @@ type Map = Vec<(AdtId, Ty)>;
 impl World {
     pub fn real(&self) -> bool {
         self.cfg.profile == "real"
+    }
+
+    fn instances(&self, rng: &mut Rng) -> usize {
+        ((rng.quantile(INSTANCES) * self.cfg.instances).round() as usize).max(1)
     }
 
     // ---- questions ----
@@ -669,7 +677,7 @@ impl World {
             self.r.names.insert(name);
             self.add_trait(name, 0);
         }
-        for n in ["convert", "display", "inspect", "initial", "advance", "same", "differs", "encode", "decode", "shown", "take", "replace", "or", "ok", "err"] {
+        for n in ["convert", "display", "inspect", "initial", "advance", "same", "differs", "encode", "decode", "shown", "remaining", "encoded_len", "take", "replace", "or", "ok", "err"] {
             self.r.names.insert(n);
         }
         self.r.traits[0].arg = Some(self.new_stand("S", vec![]));
@@ -686,14 +694,16 @@ impl World {
                 let t = self.add_trait(name, m as u32);
                 self.mods[m].traits.push(t);
                 self.mods[m].scope.insert(Item::Trait(t), name);
-                let n = if rng.pct(11) { 0 } else { rng.quantile(&[(0.0, 1.0), (0.3, 1.0), (0.45, 2.0), (0.72, 3.4), (0.9, 7.5), (0.95, 13.0), (1.0, 45.0)]).round() as usize };
-                let provided = if n > 0 && rng.pct(27) { ((n as f64 * (0.3 + 0.7 * rng.f())).round() as usize).max(1) } else { 0 };
+                let n = if rng.pct(11) { 0 } else { rng.quantile(&[(0.0, 1.0), (0.2, 1.0), (0.4, 2.0), (0.7, 3.4), (0.88, 7.5), (0.94, 13.0), (1.0, 60.0)]).round() as usize };
+                // A quarter has provided fns, and those have many.
+                let provided = if n > 0 && rng.pct(27) { rng.quantile(&[(0.0, 1.0), (0.5, 3.0), (0.9, 12.0), (1.0, 40.0)]).round() as usize } else { 0 };
+                let n = n + provided;
                 (self.r.traits[t as usize].methods, self.r.traits[t as usize].provided) = (n, provided);
                 self.r.traits[t as usize].copy = provided > 0 || rng.pct(25);
-                if n > provided && rng.pct(15) {
+                if n > provided && rng.pct(18) {
                     let id = self.new_stand("X", vec![]);
                     self.r.traits[t as usize].arg = Some(id);
-                } else if n > provided && rng.pct(18) {
+                } else if n > provided && rng.pct(28) {
                     let n = rng.pick(&["Output", "Item", "Key", "State", "Target"]);
                     let id = self.new_stand(leak(format!("Self::{n}")), vec![]);
                     self.r.traits[t as usize].item = Some((n, id));
@@ -741,11 +751,16 @@ impl World {
                 self.implement(a, t as u32);
             }
         }
+        let generic: Vec<AdtId> = own.iter().copied().filter(|&a| !self.adt(a).g.params.is_empty()).collect();
         for (t, &(_, rate)) in STD.iter().enumerate() {
             let have = self.r.traits[t].impls.len() as f64;
             let n = (rate * lines - have).max(0.0);
-            for _ in 0..n as usize + (rng.f() < n.fract()) as usize {
-                let a = rng.pick(&own);
+            let goal = self.r.traits[t].impls.len() + n as usize + (rng.f() < n.fract()) as usize;
+            for _ in 0..n as usize * 3 + 3 {
+                if self.r.traits[t].impls.len() >= goal {
+                    break;
+                }
+                let a = if !generic.is_empty() && rng.pct(22) { rng.pick(&generic) } else { rng.pick(&own) };
                 // These make values from nothing, which type parameters do not offer.
                 if [0, 3, 9].contains(&t) && self.adt(a).g.params.len() > (t == 0) as usize {
                     continue;
@@ -762,7 +777,8 @@ impl World {
         for &a in &own {
             for p in self.adt(a).g.params.clone() {
                 if rng.pct(50) {
-                    let b = self.bound(rng, 1, a);
+                    let k = self.instances(rng).min(8);
+                    let b = self.bound(rng, k, a).or_else(|| self.bound(rng, 1, a));
                     self.adts[p as usize].g.bounds = b.into_iter().collect();
                 }
             }
@@ -864,7 +880,8 @@ impl World {
         let last = self.adts.len() as u32;
         let masters: Vec<AdtId> = (4..last).filter(|&a| self.adt(a).g.kind == Kind::Item && !self.adt(a).g.params.is_empty()).collect();
         for a in masters {
-            let k = rng.quantile(INSTANCES).round() as usize;
+            // Methods draw from these for themselves.
+            let k = self.instances(rng).max(self.instances(rng));
             let m = self.adt(a).module as usize;
             let mut v: Vec<AdtId> = vec![];
             for _ in 0..k * 3 {
@@ -930,8 +947,7 @@ impl World {
                 self.res(t, e)
             }
             34..=43 if of.is_some_and(|a| !self.adt(a).lifetime) => Ty::Adt(of.unwrap()),
-            44..=51 => Ty::P(P::Bool),
-            52..=63 if !near.is_empty() => t,
+            44..=55 if !near.is_empty() => t,
             _ => old,
         }
     }
@@ -947,7 +963,7 @@ impl World {
                 if !near.is_empty() && rng.pct(35) {
                     p.ty = rng.pick(&near);
                 }
-                if rng.pct(9) {
+                if rng.pct(13) {
                     p.ty = self.opt(p.ty);
                 }
             }
@@ -970,7 +986,7 @@ impl World {
         let this = |w: &World, i: usize| w.r.traits[i].this;
         let decl = |w: &mut World, i: usize, name: S, recv: Recv, ps: &[(S, Ty)], ret: Ty, abs: bool| {
             let me = this(w, i);
-            let f = w.add_fn(me, name, recv, ps, ret, if abs { 2 } else { 3 });
+            let f = w.add_fn(me, name, recv, ps, ret, if abs { 1 } else { 2 });
             w.fns[f as usize].x.abs = abs;
             w.fns[f as usize].x.loose = w.r.traits[i].arg.is_some();
             w.r.traits[i].fns.push(f);
@@ -984,12 +1000,14 @@ impl World {
         decl(self, 3, "initial", None, &[], t(me), true);
         let x = self.opt(t(self.r.traits[4].item.unwrap().1));
         decl(self, 4, "advance", Mut, &[], x, true);
+        decl(self, 4, "remaining", Ref, &[], Ty::P(P::Usize), true);
         let me = Ty::Ref(lt(t(this(self, 5))));
         decl(self, 5, "same", Ref, &[("other", me)], b, true);
         decl(self, 5, "differs", Ref, &[("other", me)], b, false);
         let e = t(self.r.traits[8].item.unwrap().1);
         let x = self.res(Ty::Unit, e);
         decl(self, 8, "encode", Ref, &[("out", sink)], x, true);
+        decl(self, 8, "encoded_len", Ref, &[], Ty::P(P::Usize), true);
         let me = this(self, 9);
         let x = self.res(t(me), t(SINK_ERROR));
         decl(self, 9, "decode", None, &[("source", sink)], x, true);
@@ -1054,7 +1072,7 @@ impl World {
             };
             let f = self.add_fn(this, name, recv, &ps, ret, 0);
             let fu = &mut self.fns[f as usize];
-            fu.level = if abs { rng.pick(&[1, 1, 2, 2, 3]) } else { rng.pick(&[3, 4]) };
+            fu.level = if abs { rng.pick(&[1, 1, 1, 2, 2]) } else { 3 };
             fu.lines = if abs { 0 } else { rng.quantile(&[(0.0, 3.0), (0.5, 3.0), (0.75, 5.0), (0.9, 11.0), (1.0, 60.0)]).round() as u32 };
             fu.x.abs = abs;
             fu.x.loose = arg.is_some();
@@ -1145,22 +1163,12 @@ impl World {
             self.adts[a as usize].consts.push(c);
             c
         });
-        self.name_trait(rng, m, tid);
         self.mods[m].timpls.push(TraitImpl { adt: a, tr: tid, arg, item: item.map(|x| x.1), konst, fns, where_: rng.pct(50) });
     }
     /// Not a stand-in, nor an instance whose impls depend on others.
     fn closed(&self, t: Ty) -> bool {
         !self.open(t) && !matches!(t, Ty::Adt(a) if self.adt(a).g.kind == Kind::View)
     }
-    /// Imports a trait that the module names.
-    fn name_trait(&mut self, rng: &mut Rng, m: usize, t: TraitId) {
-        if !self.mods[m].scope.contains_key(&Item::Trait(t)) && rng.pct(92) {
-            let mut taken = self.taken(m);
-            let (home, name) = (self.r.traits[t as usize].module, self.r.traits[t as usize].name);
-            self.import(rng, m, home, &[(Item::Trait(t), name)], &mut taken);
-        }
-    }
-
     /// Fns of the module that exist already when inherent and free ones are made.
     pub fn real_count(&self, m: usize) -> usize {
         self.extra(m).len()
@@ -1173,11 +1181,10 @@ impl World {
     /// Gives some fns type parameters of their own.
     pub fn real_generic(&mut self, rng: &mut Rng, f: FnId) {
         let fu = self.func(f);
-        let m = fu.module as usize;
         if fu.tick_a || fu.ret.is_ref() || fu.of.is_some_and(|a| self.adt(a).lifetime || !self.adt(a).g.params.is_empty()) {
             return;
         }
-        if !rng.pct(if fu.of.is_none() { 32 } else { 14 }) {
+        if !rng.pct(if fu.of.is_none() { 32 } else { 19 }) {
             return;
         }
         let two = rng.pct(20);
@@ -1185,11 +1192,8 @@ impl World {
         for i in 0..1 + two as usize {
             let mut b = vec![];
             if rng.pct(80) {
-                let k = rng.quantile(INSTANCES).round() as usize;
+                let k = self.instances(rng);
                 b.extend(self.bound(rng, k.min(12), u32::MAX).or_else(|| self.bound(rng, 1, u32::MAX)));
-            }
-            for &t in &b {
-                self.name_trait(rng, m, t);
             }
             let p = self.new_stand(if i == 1 { "U" } else { rng.pick(&["T", "T", "T", "S", "I", "R"]) }, b.clone());
             for t in b {
@@ -1234,7 +1238,7 @@ impl World {
         (fx.own, fx.near, fx.where_) = (own, near, rng.pct(50));
         // Accept calls on the parameters.
         let l = &mut self.fns[f as usize].level;
-        *l = (*l).max(3);
+        *l = (*l).clamp(2, 4);
     }
 
     /// Creates the methods of all stand-ins and instances, and the instances of fns.
@@ -1243,7 +1247,7 @@ impl World {
         let mut generic: Vec<FnId> = (0..self.fns.len() as u32).filter(|&f| !self.func(f).x.own.is_empty()).collect();
         for &f in &generic {
             let (own, m, of) = (self.func(f).x.own.clone(), self.func(f).module as usize, self.func(f).of);
-            let k = rng.quantile(INSTANCES).round() as usize;
+            let k = self.instances(rng);
             let mut seen: Vec<Vec<Ty>> = vec![];
             for _ in 0..k * 3 {
                 let args: Option<Vec<Ty>> = own.iter().map(|&p| {
@@ -1322,7 +1326,7 @@ impl World {
                         if self.func(f).ctor {
                             self.adts[id as usize].ctor = v;
                         }
-                        if inst.contains(&id) && self.func(f).x.plan.len() < rng.quantile(INSTANCES).round() as usize {
+                        if inst.contains(&id) && self.func(f).x.plan.len() < self.instances(rng) {
                             self.fns[f as usize].x.plan.push(v);
                             // A provided fn needs one instance as well.
                             if let Some(d) = self.func(f).x.master {
@@ -1412,6 +1416,7 @@ impl Gen<'_> {
             Item::Variant(..) => true,
             _ => return path,
         };
+        let base = if root { "crate" } else { base };
         if self.taken.contains(name) || !root && self.rng.pct(20) {
             return path;
         }
@@ -1572,26 +1577,64 @@ impl Gen<'_> {
         }
         out.push_str(if any { "\n}\n\n" } else { "}\n\n" });
     }
-    /// `use` declarations for the traits whose methods the module calls.
+    /// `use` declarations for what was named on the way, and for the traits whose methods the module calls.
     pub fn trait_uses(&mut self) -> String {
         let w = self.world();
         let md = &w.mods[self.m as usize];
-        let mut taken = std::mem::take(&mut self.taken);
+        for t in std::mem::take(&mut self.needs) {
+            let it = Item::Trait(t);
+            if md.scope.contains_key(&it) || self.imported.contains(&it) {
+                continue;
+            }
+            let p = w.path(self.m, it);
+            if !p.contains("::") || self.real_import(it, p) == p {
+                self.uses.push((p.rsplit_once("::").map_or("self", |x| x.0).to_string(), vec![leak(format!("{} as _", w.r.traits[t as usize].name))]));
+            }
+        }
+        // `use crate::{Opt::{self, None, Some}, Sink}` rather than one declaration per level.
+        let mut root: Vec<String> = vec![];
         let mut out = String::new();
         for (base, names) in std::mem::take(&mut self.uses) {
             let list = names.join(", ");
-            out.push_str(&if names.len() == 1 { format!("use {base}::{list};\n") } else { format!("use {base}::{{{list}}};\n") });
+            match base.strip_prefix("crate::").filter(|b| ["Opt", "Res"].contains(b)) {
+                Some(b) => {
+                    root.retain(|n| n != b);
+                    let me = if self.taken.contains(b) { "self, " } else { "" };
+                    root.push(format!("{b}::{{{me}{list}}}"));
+                }
+                None if base == "crate" => {
+                    for n in names {
+                        if !root.iter().any(|r| r.starts_with(&format!("{n}::"))) {
+                            root.push(n.into());
+                        }
+                    }
+                }
+                None if names.len() == 1 => out.push_str(&format!("use {base}::{list};\n")),
+                None => out.push_str(&format!("use {base}::{{{list}}};\n")),
+            }
+        }
+        root.sort();
+        if root.len() == 1 {
+            out.push_str(&format!("use crate::{};\n", root[0]));
+        } else if !root.is_empty() {
+            let one = root.join(", ");
+            if one.len() < 85 {
+                out.push_str(&format!("use crate::{{{one}}};\n"));
+            } else {
+                out.push_str("use crate::{");
+                let mut col = 100;
+                for n in root {
+                    if col + n.len() > 94 {
+                        out.push_str("\n   ");
+                        col = 4;
+                    }
+                    out.push_str(&format!(" {n},"));
+                    col += n.len() + 2;
+                }
+                out.push_str("\n};\n");
+            }
         }
         self.code_lines += out.matches('\n').count();
-        for t in std::mem::take(&mut self.needs) {
-            if self.imported.contains(&Item::Trait(t)) || md.scope.contains_key(&Item::Trait(t)) {
-                continue;
-            }
-            let p = w.path(self.m, Item::Trait(t));
-            let clash = !taken.insert(w.r.traits[t as usize].name);
-            out.push_str(&format!("use {p}{};\n", if clash { " as _" } else { "" }));
-            self.code_lines += 1;
-        }
         out
     }
 }
