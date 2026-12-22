@@ -1136,7 +1136,7 @@ impl<'g> X<'g> {
         let raw = matches!(kind, fr::TT | fr::IDENT | fr::LIFETIME);
         let whole = |x: u32| s < e && g.tok(s) & 63 == x && s + (g.tok(s) >> 6) + 1 == e;
         if mode & INARG != 0 { return if raw || whole(k::NTO) { self.copy(s, e) } else { self.wrapped(s, e, if kind == fr::EXPR21 { fr::EXPR } else if kind == fr::PATP { fr::PAT } else { kind }) }; }
-        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT { fail(s, format!("unexpected token: `{}` metavariable", PRE[(s::FR_BLOCK + kind) as usize])); }
+        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 { fail(s, format!("unexpected token: `{}` metavariable", PRE[(s::FR_BLOCK + kind) as usize])); }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
             if whole(k::NTO) && mode & WRAP != 0 { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
