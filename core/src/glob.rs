@@ -245,6 +245,8 @@ pub struct G {
     pub appoff: VArr<u32>,
     pub offs: VArr<u32>,
     /// See object.rs.
+    /// Shapes the text names, where, and which have been checked: before the signatures are known they can only be noted.
+    pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
     pub shapes: VArr<u32>, pub shapemap: Mutex<HashMap<Vec<u32>, u32>>, pub dynb: Mutex<HashMap<Ty, &'static [Bound]>>, pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
     pub insts: VArr<Instance>,
     pub instmap: Ids<16>,
@@ -765,7 +767,7 @@ impl G {
     /// The type under which the inherent items of `t`, which only core has if it is not nominal, are entered.
     pub fn owner(&self, t: Ty) -> Ty {
         if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }
-        match self.tys[t as usize] { Tk::App(a, ..) => self.adts[a as usize].ty, Tk::Slice(_) => t::NEVER, Tk::Array(..) => t::UNIT, _ => t }
+        match self.tys[t as usize] { Tk::App(a, ..) => self.adts[a as usize].ty, Tk::Dyn(d, _) => self.dyn_owner(d), Tk::Slice(_) => t::NEVER, Tk::Array(..) => t::UNIT, _ => t }
     }
     /// May a value of `t` change behind `&`: is an `UnsafeCell` in it, or a type parameter?
     #[cold]

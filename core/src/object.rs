@@ -72,6 +72,114 @@ impl G {
             for s in self.bounds.slice(x.b0 as usize, x.ns as usize) { let b = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !out.contains(&b) { out.push(b); } }
         }
     }
+    /// What stands for all types of one trait, where inherent impls are looked up.
+    #[cold]
+    pub fn dyn_owner(&self, d: u32) -> Ty { let d = self.mkshape(self.shape(d).0, &[], &[]); self.intern(Tk::Dyn(d, t::UNIT)) }
+    /// `tok`: where the text has a type of shape `d`.
+    fn see_shape(&self, d: u32, tok: u32) {
+        let mut l = self.dynuse.lock().unwrap();
+        if !l.0 { l.1.push((d, tok)); } else if l.2.insert(d) { drop(l); self.check_shape(d, tok); }
+    }
+    /// The signatures are known.
+    pub fn check_dyns(&self) {
+        let mut l = { let mut u = self.dynuse.lock().unwrap(); if u.1.is_empty() { u.0 = true; } std::mem::take(&mut u.1) };
+        if !self.has_dyn() { return; }
+        l.sort_by_key(|x| self.order(x.1));
+        for &(d, tok) in &l { if self.dynuse.lock().unwrap().2.insert(d) { self.check_shape(d, tok); } }
+        self.dynuse.lock().unwrap().0 = true;
+        for x in self.timpls.slice(self.base.timpls as usize, self.timpls.len() - self.base.timpls as usize) {
+            if x.tr == NONE { continue; }
+            let me = self.trargs(x.tr, &x.args)[0];
+            if self.is_dyn(me) && !self.is_auto(x.tr) && self.dyn_bounds(me).iter().any(|b| b.tr == x.tr) { fail(x.tok, format!("the object type `{}` automatically implements the trait `{}`", self.tyname(me), self.name(self.traits[x.tr as usize].name))); }
+        }
+    }
+    #[cold]
+    fn check_shape(&self, d: u32, tok: u32) {
+        let (tr, items, _) = self.shape(d);
+        if tr == NONE { return; }
+        let np = self.traits[tr as usize].np;
+        let me = if np == 1 { t::PARAM0 } else { self.intern_tuple(&(0..np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
+        let mut l = vec![Bound { tr, args: me }];
+        self.supers(&mut l);
+        for b in l.iter().filter(|b| b.tr & BIND == 0) { if let Some(why) = self.no_dyn(b.tr) { fail(tok, format!("the trait `{}` is not dyn compatible: {why}", self.name(self.traits[tr as usize].name))); } }
+        for b in l.iter().filter(|b| b.tr & BIND == 0) {
+            let x = &self.traits[b.tr as usize];
+            for i in x.t0..x.t0 + x.nt {
+                let a = &self.atys[i as usize];
+                if a.name == s::IMPL || items.contains(&i) || self.type_wants_sized(a.tok) || l.iter().any(|b| b.tr == BIND | i) { continue; }
+                fail(tok, format!("the value of the associated type `{}` in `{}` must be specified", self.name(a.name), self.name(x.name)));
+            }
+        }
+    }
+    /// Has the associated type declared before `q` a `where Self: Sized`?
+    fn type_wants_sized(&self, mut q: u32) -> bool {
+        let mut wh = false;
+        loop {
+            let t = self.tok(q);
+            if matches!(t & 63, k::SEMI | k::EOF | k::RC) { return false; }
+            wh |= t == kw(s::WHERE);
+            if wh && t == kw(s::SELFTY) && self.tok(q + 1) == k::COLON { let mut q = q + 2; loop { let t = self.tok(q); if t == tok(k::IDENT, s::SIZED) { return true; } if t & 63 != k::IDENT && t != k::PLUS && t != k::PATH { break; } q += 1; } }
+            q = if matches!(t & 63, k::LP | k::LB | k::LC) { q + (t >> 6) + 1 } else { q + 1 };
+        }
+    }
+    /// Why there are no objects of trait `tr` itself; its supertraits are asked one by one. As `dyn_compatibility_violations` of rustc.
+    fn no_dyn(&self, tr: u32) -> Option<String> {
+        let x = self.traits[tr as usize];
+        let n = |s: u32| self.name(s);
+        if self.self_sized(tr) { return Some("it requires `Self: Sized`".into()); }
+        if self.bounds.slice(x.b0 as usize, x.nb.max(x.ns) as usize).iter().any(|b| { let a = if b.tr & BIND != 0 { self.pair(b.args).0 } else { b.args }; let tr = if b.tr & BIND != 0 { self.atys[(b.tr & !BIND) as usize].tr } else { b.tr }; self.trargs(tr, &a)[1..].iter().any(|t| self.names_self(tr, *t, false)) }) { return Some("it uses `Self` as a type parameter".into()); }
+        if x.nc != 0 { return Some("it has an associated constant".into()); }
+        for i in x.t0..x.t0 + x.nt {
+            let a = &self.atys[i as usize];
+            if a.name == s::IMPL || self.type_wants_sized(a.tok) { continue; }
+            if a.gt != 0 { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
+        }
+        for f in x.f0..x.f0 + x.nf {
+            let y = &self.fns[f as usize];
+            if self.wants_sized(y) { continue; }
+            let name = n(y.name);
+            if !y.has_self { return Some(format!("the associated function `{name}` has no `self` parameter")); }
+            let ps = self.tylist.slice(y.params as usize, y.nparams as usize);
+            if ps[1..].iter().any(|t| self.names_self(tr, *t, true)) { return Some(format!("method `{name}` references the `Self` type in its parameters")); }
+            if self.has_hidden(y.ret) { return Some(format!("method `{name}` references an `impl Trait` type in its return type")); }
+            if self.names_self(tr, y.ret, true) { return Some(format!("method `{name}` references the `Self` type in its return type")); }
+            if y.np != y.nig { return Some(format!("method `{name}` has generic type parameters")); }
+            if ps[0] != t::PARAM0 && !self.dispatches(ps[0]) { return Some(format!("the `self` parameter of method `{name}` cannot be dispatched on")); }
+        }
+        None
+    }
+    /// Is `t` a receiver that leads to the vtable: a pointer to `Self`, or something around one?
+    fn dispatches(&self, t: Ty) -> bool {
+        if mods(t) != 0 { return self.deref(t).1 == t::PARAM0; }
+        match self.tys[t as usize] { Tk::App(_, s, n) if n != 0 => { let t = self.tylist[s as usize]; t == t::PARAM0 || self.dispatches(t) } _ => false }
+    }
+    fn has_hidden(&self, t: Ty) -> bool { self.walk(t, &mut |t| matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it as usize].name == s::IMPL)) }
+    /// Does `t` have `Self` in it, other than as `Self::Type` of `tr` or a supertrait, if that is allowed?
+    fn names_self(&self, tr: u32, t: Ty, projs: bool) -> bool {
+        if mods(t) != 0 { return self.names_self(tr, t & BASE, projs); }
+        if t == t::PARAM0 { return true; }
+        if !self.hasp(t) { return false; }
+        if let Tk::Proj(it, a) = self.tys[t as usize] {
+            let of = self.atys[it as usize].tr;
+            if projs {
+                let np = self.traits[tr as usize].np;
+                let mut l = vec![Bound { tr, args: if np == 1 { t::PARAM0 } else { self.intern_tuple(&(0..np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) } }];
+                self.supers(&mut l);
+                if l.contains(&Bound { tr: of, args: a }) { return false; }
+            }
+            return self.names_self(tr, a, projs);
+        }
+        self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
+    }
+    fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool { let t = t & BASE; f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f)) }
+    /// The types that `t` is made of.
+    fn parts_of(&self, t: Ty) -> Vec<Ty> {
+        match self.tys[t as usize] {
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => vec![e],
+            Tk::App(_, s, n) | Tk::Tuple(s, n) => self.tylist.slice(s as usize, n as usize).to_vec(),
+            _ => vec![],
+        }
+    }
     /// Is a call of a fn of trait `tr` with these arguments one through a vtable?
     #[inline]
     pub fn virt(&self, tr: u32, args: Ty) -> bool { self.has_dyn() && self.is_dyn(self.trargs(tr, &args)[0]) && self.dyn_bounds(self.trargs(tr, &args)[0]).contains(&Bound { tr, args }) }
@@ -86,7 +194,9 @@ impl G {
         self.virt(tr, self.on_self(l[0], &l[1..self.traits[tr as usize].np as usize]))
     }
     /// Has fn `f` of a trait a slot?
-    pub fn has_slot(&self, f: u32) -> bool { let x = &self.fns[f as usize]; x.has_self && !x.sized && x.np == x.nig }
+    pub fn has_slot(&self, f: u32) -> bool { let x = &self.fns[f as usize]; x.has_self && x.np == x.nig && !self.wants_sized(x) }
+    /// Is a fn of a trait only there for `Self: Sized`?
+    fn wants_sized(&self, x: &Func) -> bool { x.sized || self.asks_size(t::PARAM0, self.bounds.slice(x.b0 as usize, x.nb as usize)) }
     /// What the vtable of trait `b` holds behind the first three words. That of the first supertrait is the beginning.
     pub fn slots(&self, b: Bound) -> Vec<Slot> {
         fn go(g: &G, b: Bound, on: &mut Vec<Bound>, out: &mut Vec<Slot>) {
@@ -209,6 +319,7 @@ impl Fx<'_> {
         if l.contains(&t::NEVER) { fail(start, "a type parameter whose default is `Self` must be given in a trait object"); }
         l.extend(items.iter().map(|x| x.1));
         let d = g.mkshape(me.map_or(NONE, |b| b.tr), &items.iter().map(|x| x.0).collect::<Vec<_>>(), &autos);
+        g.see_shape(d, start);
         let l = self.tuple(&l);
         self.mkdyn(d, l)
     }

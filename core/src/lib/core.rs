@@ -781,10 +781,10 @@ pub mod iter {
         #[inline] fn cloned<'a, T: Clone>(self) -> Cloned<Self> where Self: Sized + Iterator<Item = &'a T> { Cloned { it: self } }
         #[inline] fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B where Self: Sized { let mut f = f; let mut it = self; let mut acc = init; while let Some(x) = it.next() { acc = f(acc, x); } acc }
         #[inline] fn for_each<F: FnMut(Self::Item)>(self, f: F) where Self: Sized { let mut f = f; let mut it = self; while let Some(x) = it.next() { f(x); } }
-        #[inline] fn all<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool { let mut f = f; while let Some(x) = self.next() { if !f(x) { return false; } } true }
-        #[inline] fn any<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool { let mut f = f; while let Some(x) = self.next() { if f(x) { return true; } } false }
-        #[inline] fn find<P: FnMut(&Self::Item) -> bool>(&mut self, p: P) -> Option<Self::Item> { let mut p = p; while let Some(x) = self.next() { if p(&x) { return Some(x); } } None }
-        #[inline] fn position<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> { let mut p = p; let mut i = 0; while let Some(x) = self.next() { if p(x) { return Some(i); } i += 1; } None }
+        #[inline] fn all<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool where Self: Sized { let mut f = f; while let Some(x) = self.next() { if !f(x) { return false; } } true }
+        #[inline] fn any<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool where Self: Sized { let mut f = f; while let Some(x) = self.next() { if f(x) { return true; } } false }
+        #[inline] fn find<P: FnMut(&Self::Item) -> bool>(&mut self, p: P) -> Option<Self::Item> where Self: Sized { let mut p = p; while let Some(x) = self.next() { if p(&x) { return Some(x); } } None }
+        #[inline] fn position<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> where Self: Sized { let mut p = p; let mut i = 0; while let Some(x) = self.next() { if p(x) { return Some(i); } i += 1; } None }
         fn max(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.max(x); } Some(r) }
         fn min(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.min(x); } Some(r) }
         #[inline] fn sum<S: Sum<Self::Item>>(self) -> S where Self: Sized { S::sum(self) }
@@ -792,7 +792,7 @@ pub mod iter {
     }
     #[lang = "into_iterator"] pub trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
     impl<I: Iterator> IntoIterator for I { type Item = I::Item; type IntoIter = I; #[inline] fn into_iter(self) -> I { self } }
-    impl<I: Iterator> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } }
+    impl<I: Iterator + ?Sized> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } }
     pub trait DoubleEndedIterator: Iterator { fn next_back(&mut self) -> Option<Self::Item>; }
     pub trait ExactSizeIterator: Iterator { fn len(&self) -> usize; }
     pub trait FromIterator<A> { fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self; }
