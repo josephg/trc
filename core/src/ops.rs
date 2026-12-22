@@ -5,7 +5,7 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool { self.g.core.0 != 0 }
-    fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
+    pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
@@ -36,15 +36,22 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(l.ty), self.sh(r.ty));
         self.call_tr(self.lang(o[(tk - k::STAR) as usize]), 0, &[a, b], base, ND, NONE)
     }
-    /// `place op= r` for types that have it from an impl.
+    /// `place op= r` for types that have it from an impl; the cursor is after the operator. Unlike the builtin ones this evaluates the place first.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_assign(&mut self, tk: u32, pl: E, r: E) {
+    pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
+        let pl = self.own(pl);
+        let v = self.addr_of(pl);
+        let t0 = self.pos();
+        let r = self.expr(NONE, ND);
+        self.hzv(v, t0);
         let base = self.args.len();
-        self.push_ref(pl); self.push_val(r);
         let (a, b) = (self.sh(pl.ty), self.sh(r.ty));
+        let ty = self.g.ptr_to(a, REF);
+        self.push_arg(E { ty, v }); self.push_val(r);
         self.call_tr(self.lang(o[(tk - k::MULEQ) as usize]), 0, &[a, b], base, ND, NONE);
+        Self::unit()
     }
     #[cold]
     #[inline(never)]
@@ -213,7 +220,9 @@ impl<'g> Fx<'g> {
         self.bind_base = mark;
         let b0 = self.pends();
         self.d.top = true;
+        let k0 = self.pn.len();
         self.pattern(E { ty: ity, v: L(p, off) }, 0, 0);
+        self.irrefutable(ity, k0, pat, exh::FOR);
         self.matched(b0);
         self.p = end;
         let e = self.body(t::UNIT, ND);

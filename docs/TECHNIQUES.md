@@ -32,7 +32,7 @@ Keep this list next to any comparison with another compiler.
 
 - Traits, closures, function pointers and `Drop` were added after most of these measurements (sections 4.12 to 4.14). Unless a figure names one of the inputs `r100`, `r1m` or `r100cd`, its input uses none of them. There is no `dyn`.
 - No macros and no standard library. The program in the benchmark declares the two libc functions it needs.
-- No borrow checking, no exhaustiveness checking, no lints. Only some uses of a moved value are reported. Names, types, arity, missing fields, casts and duplicate definitions are checked.
+- No borrow checking, no lints. Only some uses of a moved value are reported. Names, types, arity, missing fields, casts and duplicate definitions are checked.
 - No floats and no 128-bit integers.
 - No optimiser. Codegen does constant folding, compare-and-branch fusion, whole-life register assignment for scalar locals, and lazy addresses. There is no inlining, no common subexpression elimination and no SSA.
 - No debug information, no unwinding tables, no symbol table in the output.

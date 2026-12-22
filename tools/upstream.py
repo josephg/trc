@@ -118,7 +118,7 @@ def expected(t):
     return r
 CLI = re.compile(r'invalid `--|^incorrect value `|^unknown (crate type|unstable option|codegen option|lint level)|^argument for `|^`-[ZC]|^options `-|`--json`|codegen option|^unstable option `|invalid character .* in crate name|RUST_MIN_STACK|LLVM|dynamic linking when')
 # SPEC 10: accepted but not checked, by decision. Names of lifetimes, exhaustiveness, unsafe, visibility, Copy of fields.
-UNCHECKED = set('E0106 E0261 E0262 E0263 E0496 E0581 E0582 E0637 E0726 E0195 E0004 E0005 E0133 E0603 E0616 E0624 E0451 E0364 E0365 E0204'.split())
+UNCHECKED = set('E0106 E0261 E0262 E0263 E0496 E0581 E0582 E0637 E0726 E0195 E0133 E0603 E0616 E0624 E0451 E0364 E0365 E0204'.split())
 ANNOT = re.compile(r'//(?:\[([\w\-,]+)\])?~(\?|\||[v^]*)\s*([A-Za-z]*)(.*)')
 def annotations(src, rev):
     """Lines with an ERROR, and whether there are errors without a line."""

@@ -661,9 +661,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             return;
         }
-        let l = g.drop_fields(t);
+        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let l = g.open_fields(t, |i| kid(i).is_some());
         for f in l.chunk_by(|x, y| x.0 == y.0) {
-            let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             let mut skip = None;
             if f[0].0 != NONE {
