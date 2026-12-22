@@ -330,7 +330,7 @@ fn compile<C: Gen>(target: &'static target::Target, input: &str, out: &str, thre
                     if inlines {
                         // To be gone through again once all bodies are there, or to be taken in by others.
                         let again = fx.b.ncalls != 0 && inline::Inl::fit(&fx.b.ir());
-                        if again || fx.b.insts.len() <= inline::SMALL { g.gbodies.set(f as usize, fx.b.keep(g)); }
+                        if again || fx.b.insts.len() <= *inline::SMALL { g.gbodies.set(f as usize, fx.b.keep(g)); }
                         if again { let i = g.instance(f, g.intern_tuple(&[]), 0); return (u32::MAX, i); }
                     }
                     fx.p = 0; if *DUMP { fx.b.ir().dump(g, g.name(g.fns[f as usize].name)); } c.depth(0); c.func(g, &fx.b.ir(), f == *g.main) });
