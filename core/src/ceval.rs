@@ -92,38 +92,39 @@ pub fn eval(g: &G, c: usize) {
         kc.obj = run(g, &fx.b.ir(), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
         if fx.cmut { legit(g, kc.kind, ty, kc.obj, kc.tok); }
         // A number is one, no matter how it came about: constants with parameters count on it.
-        if kc.kind == 0 { kc.holds = holds(g, ty, kc.obj); (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
+        if kc.kind == 0 { kc.holds = holds(g, ty, kc.obj, 0); (kc.scalar, kc.val) = scalar(g, kc.obj, ty); if kc.scalar { kc.obj = 0; } }
     }
     state(g, c).store(2, Release);
     POOL.with(|p| p.borrow_mut().push(fx));
 }
-/// The value in `o` of a const or static (`kind`) must not contain a `&mut` or `*mut` to a temporary, but in a `static mut`.
+/// The value in `o` of a const or static (`kind`) must not contain a `&mut` or `*mut` to a temporary, but in a `static mut`, and no `&` to one with a cell in it.
+/// (Of `*const T` nobody knows what was borrowed.)
 #[cold]
 #[inline(never)]
 fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
-    if kind == 2 { return; }
-    let (mut todo, mut seen) = (vec![(ty, o, 0u32)], std::collections::HashSet::new());
-    while let Some((t, o, off)) = todo.pop() {
+    let (mut todo, mut seen) = (vec![(ty, o, 0u32, false)], std::collections::HashSet::new());
+    while let Some((t, o, off, lent)) = todo.pop() {
         let ob = unsafe { &*g.objs[o as usize] };
+        if lent && holds(g, t, o, off) & 1 != 0 { fail(tk, "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
         if mods(t) != 0 {
             let (k, to) = g.deref(t);
             let Some(r) = ob.relocs.iter().find(|r| r.0 == off) else { continue };
             let x = unsafe { &*g.objs[r.1 as usize] };
             if x.own != NONE { continue; }
-            if k == MUTREF || k == MPTR { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
+            if kind != 2 && (k == MUTREF || k == MPTR) { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
             if seen.insert((r.1, r.2, to)) {
                 if let (Tk::Slice(el), z) = (g.tys[(to & BASE) as usize], g.pw as usize) { if mods(to) == 0 && g.layout(el).size != 0 {
                     let mut n = [0; 8]; n[..z].copy_from_slice(&ob.bytes[off as usize + z..off as usize + 2 * z]);
-                    for i in 0..u64::from_le_bytes(n) as u32 { todo.push((el, r.1, r.2 + i * g.layout(el).size)); }
+                    for i in 0..u64::from_le_bytes(n) as u32 { todo.push((el, r.1, r.2 + i * g.layout(el).size, k == REF)); }
                     continue;
                 } }
-                if to != t::STR { todo.push((to, r.1, r.2)); }
+                if to != t::STR { todo.push((to, r.1, r.2, k == REF)); }
             }
             continue;
         }
         if t < t::NPRIM || ob.relocs.is_empty() { continue; }
-        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size)); } continue; }
-        for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at)); }
+        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
+        for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
 }
 /// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
@@ -131,12 +132,12 @@ fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
     let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
     g.all_fields(t).into_iter().filter(|f| f.0 == NONE || tag.is_none_or(|x| g.disc(f.0 as usize) == x)).map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32)).collect()
 }
-/// What is in the value of type `ty` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
+/// What is in the value of type `ty` at `off` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
 /// also of an `Option<Cell<_>>`. rustc looks at the expressions instead and knows less, but where it differs nobody can tell.
-fn holds(g: &G, ty: Ty, o: u32) -> u8 {
+fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 {
     let may = |t| g.cells(t) as u8 | (g.has_glue(t) as u8) << 1;
     let ob = unsafe { &*g.objs[o as usize] };
-    let (mut r, mut todo) = (0, vec![(ty, 0u32)]);
+    let (mut r, mut todo) = (0, vec![(ty, off)]);
     while let Some((t, off)) = todo.pop() {
         let m = may(t);
         if m & !r == 0 { continue; }
@@ -358,7 +359,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         r.obj = run(g, &b, &[], k2.tok, true, NONE);
         let ty = g.subst(g.consts[c as usize].ty, l);
         (r.scalar, r.val) = scalar(g, r.obj, ty);
-        r.holds = holds(g, ty, r.obj);
+        r.holds = holds(g, ty, r.obj, 0);
     }
     g.kmap.get(h, eq, || g.kinsts.push(r))
 }
@@ -367,7 +368,7 @@ pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
     let k = g.consts.at(c);
     let obj = outer(g, || run(g, &b.ir(), &[], k.tok, true, NONE));
     if cmut { legit(g, 0, k.ty, obj, k.tok); }
-    (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj));
+    (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj, 0));
 }
 /// After constants in a body were read that nobody evaluates yet: see `outer`.
 pub fn later(g: &G) { if !g.declared.lock().unwrap().is_empty() { outer(g, || ()); } }

@@ -118,6 +118,14 @@ fn prelude_of(g: &G, edition: &str) {
 /// Finds what the compiler must know of core.
 fn lang_items(g: &G) {
     prelude_of(g, "2021");
+    for i in g.base.fns as usize..g.fns.len() {
+        let f = g.fns.at(i);
+        if f.intr != 0 { continue; }
+        f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
+            ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
+            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("intrinsics", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+        };
+    }
     let l = g.lang.get_mut();
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
