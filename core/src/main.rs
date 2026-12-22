@@ -860,6 +860,8 @@ fn discs(g: &G, a: &Adt) {
 
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 /// `lib`: there is no `main`.
+/// `f()`; an error without a place is at `tok`.
+fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R { guard(f).unwrap_or_else(|mut e| { if e.tok == 0 { e.tok = tok; } std::panic::resume_unwind(Box::new(e)) }) }
 fn signatures(g: &'static G, threads: usize, lib: bool) {
     let mut fx = fx::Fx::new(g);
     let tr = g.traits.len() as u32 > NBT;
@@ -886,11 +888,11 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     }
     subt("impls");
     // A constant that one of these needs may need others.
-    for i in g.base.adts as usize..g.adts.len() { ceval::fields(g, i as u32); }
+    for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
     subt("fields");
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }
     subt("discs");
-    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
+    for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; placed(a.tok, || if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); }); }
     subt("layouts");
     *g.ready.get_mut() = 3;
     let mut fx = fx::Fx::new(g);

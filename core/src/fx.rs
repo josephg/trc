@@ -1269,7 +1269,7 @@ impl<'g> Fx<'g> {
         let (mut q, mut head, mut d) = (gt, true, 0);
         while q < end {
             let t = g.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push(t >> 6); vals.push(0); } k::EQ if d == 1 => *vals.last_mut().unwrap() = q + 1, _ => {} }
+            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push(t >> 6); vals.push(0); } k::EQ if d == 1 => match vals.last_mut() { Some(v) => *v = q + 1, None => fail(q, "unsupported: default of a constant parameter") }, _ => {} }
             if q + 1 < end && t != k::LT { head = false; }
             q += 1;
         }
@@ -3637,7 +3637,7 @@ impl<'g> Fx<'g> {
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; return self.mac_ty(); }
                 let l = if self.at_lt(0) { let n = self.binds.len(); let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } l } else { vec![] };
-                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), _ => fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(start + (t == k::PATH) as u32) >> 6))) }
+                match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
             }
             _ => self.mac_ty(),
         }

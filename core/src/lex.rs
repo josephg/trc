@@ -39,7 +39,7 @@ syms! { NPRE:
   FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item" FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
   FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
-  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error"
+  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" STD "std" ALLOC "alloc" }
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
