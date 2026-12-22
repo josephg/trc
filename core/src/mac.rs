@@ -34,7 +34,7 @@ enum Op { Tok(u32), Open(u32), Seq { end: u32, id: u32, opt: bool }, Again { fir
 /// One step of a transcriber. `Run`: tokens copied as they are, brackets with their partners. `Rep` ends before `end`; `sep` is the
 /// position of the separator, or 0. `Nt`: an invisible group within the macro's body.
 #[derive(Clone, Copy, Debug)]
-enum Out { Run(u32, u32), Open(u32), Close(u32), Var(u32, u32), Rep { end: u32, sep: u32, vars: (u32, u32) }, Crate(u32), Nt(u32, u32) }
+enum Out { Run(u32, u32), Open(u32, u32), Close(u32), Var(u32, u32), Rep { end: u32, sep: u32, vars: (u32, u32) }, Crate(u32), Nt(u32, u32) }
 struct MVar { sym: u32, kind: u32, depth: u32, base: u32 /* of its levels in `X::lv` */ }
 struct Rep { depth: u32, vars: Vec<u32> }
 struct Arm { ops: Vec<Op>, out: Vec<Out>, rvars: Vec<u32>, vars: Vec<MVar>, reps: Vec<Rep>, nlv: usize }
@@ -575,8 +575,10 @@ impl Def_<'_> {
                     // The arguments of a macro, or the rules of one being defined.
                     let name = |t: u32| matches!(t & 63, k::MACID | k::IDENT) || t & 63 == k::KW;
                     let mac = q >= q0 + 2 && g.tok(q - 1) == k::BANG && name(g.tok(q - 2)) || q >= q0 + 3 && name(g.tok(q - 1)) && g.tok(q - 2) == k::BANG && g.tok(q - 3) == tok(k::MACID, s::MACRO_RULES);
-                    self.arm.out.push(Out::Open(t & 63));
+                    let at = self.arm.out.len();
+                    self.arm.out.push(Out::Open(t & 63, 0));
                     self.body(q + 1, e, inarg || mac, used);
+                    self.arm.out[at] = Out::Open(t & 63, self.arm.out.len() as u32);
                     self.arm.out.push(Out::Close(g.tok(e)));
                     q = e + 1; run = q;
                 }
@@ -588,7 +590,7 @@ impl Def_<'_> {
     /// Kinds of tokens (bits) that may come after step `i` of the transcriber, or before it. `up[i]`: the repetition around it.
     fn near(&self, up: &[u32], i: usize, fwd: bool) -> u64 {
         const ANY: u64 = !0;
-        let first = |o: &Out| match *o { Out::Run(s, n) => 1 << (self.g.tok(if fwd { s } else { s + n - 1 }) & 63), Out::Open(k) | Out::Close(k) => 1 << (k & 63),
+        let first = |o: &Out| match *o { Out::Run(s, n) => 1 << (self.g.tok(if fwd { s } else { s + n - 1 }) & 63), Out::Open(k, _) | Out::Close(k) => 1 << (k & 63),
             Out::Var(v, _) => match self.arm.vars[v as usize].kind { fr::IDENT => 1 << k::IDENT | 1 << k::KW, fr::LIFETIME => 1 << k::LIFE, fr::LITERAL if !fwd => 1 << k::INT, fr::BLOCK => 1 << if fwd { k::LC } else { k::RC }, _ => ANY },
             _ => ANY };
         let l = &self.arm.out;
@@ -607,7 +609,7 @@ impl Def_<'_> {
         // As if the repetition were the single step before `end`.
         let (end, r2) = (end as usize, up[r]);
         let stop = if r2 == NONE { self.arm.out.len() } else { let Out::Rep { end, .. } = self.arm.out[r2 as usize] else { unreachable!() }; end as usize };
-        if end < stop { return match self.arm.out[end] { Out::Run(s, _) => 1 << (self.g.tok(s) & 63), Out::Open(k) | Out::Close(k) => 1 << (k & 63), _ => !0 }; }
+        if end < stop { return match self.arm.out[end] { Out::Run(s, _) => 1 << (self.g.tok(s) & 63), Out::Open(k, _) | Out::Close(k) => 1 << (k & 63), _ => !0 }; }
         if r2 == NONE { return 1 << k::EOF; }
         let Out::Rep { sep, .. } = self.arm.out[r2 as usize] else { unreachable!() };
         (if sep != 0 { 1 << (self.g.tok(sep) & 63) } else { !0 }) | self.near_rep(up, r2 as usize, true)
@@ -673,6 +675,8 @@ const ENTER: u32 = 1 << 30; const ITER: u32 = 1 << 31;
 
 /// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it. `undo` and `loops`: what was in scope at its definition.
 pub struct LocalMac { m: Box<Macro>, prev: u32, pub undo: u32, pub loops: u32 }
+const BLOCK: usize = 8;
+type Block = [u32; BLOCK];
 /// Size of `X::known`.
 const KNOWN: usize = 256;
 /// Expands macros into a piece of the token space that belongs to it alone.
@@ -707,19 +711,25 @@ impl<'g> X<'g> {
 
     #[inline]
     fn set(&self, q: u32, t: u32, side: u32) { unsafe { *(self.g.toks as *mut u32).add(q as usize) = t; *self.g.side.add(q as usize) = side; } }
-    /// Writes the `n` tokens from `s` on, which stay as they are; `side(i)` is the `side` word of the `i`th. There must be room.
+    /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` words from the `i`th on.
+    /// There must be room; writes up to `BLOCK` tokens too many, as most runs are short.
     #[inline(always)]
-    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> u32) {
-        let (toks, sides) = (self.g.toks as *mut u32, self.g.side);
+    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> Block) {
         unsafe {
-            let (from, to, w) = (toks.add(s as usize), toks.add(self.pos as usize), sides.add(self.pos as usize));
-            for i in 0..n as usize { *to.add(i) = *from.add(i); *w.add(i) = side(i); }
+            let (from, to, w) = ((self.g.toks as *const u32).add(s as usize), (self.g.toks as *mut u32).add(self.pos as usize), self.g.side.add(self.pos as usize));
+            let mut i = 0;
+            loop {
+                (to.add(i) as *mut Block).write_unaligned((from.add(i) as *const Block).read_unaligned());
+                (w.add(i) as *mut Block).write_unaligned(side(i));
+                i += BLOCK;
+                if i >= n as usize { break; }
+            }
         }
         self.pos += n;
     }
     /// Makes room for `n` more tokens. A piece that is full is left for a larger one, along with the expansion in the making.
     #[inline]
-    fn need(&mut self, n: u32) { if self.end - self.pos < n + 1 { self.grow(n); } }
+    fn need(&mut self, n: u32) { if self.end - self.pos < n + BLOCK as u32 { self.grow(n); } }
     #[cold]
     #[inline(never)]
     fn grow(&mut self, n: u32) {
@@ -835,6 +845,29 @@ impl<'g> X<'g> {
         self.ev.clear(); self.cur.clear();
         self.cur.push(Th { ip: 0, ev: NONE });
         loop {
+            // While there is only one way, it needs no lists.
+            if self.cur.len() == 1 && !sk.half {
+                let mut th = self.cur[0];
+                loop {
+                    let t = if q == e { k::EOF } else { norm(g.tok(q)) };
+                    match arm.ops[th.ip as usize] {
+                        Op::Tok(x) if x == t => q += 1,
+                        Op::Open(x) if x == t & 63 => q += 1,
+                        Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
+                            let a = q;
+                            q = sk.frag(kind, q);
+                            th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
+                            if sk.half { th.ip += 1; break; }
+                        }
+                        Op::Tok(_) | Op::Open(_) | Op::Frag(..) => return false,
+                        Op::Sep(x) if x != t => th.ip += 1,
+                        Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
+                        _ => break,
+                    }
+                    th.ip += 1;
+                }
+                self.cur[0] = th;
+            }
             let t = if q == e { k::EOF } else { norm(sk.t(q)) };
             let mut ends = 0;
             let mut end = NONE;
@@ -904,14 +937,12 @@ impl<'g> X<'g> {
                     self.need(n);
                     self.meet(self.g.tok(s));
                     let c = CTX | self.start;
-                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| c); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } self.pos += n; }
+                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| [c; BLOCK]); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } self.pos += n; }
                 }
-                Out::Open(k) => {
+                Out::Open(k, j) => {
                     let at = self.pos - self.start;
                     self.own1(k);
-                    // Up to its partner.
-                    let mut j = i + 1; let mut d = 0;
-                    loop { match arm.out[j] { Out::Open(_) => d += 1, Out::Close(_) => { if d == 0 { break; } d -= 1; } _ => {} } j += 1; }
+                    let j = j as usize;
                     self.write(m, arm, i + 1, j);
                     let Out::Close(t) = arm.out[j] else { unreachable!() };
                     self.close(at, t);
@@ -970,7 +1001,7 @@ impl<'g> X<'g> {
         let g = self.g;
         if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), if s < g.x0 { s } else { g.sidew(s) }); self.pos += 1; return; }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
-        if s < g.x0 { self.set_all(s, n, |i| s + i as u32); } else { self.set_all(s, n, |i| g.sidew(s + i as u32)); }
+        if s < g.x0 { self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32)); } else { self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() }); }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.close(at, tok(k::NTC, kind)); }
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
