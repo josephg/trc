@@ -24,6 +24,7 @@ fn sieve(n: usize) -> u64 {
     for i in 2..n {
         if f[i] {
             sum += i as u64;
+            if i > 46340 { continue; } // i * i has to fit in 32 bits
             let mut j = i * i;
             while j < n { f[j] = false; j += i; }
         }

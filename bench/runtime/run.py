@@ -2,10 +2,11 @@
 """run.py [-n ROUNDS] [-c CPU] [-t TARGET] [-o OUT.json] [-p PROG,..] DERUST[=LABEL].. [+VARIANT..]
 Builds the programs of this directory with derust and with rustc and times them: rounds are interleaved, one program at a time on one core.
 A compiler `a/derust` is a path; options for it may follow after commas: `a/derust,--flag=label`. Variants of rustc: +O0 +O1 +O2 +O3 (as users get
-them), +O2c (with overflow checks, as derust has them), and so on; +X:FLAGS=label passes any flags. Default: +O0 +O1c +O2c +O3c +O2 +O3.
+them), +O2c (with overflow checks, as derust has them), and so on; +X:FLAGS=label passes any flags. A directory
+holds finished programs, one per source. Default: +O0 +O1c +O2c +O3c +O2 +O3.
 All outputs must agree. Prints user time (median, ms), and with `perf` instructions and cycles; then ratios to the last variant named +O2c or +O2.
 Linux: `flock target/bench.lock taskset -c 2 bench/runtime/run.py ..`"""
-import subprocess, sys, os, json, re, tempfile, math, shutil, statistics as st
+import shlex, subprocess, sys, os, json, re, tempfile, math, shutil, statistics as st
 here = os.path.dirname(os.path.abspath(__file__)); a = sys.argv[1:]; opt = dict(n=5, c=None, t=None, o=None, p=None)
 while a and re.fullmatch('-[nctop]', a[0]): opt[a[0][1]] = a[1]; a = a[2:]
 if not a: sys.exit(__doc__)
@@ -15,7 +16,7 @@ V = []
 for x in a if any(x[0] == '+' for x in a) else a + ['+O0', '+O1c', '+O2c', '+O3c', '+O2', '+O3']:
     cmd, _, lab = x.partition('=') if x[0] != '+' or ':' not in x else x.rpartition('=')
     if x[0] == '+':
-        if ':' in x: flags = cmd.split(':', 1)[1].split()
+        if ':' in x: flags = shlex.split(cmd.split(':', 1)[1])
         else: flags = ['-Copt-level=' + cmd[2]] + (['-Coverflow-checks=on'] if cmd.endswith('c') else [])
         V.append((lab or cmd[1:], ['rustc', '--edition', '2021', '-Awarnings', '-Cpanic=abort', *flags, *T]))
     else: V.append((lab or 'derust', cmd.split(',') + T))
@@ -25,6 +26,7 @@ for p in progs:
     want = None
     for lab, cmd in V:
         out = f'{D}/{p}.{lab}'
+        if os.path.isdir(cmd[0]): shutil.copy(f'{cmd[0]}/{p}', out); continue
         e = subprocess.run(pin + cmd + [f'{here}/{p}.rs', '-o', out], capture_output=True, text=True, timeout=60)
         if e.returncode: sys.exit(f'{p} {lab}: {e.stderr[:600]}')
     for r in range(int(opt['n'])):
