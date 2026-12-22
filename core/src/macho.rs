@@ -21,7 +21,7 @@ pub const HDR: usize = 0x400;
 /// `fnpos[f]` holds (batch, offset) for compiled functions.
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let fnobjs = g.fnobjs.lock().unwrap();
-    let o = order(g, cgs, batches, insts, &fnobjs);
+    let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     let mut ext = externs(g, cgs, &o, &fnobjs, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);

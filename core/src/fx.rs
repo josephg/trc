@@ -43,7 +43,7 @@ const ND: Dst = Dst { p: NOREF, off: 0 };
 enum Cls { Unit, Scalar, Fat, Agg }
 #[derive(Clone, Copy)]
 /// `Ptr`: what is below more pointers than fit into a `Ty`.
-enum Lt { IntVar, Var, Link(Ty), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), App(u32, u32, u32), FnDef(u32, Ty), FnPtr(Ty), Ptr(Ty) }
+enum Lt { IntVar, Var, Link(Ty), Tuple(u32, u32), Array(Ty, u32), Slice(Ty), App(u32, u32, u32), FnDef(u32, Ty), FnPtr(Ty), Ptr(Ty), /** An opaque type: item, arguments. */ Opq(u32, Ty) }
 /// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell. References into it are never kept.
 #[derive(Default)]
 struct Lts(std::cell::UnsafeCell<Vec<Lt>>);
@@ -201,6 +201,10 @@ pub struct Fx<'g> {
     derefs: (u32, u32),
     goals: Vec<(u32, Ty)>, // with variables, being selected
     proofs: Vec<(u32, Ty)>, waits: u32, // whose bounds are being proved; how often one of those waited
+    /// The opaque types of the fn whose body this is, with the variables for what they are; in the end that, for `publish`; do they stand for these in `inst`? Was one of them returned?
+    hid: Vec<(u32, Ty)>, hidt: Vec<(u32, Ty)>, hiding: bool,
+    /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
+    pub opqs: bool, chain: (u32, u32),
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
     binds: Vec<(u32, Ty)>, // set by `trait_ref`: `Item = Type`
     pub sized: bool, // `Sized` was asked of the first parameter
@@ -236,7 +240,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            pk: false, unal: vec![], argof: 0, impls: 0, apb: vec![], argat: 0, cargs: false, iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0, chk: vec![], eqp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0, seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            pk: false, unal: vec![], argof: 0, impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![], argat: 0, cargs: false, iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0, chk: vec![], eqp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0, seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -335,6 +339,7 @@ impl<'g> Fx<'g> {
     fn unscope(&mut self) { (self.own, self.trown, self.kb, self.pl, self.wh, self.supq) = (NONE, NONE, (0, 0), 0, 0, 0); }
     pub fn reset(&mut self) {
         self.dr = *self.g.dr;
+        self.opqs = false; self.hid.clear(); self.hidt.clear();
         self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         if self.dr { self.reset_drops(); }
@@ -402,6 +407,7 @@ impl<'g> Fx<'g> {
             Lt::Slice(e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::Slice(e)) }
             Lt::FnDef(f, e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::FnDef(f, e)) }
             Lt::FnPtr(e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::FnPtr(e)) }
+            Lt::Opq(i, e) => { let e = self.norm(e, dflt); if e & LOCAL != 0 { return t; } self.intern(Tk::Proj(i, e)) }
             Lt::App(d, a, n) => { let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt)); if l.iter().any(|x| x & LOCAL != 0) { return t; } self.g.intern_app(d, &l) }
             Lt::Tuple(a, n) => { let l = Few::new(a, n, |i| self.norm(self.ltl[i as usize], dflt)); if l.iter().any(|x| x & LOCAL != 0) { return t; } self.intern_tuple(&l) }
             _ => return t,
@@ -412,6 +418,7 @@ impl<'g> Fx<'g> {
     fn unify(&mut self, a: Ty, b: Ty) -> bool {
         let (a, b) = (self.sh(a), self.sh(b));
         if a == b { return true; }
+        if !self.hid.is_empty() { if let Some(r) = self.own_opaque(a, b) { return r; } }
         if (a | b) & LOCAL == 0 { return false; }
         if mods(a) != 0 && mods(b) != 0 { let (ka, ia) = self.der(a); let (kb, ib) = self.der(b); return ka == kb && self.unify(ia, ib); }
         let var = |s: &Self, x: Ty| if x & LOCAL != 0 && mods(x) == 0 { match s.lt[(x & (LOCAL - 1)) as usize] { Lt::IntVar => 1, Lt::Var => 2, _ => 0 } } else { 0 };
@@ -424,7 +431,7 @@ impl<'g> Fx<'g> {
         match (self.lk(a), self.lk(b)) {
             (Lt::Array(x, n), Lt::Array(y, m)) => self.same_len(n, m) && self.unify(x, y),
             (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x), Lt::FnPtr(y)) => self.unify(x, y),
-            (Lt::FnDef(f, x), Lt::FnDef(g, y)) => f == g && self.unify(x, y),
+            (Lt::FnDef(f, x), Lt::FnDef(g, y)) | (Lt::Opq(f, x), Lt::Opq(g, y)) => f == g && self.unify(x, y),
             (Lt::App(d, x, n), Lt::App(e, y, _)) => d == e && (0..n).all(|i| { let (p, q) = (self.telem(a, x, i), self.telem(b, y, i)); self.unify(p, q) }),
             (Lt::Tuple(x, n), Lt::Tuple(y, m)) => n == m && (0..n).all(|i| { let (p, q) = (self.telem(a, x, i), self.telem(b, y, i)); self.unify(p, q) }),
             _ => false,
@@ -436,7 +443,7 @@ impl<'g> Fx<'g> {
         while mods(t) != 0 { t = self.deref_ty(t).1; }
         if t & LOCAL == 0 || t == NONE { return false; }
         match self.lk(t) {
-            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) => self.occurs(v, e),
+            Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) | Lt::Opq(_, e) => self.occurs(v, e),
             Lt::App(_, s, n) | Lt::Tuple(s, n) => (s..s + n).any(|i| self.occurs(v, self.ltl[i as usize])),
             _ => t == v,
         }
@@ -445,7 +452,7 @@ impl<'g> Fx<'g> {
     /// Structural view of a (head-resolved, non-pointer) type.
     fn lk(&self, t: Ty) -> Lt {
         if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::Array(e, n) if n >= LEN => Lt::Array(e, self.ln(n)), l => l }; }
-        match self.g.tys[t as usize] { Tk::Array(e, n) => Lt::Array(e, n), Tk::Tuple(a, n) => Lt::Tuple(a, n), Tk::Slice(e) => Lt::Slice(e), Tk::App(d, a, n) => Lt::App(d, a, n), Tk::FnDef(f, e) => Lt::FnDef(f, e), Tk::FnPtr(e) => Lt::FnPtr(e), _ => Lt::Link(t) }
+        match self.g.tys[t as usize] { Tk::Array(e, n) => Lt::Array(e, n), Tk::Tuple(a, n) => Lt::Tuple(a, n), Tk::Slice(e) => Lt::Slice(e), Tk::App(d, a, n) => Lt::App(d, a, n), Tk::FnDef(f, e) => Lt::FnDef(f, e), Tk::FnPtr(e) => Lt::FnPtr(e), Tk::Proj(i, e) if self.g.opaque(i) => Lt::Opq(i, e), _ => Lt::Link(t) }
     }
     /// Fully known and free of generic parameters, so its layout can be computed now.
     #[inline]
@@ -453,7 +460,7 @@ impl<'g> Fx<'g> {
     fn is_var(&self, t: Ty) -> bool { let t = self.sh(t); t != NONE && t & LOCAL != 0 && mods(t) == 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var) }
     /// A bare generic parameter: a value whose register class only the instance knows. Kept in memory.
     /// So is an associated type of one.
-    fn is_param(&self, t: Ty) -> bool { let t = self.sh(t); t.wrapping_sub(t::PARAM0) < t::NPARAM || t < LOCAL && self.g.hasj(t) && matches!(self.g.tys[t as usize], Tk::Proj(..)) }
+    fn is_param(&self, t: Ty) -> bool { let t = self.sh(t); t.wrapping_sub(t::PARAM0) < t::NPARAM || t < LOCAL && self.g.hasj(t) && matches!(self.g.tys[t as usize], Tk::Proj(..)) || t & LOCAL != 0 && mods(t) == 0 && t != NONE && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Opq(..)) }
     /// The register class of a value of this type is not known yet: a parameter, or a variable that a later statement
     /// may fix. Such values live in memory. Reading one after its type became known loads it (`pre`).
     #[inline]
@@ -599,6 +606,7 @@ impl<'g> Fx<'g> {
         if b.tr & BIND != 0 { return; }
         let g = self.g;
         let t = g.traits[b.tr as usize];
+        if b.args & LOCAL != 0 { return self.assume_more(b); }
         for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); self.assume(Bound { tr: s.tr, args: a }); }
     }
     /// Those about associated types come after the ones that say what these are.
@@ -695,6 +703,7 @@ impl<'g> Fx<'g> {
     fn proj(&mut self, it: u32, args: Ty, tk: u32) -> Ty {
         let g = self.g;
         let a = self.norm(args, false);
+        if g.opaque(it) { return self.opq(it, a); }
         if !self.inbody { return if a & LOCAL != 0 { self.newvar(false) } else if g.hasp(a) || *g.ready < 2 { g.intern(Tk::Proj(it, a)) } else { self.proj_conc(it, a, tk) }; }
         if self.conc(a) && *g.ready >= 2 { return self.proj_conc(it, a, tk); }
         if let Some(t) = self.try_proj(it, a, tk) { return t; }
@@ -702,7 +711,7 @@ impl<'g> Fx<'g> {
         if !self.spec { self.used = true; let args = self.tuple(&[a, v]); let watch = self.open_var(a); self.pending.push(Ob { tr: BIND | it, args, watch, tk }); }
         v
     }
-    fn proj_conc(&mut self, it: u32, a: Ty, tk: u32) -> Ty { match self.g.try_proj(it, a) { Some(t) => t, None => self.noproj(it, a, tk) } }
+    fn proj_conc(&mut self, it: u32, a: Ty, tk: u32) -> Ty { match self.g.try_proj(it, a) { Some(t) => if self.g.hasj(t) { self.nz(t) } else { t }, None => self.noproj(it, a, tk) } }
     /// Nothing proves the trait that `it` belongs to.
     fn noproj(&mut self, it: u32, a: Ty, tk: u32) -> Ty {
         if self.spec { return self.newvar(false); }
@@ -726,8 +735,8 @@ impl<'g> Fx<'g> {
             Pick::Maybe => None,
             Pick::Env(i) => {
                 if !self.spec { let b = self.env[i].args; self.unify(b, a); a = self.norm(a, false); }
-                if a & LOCAL != 0 { None } else {
-                    let hit = self.env.iter().find_map(|b| if b.tr == BIND | it { let (x, t) = g.pair(b.args); (x == a).then_some(t) } else { None });
+                if a & LOCAL != 0 { self.env.iter().find_map(|b| if b.tr == BIND | it { let (x, t) = self.pair(b.args); (self.same(x, a) == 2).then_some(t) } else { None }) } else {
+                    let hit = self.env.iter().find_map(|b| if b.tr == BIND | it { let (x, t) = self.pair(b.args); (x == a || x & LOCAL != 0 && self.same(x, a) == 2).then_some(t) } else { None });
                     Some(hit.unwrap_or_else(|| self.opaque(it, a)))
                 }
             }
@@ -779,7 +788,7 @@ impl<'g> Fx<'g> {
         let t = self.sh(t);
         if t & LOCAL == 0 { return false; }
         if mods(t) != 0 { return self.endless(t & BASE, depth + 1); }
-        match self.lk(t) { Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) | Lt::Ptr(e) => self.endless(e, depth + 1), Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.endless(self.telem(t, s, i), depth + 1)), _ => false }
+        match self.lk(t) { Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) | Lt::Ptr(e) | Lt::Opq(_, e) => self.endless(e, depth + 1), Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.endless(self.telem(t, s, i), depth + 1)), _ => false }
     }
     /// Could both impls apply to one type?
     pub fn conflict(&mut self, a: &TImpl, b: &TImpl) -> bool {
@@ -872,9 +881,13 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let me = self.trself(tr, args);
         if self.is_var(me) { return Pick::Maybe; }
+        if self.opqs && matches!(self.lk_any(me), Lt::Opq(..)) { self.know(me); }
         let (mut n, mut hit) = (0, Pick::No);
         for i in 0..self.env.len() {
-            if self.env[i].tr == tr { match self.same(self.env[i].args, args) { 0 => {} 2 => return Pick::Env(i), _ => { n += 1; hit = Pick::Env(i); } } }
+            if self.env[i].tr == tr { match self.same(self.env[i].args, args) { 0 => {} 2 => return Pick::Env(i),
+                // The same opaque type may be there twice, once with a variable that was solved since.
+                _ => if !matches!(hit, Pick::Env(j) if self.same(self.env[j].args, self.env[i].args) == 2) { n += 1; hit = Pick::Env(i); }
+            } }
         }
         if n != 0 { return if n == 1 { hit } else { Pick::Maybe }; }
         if tr <= FN && !(tr <= CLONE && *g.hc && self.adt_of(me).is_some_and(|a| g.adts[a as usize].derive >> (HAND + tr) & 1 != 0)) { return if tr <= CLONE { match self.builtin(tr, me) { 0 => Pick::No, 1 => Pick::Maybe, _ => Pick::Builtin } } else { self.fn_sel(tr, me, args) }; }
@@ -899,7 +912,7 @@ impl<'g> Fx<'g> {
             (Lt::Var, Lt::Var) | (Lt::IntVar, Lt::IntVar) => { for x in m.iter() { if x.0 == a || x.1 == b { return *x == (a, b); } } m.push((a, b)); true }
             (Lt::Array(x, n), Lt::Array(y, k)) => (n == k || n & k >= LEN && self.alike(n & !LEN, k & !LEN, m)) && self.alike(x, y, m),
             (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x), Lt::FnPtr(y)) => self.alike(x, y, m),
-            (Lt::FnDef(f, x), Lt::FnDef(h, y)) => f == h && self.alike(x, y, m),
+            (Lt::FnDef(f, x), Lt::FnDef(h, y)) | (Lt::Opq(f, x), Lt::Opq(h, y)) => f == h && self.alike(x, y, m),
             (Lt::App(d, s, n), Lt::App(e, u, _)) => d == e && list(s, u, n),
             (Lt::Tuple(s, n), Lt::Tuple(u, k)) => n == k && list(s, u, n),
             _ => false,
@@ -908,10 +921,12 @@ impl<'g> Fx<'g> {
     fn select_impl(&mut self, tr: u32, args: Ty, me: Ty, depth: u32) -> Pick {
         let g = self.g;
         let (mut n, mut hit) = (0, Pick::No);
+        let known = (self.env.len(), self.seenp.len());
         // An integer variable may be any integer type.
         let int = me & LOCAL != 0 && mods(me) == 0 && matches!(self.lk(me), Lt::IntVar);
-        let h = if mods(me) != 0 { g.head(me & !BASE) } else if me & LOCAL == 0 { g.head(me) } else { match self.lk(me) { Lt::App(a, ..) => g.adts[a as usize].ty, Lt::Tuple(_, n) => 1 << 24 | n, Lt::Array(..) => 1 << 25, Lt::Slice(_) => 1 << 25 | 1, Lt::FnPtr(_) => 1 << 25 | 9, Lt::FnDef(..) => 1 << 25 | 10, _ => t::I8 } };
+        let h = if mods(me) != 0 { g.head(me & !BASE) } else if me & LOCAL == 0 { g.head(me) } else { match self.lk(me) { Lt::App(a, ..) => g.adts[a as usize].ty, Lt::Tuple(_, n) => 1 << 24 | n, Lt::Array(..) => 1 << 25, Lt::Slice(_) => 1 << 25 | 1, Lt::FnPtr(_) => 1 << 25 | 9, Lt::FnDef(..) => 1 << 25 | 10, Lt::Opq(..) => ANY, _ => t::I8 } };
         let last = if int { t::USIZE } else { h };
+        let last = if h == ANY { h } else { last };
         for h in (h..=last).chain((h != ANY).then_some(ANY)) {
             let mut c = g.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {
@@ -925,7 +940,7 @@ impl<'g> Fx<'g> {
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
                     self.spec = old;
                 }
-                if ok { if n != 0 { return Pick::Maybe; } n = 1; hit = Pick::Impl(c - 1, gv); } else { self.ltl.truncate(gv as usize); self.lt.truncate(lv); }
+                if ok { if n != 0 { return Pick::Maybe; } n = 1; hit = Pick::Impl(c - 1, gv); } else { self.ltl.truncate(gv as usize); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1); }
                 c = im.next;
             }
         }
@@ -942,6 +957,7 @@ impl<'g> Fx<'g> {
             Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
             Lt::App(d, s, n) => if self.g.adts[d as usize].derive >> tr & 1 != 0 { list(s, n) } else { 0 },
             Lt::FnDef(..) | Lt::FnPtr(_) => 2,
+            Lt::Opq(..) => self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) as u8 * 2,
             Lt::Link(_) if matches!(self.g.tys[t as usize], Tk::Closure(..)) => self.clo_of(t).caps.iter().map(|c| self.builtin(tr, *c)).min().unwrap_or(2),
             Lt::Link(_) => if self.is_param(t) { self.env.iter().any(|b| b.tr == tr && b.args == t) as u8 * 2 } else { self.g.builtin(tr, t) as u8 * 2 },
         }
@@ -999,7 +1015,7 @@ impl<'g> Fx<'g> {
         match self.lk(t) {
             Lt::Var | Lt::IntVar => t & (LOCAL - 1),
             Lt::Array(e, n) => { let v = self.open_var(e); if v == NONE && n >= LEN { self.open_var(n & !LEN) } else { v } }
-            Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) | Lt::Ptr(e) => self.open_var(e),
+            Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) | Lt::Ptr(e) | Lt::Opq(_, e) => self.open_var(e),
             Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).map(|i| self.open_var(self.telem(t, s, i))).find(|v| *v != NONE).unwrap_or(NONE),
             _ => NONE,
         }
@@ -1031,6 +1047,7 @@ impl<'g> Fx<'g> {
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
         for i in 0..self.lt.len() { if let Lt::IntVar = self.lt[i] { self.lt[i] = Lt::Link(t::I32); } }
+        if !self.hid.is_empty() { self.settle_hid(); }
         for t in std::mem::take(&mut self.divs) { if self.is_var(t) { self.unify(t, t::NEVER); } }
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
@@ -1130,7 +1147,7 @@ impl<'g> Fx<'g> {
             Tk::FnDef(f, e) => { let e = self.inst(e, gv); self.mkfndef(f, e) }
             Tk::Tuple(a, n) => { let (l, c) = list(self, a, n); if c { self.intern_tuple(&l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::Tuple(s, n)) } }
             Tk::App(d, a, n) => { let (l, c) = list(self, a, n); if c { self.g.intern_app(d, &l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::App(d, s, n)) } }
-            Tk::Proj(it, a) => { let a = self.inst(a, gv); self.proj(it, a, self.p.saturating_sub(1)) }
+            Tk::Proj(it, a) => { if self.hiding { if let Some(h) = self.hid.iter().find(|h| h.0 == it) { return self.remod(h.1, mods(t)); } } let a = self.inst(a, gv); self.proj(it, a, self.p.saturating_sub(1)) }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -1200,7 +1217,7 @@ impl<'g> Fx<'g> {
             (_, Lt::IntVar) => return is_int(a) as u8,
             (Lt::Array(x, n), Lt::Array(y, m)) => { let r = if n == m { 2 } else if n | m < LEN { 0 } else { let (n, m) = (self.g.len_ty(n), self.g.len_ty(m)); self.same(n, m) }; return if r == 0 { 0 } else { r.min(self.same(x, y)) }; }
             (Lt::Slice(x), Lt::Slice(y)) | (Lt::FnPtr(x), Lt::FnPtr(y)) => return self.same(x, y),
-            (Lt::FnDef(f, x), Lt::FnDef(h, y)) => return if f == h { self.same(x, y) } else { 0 },
+            (Lt::FnDef(f, x), Lt::FnDef(h, y)) | (Lt::Opq(f, x), Lt::Opq(h, y)) => return if f == h { self.same(x, y) } else { 0 },
             (Lt::App(d, s, n), Lt::App(e, u, _)) if d == e => (s, u, n),
             (Lt::Tuple(s, n), Lt::Tuple(u, m)) if n == m => (s, u, n),
             _ => return 0,
@@ -2170,7 +2187,7 @@ impl<'g> Fx<'g> {
     /// `gv`: the callee's type arguments in `ltl`, if it is generic.
     fn call(&mut self, f: usize, base: usize, skip: u32, dst: Dst, gv: u32, want: Ty) -> E {
         let mut fun = self.g.fns[f];
-        if fun.np != 0 { fun.ret = self.inst(fun.ret, gv); }
+        if fun.np != 0 || fun.opaques != 0 { fun.ret = self.inst(fun.ret, gv); }
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p += 1;
         let mut obliged = false;
@@ -2189,7 +2206,7 @@ impl<'g> Fx<'g> {
         self.call_fin(f, fun, obliged, base, dst, gv, want)
     }
     /// Calls `f` with the arguments queued from `base` on.
-    fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let mut fun = self.g.fns[f]; if fun.np != 0 { fun.ret = self.inst(fun.ret, gv); } self.call_fin(f, fun, false, base, dst, gv, want) }
+    fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let mut fun = self.g.fns[f]; if fun.np != 0 || fun.opaques != 0 { fun.ret = self.inst(fun.ret, gv); } self.call_fin(f, fun, false, base, dst, gv, want) }
     #[inline(always)]
     fn call_fin(&mut self, f: usize, mut fun: Func, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
         if self.kctx && !fun.konst && !self.g.in_core(self.module) { self.non_const(&fun); }
@@ -2469,12 +2486,12 @@ impl<'g> Fx<'g> {
         if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM) && tr > CLONE && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 { return false; }
         if env { return true; }
         if self.g.traits[tr as usize].np == 1 && *self.g.ready >= 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
-        let (l, m) = (self.ltl.len(), self.lt.len());
+        let (l, m, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
         let a = self.fresh_on(x, self.g.traits[tr as usize].np);
         let a = self.trref(tr, a);
         self.fuel = FUEL;
         let r = !matches!(self.select(tr, a, 0), Pick::No);
-        self.ltl.truncate(l); self.lt.truncate(m);
+        self.ltl.truncate(l); self.lt.truncate(m); self.env.truncate(known.0); self.seenp.truncate(known.1);
         r
     }
     #[inline]
@@ -3919,7 +3936,10 @@ impl<'g> Fx<'g> {
         self.impls = 0;
         if !self.apb.is_empty() || self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         self.p += 1;
+        (self.impls, self.chain) = (if fun.tr != 0 { opaque::TRET } else if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
         fun.ret = if self.eat(k::ARROW) { if fun.body == 0 { self.ty_unsized() } else { self.ty() } } else { t::UNIT };
+        (self.impls, fun.opaques) = (0, self.chain.1);
+        if fun.opaques != 0 && fun.cabi { fail(fun.sig, "unsupported: `impl Trait` in the signature of an extern fn"); }
         fun.nparams = n as u32;
         fun.params = base as u32;
         let hid = |t: &Ty| t & LOCAL == 0 && g.gp(t & BASE) & 128 != 0;
@@ -3975,13 +3995,15 @@ impl<'g> Fx<'g> {
         let mut fun = g.fns[f];
         (self.inbody, self.holes) = (true, true);
         self.gener = fun.np != 0;
-        if fun.np != 0 && !fun.derived() { self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); }
+        if fun.np != 0 && !fun.derived() { self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); if fun.anon { for i in self.psc.len() as u32..fun.np as u32 { self.psc.push((opaque::NONAME, t::PARAM0 + i, 0)); } } }
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(&fun); } self.assume_fn(&fun); }
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let nptys: Vec<Ty>;
         if fun.np != 0 { fun.ret = self.nz(fun.ret); if ptys.iter().any(|t| g.hasj(*t)) { nptys = ptys.iter().map(|t| self.nz(*t)).collect(); ptys = &nptys; } }
+        else if fun.opaques != 0 { fun.ret = self.nz(fun.ret); }
         (self.inner, self.kctx) = (fun.inner, fun.konst);
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
+        if fun.opaques != 0 { self.ret = self.hide(f); }
         self.b.ret = fun.ret; self.b.cabi = fun.cabi;
         if self.cls(fun.ret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
@@ -4056,7 +4078,7 @@ impl<'g> Fx<'g> {
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.b.ltres.clear();
-        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() { self.drain(); }
+        if !self.pending.is_empty() || !self.divs.is_empty() || !self.opens.is_empty() || !self.hid.is_empty() { self.drain(); }
         if !self.lt.is_empty() {
             let mut un = 0;
             for i in 0..self.lt.len() { let r = self.norm(LOCAL | i as u32, true); un |= r; self.b.ltres.push(r); if r & LOCAL == 0 { self.lt[i] = Lt::Link(r); } }
@@ -4071,6 +4093,7 @@ impl<'g> Fx<'g> {
         if !self.later.is_empty() { self.check_later(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
+        if !self.hid.is_empty() { self.hidt = self.hid.iter().map(|h| (h.0, self.norm(h.1, true))).collect(); }
     }
     #[cold]
     fn unsolved(&self) {

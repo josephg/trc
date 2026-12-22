@@ -63,7 +63,7 @@ impl Fx<'_> {
         if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => !self.is_param(t) || self.builtin(COPY, t) != 2, _ => true }; }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
-            Lt::Var => true,
+            Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
             Lt::App(d, s, n) => { let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect(); match self.g.nd(self.g.intern_app(d, &l)) { 0 => false, 1 => any(s, n), _ => true } }

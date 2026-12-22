@@ -23,7 +23,7 @@ const LONG: usize = 1 << 24;
 
 /// Lengths of the tables, and of the source, when the crate being compiled begins: what is below belongs to the compiler or to crates it depends on.
 #[derive(Clone, Copy, Default)]
-pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
+pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32 }
@@ -134,6 +134,7 @@ fn close(g: &G) {
     let b = &*g.base;
     // For consts with closures: numbers of these are not used again.
     for i in 0..g.clos.len() { let c = g.clos.at(i); if !c.kept.is_null() { c.kept = std::ptr::null(); } }
+    for i in b.atys as usize..g.atys.len() { g.atys.at(i).hid = 0; }
     // Also those of other crates, which this one may have asked for.
     for i in 0..g.consts.len() { let c = g.consts.at(i); if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
@@ -443,12 +444,12 @@ thread_local! {
     static AWAY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 pub fn away() -> u32 { AWAY.get() }
-/// `f()`, on behalf of the crate with module `m`.
+/// `f()`, on behalf of the crate with module `m`. It checks a body, for which opaque types stay what they are.
 pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
-    struct Back(u32);
-    impl Drop for Back { fn drop(&mut self) { AWAY.set(self.0); } }
+    struct Back(u32, bool);
+    impl Drop for Back { fn drop(&mut self) { AWAY.set(self.0); crate::glob::show(self.1); } }
     let r = g.crate_of(m);
-    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }));
+    let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }), crate::glob::show(false));
     f()
 }
 
