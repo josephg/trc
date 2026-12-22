@@ -58,23 +58,38 @@ pub fn walk(g: &G, p: u32, end: u32) -> Chunk {
 /// The module around `m`.
 fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else if mods.is_empty() { g.modules[m as usize].parent } else { mods[m as usize].parent } }
 
-/// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED` or `EXPORTED`.
+/// From `attrs`: what follows is cut out by a `cfg`.
+pub const OFF: u8 = 1 << 5;
+/// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
 pub fn attrs(g: &G, mut p: u32) -> (u32, u8) {
     let mut r = 0;
     while g.tok(p) == k::HASH {
         p += 1; p += (g.tok(p) == k::BANG) as u32;
         if g.tok(p) & 63 != k::LB { fail(p, "expected `[`"); }
         let end = p + (g.tok(p) >> 6);
-        match g.tok(p + 1) >> 6 {
-            s::ALLOW..=s::DOC => {}
-            s::MACRO_USE => r |= USED,
-            s::MACRO_EXPORT => r |= EXPORTED,
-            s::DERIVE => for q in p + 3..end - 1 { let t = g.tok(q); if t == tok(k::IDENT, s::CLONE) { r |= 1 << CLONE; } else if t == tok(k::IDENT, s::COPY) { r |= 1 << COPY; } else if t != k::COMMA { fail(q, "unsupported derive"); } }
-            _ => fail(p + 1, "unsupported attribute"),
-        }
+        attr(g, p + 1, end, &mut r);
         p = end + 1;
     }
     (p, r)
+}
+/// The attribute at `p`, which ends before `end`.
+fn attr(g: &G, p: u32, end: u32, r: &mut u8) {
+    match g.tok(p) >> 6 {
+        s::ALLOW..=s::DOC => {}
+        s::MACRO_USE => *r |= USED,
+        s::MACRO_EXPORT => *r |= EXPORTED,
+        s::DERIVE => for q in p + 2..end - 1 { let t = g.tok(q); if t == tok(k::IDENT, s::CLONE) { *r |= 1 << CLONE; } else if t == tok(k::IDENT, s::COPY) { *r |= 1 << COPY; } else if t != k::COMMA && *r & OFF == 0 { fail(q, "unsupported derive"); } }
+        s::CFG | s::CFG_ATTR => {
+            if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
+            let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+            let on = g.cfg(&mut q);
+            if g.tok(p) >> 6 == s::CFG { if q != e { fail(q, "expected `)`"); } if !on { *r |= OFF; } }
+            else if q != e && g.tok(q) != k::COMMA { fail(q, "expected `,`"); }
+            else if on { while q < e { let n = g.skip_elem(q + 1, e, false); let n = if n < e || g.tok(n - 1) == k::COMMA { n - 1 } else { n }; if n > q + 1 { attr(g, q + 1, n, r); } q = n; } }
+        }
+        // What is cut out may have any.
+        _ => if *r & OFF == 0 { fail(p, "unsupported attribute") },
+    }
 }
 
 impl<'g> Collect<'g> {
@@ -123,6 +138,7 @@ impl<'g> Collect<'g> {
     fn item(&mut self) {
         let first = self.p;
         let flags = self.attrs();
+        if flags & OFF != 0 { self.p = self.g.skip_item(self.p); return; }
         let start = self.p;
         let vis = self.vis();
         let g = self.g;
@@ -156,7 +172,9 @@ impl<'g> Collect<'g> {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
                     while self.p < end {
-                        self.attrs(); let vn = self.ident();
+                        if self.attrs() & OFF != 0 { self.p = g.skip_elem(self.p, end, false); continue; }
+                        if self.p == end { break; }
+                        let vn = self.ident();
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
                         self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, kind });
                         if kind != 2 { self.skip_group(); }
@@ -225,6 +243,7 @@ impl<'g> Collect<'g> {
     fn extern_items(&mut self, end: u32) -> bool {
         while self.p < end {
             let flags = self.attrs();
+            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
             if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.extern_items(e); }); continue; }
             let vis = self.vis(); self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.define(n, 0, f, vis, at);
         }
@@ -232,7 +251,9 @@ impl<'g> Collect<'g> {
     }
     fn impl_items(&mut self, end: u32) -> bool {
         while self.p < end {
-            let flags = self.attrs(); self.vis();
+            let flags = self.attrs();
+            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
+            self.vis();
             let x = if self.eat(kw(s::FN)) { self.func(0) }
                 else if self.eat(kw(s::TYPE)) { let n = self.ident(); self.want(k::EQ, "`=`"); let q = self.p; self.skip_to_semi(); (n, mkdef(d::ATYPE, q)) }
                 else if self.eat(kw(s::CONST)) { self.konst(0) }
@@ -246,6 +267,7 @@ impl<'g> Collect<'g> {
     fn trait_items(&mut self, end: u32, id: u32) -> bool {
         while self.p < end {
             let flags = self.attrs();
+            if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
             let (nm, x);
             if self.eat(kw(s::TYPE)) {
                 nm = self.ident(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0 });

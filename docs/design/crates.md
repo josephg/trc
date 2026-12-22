@@ -1,0 +1,140 @@
+# Files, cfg, crates and images
+
+Design for step 2 of the order of work. Numbers: EXPERIMENTS 31. **[M]** measured, **[I]** inferred. Prototypes: `experiments/crates` (a lab outside the compiler, and
+`image.patch` for `core`, which is *not* for merging as it is). On this branch and meant for merging: `cfg` and the symbol table in levels.
+
+## Decisions
+| | Decision | Evidence |
+|---|---|---|
+| Files | read with `open`/`read`/`close` into pieces of one source region, by the thread that lexes them; tokens dense in one array; files numbered afterwards in the order of the source | [M] core's 330 files at `-j 4`: 11.1 ms, 9.5 as 32 equal parts |
+| cfg | decided by whoever meets the attribute: walk, fields, bodies. The lexer knows nothing of it, tokens never change | [M] at most +0.7% |
+| Crates | one name space of ids. Module 0 stands above all crates; each crate has a root below it | [M] prototype; without crates at most 0.1 ms slower |
+| Libraries | an **image**: the compiler's own tables after signatures, mapped at the start of each table. Ids in it are final, the program's go behind | [M] +0.2 to 0.45 ms for 24.5K fns |
+| Dependency bodies | stay tokens. A fn of an image is compiled when something refers to it, as an instance without arguments | [M] 1,308 of 24.5K fns: 5.7 ms at `-j 1`, 2.5 at `-j 8` |
+| std for all targets | **one finished image per target, inside the compiler's executable**, not compressed | [M] below |
+| Several dependencies | one image for the *set* of dependencies of a crate, cached under a hash | [I] not tried |
+
+## Files
+- Workers share a queue. Whoever has lexed a file walks it and queues what its `mod x;` name. `join` then goes through the files in the order in which the source names them, so numbers and messages
+  do not depend on the schedule. Large files are cut into chunks as now.
+- A token's position is no longer its byte offset plus the chunk's number: a chunk records where its source and its tokens start. `srcpos` and `place` change, nothing else reads it.
+- `x.rs` or `x/mod.rs`, `#[path]`, `cfg_attr(.., path = ..)`, directories of inline modules: done in the lab; the files found are those rustc lists for core, alloc and std, but for three that hold only docs [M].
+- `mod x;` out of a macro of the user (tokio's `cfg_rt! { mod x; }`) becomes known during expansion: the file is loaded then, as a late hole. `cfg_select!` and `cfg_if!` are decided in the walk.
+- Textual scopes of macros go through files in source order: `scopes` runs over the files after `join`.
+- `open` costs 14 us on macOS and 2 us on Linux. Not worth it: `openat`, relative paths, `mmap` per file, `fstat` for the size, fewer threads for opening [M].
+
+## cfg
+**Supported now:** `#[cfg]` and `#[cfg_attr]` on items, modules, `use`, impl, trait and extern items, fields, variants, statements and arms; `all`, `any`, `not`, `true`, `false`; `cfg!`; `--cfg name`, `--cfg name="value"`.
+What is off must consist of valid tokens with matching brackets and need not parse. Names are compared as symbols.
+**Waits:** cfg on elements of lists (arguments, array and struct literals, patterns), on parameters and generics, `#![cfg]`; a block whose last expression is followed only by statements that are off; `cfg_select!`.
+In core, alloc and std outside `core::arch` there are about 2,120 `#[cfg]`: fns 711, impls 312, `use` 299, modules 259, fields, variants, arms, parameters and the like 183, blocks 79, macro calls 78, `let` 49 [M].
+**In macros:** text of a macro is not looked at; attributes in an expansion are decided where the expansion is read, with the cfgs of the crate being compiled. For a macro of a dependency that is what rustc does too.
+**Rejected:** *in the lexer*: it cannot tell an attribute from the arguments of a macro. *Overwriting tokens that are off*: writes to pages that others read, and an image could not be shared.
+
+The set comes from `--target` and `--cfg`. The list in `main.rs` is that of arm64 macOS for now; it belongs in the target description.
+
+## Crates
+**Names.** Module 0 holds the names of crates (the extern prelude) and nothing else. `pub` means visible in module 0, `pub(crate)` in the crate's own root. So `is_visible` stays as it is. `crate` and `$crate` are
+the root above a module; `super` of a root is an error; `::x` looks in module 0. A first segment is looked up in the module, then among primitive types, then in module 0. Macros exported by a crate are owned by its root.
+The prelude of std becomes a glob import that every module falls back to.
+
+**Impls.** Those of an image are in lists per (trait, head of the type), like all others. The program adds to a list by putting its own in front, in its own name table, so nothing in the image is written. Coherence
+is checked where the program adds, against the rest of that list only. Selection therefore costs what it costs now, whatever the number of impls, but for long lists: 6.7 ns per impl passed [M]. In core 4,179 of 4,843 lists have
+one entry, 64 have more than 16, the longest are `Shl` and `Shr` for `&_` with 314 [M]. A question is asked once per program, so this is 1-2 us each; if it shows up, lists longer than 16 get a second key, the head of the first argument.
+
+**Orphan rule** (not in the prototype): `impl Tr<T1..> for T0` needs `Tr` of this crate, or a `Ti` of this crate with no bare type parameter before it; `&`, `&mut`, `Box` and `Pin` (`#[fundamental]`) count as what they hold. Inherent impls only for types of this crate. Both compare an id with
+`base`, once per impl. Negative reasoning about foreign types ("upstream may add an impl") matters for overlap checks of blanket impls and waits.
+
+**Editions** belong to a crate. Few things differ in what we read: keywords (`async`, `dyn`, `try`, `gen`), paths of 2015, `|` in macro patterns, lifetimes of temporaries (2024), what closures capture. Tokens in an image are past that; a flag per crate root is
+enough for bodies. Tokens of a macro keep the edition of the macro's crate, which matters only for the keywords. Start with 2021.
+
+**Command line** like rustc's: `--crate-type bin|lib`, `--crate-name`, `--extern name=path`, `--cfg`, `--target`, `--edition`, `-o`, `-L dependency=`. Cargo takes another compiler through `RUSTC`. Beyond the
+above it needs `-vV`, `--print` (cfg, sysroot, file-names), `--emit=dep-info,metadata,link`, `--out-dir`, `-C metadata`/`extra-filename`, `--error-format=json` and `--cap-lints` [I, from knowledge of cargo, not tried]. Build scripts and proc macros are programs of the *host*:
+proc macros mean loading code that rustc's interface expects, and wait.
+
+## Images
+**What is in one:** all tables of `G` that `signatures` leaves behind, tokens, the text, keys and hash table of symbols, the tables of names and types, the fns from `extern` blocks. For generated code with the shape of real code (482K lines, 24.5K fns) 17.4 MB: tokens 9.6, names 3.1 (at most half full), fns 1.5, symbols 1.2, the rest 2.0 [M].
+**What is not:** pointers. Bodies in IR (`gbodies`) and objects of constants have some, so generic bodies and constants that are not scalars are made again on demand.
+
+**Loading** is one `mmap(MAP_PRIVATE | MAP_FIXED)` per section over the start of the reserved table. Pages that the program writes become copies. No entry is touched: 25-30 mappings, whatever the size.
+- *Symbols*: a name new to the process is looked up once in the image's hash table and the answer kept in the process's own. So names in the program cost one more probe each, those of the image nothing.
+- *Names and types*: own table first, then the image's. Names ask the image only about owners that are in it.
+- Ids need no translation, therefore tokens and signatures are used as they lie in the file.
+
+**On demand.** A reference to a fn of the image without parameters becomes instance (fn, `()`). Whoever takes it checks the body from tokens and compiles it. A generic fn is checked by whoever needs an instance first (the others wait, which cannot deadlock: checking a body needs no other body).
+Constants likewise, under the lock that constants with parameters already use. Instances are placed in the order in which code refers to them, so the program is the same for every `-j` [M]. For the crate being compiled all bodies are checked, as now.
+All threads must take part even if the program is one line, since the work is in the image. Linking must loop over what was reached, not over the tables.
+
+**Several dependencies.** Ids that are final cannot be had for two images made apart. Three ways:
+1. *An image per set of dependencies.* Made once by compiling them together on top of std's image, kept under a hash of (compiler, target, cfgs, contents). No cost for the program. A new set costs one front-end pass over its crates (29 ms up to signatures for the million lines of r1m, `-j 8` on leaf). **Take this.**
+2. *Numbers relative to a crate*, translated while a body is copied out: about 1 ns per token [I], but every table lookup gets a translation too. Rejected: it costs the case that matters most, std.
+3. *Moving an image when it is loaded*: touches every entry, 10 ms and more for std [I]. Only as a tool to make (1).
+
+**Validity.** The head holds version of the format, target, pointer width, cfgs, hash of the inputs. The name of a cached file contains the hash; written under another name and renamed, never changed afterwards. Symbol ids depend on the schedule: programs do not [M], but two images of one source differ
+in bytes. Images that are shipped get symbols numbered by first use (`cratelab toks` does that).
+
+## One image for all targets, or one per target?
+One compiler contains all targets (SPEC 0). How much differs [M]:
+
+| | macOS arm64 | Linux x86-64 | wasm32 | same in all three |
+|---|---|---|---|---|
+| core expanded, without `core::arch`: items | 16,504 | 16,302 | 16,205 | 16,086 |
+| fns in them | 19,739 | 19,510 | 19,461 | 18,607 |
+| `core::arch`: fns | 13,382 | 7,701 | 416 | 44 |
+| alloc expanded, lines | 29,285 | not tried | 29,285 | (macOS and wasm: no line differs) |
+| source of core+alloc+std, 1000 tokens, without `arch` | 1,190 | 1,200 | 1,088 | 1,076 |
+
+| | A: one image, cfg open | B: one per target | C: B, equal tokens stored once |
+|---|---|---|---|
+| Can be prepared | tokens, symbols | everything | everything |
+| Left to do when loading | expand, collect, names, imports, signatures | nothing | nothing |
+| Time to load (24.5K fns) | 5.4-6.3 ms at `-j 8`, 10.5-10.7 at `-j 1`, without expansion | 0.2-0.45 ms | as B |
+| Tokens | 16.2 MB of source (all three `arch`) | 9.0 MB expanded per target, 12.9 with `arch` | about 10 MB for all |
+| All three images | - | about 55 MB [I] | about 35 MB [I] |
+
+**B.** With cfg open, no item has a number yet, so neither names nor signatures nor the impl index can be prepared; A costs 13 to 50 times as much on every compile. "Per item, on demand" fails for the same reason: whether an impl exists must be known before the first selection.
+And the *texts* are equal, but not what is prepared from them: numbers shift with every item that is missing, and layouts and constants of `usize` differ on wasm.
+C is a matter of the file only: a section is a place in the file, and two heads may name the same place. It can come later without changing how anything is loaded.
+
+This confirms the choice of the Zig study (docs/research/zig-targets.md) for another reason than size. Its 8 MB per image is too low: tokens alone are 9.0 MB, and expect 17-19 MB with tables [I]; expanded, core has 33,300 fns rather than 15,500 in the source, of which 13,400 are `core::arch`.
+The latter cost 8 MB in the file [I] and nothing in time.
+
+**Inside the executable or beside it?** Inside. With three images of 17 MB (54 and 60 MB executables) start-up is not slower: wall time of an empty program without image 4.1 and 4.2 ms on macOS, 1.06 and 1.03 on Linux [M]. The compiler maps the image from its own file, as it would another one: +0.2 ms on macOS
+against +0.45 from a file beside it, no difference on Linux. The offset is known when the compiler is built. **Not compressed**: unpacking takes 14 ms per image (zstd, 1.25 GB/s) against 0.2-0.45. What is downloaded is compressed anyway: 17.4 MB become 3.2 (zstd -19); real tokens 9.0 MB become 0.6.
+Reading the file instead of mapping it costs 2.3 ms on macOS and 6.7 on Linux, `MAP_POPULATE` 2.0. Mapping pays 0.7-1.0 ms later for first touches in the program with 1,308 fns, and still wins.
+
+## Needed from the target description
+Tokens and symbols are independent of the target up to cfg. Everything else in an image is not. Needed, all as data at run time, never `cfg!(target_..)` of the host:
+1. the cfgs of a target (`rustc --print cfg` has 24-51), by name;
+2. pointer width and alignment of scalars *before* signatures: lengths of arrays, layouts, folded constants;
+3. a number for the target and one for the version of its layout rules, for the head of the image;
+4. nothing of the backend. IR is made on demand and is not stored. If IR is stored one day, it depends on the target as far as layouts are folded into it.
+No foreign object code is needed for the three targets: outside symbols are names and versions.
+
+## Incremental compiling, later
+Nothing here is in the way; the same means apply to the crate itself. (1) *Tokens of files that did not change*: `stat` costs 1 us against 17 for reading on macOS; needs tokens numbered per file, which the dense layout allows. (2) *Tables*: an image of the user's crate as it was, valid while no signature changed; needs a hash per item, of its header and of its body, over
+tokens by text. (3) *Machine code per fn*, under a hash of its body and of the signatures and layouts it used, so bodies would record what they look up. (4) A process that stays saves the 0.2-0.45 ms and page faults.
+What to keep: no absolute positions in what is stored, no order of symbol ids in results, instances with a key that means the same in the next run.
+
+## Plan
+Each step merges alone, with `tools/check.sh`, equal bytes for every `-j`, and at most 1% on r100, r1m, k100, m1 at `-j` 1 and 8. Times are PGO, from the prototype.
+
+| | Step | Checks | Cost on single files |
+|---|---|---|---|
+| 1 | cfg, symbol table in levels (**on this branch**) | done: `run_cfg`, all tests, 818 rejections equal to main | +0.2 to 1.0% |
+| 2 | Target's cfgs from the target description; cfg on list elements and parameters | `run_cfg` against `rustc --target` | 0 |
+| 3 | Module 0 above the root; `pub` and `pub(crate)` apart; privacy of fields and items (not checked today, even in one file) | tests against rustc's verdict | 0 |
+| 4 | Files: loader from the lab, chunks with separate places of source and tokens | trees of files against rustc; core, alloc, std load and list the same files | 0 to 0.5% [I] |
+| 5 | Image of one library, loading, bodies on demand, linking by lists; `--crate-type`, `--extern` | `split.sh`: every test as library and driver, same output | up to 0.06 ms at `-j 8` (k100 +0.9%; with step 1 +1.6%, to be won back) |
+| 6 | Macros, statics and closures of images; orphan rule; `extern crate`, `::name`; errors that name places in dependencies | `split.sh` without exceptions; `reject` for crates | 0 |
+| 7 | Sets of dependencies, cache, hash; images on top of std's | diamond of crates; stale and damaged files | 0 |
+| 8 | Images inside the executable, one per target | same bytes from every host | 0 |
+
+Steps 2 to 4 are independent of each other. 5 needs 3; 8 needs the backends.
+
+## Limits and open questions
+- The prototype takes **one** image. An image on top of another (std below a set of crates) is not tried: either tables with two images below, or each set contains a copy of std's (17 MB per set, simple). Start with the copy.
+- `static`s of an image are wrong in the prototype (writing one ends in a bus error); macros are refused; what is `#[macro_export]`ed needs its tokens, which are there, and records with pointers, which must become offsets.
+- 24.5K generated fns are not std. Its image needs most of the language first. What can be said now is its size and the cost of loading, which does not depend on what is in it.
+- Pages of the image that the program writes are copied: `state` of constants, chains of names, the first page of each table. How many was not counted. Code that writes into `fns` or `tys` for each use would lose the advantage.
+- Damaged or truncated cache files can crash the compiler; the head is checked, not the contents.

@@ -614,3 +614,72 @@ Before the changes 16 threads lost on r100 (7.9 against 7.6 ms at 8) and gained 
 
 **Measuring.** `perf` with call stacks, only the kernel's cycles, sorted by the first function in user space, showed all of the above at once, without kernel symbols (which need root). On leaf use `perf record -N`: without it perf
 copies every binary to `~/.debug`. A crash there leaves a core dump in `/var/lib/systemd/coredump`, and writing it slows the machine for seconds.
+
+## 31. Files, cfg, crates and images
+Design: docs/design/crates.md. Lab and scripts: `experiments/crates`; the compiler with images is `experiments/crates/image.patch` on top of the commit "Symbol table in levels". M1 Pro as above, leaf = 7950X, Linux, pinned to 8 cores, under the lock. (29 and 30 are other experiments.)
+
+**Many small files** (1,032 files of core, alloc, std, 14.1 MB, median 4.5 KB; us per file, warm cache)
+| | `-j 1` | 2 | 4 | 8 |
+|---|---|---|---|---|
+| macOS `open`, `read`, `close` | 17.1 | 10.6 | 6.5 | 14.0 |
+| macOS `mmap` of each | 19.0 | | 6.8 | |
+| leaf `open`, `read`, `close` | 9.0 | | | 1.3 |
+| leaf `mmap` of each | 8.0 | | | 2.0 |
+
+On macOS `open` is 13.9 of it and gets slower with more than 4 threads, `stat` 1.2. On leaf `open` 2.1, `read` 2.2, `close` 0.7, the rest first touches of the buffer.
+
+**Loading crates** (lab: read, lex, find `mod`, decide cfg; ms, minimum of 15). core: 330 files, 14.4 MB, 2.11M tokens, 23,740 cfgs, 1,145 items off.
+| | macOS `-j 1` | 4 | 8 | leaf `-j 1` | 8 |
+|---|---|---|---|---|---|
+| core, files | 30.5 | 11.1 | 11.1 | 27.6 | 8.8 |
+| core, the same as 32 equal files | 25.2 | 9.5 | 8.5 | 25.8 | 8.0 |
+| core, one file | 24.8 | | | 26.1 | |
+| std, 212 files | 7.5 | 2.5 | 2.7 | 5.5 | 1.20 |
+| std, 32 equal files | | 1.35 | 1.08 | 4.5 | 1.04 |
+
+The earlier estimate of 17 ms for lexing std was too low for one thread: core alone is 25 ms, of which more than half is `core::arch`. At most 2, 3 or 4 threads in `open` at a time: no gain.
+
+**cfg and symbols in levels, on single files** (leaf, PGO, same 182 training programs, total in ms, minimum of 20-30; main is 19e151f)
+| | r100 `-j` 1, 8 | r1m | k100 | m1 |
+|---|---|---|---|---|
+| main | 29.11, 7.74 | 331.98, 73.64 | 22.75, 5.55 | 237.39, 45.16 |
+| cfg | 29.24, 7.71 | 334.30, 73.96 | 22.81, 5.51 | 237.95, 45.40 |
+| *second run:* cfg | 29.11, 7.67 | 334.26, 74.02 | 22.83, 5.52 | 238.95, 45.42 |
+| symbols in levels | 29.25, 7.67 | 335.01, 73.86 | 23.00, 5.56 | 239.15, 45.57 |
+| images (prototype, not used) | 29.26, 7.74 | 335.43, 74.04 | 22.95, 5.61 | 238.13, 45.58 |
+
+Instructions for cfg on the M1, `-j 1`: +0.14 to +0.32%.
+The levels do away with lexing again when the table is full. Two names that collide 16 times in a row go one level up, so a name is always in the same place, whoever is first.
+
+**Images.** Library: minigen, profile real, seed 7: 482K lines, 2.39M tokens, 24.5K fns, 4.6K impls; image 17.4 MB. Plain builds on the M1, PGO on leaf; "total" of `--time`, ms, minimum of 20.
+| | macOS `-j` 1, 8 | leaf `-j` 1, 8 |
+|---|---|---|
+| empty program | 0.49, 0.61 | 0.48, 0.63 |
+| the same with the image | 0.91, 1.00 | 0.68, 0.83 |
+| image read instead of mapped | 2.76, 2.87 | 6.99, 7.13 |
+| mapped with `MAP_POPULATE` | | 2.57, 2.76 |
+| program that reaches 1,308 fns of it (1,857 instances) | 5.74, 2.46 | 6.01, 2.60 |
+| the same, image read | 6.94, 4.36 | 11.23, 8.79 |
+| reaches 16,488 fns (22,581 instances) | 58, 15 | 53.1, 12.7 |
+| the library's source as one file | 110.4, 28.2 | 100.0, 23.5 |
+
+Page faults: 35-43 more for the image alone; 800 (16 KB pages) and 700 (4 KB) more for the program with 1,308 fns. The earlier estimate for mapping, 0.12-0.29 ms, holds on leaf (0.20) and with symbols, names and types joined; on macOS it is 0.42 from a file of its own and 0.2 from the compiler's own file.
+Images inside the executable (three copies, 54 and 60 MB): wall time of an empty program 4.06 and 4.17 ms (macOS, without and with), 1.06 and 1.03 (leaf).
+
+*Correct?* `split.sh` makes a library of each test program and calls its `main` from another: of 179, 87 give the same output as whole programs at `-j` 1 and 8, 90 use macros, which images do not hold yet, 2 write to statics and stop with a bus error. Programs are the same bytes for `-j` 1, 2, 8 and
+for images made at `-j` 1 and 8, though the images differ (numbers of symbols).
+
+**The real library after expansion** (`rustc -Zunpretty=expanded`, counted by scripts)
+- core: 33,300 fns (15,500 in the source), 8,919 trait impls of 274 traits, 555 inherent impls; alloc 3,089 fns, 1,398 trait impls. So the 24,300 fns for all of std are those of the source.
+- Impls per (trait, head of the type) in core: 4,843 lists, 4,179 with one entry, 64 with more than 16; `Shl` and `Shr` for `&_` 314, `From` for `Simd` 117. 81 impls for a bare parameter.
+- A list of 314 costs 6.7 ns per entry and question (`From`-like trait, K impls and K calls: bodies 0.55 ms against 0.22 with K heads; K = 1000: 3.9 against 0.55). The check for overlaps is quadratic: 9.2 ms for 1000 impls of one head.
+- Equal on macOS arm64, Linux x86-64 and wasm32: without `core::arch` 16,086 items of 16,504, 16,302 and 16,205. In alloc no line differs between macOS and wasm.
+- Tokens, MB: source of core, alloc, std for one target 10.6, 10.1, 4.6, all files that any of the three needs 16.2. Expanded for macOS 9.0 without `core::arch`, 12.9 with. (std was expanded without its dependencies, so its share, 0.2-0.3M tokens, is approximate.)
+- Compressed: expanded tokens 9.0 MB: lz4 0.98, zstd -3 0.84, zstd -19 0.58, xz 0.49. The generated image 17.4 MB: 4.8, 4.3, 3.2, 2.8. zstd unpacks 1.25 GB/s: 14 ms.
+
+**Tried and dropped**
+- *Reading an image*, or mapping it with all pages present: see above. First touches cost the program with 1,308 fns 0.7-1.0 ms, less than either.
+- *Only as many threads for bodies as the program has work for*: with the work in the image, `-j 8` was no faster than `-j 1` (55 ms). Now all threads look for instances.
+
+**What went wrong on the way**
+- On leaf 35 of 600 compiles with an image crashed or reported false type errors, at `-j 1` as well; on macOS none. Not a race: a section was mapped at an address rounded up to 16 KB, and its rounded length then reached up to 12 KB beyond the reservation, over whatever came next. macOS reserves at multiples of 16 KB, so it could not happen there. After the fix none of 600.
