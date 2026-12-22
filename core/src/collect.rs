@@ -19,8 +19,8 @@ struct Name { m: u32, sym: u32, ty: Def, val: Def, vis: u32, tok: u32 }
 #[derive(Clone, Copy)]
 struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32 }
 const NOCONST: &str = "functions in traits and their impls cannot be declared const";
-/// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`.
-const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29;
+/// In `Fun::tr`: an `extern "C" fn`, not in an `extern` block; there are items in the body; a `const fn`; an intrinsic.
+const CDEF: u32 = 1 << 31; const INNER: u32 = 1 << 30; const KONST: u32 = 1 << 29; const INTRF: u32 = 1 << 28;
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
@@ -327,6 +327,7 @@ impl<'g> Collect<'g> {
         }
         // The fns in its body come before it.
         if konst { self.o.fns.last_mut().unwrap().tr |= KONST; }
+        if flags & attr::INTR != 0 && matches!(t >> 6, s::FN | s::UNSAFE) { self.o.fns.last_mut().unwrap().tr |= INTRF; }
     }
     /// `extern crate name as other;`, with the cursor at `crate`.
     #[cold]
@@ -896,8 +897,8 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
     for (i, x) in p.fns.iter().enumerate() {
         let c = x.tr & CDEF != 0;
-        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST));
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
+        let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF));
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + b.fns, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {

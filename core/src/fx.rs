@@ -1597,12 +1597,13 @@ impl<'g> Fx<'g> {
         let (fp, tp) = (mods(from) != 0, mods(to) != 0);
         let ok = if fp && tp {
             let (kf, i_f) = self.der(from); let (kt, it) = self.der(to);
-            if self.cls(from) == Cls::Fat && self.cls(to) != Cls::Fat { return self.bad_cast(from, to); }
+            if self.cls(from) == Cls::Fat && self.cls(to) != Cls::Fat { if let (true, F(a, _)) = (kf >= CPTR && kt >= CPTR, e.v) { return E { ty: to, v: S(a) }; } return self.bad_cast(from, to); }
+            if kf <= MUTREF && self.cls(from) != Cls::Fat && self.cls(to) == Cls::Fat { return self.coerce(e, to); }
             kf >= CPTR && kt >= CPTR || kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && (self.unify(i_f, it) || self.array_ptr(i_f, it)) || kf == kt && self.unify(i_f, it)
         } else if fp { self.der(from).0 >= CPTR && is_int(to) && self.cls(from) != Cls::Fat } else if tp { is_int(from) && self.der(to).0 >= CPTR && self.cls(to) != Cls::Fat }
         else { self.cls(from) == Cls::Scalar && (is_int(to) || from == to || to == t::CHAR && from == t::U8) };
-        if !ok { return self.cast_fn(e, from, to); }
-        if self.kctx && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
+        if !ok { if from == to { return e; } return self.cast_fn(e, from, to); }
+        if self.kctx && !self.g.in_core(self.module) && !tp && is_int(to) && (fp || matches!(self.lk_any(from), Lt::FnPtr(_))) { self.err("pointers cannot be cast to integers in constants"); }
         let S(r) = e.v else { return E { ty: to, v: e.v } };
         let kt = self.kind(to);
         if let Some(v) = self.b.cval(r) { return E { ty: to, v: S(self.imm(wrap(v, kt))) }; }
@@ -1746,7 +1747,7 @@ impl<'g> Fx<'g> {
                     self.must(l.ty, r.ty);
                     let ty = self.sh(l.ty);
                     if mods(ty) != 0 && self.der(ty).0 <= MUTREF || ty != t::NEVER && self.cls(ty) != Cls::Scalar || ty >= t::NPRIM && ty & LOCAL == 0 && mods(ty) == 0 { if !matches!(self.lk_any(ty), Lt::FnPtr(_)) { let m = format!("type `{}` cannot be compared", self.tn(ty)); self.err(m); } }
-                    if self.kctx && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
+                    if self.kctx && !self.g.in_core(self.module) && (mods(ty) != 0 || matches!(self.lk_any(ty), Lt::FnPtr(_))) { self.err("pointers cannot be compared in constants"); }
                     self.hzv(l.v, t0);
                     let (a, b) = (self.s(l), self.s(r));
                     l = E { ty: t::BOOL, v: S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)) };
@@ -2087,13 +2088,33 @@ impl<'g> Fx<'g> {
     fn call_end(&mut self, f: usize, base: usize, dst: Dst, gv: u32, want: Ty) -> E { let mut fun = self.g.fns[f]; if fun.np != 0 { fun.ret = self.inst(fun.ret, gv); } self.call_fin(f, fun, false, base, dst, gv, want) }
     #[inline(always)]
     fn call_fin(&mut self, f: usize, mut fun: Func, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
-        if self.kctx && !fun.konst { self.non_const(&fun); }
+        if self.kctx && !fun.konst && !self.g.in_core(self.module) { self.non_const(&fun); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 { if want != NONE && self.is_var(fun.ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(fun.ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(fun.ret); } } fun.ret = self.sh(fun.ret); }
         if (f as u32) < NBF { if f as u32 == FDROP { self.explicit_drop(); } return self.clone_(base, fun.ret, dst); }
+        if fun.intr != 0 { return self.intrinsic(&fun, base, gv); }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(&fun) as u32 } else { 0 };
         self.emit_call(target, fun.ret, base, dst, how)
+    }
+    #[cold]
+    #[inline(never)]
+    fn intrinsic(&mut self, fun: &Func, base: usize, gv: u32) -> E {
+        let ty = self.sh(self.ltl[gv as usize]);
+        let v = match fun.intr {
+            intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E { ty, v: L(d.p, 0) }); return e; }
+            intr::DROP => {
+                let (p, t0) = self.args[base];
+                self.args.truncate(base);
+                self.hz(p, t0);
+                if self.dr && self.nd(ty) { self.b.ncalls += 1; self.b.ndrops += 1; self.u(p); let r = self.raw(op::DROP, 0, ty, p, NONE); self.last_call = r; self.last_side = self.pos(); }
+                return Self::unit();
+            }
+            intr::SAME => { let ty = self.tuple(&[ty, self.ltl[gv as usize + 1]]); self.raw(op::SIZEOF, 0, ty, intr::SAME as u32, 0); return Self::unit(); }
+            // What it is may not be known yet.
+            what => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
+        };
+        E { ty: fun.ret, v: S(v) }
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
@@ -2153,8 +2174,8 @@ impl<'g> Fx<'g> {
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
         loop {
             let ty = e.ty;
-            if mods(ty) == 0 {
-                let own = match self.adt_of(ty) { Some(a) => self.g.adts[a as usize].ty, _ if self.on() => self.own_prim(ty, name), _ => NONE };
+            let own = if mods(ty) == 0 { match self.adt_of(ty) { Some(a) => self.g.adts[a as usize].ty, _ if self.on() => self.own_prim(ty, name), _ => NONE } } else if self.on() && self.der(ty).0 > MUTREF { self.own_prim(ty, name) } else { NONE };
+            {
                 if own != NONE {
                     let mut x = self.assoc(own, name);
                     if dk(x) == d::CANDS { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } x = self.pick(x, ty, nt); }
@@ -2175,13 +2196,16 @@ impl<'g> Fx<'g> {
                             gv
                         } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
                         let base = self.args.len();
-                        if mods(pt) != 0 { let e = if mods(pt) == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mods(pt), e.ty); } self.push_arg(E { ty: pt, v }); }
+                        let by = self.g.by(f);
+                        if by != 0 { let e = if by == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, by, e.ty); } self.push_arg(E { ty: pt, v }); }
                         else if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.push_mem(d.p, pt); }
                         else { let e = self.rv(e); self.push_arg(e); }
                         return self.call(di(x), base, 1, ND, gv, NONE);
                     }
                     break;
                 }
+            }
+            if mods(ty) == 0 {
                 if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
                 let end = self.p + (self.t() >> 6);
                 if is_int(ty) {
@@ -2296,7 +2320,7 @@ impl<'g> Fx<'g> {
     /// What inherent impls of core on type `ty`, which is not nominal, are entered under, if one has `name`.
     #[cold]
     #[inline(never)]
-    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { return NONE } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, _ => return NONE } }; if self.assoc(o, name) != 0 { o } else { NONE } }
+    fn own_prim(&self, ty: Ty, name: u32) -> Ty { let o = if mods(ty) != 0 { match self.der(ty).0 { CPTR => t::PARAM0, MPTR => t::PARAM0 + 1, _ => return NONE } } else if ty < t::NPRIM { ty } else { match self.lk(ty) { Lt::Slice(_) => t::NEVER, _ => return NONE } }; if self.assoc(o, name) != 0 { o } else { NONE } }
     /// Is `name` a safe builtin method of `x`?
     fn has_builtin(&mut self, x: Ty, name: u32) -> bool {
         if !matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG | s::LEN | s::AS_BYTES | s::IS_NULL) { return false; }
@@ -2305,16 +2329,16 @@ impl<'g> Fx<'g> {
     }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
-        if mods(x) != 0 { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
-        if let Some(a) = self.adt_of(x) {
+        if mods(x) != 0 && (!self.on() || self.own_prim(x, name) == NONE) { return rm == 0 && self.der(x).0 > MUTREF && matches!(name, s::IS_NULL | s::READ | s::WRITE | s::PADD); }
+        if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
             let mut f = self.assoc(self.g.adts[a as usize].ty, name);
             if dk(f) == d::CANDS { f = self.pick(f, x, self.p); }
             if dk(f) != d::FN { return false; }
             if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(f)); }
             let f = &self.g.fns[di(f)];
-            return f.has_self && mods(self.g.tylist[f.params as usize]) == rm && self.g.sees(f.vis & !LEAK, self.module);
+            return f.has_self && self.g.by(f) == rm && self.g.sees(f.vis & !LEAK, self.module);
         }
-        if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { let f = &self.g.fns[di(f)]; return f.has_self && mods(self.g.tylist[f.params as usize]) == rm; } } }
+        if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { let f = &self.g.fns[di(f)]; return f.has_self && self.g.by(f) == rm; } } }
         if is_int(x) { return rm == 0 && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG); }
         rm == REF && match self.lk(x) { Lt::Slice(_) => name == s::LEN, Lt::Link(t::STR) => name == s::LEN || name == s::AS_BYTES, _ => false }
     }
@@ -2388,7 +2412,7 @@ impl<'g> Fx<'g> {
             if self.t() != k::PATH { self.targs = l; return P::Def(cur, self.scoped(self.module, sym, 1)); }
             if dk(cur) == d::TRAIT { self.used = true; self.tq = l; } else if dk(cur) == d::ALIAS { let t = self.applied_alias(di(cur), l, start, true); match self.nominal(t) { Some(x) => cur = x, _ => return self.tyrel(t, false) } } else if dk(cur) != d::TYPE { fail(start, "generic arguments on something that is not a type"); } else { self.pty = self.apply(start, di(cur) as u32, &l); }
         }
-        if (cur == 0 || cur == mkdef(d::MOD, self.g.core.0)) && sym == s::CORE && self.peek(1) == tok(k::IDENT, s::MEM) && self.peek(3) == tok(k::IDENT, s::SIZE_OF) {
+        if cur == 0 && sym == s::CORE && self.peek(1) == tok(k::IDENT, s::MEM) && self.peek(3) == tok(k::IDENT, s::SIZE_OF) {
             self.p += 4; self.want(k::PATH, "`::<`"); if !self.at_lt(0) { self.err("expected `<`"); } self.open_lt();
             let ty = self.ty(); self.close_gt();
             return P::SizeOf(ty);
@@ -2453,7 +2477,7 @@ impl<'g> Fx<'g> {
         self.pty = ty;
         if mods(ty) == 0 && is_int(ty) && (sym == s::MIN || sym == s::MAX) { return P::MinMax(ty, sym == s::MAX); }
         if self.has_builtin(ty, sym) { return P::Method(ty, sym); }
-        let mut r = match self.adt_of(ty) { Some(a) => self.assoc(self.g.adts[a as usize].ty, sym), _ => 0 };
+        let mut r = match self.adt_of(ty) { Some(a) if mods(ty) == 0 => self.assoc(self.g.adts[a as usize].ty, sym), _ if self.on() => match self.own_prim(ty, sym) { NONE => 0, o => self.assoc(o, sym) }, _ => 0 };
         if dk(r) == d::CANDS { r = self.pick(r, ty, tk); }
         let hid = r != 0 && !self.usable(r);
         if r == 0 || hid { r = self.trait_item(ty, sym, tk); }

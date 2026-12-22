@@ -324,6 +324,7 @@ pub fn later(g: &G) { if !g.declared.lock().unwrap().is_empty() { outer(g, || ()
 /// The value in an object if it is a number: no address is in it.
 fn scalar(g: &G, obj: u32, ty: Ty) -> (bool, i64) {
     let (o, kd) = (unsafe { &*g.objs[obj as usize] }, g.layout(ty).kind);
+    if !o.relocs.is_empty() && is_int(ty) { fail(0, "unable to turn pointer into integer"); }
     if kd == 0 || !o.relocs.is_empty() { return (false, 0); }
     let mut x = [0u8; 8]; let n = 1 << (kd & 3); x[..n].copy_from_slice(&o.bytes[..n]);
     (true, wrap(i64::from_le_bytes(x), kd))
@@ -417,7 +418,7 @@ impl Vm<'_> {
         if let Some(c) = self.codes.get(&(f, args)) { return c.clone(); }
         let g: &'static G = unsafe { &*(self.g as *const G) };
         let fun = &g.fns[f as usize];
-        if fun.body == 0 || !fun.konst { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
+        if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
         let known = g.cbodies.lock().unwrap().get(&f).copied();
         let k = known.unwrap_or_else(|| {
             if *g.ready < 3 { early_sig(g, f as usize); }
@@ -472,22 +473,30 @@ impl Vm<'_> {
                 op::MUL..=op::GE => {
                     let (x, y) = (val!(i.a), val!(i.b));
                     // `x | 0` and `x + 0` copy a local, see `Fx::safe`.
-                    if x.obj | y.obj != 0 { if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
+                    if x.obj | y.obj != 0 {
+                        // Only core compares or subtracts pointers here. Those into different objects have some order.
+                        let r = match i.op {
+                            op::EQ | op::NE if x.obj == y.obj || x.obj * y.obj == 0 && (if x.obj == 0 { x.v } else { y.v }) == 0 => Some(((x.obj == y.obj && x.v == y.v) == (i.op == op::EQ)) as i64),
+                            op::LT..=op::GE if x.obj * y.obj != 0 => fold(i.op, (x.obj as i64) << 32 | x.v as u32 as i64, (y.obj as i64) << 32 | y.v as u32 as i64, 11),
+                            op::SUB | op::WSUB if x.obj == y.obj => Some(x.v - y.v),
+                            _ => None,
+                        };
+                        if let Some(v) = r { tmp[pc] = Cv { v, obj: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
                     tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows or panics")), obj: 0 } }
                 op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| self.bad("constant evaluation overflows")), obj: 0 },
                 op::WNEG => tmp[pc] = Cv { v: wrap(val!(i.a).v.wrapping_neg(), kd(ty)), obj: 0 },
                 op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
-                op::CAST => tmp[pc] = Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 },
+                op::CAST => tmp[pc] = if val!(i.a).obj != 0 { self.bad("pointers cannot be cast to integers in constants") } else { Cv { v: wrap(val!(i.a).v, kd(ty)), obj: 0 } },
                 op::SET => { let v = val!(i.b); set!(i.a, v); }
                 op::LOAD => { let k = kd(ty); let p = val!(i.a); tmp[pc] = self.get(p, i.b as usize, 1 << (k & 3), k & 4 != 0); }
                 op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); self.put(p, i.x as usize, 1 << (kd(ty) & 3), v); }
                 op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
-                op::SIZEOF => tmp[pc] = Cv { v: g.layout(ty).size as i64, obj: 0 },
+                op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0 }; }
                 op::ACADDR => tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, inst(g, i.a, rt(i.b))) },
                 op::FNADDR => tmp[pc] = Cv { v: 0, obj: GLOB + g.fn_obj(g.code_of(rt(i.b), 0)) },
-                op::ELEM => { let mut p = val!(i.a); p.v += val!(i.b).v * g.layout(ty).size as i64; tmp[pc] = p; }
+                op::ELEM => { let mut p = val!(i.a); let n = val!(i.b).v; p.v += if g.pw == 4 { n as i32 as i64 } else { n } * g.layout(ty).size as i64; tmp[pc] = p; }
                 op::COPY | op::FILL => {
                     let x = &b.extra[i.a as usize..i.a as usize + 4];
                     let l = g.layout(ty);
@@ -543,7 +552,8 @@ impl Vm<'_> {
                     let x = i.b as usize;
                     let n = (b.extra[x] & NARGS) as usize;
                     let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
-                    if f < NBF || g.fns[f as usize].of_trait().is_some() { self.bad("calls of trait methods, closures and fn pointers are not allowed in constants"); }
+                    let (f, targs) = if f < g.fns.len() as u32 && g.fns[f as usize].of_trait().is_some() { g.resolved(f, targs) } else { (f, targs) };
+                    if f < NBF || f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
                     for j in 0..n {
