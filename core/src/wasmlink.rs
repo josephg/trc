@@ -21,14 +21,15 @@ fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
-    let lit = *g.nstr1 as usize;
+    let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = g.fnobjs.lock().unwrap();
-    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+    let o = order(g, cgs, batches, insts, &fnobjs);
+    let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs).into_iter().map(|f| f as usize).collect();
+    let Order { all, lits, ipos } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
-    let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
+    let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
     let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.name(g.fns[f].name) == n);
-    let ext: Vec<usize> = (NBF as usize..g.fns.len()).filter(|&f| g.fns[f].body == 0 && g.fns[f].tr == 0).collect();
     let mut fidx = vec![0u32; g.fns.len()];
     let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.name(g.fns[f].name); find(n).is_none() && !OWN.contains(&n) }).collect();
     let mut imports: Vec<(&str, usize)> = vec![];
@@ -81,10 +82,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let mut at = STACK;
     let mut zeros = vec![];
-    for i in (1..lit).chain(lits.iter().copied()) {
+    for i in (start..lit).chain(lits.iter().copied()) {
         if oaddr[i] != 0 { continue; }
         let o = ob(i);
-        if i < lit && o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; }
+        if (i < lit || o.var) && zero(o) { zeros.push(i); continue; }
         at = a(at, o.align.max(1) as usize); oaddr[i] = at as u32; at += o.bytes.len();
     }
     let dend = at;

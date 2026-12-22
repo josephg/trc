@@ -72,7 +72,7 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> (Vec<Ty>, Ty) {
 }
 /// Rejects C fns with parameters that C does not have.
 pub fn check(g: &G) {
-    for i in NBF as usize..g.fns.len() {
+    for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         if !f.cabi { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);

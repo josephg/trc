@@ -21,7 +21,7 @@ const PIECE: usize = 256 << 10; const BIG: usize = 2 << 20;
 const DEEP: u32 = 256;
 
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
-pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ rank: AtomicU32, lines: OnceLock<Vec<u32>> }
+pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>> }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
 pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, pub offs: OnceLock<Vec<u32>> }
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
@@ -92,26 +92,32 @@ fn inner_dir(g: &G, (dir, rel): Place, name: u32, path: u32) -> Place {
 }
 
 /// A file to read: that of the module `name`, declared at `tok` in `up`.
+/// Where text comes from: the file system, or an image (`G::given`).
+enum From { File(std::fs::File), Text(&'static [u8]) }
+impl From {
+    fn open(g: &G, p: &str) -> std::io::Result<From> { match &g.given { None => std::fs::File::open(p).map(From::File), Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()) } }
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { use std::io::Read; match self { From::File(f) => f.read(b), From::Text(t) => t.read(b) } }
+    fn len(&self) -> usize { match self { From::File(f) => f.metadata().map_or(0, |m| m.len() as usize), From::Text(t) => t.len() } }
+}
 struct Task { id: usize, tok: u32, name: u32, path: u32, at: Place, up: &'static File }
 /// Opens the file of a module. Also returns the path, and its `rel`.
-fn open(g: &G, t: &Task) -> (std::fs::File, String, u32) {
+fn open(g: &G, t: &Task) -> (From, String, u32) {
     let miss = |p: &str, e: std::io::Error| -> ! { fail(t.tok, format!("couldn't read `{p}`: {e}")) };
     if t.path != NONE {
         let p = join(&t.at.0, &sym_text(g, t.path));
-        return match std::fs::File::open(&p) { Ok(f) => (f, p, 0), Err(e) => miss(&p, e) };
+        return match From::open(g, &p) { Ok(f) => (f, p, 0), Err(e) => miss(&p, e) };
     }
     let dir = if t.at.1 != 0 { join(&t.at.0, g.name(t.at.1)) } else { t.at.0.clone() };
     let name = g.name(t.name);
     let (a, b) = (join(&dir, &format!("{name}.rs")), join(&dir, &format!("{name}/mod.rs")));
-    match std::fs::File::open(&a) {
-        Ok(f) => { if Path::new(&b).exists() { fail(t.tok, format!("file for module `{name}` found at both \"{a}\" and \"{b}\"")); } (f, a, t.name) }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::File::open(&b) { Ok(f) => (f, b, 0), Err(e) if e.kind() == std::io::ErrorKind::NotFound => fail(t.tok, format!("file not found for module `{name}`: neither \"{a}\" nor \"{b}\"")), Err(e) => miss(&b, e) },
+    match From::open(g, &a) {
+        Ok(f) => { if g.given.is_none() && Path::new(&b).exists() { fail(t.tok, format!("file for module `{name}` found at both \"{a}\" and \"{b}\"")); } (f, a, t.name) }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match From::open(g, &b) { Ok(f) => (f, b, 0), Err(e) if e.kind() == std::io::ErrorKind::NotFound => fail(t.tok, format!("file not found for module `{name}`: neither \"{a}\" nor \"{b}\"")), Err(e) => miss(&b, e) },
         Err(e) => miss(&a, e),
     }
 }
 /// Reads the file of a module into `room`. Also returns where its tokens start.
 fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
-    use std::io::Read;
     let (mut f, path, rel) = open(g, t);
     let mut u = Some(t.up);
     while let Some(x) = u { if Path::new(&x.path) == Path::new(&path) { fail(t.tok, format!("circular modules: \"{path}\" contains itself")); } u = x.up; }
@@ -124,7 +130,7 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
         let r = f.read(unsafe { std::slice::from_raw_parts_mut((g.src.as_ptr() as *mut u8).add(room.s + n), cap - n) }).unwrap_or_else(|e| fail(t.tok, format!("couldn't read `{path}`: {e}")));
         n += r;
         if r == 0 || n < cap { break; }
-        let size = f.metadata().map_or(0, |m| m.len() as usize).max(2 * n);
+        let size = f.len().max(2 * n);
         let old = room.s;
         room.text(g, (size + PAD + 1).max(PIECE));
         unsafe { std::ptr::copy_nonoverlapping(g.src.as_ptr().add(old), (g.src.as_ptr() as *mut u8).add(room.s), n); }
@@ -266,32 +272,38 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
     }
 }
 
+impl File { /// One of an image.
+    pub fn old(path: String, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new() } } }
 impl Files {
-    pub fn new(len: usize) -> Files {
-        let end = (len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
-        Files { text: end.into(), toks: end.into(), cuts: Phase::new(vec![]), late: Default::default(), dirs: Default::default(), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
+    /// The root file has `len` bytes, and its place starts at `at`.
+    pub fn new(at: crate::image::Free, len: usize) -> Files {
+        let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
+        Files { text: end(at.text).into(), toks: end(at.toks).into(), cuts: Phase::new(vec![]), late: Default::default(), dirs: Default::default(), large: Phase::new(usize::MAX), rt: Phase::new(NONE) }
     }
-    /// All files that were read, in the order of the source.
-    pub fn list(&self) -> Vec<&'static File> {
+    /// Those of all crates, in the order of these and then of the source.
+    pub fn all(&self) -> Vec<&'static Cut> { let mut l: Vec<&Cut> = self.cuts.iter().chain(self.late.lock().unwrap().iter()).copied().collect(); l.sort_by_key(|c| c.base); l }
+    /// All files that were read, in the order of the source. `old`: the number of cuts of other crates.
+    pub fn list(&self, old: u32) -> Vec<&'static File> {
         let late = self.late.lock().unwrap();
-        let mut l: Vec<&File> = self.cuts.iter().chain(late.iter()).map(|c| c.file).collect();
+        let mut l: Vec<&File> = self.cuts[old as usize..].iter().chain(late.iter()).map(|c| c.file).collect();
         l.sort_by_key(|f| (f.rank.load(Relaxed), &f.path)); l.dedup_by_key(|f| (f.rank.load(Relaxed), &f.path));
         l
     }
 }
 /// A rule for make: the program and all files it was made from.
 pub fn dep_info(g: &G, out: &str) -> String {
-    let l: Vec<String> = g.files.list().iter().filter(|f| f.path != "<runtime>").map(|f| f.path.replace(' ', "\\ ")).collect();
+    let l: Vec<String> = g.files.list(g.base.cuts).iter().filter(|f| f.path != "<runtime>").map(|f| f.path.replace(' ', "\\ ")).collect();
     format!("{}: {}\n\n{}", out.replace(' ', "\\ "), l.join(" "), l.iter().map(|f| format!("{f}:\n")).collect::<String>())
 }
 /// Loads the crate: `len` bytes of the root file are in place. `rt`: what the target adds. `threads`: how many there are; if `more`, they may be more, depending on the size.
-pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
-    if len > X0 as usize - mac::PTOKS - GAPS - PAD { fail(0, "file too large"); }
-    let (s, p) = head(g, 0, len);
-    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: len, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new() }));
+pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
+    if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
+    let end = at.text + len;
+    let (s, p) = head(g, at.text, end);
+    let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new() }));
     let all = g.files.cuts.get_mut();
-    g.files.dirs.lock().unwrap().insert(ROOT, Dir::File(root));
-    let mut chunks = lex_all(g, root, p, p, *threads, collect::CRATE, all)?;
+    g.files.dirs.lock().unwrap().insert(*g.root, Dir::File(root));
+    let mut chunks = lex_all(g, root, p, at.toks + p - at.text, *threads, collect::CRATE, all)?;
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if more || *threads > 1 { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
         w.kids(root, &chunks);

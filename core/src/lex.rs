@@ -65,6 +65,8 @@ pub struct Syms {
     /// Every new name writes this, every name read needs the fields around it.
     next: Alone<AtomicU32>,
     pub names: VArr<u32>,
+    /// Keys by number, and a table (see `image::symbol`), of the symbols of an image. Asked only about names that are new here.
+    old: Option<(&'static [u64], &'static [u64])>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool,
 }
@@ -108,16 +110,26 @@ impl Syms {
             if !any { break; }
         }
     }
-    pub fn new(src_len: usize) -> Self {
+    pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(src_len + PRE.len() + 2 + FRESH), macs: false.into() };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: None, macs: false.into() };
+        t
+    }
+    /// The names that the compiler knows, with their fixed numbers.
+    pub fn known(&self) {
         for (i, n) in PRE.iter().enumerate() {
             let mut b = [0u8; 40];
             b[..n.len()].copy_from_slice(n.as_bytes());
-            assert_eq!(t.intern(key_of(&b, 0, n.len()), 0), i as u32);
+            assert_eq!(self.intern(key_of(&b, 0, n.len()), 0), i as u32);
         }
-        t
+    }
+    /// The symbols of an image keep their numbers; new ones go behind.
+    pub fn stand_on(&mut self, keys: &'static [u64], tab: &'static [u64]) { self.next.0.store(keys.len() as u32, Relaxed); self.old = Some((keys, tab)); }
+    /// All names, by their keys.
+    pub fn each(&self, mut f: impl FnMut(u64, u32)) {
+        if let Some((keys, _)) = self.old { for (i, k) in keys.iter().enumerate() { if *k != 0 { f(*k, i as u32); } } }
+        for (t, mask) in self.tabs { let mut any = false; for i in 0..mask + WIN { let s = unsafe { &*t.add(i as usize) }; let key = s.key.load(Relaxed); if key != 0 { any = true; f(key, s.id.load(Relaxed) - 1); } } if !any { break; } }
     }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
@@ -150,6 +162,7 @@ impl Syms {
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
+                if let Some((keys, tab)) = self.old { if let Some(id) = crate::image::symbol(keys, tab, key) { s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);

@@ -9,13 +9,21 @@ pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
 
-/// The names of the imported fns in declaration order, noted in `Func::import`, and the number of `exit`.
-pub fn imports(g: &G) -> (Vec<&str>, usize) {
+/// The fns from `extern` blocks: all of this crate in the order of their declaration, those of other crates that `o` refers to in the order of the references.
+pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)]) -> Vec<u32> {
+    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f| { let f = &g.fns[f as usize]; f.body == 0 && f.tr == 0 }).collect();
+    if !*g.has_externs { return l; }
+    let mut seen = vec![false; g.base.fns as usize];
+    let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
+    let taken = |ob: usize, add: &mut dyn FnMut(u32)| for x in fnobjs { if x.0 as usize == ob { add(x.1); } };
+    for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if matches!(r.target >> 30, 0 | 3) { add(r.target & 0x3fff_ffff); } } }
+    for ob in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { taken(ob, &mut add); }
+    l
+}
+/// The names of the imported fns, noted in `Func::import`, and the number of `exit`.
+pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
-    for i in 0..g.fns.len() {
-        let f = &g.fns[i];
-        if f.body == 0 && f.tr == 0 { let n = g.name(f.name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i).import = j as u32; }
-    }
+    for &i in ext { let n = g.name(g.fns[i as usize].name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i as usize).import = j as u32; }
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
@@ -51,13 +59,15 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
     for r in unsafe { &(*g.objs[o]).relocs } { reach(g, r.1 as usize, lit, seen, lits); }
 }
 /// Objects backing `static`s must stay writable/addressable in data.
-pub fn g_static(g: &G, i: usize) -> bool { g.consts.len() > 0 && i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
+pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
 /// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
 pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub oaddr: Vec<u64> }
+/// Large and all zeros: takes no room in the file.
+pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) }
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -66,10 +76,9 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     let fi = &g.fns[t as usize];
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
-pub fn place<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, s: Shape) -> Place {
-    let fnobjs = g.fnobjs.lock().unwrap();
-    let lit = *g.nstr1 as usize;
-    let Order { all: batches, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
+    let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
+    let Order { all: batches, lits, ipos } = o;
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
     for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }
@@ -80,16 +89,16 @@ pub fn place<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let cstart = at;
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
-    for i in 1..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    for i in first..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
-    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
     let mut zeros = vec![];
-    for i in 1..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
-    // Values of associated consts, evaluated for instances.
-    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty()) { dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
+    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
+    // Values of associated consts, evaluated for instances, and of consts and statics of other crates.
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, s.page);
     let mut vend = dend;
     for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }

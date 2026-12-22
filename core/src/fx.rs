@@ -52,6 +52,8 @@ enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A metho
 
 pub struct Fx<'g> {
     pub g: &'g G,
+    /// The crate it was made for: it knows no names of later ones.
+    pub root: u32,
     pub p: u32,
     /// The last expression in the block read last, or its `}`: for messages.
     tail: u32,
@@ -178,7 +180,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, root: *g.root, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
@@ -214,8 +216,8 @@ impl<'g> Fx<'g> {
         if self.g.sees(m, self.module) { return Ok(self.lookup(m, sym, ns)); }
         // Under a key of its own is what every module can see.
         let mut v = 0;
-        let r = self.cached(m | FAR, sym, ns, || { let r; (r, v) = self.g.lookup_vis(m, sym, ns, self.module); self.one(m, sym, ns, r); if v <= ROOT { r } else { 0 } });
-        if v <= ROOT { return Ok(r); }
+        let r = self.cached(m | FAR, sym, ns, || { let r; (r, v) = self.g.lookup_vis(m, sym, ns, self.module); self.one(m, sym, ns, r); if self.g.open(v) { r } else { 0 } });
+        if self.g.open(v) { return Ok(r); }
         if self.g.sees(v, self.module) { Ok(self.g.lookup_vis(m, sym, ns, self.module).0) } else { Err(()) }
     }
     #[cold]
@@ -232,7 +234,7 @@ impl<'g> Fx<'g> {
     fn see_sig(&self, f: usize, tk: u32) { let f = &self.g.fns[f]; for t in self.g.tylist.slice(f.params as usize, f.nparams as usize) { self.see_ty(*t, tk); } self.see_ty(f.ret, tk); }
     /// Use of field `f`: is it private, or its type?
     #[inline]
-    fn see_field(&self, f: &Field, tk: u32) { if f.vis > ROOT && f.vis != self.module { self.see_field1(f, tk); } }
+    fn see_field(&self, f: &Field, tk: u32) { if !self.g.open(f.vis) && f.vis != self.module { self.see_field1(f, tk); } }
     #[cold]
     fn see_field1(&self, f: &Field, tk: u32) {
         if !self.g.sees(f.vis & !LEAK, self.module) { fail(tk, format!("field `{}` is private", if f.name < NKW { f.name.to_string() } else { self.g.name(f.name).to_string() })); }
@@ -250,7 +252,7 @@ impl<'g> Fx<'g> {
     }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]
-    fn first(&self, m: u32, sym: u32, ns: usize) -> Def { if sym < s::NPRE { self.cached(m, sym | 1 << 30, ns, || self.g.first(m, sym, ns)) } else { match self.lookup(m, sym, ns) { 0 if ns == 0 => self.g.names.get(0, sym).ty, r => r } } }
+    fn first(&self, m: u32, sym: u32, ns: usize) -> Def { if sym < s::NPRE { self.cached(m, sym | 1 << 30, ns, || self.g.first(m, sym, ns)) } else { match self.lookup(m, sym, ns) { 0 if ns == 0 => self.g.outside(m, sym), r => r } } }
     fn intern(&self, k: Tk) -> Ty {
         let (a, b) = match k { Tk::Array(e, n) => (e, n), Tk::Slice(e) => (e, 1 << 31), _ => return self.g.intern(k) };
         let c = &self.tycache[(crate::util::mix(a as u64 | (b as u64) << 32, 0x9E37_79B9_7F4A_7C15) >> 7 & 255) as usize];
@@ -1912,7 +1914,7 @@ impl<'g> Fx<'g> {
                     if dk(x) == d::CANDS { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } x = self.pick(x, ty, nt); }
                     if dk(x) == d::FN {
                         let f = &self.g.fns[di(x)];
-                        if f.vis > ROOT && f.vis != self.module {
+                        if !self.g.open(f.vis) && f.vis != self.module {
                             if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } self.private(name, nt); }
                             self.see_sig(di(x), nt);
                         }
@@ -2109,7 +2111,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn crate_path(&mut self, start: u32) -> P {
         let sym = self.ident();
-        let cur = self.g.names.get(0, sym).ty;
+        let cur = self.g.outside(self.module, sym);
         if self.t() != k::PATH { return P::Def(cur, 0); }
         self.segments(start, sym, cur)
     }
@@ -2220,7 +2222,7 @@ impl<'g> Fx<'g> {
     fn const_gen(&mut self, c: usize, own: Ty, tk: u32) -> E {
         let g = self.g;
         if *g.ready == 0 { fail(tk, "unsupported: associated const in the header of an impl"); }
-        crate::ceval::build(g, c);
+        crate::ceval::need(g, c);
         let k = g.consts[c];
         let gv = self.fresh(k.np);
         if k.tr != 0 && k.tr & IMPLF == 0 {
@@ -2245,7 +2247,7 @@ impl<'g> Fx<'g> {
         self.pre(E { ty, v: L(r, 0) })
     }
     fn const_place(&mut self, c: usize) -> E {
-        if self.g.consts[c].state != 2 { crate::ceval::eval(self.g, c); }
+        crate::ceval::need(self.g, c);
         let c = &self.g.consts[c];
         if self.cmode && c.kind != 0 { self.err("constants cannot refer to statics"); }
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
@@ -2276,7 +2278,7 @@ impl<'g> Fx<'g> {
             k::LIFE => { self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); self.looplike(l, want, dst) }
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE => { self.p += 1; E { ty: t::BOOL, v: S(self.imm((t == kw(s::TRUE)) as i64)) } }
-                s::SELF | s::SELFTY | s::CRATE | s::SUPER => self.path_expr(want, dst),
+                s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::NPRE.. => self.path_expr(want, dst),
                 s::IF => self.if_(want, dst),
                 s::MATCH => self.match_(want, dst),
                 s::MOVE => self.closure(want, dst),
@@ -2359,7 +2361,7 @@ impl<'g> Fx<'g> {
                 let b = self.args.len();
                 if self.cmode && nx == k::LP { self.err("calls are not allowed in constants"); }
                 let f = &self.g.fns[di(vd)];
-                if f.vis > ROOT && f.vis != self.module { self.see_sig(di(vd), tk); }
+                if !self.g.open(f.vis) && f.vis != self.module { self.see_sig(di(vd), tk); }
                 if nx == k::LP && own != NONE && f.np == 1 && f.tr != 0 { if let Some(f) = self.direct(di(vd), own) { return self.call(f, b, 0, dst, 0, want); } }
                 let gv = if f.np != 0 {
                     let (gv, ok) = if own != NONE { self.callee_args(f, own) } else { (self.fresh(f.np as u32), true) };
@@ -3318,7 +3320,7 @@ impl<'g> Fx<'g> {
                 k::INT | k::INTBIG | k::CHAR | k::BYTE if one(self, q + 1) => (1, t),
                 k::MINUS if self.g.tok(q + 1) & 63 == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
                 k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
-                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) => {
+                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) => {
                     let p = std::mem::replace(&mut self.p, q);
                     let v = self.scope[(t >> 6) as usize];
                     self.scope[(t >> 6) as usize] = 0;
@@ -3336,7 +3338,7 @@ impl<'g> Fx<'g> {
     }
     fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) { let c = self.bin(o, ty, a, b); if fail_ != 0 { self.br(false, c, fail_); } }
     fn patlit(&mut self, ty: Ty) -> Ref {
-        let e = if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL) || matches!(self.t(), x if x == kw(s::SELFTY) || x == kw(s::SELF) || x == kw(s::CRATE) || x == kw(s::SUPER)) { self.path_pat_const() } else { self.unary_lit(ty) };
+        let e = if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL) || matches!(self.t(), x if x == kw(s::SELFTY) || x == kw(s::SELF) || x == kw(s::CRATE) || x == kw(s::SUPER) || crate::mac::dollar(x)) { self.path_pat_const() } else { self.unary_lit(ty) };
         self.must(ty, e.ty);
         self.s(e)
     }
@@ -3392,7 +3394,7 @@ impl<'g> Fx<'g> {
                 if self.p != end { self.err("expected `)`"); }
                 self.p += 1;
             }
-            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
+            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), _ => { fail(start, "expected pattern") } };
                 let (e, mode) = self.strip(e, mode);
@@ -3480,7 +3482,7 @@ impl<'g> Fx<'g> {
     }
     /// Resolves every alias that does not depend on evaluating a constant.
     pub fn resolve_aliases(&mut self) {
-        for a in 0..self.g.aliases.len() { self.reset(); self.deferred = false; self.lazy_alias(a); }
+        for a in self.g.base.aliases as usize..self.g.aliases.len() { self.reset(); self.deferred = false; self.lazy_alias(a); }
         self.deferred = false;
     }
     fn lazy_alias(&mut self, a: usize) {
@@ -3569,7 +3571,7 @@ impl<'g> Fx<'g> {
     /// Rest of a path to a type or trait whose first token `t` was consumed.
     fn tpath(&mut self, t: u32) -> Def {
         let sym = t >> 6;
-        let mut cur = if t == k::PATH { let n = self.ident(); self.g.names.get(0, n).ty } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
+        let mut cur = if t == k::PATH { let n = self.ident(); self.g.outside(self.module, n) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
         let mut sup = t == kw(s::SUPER) || t == kw(s::SELF);
         while self.t() == k::PATH { let t = self.peek(1); self.p += 2; if sup && t == kw(s::SUPER) { cur = self.up(cur); continue; } sup = false; if cur == 0 { break; } cur = self.member(cur, t >> 6, 0); }
         cur
