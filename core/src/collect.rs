@@ -99,8 +99,11 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 
 /// From `attrs`: what follows is cut out by a `cfg`.
 pub const OFF: u32 = 1 << 5;
+/// From here on: the integer type of `#[repr]`, or 0.
+const INT: u32 = 24;
 /// Traits to derive.
 const DERIVED: u32 = 1 << COPY | 1 << CLONE | 127 << 8;
+pub const NOLANG: &str = "the attribute `lang` is for the library only";
 const NODERIVE: &str = "`derive` may only be applied to `struct`s and `enum`s";
 /// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
 pub fn attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1) }
@@ -124,9 +127,9 @@ fn attrs1(g: &G, mut p: u32, n: u32) -> (u32, u32) {
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     if g.tok(p) & 63 != k::IDENT { if *r & OFF == 0 { attr::other(g, p, end, r); } return; }
     match g.tok(p) >> 6 {
-        s::REPR => *r |= attr::REPR,
+        s::REPR => { *r |= attr::REPR; for q in p + 2..end { if g.tok(q) & 63 == k::IDENT { if let Some(i) = ["i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"].iter().position(|x| *x == g.name(g.tok(q) >> 6)) { *r |= (t::I8 + i as u32) << INT; } } } }
         s::ALLOW..=s::DOC => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); *r |= LANGS.iter().position(|x| x.as_bytes() == l).map_or(255, |i| i as u32 + 1) << 16; }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => *r |= USED,
         s::MACRO_EXPORT => *r |= EXPORTED,
@@ -257,7 +260,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, tag: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, variants: self.o.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, repr: flags >> INT, state: 0, tag: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, variants: self.o.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;

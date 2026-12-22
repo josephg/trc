@@ -87,7 +87,7 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub repr: Ty /* of the discriminants, or 0 */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
@@ -974,7 +974,7 @@ impl G {
         let ad = self.adts[a as usize];
         let (lo, hi) = (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).fold((0, 0), |(l, h), v| (v.min(l), v.max(h)));
         let lg = if lo >= -128 && hi <= 127 || lo >= 0 && hi <= 255 { 0 } else if lo >= -32768 && hi <= 32767 || lo >= 0 && hi <= 65535 { 1 } else if lo >= i32::MIN as i64 && hi <= i32::MAX as i64 || lo >= 0 && hi <= u32::MAX as i64 { 2 } else { 3 };
-        let kind = 8 | lg | ((lo < 0) as u8) << 2;
+        let kind = if ad.repr != 0 { 8 | self.layout(ad.repr).kind } else { 8 | lg | ((lo < 0) as u8) << 2 };
         self.adts.at(a as usize).tag = kind;
         kind
     }
