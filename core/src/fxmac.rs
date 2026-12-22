@@ -68,6 +68,7 @@ impl<'g> Fx<'g> {
     // ------------------------------------------------------------ calls
     /// Expands the call at the cursor: start and end of the expansion, position after the call.
     pub(super) fn expand(&mut self) -> (u32, u32, u32) {
+        if !self.early.is_empty() { if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) { return self.early.swap_remove(i).1; } }
         self.x.module = self.module;
         self.x.live = self.scope[*self.g.nsym];
         self.x.call(self.p)

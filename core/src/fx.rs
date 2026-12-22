@@ -183,6 +183,7 @@ pub struct Fx<'g> {
     d: drops::Drops,
     pclos: Vec<clo::PClo>,
     iconsts: Vec<iconst::IConst>,
+    early: Vec<(u32, (u32, u32, u32))>, // macro calls that `prom_primary` has expanded: where, and what `expand` says
     roots: Vec<(Ref, Ty)>, // addresses of constants that are not known yet, and their types
     /// What the references lead to that a constant in a pattern is being followed through.
     cpin: Vec<(u32, u32, Ty)>,
@@ -262,6 +263,10 @@ pub struct Fx<'g> {
     used: bool, // the fields for traits and bounds need a reset
     /// Postfix operators from here on are not of the operand that is read.
     stop: u32,
+    /// The next constant is all of the expression, not only its first operand.
+    whole: bool,
+    /// There is a `const { .. }` in it: only if its type has no `Cell` and needs no drop may it be borrowed itself.
+    unsure: bool,
     /// Behind `&mut`: what is here must be a new value.
     mutp: u32,
     half_or: u32, // a `||` whose first `|` ended the parameters of a closure
@@ -297,11 +302,11 @@ impl<'g> Fx<'g> {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
-            iconsts: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
+            iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            seenp: vec![], binds: vec![], sized: false, rlx: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, mutp: 0,
+            seenp: vec![], binds: vec![], sized: false, rlx: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
@@ -420,7 +425,7 @@ impl<'g> Fx<'g> {
     pub fn reset(&mut self) {
         self.dr = *self.g.dr;
         self.opqs = false; self.hid.clear(); self.hidt.clear();
-        self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
+        self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
         if self.dr { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
@@ -2359,7 +2364,7 @@ impl<'g> Fx<'g> {
                 self.postfix::<DR>(e)
             }
             _ => {
-                if matches!(t & 63, k::LP | k::LB | k::IDENT) && self.may_hold() { if let Some(e) = self.held_prim() { return self.postfix::<DR>(e); } }
+                if matches!(t & 63, k::LP | k::LB | k::LC | k::IDENT | k::MACID) | (t == kw(s::UNSAFE)) && self.may_hold() { if let Some(e) = self.held_prim() { return self.postfix::<DR>(e); } }
                 // No destination for a number or a pointer: this may be the left side of an operator that makes one of a struct.
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }
@@ -4795,7 +4800,7 @@ impl<'g> Fx<'g> {
         self.holes = true;
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
-        let e = if block { self.primary(ty, d) } else if !one { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
+        let e = if block { self.primary(ty, d) } else if !one || std::mem::take(&mut self.whole) { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
         let e = if one { self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
         let e = self.rv(e);
         self.leave(0);
