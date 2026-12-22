@@ -395,9 +395,11 @@ impl G {
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
             if depth > 128 { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
-            let i = self.insts.extend(&[Instance { f, args, depth: 0 }]);
+            let x = self.insts.alloc(1);
+            // `depth` is left alone until the end: another worker may be waiting for it.
+            let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
             self.inst_depth(i as usize).store(depth + 1, Release);
-            i
+            i as u32
         })
     }
     /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it before.

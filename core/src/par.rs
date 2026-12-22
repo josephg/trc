@@ -1,16 +1,17 @@
 //! Worker threads that live as long as the process. A compilation has about six parallel phases of a millisecond or less, and
 //! starting eight threads takes a tenth of one; waking them a quarter of that.
 use std::any::Any;
-use std::sync::atomic::{fence, AtomicPtr, AtomicUsize, Ordering::*};
-use std::sync::{Mutex, OnceLock};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::*};
+use std::sync::Mutex;
 use std::thread::{current, park, Builder, Thread};
 
 struct Job<'a> { run: &'a (dyn Fn(usize) + Sync), left: AtomicUsize, main: Thread, panic: Mutex<Option<Box<dyn Any + Send>>> }
 /// What worker `i` should do, if anything; its handle once it runs.
 #[repr(align(128))]
-struct Seat { job: AtomicPtr<Job<'static>>, thread: OnceLock<Thread> }
+struct Seat { job: AtomicPtr<Job<'static>>, thread: AtomicPtr<Thread> }
 const MAX: usize = 256;
-static SEATS: [Seat; MAX] = [const { Seat { job: AtomicPtr::new(std::ptr::null_mut()), thread: OnceLock::new() } }; MAX];
+static SEATS: [Seat; MAX] = [const { Seat { job: AtomicPtr::new(null_mut()), thread: AtomicPtr::new(null_mut()) } }; MAX];
 /// How many workers exist or are being started, with the caller as number 0.
 static SIZE: AtomicUsize = AtomicUsize::new(1);
 
@@ -23,13 +24,13 @@ fn spawn(i: usize, n: usize) {
     if let Err(e) = r { eprintln!("error: cannot start a thread: {e}"); std::process::exit(1); }
 }
 fn work(seat: &'static Seat, i: usize) -> ! {
-    let _ = seat.thread.set(current());
-    // Either `par` sees the handle and wakes us, or we see its job.
-    fence(SeqCst);
+    let mut me = current(); // for good: this never returns
+    // `SeqCst` here and in `par`: either that sees the handle and wakes us, or we see its job.
+    seat.thread.store(&mut me, SeqCst);
     loop {
-        let job = seat.job.load(Acquire);
+        let job = seat.job.load(SeqCst);
         if job.is_null() { park(); continue; }
-        seat.job.store(std::ptr::null_mut(), Relaxed);
+        seat.job.store(null_mut(), Relaxed);
         // The job is there until `left` says that all are done.
         let job = unsafe { &*job };
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(i))) { *job.panic.lock().unwrap() = Some(e); }
@@ -52,9 +53,8 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
     start(n);
     let job = Job { run: &f, left: AtomicUsize::new(n - 1), main: current(), panic: Mutex::new(None) };
     let p = &job as *const Job as *mut Job<'static>;
-    for s in &SEATS[1..n] { s.job.store(p, Release); }
-    fence(SeqCst);
-    for s in &SEATS[1..n] { if let Some(t) = s.thread.get() { t.unpark(); } }
+    for s in &SEATS[1..n] { s.job.store(p, SeqCst); }
+    for s in &SEATS[1..n] { if let Some(t) = unsafe { s.thread.load(SeqCst).as_ref() } { t.unpark(); } }
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
     while job.left.load(Acquire) != 0 { park(); }
     if let Some(e) = job.panic.into_inner().unwrap().or(r.err()) { std::panic::resume_unwind(e); }
