@@ -93,7 +93,7 @@ pub struct G {
     pub lay: VArr<Layout>,
     pub tylist: VArr<Ty>,
     pub tymap: Mutex<HashMap<Tk, Ty, Bh>>,
-    /// Per type: 1 if a generic parameter occurs in it.
+    /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`.
     pub gp: VArr<u8>,
     /// Per `App` type with a layout: start of its field offsets in `offs`.
     pub appoff: VArr<u32>,
@@ -196,7 +196,11 @@ impl G {
     }
     /// Does a generic parameter occur in this (global) type?
     #[inline]
-    pub fn hasp(&self, t: Ty) -> bool { self.gp[(t & BASE) as usize] != 0 }
+    pub fn hasp(&self, t: Ty) -> bool { self.gp[(t & BASE) as usize] & 1 != 0 }
+    /// Is this (global, pointer-free) type a generic type applied to exactly the parameters `0..n`, as `Self` is in most impls?
+    /// Substituting its arguments then changes nothing.
+    #[inline]
+    pub fn canon(&self, t: Ty) -> bool { self.gp[t as usize] & 2 != 0 }
     pub fn intern_tuple(&self, l: &[Ty]) -> Ty { self.intern_list(NONE, l) }
     pub fn intern_app(&self, adt: u32, l: &[Ty]) -> Ty { self.intern_list(adt, l) }
     /// Tuple (`adt == NONE`) or applied generic type.
@@ -215,7 +219,8 @@ impl G {
             }
             let a = self.tylist.extend(l);
             self.lay.push(UNSET);
-            self.gp.push(l.iter().any(|t| self.hasp(*t)) as u8);
+            let canon = adt != NONE && l.iter().enumerate().all(|(i, t)| *t == t::PARAM0 + i as u32);
+            self.gp.push(l.iter().any(|t| self.hasp(*t)) as u8 | (canon as u8) << 1);
             let t = self.tys.push(if adt == NONE { Tk::Tuple(a, l.len() as u32) } else { Tk::App(adt, a, l.len() as u32) });
             m.insert(key, t);
             return t;
