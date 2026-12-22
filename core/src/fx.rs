@@ -244,7 +244,8 @@ pub struct Fx<'g> {
     /// Is there an opaque type in this body? The fn whose signature is read, and its last one, + 1.
     pub opqs: bool, chain: (u32, u32),
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
-    binds: Vec<(u32, Ty, Ty)>, // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`
+    pub implied: Vec<Bound>, // those of `binds` on types of the first parameter: in a trait they hold for all that is one
+    binds: Vec<(u32, Ty, Ty, u32)>, // set by `trait_ref`: `Item = Type`, `Item<Own..> = Type`; of `Item: Bounds` where these are, else 0
     pub sized: bool, // `Sized` was asked of the first parameter
     pub rlx: u64, // parameters with `?Sized`
     gener: bool, // in a fn with type parameters
@@ -284,7 +285,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            seenp: vec![], binds: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false,
+            seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, gener: false, used: false, halfo: false,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
@@ -588,7 +589,7 @@ impl<'g> Fx<'g> {
             let a = self.ty_list();
             let r = if self.eat(k::ARROW) { self.ty() } else { t::UNIT };
             self.impls = im;
-            self.used = true; self.binds.push((s::OUTPUT, r, t::UNIT));
+            self.used = true; self.binds.push((s::OUTPUT, r, t::UNIT, 0));
             vec![self.tuple(&a)]
         } else { vec![] };
         let b = self.applied(start, tr, me, l);
@@ -660,9 +661,10 @@ impl<'g> Fx<'g> {
                 let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
                 if sized { self.sized |= me == t::PARAM0; } else { out.push(b); }
-                for (sym, ty, own) in std::mem::take(&mut self.binds) {
+                for (sym, ty, own, at) in std::mem::take(&mut self.binds) {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
                     let a = self.bind_own(it, a, own, tk);
+                    if at != 0 { let n = out.len(); self.item_bounds(it, a, at, out); if me == t::PARAM0 { self.implied.extend_from_slice(&out[n..]); } continue; }
                     let args = self.tuple(&[a, ty]); out.push(Bound { tr: BIND | it, args });
                 }
             } _ => return }
@@ -706,7 +708,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let t = g.traits[b.tr as usize];
         if b.args & LOCAL != 0 { return self.assume_more(b); }
-        for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); self.assume(Bound { tr: s.tr, args: a }); }
+        for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let a = g.subst(s.args, g.trargs(b.tr, &b.args)); self.assume(Bound { tr: s.tr, args: a }); }
     }
     /// Those about associated types come after the ones that say what these are.
     pub fn assume_all(&mut self, l: &[Bound]) {
@@ -848,9 +850,12 @@ impl<'g> Fx<'g> {
                 let v = g.iitems[(im.items + g.iitem(mkdef(d::ATYPE, it), tr)) as usize];
                 if v == 0 { fail(im.tok, "unsupported: a constant used in an associated type depends on that type"); }
                 let gw = if let Some(o) = own { self.with_own(gv, im.np, o) } else { gv };
+                // A parameter that only a bound of the impl settles; first if the type is one of what it stands for.
+                let settle = |f: &mut Self| for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = f.inst(b.args, gv); f.oblige(b.tr, a, tk); } };
+                let first = !self.spec && g.hasj(v - 1) && (gv..gv + im.np).any(|i| { let t = self.ltl[i as usize]; self.norm(t, false) & LOCAL != 0 });
+                if first { settle(self); }
                 let t = self.inst(v - 1, gw);
-                // A parameter that only a bound of the impl settles.
-                if !self.spec && self.norm(t, false) & LOCAL != 0 { for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { if b.tr & BIND != 0 { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); } } }
+                if !first && !self.spec && self.norm(t, false) & LOCAL != 0 { settle(self); }
                 Some(self.norm(t, false))
             }
         };
@@ -1469,7 +1474,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.p += 1; } else if self.t() & 63 == k::IDENT && (self.peek(1) == k::EQ || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; let im = self.impls; self.impls &= 3; let t = self.ty(); self.impls = im; self.binds.push((n, t, own)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("type provided when a lifetime was expected"); } self.p += 1; } else if self.t() & 63 == k::IDENT && (matches!(self.peek(1), k::EQ | k::COLON) || self.gat_bind().is_some()) { let n = self.ident(); let own = if self.at_lt(0) { self.bind_args() } else { t::UNIT }; self.p += 1; self.used = true; if self.g.tok(self.p - 1) == k::COLON { self.binds.push((n, NONE, own, self.p)); self.skip_bounds(); if !self.eat(k::COMMA) { break; } continue; } let im = self.impls; self.impls &= 3; let t = self.ty(); self.impls = im; self.binds.push((n, t, own, 0)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -2814,6 +2819,7 @@ impl<'g> Fx<'g> {
         let ty = self.ty_unsized();
         if !self.eat(kw(s::AS)) { self.close_gt(); return self.tyrel(ty, false); }
         let b = self.trait_ref(ty);
+        if self.constrained() { self.err("associated item constraints are not allowed here"); }
         self.close_gt(); self.want(k::PATH, "`::`");
         let sym = self.ident();
         self.targs.clear();
@@ -4275,7 +4281,7 @@ impl<'g> Fx<'g> {
                 self.open_lt();
                 let at = std::mem::take(&mut self.impls);
                 let me = self.ty_unsized();
-                let r = if self.eat(kw(s::AS)) { let b = self.trait_ref(me); self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, false, self.p - 1) };
+                let r = if self.eat(kw(s::AS)) { let b = self.trait_ref(me); if self.constrained() { self.err("associated item constraints are not allowed here"); } self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.item_ty(b, n, self.p - 1) } else { self.impls = at; self.close_gt(); self.want(k::PATH, "`::`"); let n = self.ident(); self.assoc_ty(me, n, false, self.p - 1) };
                 if self.t() == k::PATH { self.err("ambiguous associated type"); }
                 r
             }

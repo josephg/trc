@@ -195,7 +195,7 @@ impl Fx<'_> {
         let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
+        for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
     }
     /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their bounds.
     #[cold]
