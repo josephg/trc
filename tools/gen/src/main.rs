@@ -2,6 +2,7 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
+       minigen --profile real --lines N [--instances F] [--seed S] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
@@ -9,7 +10,11 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --fuzz [--panics] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --lines    code lines (without comments and blank lines)
-  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures
+  --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures real
+             (real: the mix of normal plus traits and generics at the rates of real code)
+ real only:
+  --instances    factor on the number of instances per generic item, whose distribution is that of three
+                 applications (default 1; 0 gives every item one instance)
  closures only (--lines counts the generated modules, without drivers and helpers; --instances and --uses are about
  the generic items, which have closures in their bodies; the hand-written form has capture structs with methods in
  place of closures, and neither traits nor type parameters; fn pointers stay):
@@ -71,11 +76,15 @@ fn main() {
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "real"].contains(&profile.as_str()) {
         die("unknown profile");
     }
     let generics = profile == "generics" && !fuzz;
     let traits = profile == "traits" && !fuzz;
+    let real = profile == "real" && !fuzz;
+    if real && (uses.is_some() || handwritten || paren_commas) {
+        die("of the options for generics, profile real has only --instances");
+    }
     let closures = profile == "closures" && !fuzz;
     if mix && !closures {
         die("--mix needs --profile closures");
@@ -86,7 +95,7 @@ fn main() {
     if (traits || closures) && paren_commas {
         die("--paren-commas needs --profile generics");
     }
-    if !generics && !traits && !closures && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
+    if !generics && !traits && !closures && !real && (instances.is_some() || uses.is_some() || handwritten || paren_commas) {
         die("--instances, --uses, --handwritten and --paren-commas need --profile generics, traits or closures");
     }
     let text = if fuzz {
@@ -125,7 +134,7 @@ fn main() {
         }
         text
     } else {
-        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), profile: Box::leak(profile.into_boxed_str()) })
+        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), profile: Box::leak(profile.into_boxed_str()) })
     };
     match out {
         Some(f) => std::fs::write(&f, text).unwrap_or_else(|e| die(&format!("{f}: {e}"))),

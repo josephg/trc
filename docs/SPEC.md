@@ -697,9 +697,102 @@ per 1000 must be within 15% of its target, and tokens per line within 0.3.
 
 **Tier 1 additions**: 9% of fns and 28% of impls generic (mostly one parameter, one or two bounds); 68% of impls are
 trait impls; 0.9 traits per kLOC with a mean of 3.8 items; 10 closures per 1000 nodes. The instantiation ratio
-(instances per generic fn) was not measured; sweep 1, 3 and 10.
+(instances per generic fn) is in 13.4.
 
 **Baselines.** Compile the same file with the flags of §9 plus `-C debuginfo=0`, and separately with `--emit=metadata`
 (front end only) and `--emit=obj` (no link). Record the default `codegen-units` and `-C codegen-units=1`. Report wall
 and total CPU time, peak RSS, output size, and per-phase times and counts (tokens, nodes, fns, instructions), so that
 results can be extrapolated to Rust.
+
+### 13.4 Traits and generics: rates in real Rust, and the profile `real`
+
+**Method.** Same corpus and rules as 13.1, counted by `experiments/measure/src/bin/traits.rs` (syntax only, names resolved per crate by last
+segment). "Apps" are application crates (142 k code lines), counted apart to see how representative the corpus is. `r1m` is
+`minigen --profile real --lines 1000000 --seed 1`, measured with the same tools. Everything is per 1000 code lines unless stated.
+
+| | Apps | Corpus = target | r1m |
+|---|---|---|---|
+| Traits | 0.46 | 0.86 | 0.88 |
+| with provided methods / with associated types | 0.16 / 0.10 | 0.21 / 0.14 | 0.22 / 0.17 |
+| Required / provided methods in traits | 1.65 / 1.80 | 1.94 / 1.10 | 2.14 / 1.35 |
+| Trait impls | 5.44 | 13.46 | 13.78 |
+| of std / foreign / local traits | 3.14 / 0.73 / 1.57 | 7.98 / 1.58 / 3.90 | all local, see below |
+| generic | 1.01 | 4.01 | 3.15 |
+| Associated types in impls | 2.51 | 3.24 | 2.90 |
+| Inherent impls / generic | 5.61 / 1.16 | 6.30 / 1.45 | **10.55** / 1.78 |
+| Structs with type parameters | 1.27 | 1.41 | 1.36 |
+| Fns | 44.5 | 65.9 | 68.3 |
+| free / inherent / in trait impls | 11.3 / 18.2 / 13.2 | 6.4 / 34.8 / 23.6 | 7.6 / 37.1 / 22.3 |
+| with type parameters of their own | 7.19 | 6.14 | 5.11 |
+| that need instantiation (own or impl's parameters) | 15.1 | 19.7 (30% of fns) | 17.3 (25%) |
+| Code lines in fns that need instantiation | 333 | 212 | 169 |
+| Bounds / where predicates | 15.5 / 0.9 | 20.0 / 8.3 | 20.6 / 6.4 |
+| Projections (`T::Item`) | 7.8 | 7.9 | 3.3 |
+| Types written with type arguments | - | 63.2 | 39.9 |
+| Method calls / surely on a type parameter | 223 / 2.5 | 218 / 6.9 | 217 / 2.3 |
+| Derives of Clone and Copy / of other traits | 7.1 / 13.7 | 6.0 / 13.7 | **17.3** / 0 |
+
+| Distributions | Corpus | r1m |
+|---|---|---|
+| Methods per trait | mean 3.5, p50 2, p90 7, p99 29, none 11% | mean 4.0, p50 2, p90 9, p99 30, none 9% |
+| Impls per local trait | mean 4.7, p50 2, p90 8, p99 42, none 9% | mean 15.7, p50 3, p90 11, p99 87, none 7% |
+| Fns per trait impl | mean 1.75, p50 1, p90 2 | mean 1.62, p50 1, p90 3 |
+| Type parameters per generic fn / impl | 1.23 / 1.62 | 1.19 / 1.38 |
+| Bounds per fn / impl parameter | 1.14 / 0.83 | 1.63 / 1.41 |
+
+The mean of impls per trait is high in r1m because the stand-ins for std traits are local traits there; the commonest has 1,616 impls.
+
+Most frequent derives: Debug 5.2, Clone 4.2, PartialEq 2.2, Eq 1.9, Copy 1.8, Hash 1.1, PartialOrd and Ord 0.9, Default 0.8. Hand-written std impls: From 1.5,
+Display 1.2, Debug 1.0, Default 0.55, Iterator 0.49, PartialEq 0.26, Drop 0.24, Clone 0.21.
+
+**What syntax cannot tell.** The receiver's type is unknown, so method calls can only be bounded: of 218, 93 name a method that only inherent impls
+of the crate have, 8.8 only a local trait's, 26 either, 38 a std trait's (iterators 14), 52 no local method (taken as inherent methods of
+foreign types). So between 4% and 16% of calls are to methods of local traits. Operators on non-primitive types: of 17.3 comparisons, 8.5 surely
+have a primitive operand, of 20.2 arithmetic operators 12.2; the rest is unknown. Hand-written operator impls are 0.99. Impls made by item-position macros are not seen.
+
+**Is the corpus representative?** It is mostly libraries. Applications have half the traits and 40% of the trait impls, but the same derives, more generic fns of their own, more free fns,
+longer fns and more closures. The corpus stays the target, because building an application from source compiles mostly library code.
+
+**Instances per generic fn (K)** come from rustc's list of mono items (`experiments/measure/instances.py`) for three applications with all
+their dependencies, without std and closures:
+
+| | generic fns | mean K | one instance | p75 | p90 | p95 | p99 | max |
+|---|---|---|---|---|---|---|---|---|
+| samply 0.13.1 | 7,957 | 2.50 | 58% | 2 | 4 | 8 | 15 | 190 |
+| cargo-deny 0.20.2 | 3,368 | 3.21 | 60% | 2 | 5 | 12 | 34 | 144 |
+| wasm-tools 1.264.0 | 8,585 | 2.97 | 48% | 2 | 4 | 7 | 28 | 487 |
+| r100 | 1,805 | 1.90 | 61% | 2 | 4 | 5 | 9 | 26 |
+
+Only fns with at least one instance are listed. In r100 the methods of the two types that stand for `Option` and `Result` are left out, like std in the others. The generator
+draws K per item to match the quantiles; the far tail is missing, so its mean is lower. Std's own generic fns have a mean of 7-9 in these programs, and there is no std here: r100 has 0.7
+generic instances per non-generic fn, the three applications (with std) 2.1-2.3. `--instances F` scales K; EXPERIMENTS 20 shows how much that matters.
+
+**How `real` is built.** The `normal` mix, plus traits, generic items and impls at the rates above. Mini has no std traits, `Option` or `Result`, so a
+prelude defines `Opt<T>`, `Res<T, E>` and eleven traits with the shapes and impl rates of From, Display, Debug, Default, Iterator, PartialEq, Error,
+marker traits, Serialize, Deserialize and ToString (one blanket impl). `?` becomes `match` + `return`. Each generic body is generated once, against stand-in types that have only the methods of the bounds.
+
+**Expressions and text.** `m1-like` is today's `normal` profile at 100 k lines.
+
+| | Rust | m1-like | r1m | | Rust | m1-like | r1m |
+|---|---|---|---|---|---|---|---|
+| Nodes per code line | 1.47 | 2.03 | 1.72 | | cast | 5.8 | 20.8 | 16.5 |
+| Tokens per code line | 7.04 | 6.92 | 7.03 | | comparison | 11.8 | 26.1 | 21.2 |
+| Bytes per code line | 35.5 | 35.5 | 34.6 | | `+ - * / %` | 6.9 | 14.8 | 13.5 |
+| Lines per fn, mean | 11.8 | 13.9 | 12.2 | | index | 7.4 | 16.7 | 10.6 |
+| Lines per fn, p50 / p90 / p99 | 6 / 24 / 88 | 7 / 29 / 121 | 6 / 23 / 116 | | field access | 72 | 77 | 86 |
+| Arms per match, mean | 4.26 | 3.12 | 2.97 | | method call | 148 | 110 | 126 |
+| one-segment path | 353 | 306 | 315 | | function call | 45 | 59 | 59 |
+| longer path | 64 | 73 | 88 | | constructor call | 33 | 9.3 | 20 |
+| literal | 56 | 113 | 95 | | `match` (Rust with `?`: 29) | 9.4 | 13.6 | 12.0 |
+| `&`, `&mut` | 21 | 26 | 31 | | `return` (with `?`: 27) | 7.9 | 11.1 | 9.0 |
+
+(Rows from "one-segment path" and "cast" down are per 1000 nodes.)
+
+**Where `real` still misses.** By the 15% rule of 13.3 it fails on: inherent impls (every type gets a constructor), derives of Clone and Copy (nearly every type is `Copy`), nodes per line (+17%), literals, casts, comparisons, arithmetic,
+indexing, longer paths, function calls and `&` (too many), constructor calls, `match`, `return`, loops, projections, types with arguments, lines in generic fns and calls on type parameters (too few).
+About 22% of its lines are drivers that keep everything reachable, against 15% in `normal`; without them there are 1.40 nodes per line and 7.8 casts
+per 1000 nodes, near the real rates, but still too many literals (109) and comparisons (26).
+
+**Left out, because Mini lacks them** (rate in the corpus | in applications; add them when the compiler gets the feature): macro calls 27.3 | 28.3; `?` 28.6 | 35.2; closures 14.1 | 22.6; iterator
+calls 13.9 | 15.5; derives other than Clone and Copy 13.7; `.clone()` 5.6; `dyn` 3.5 | 0.6; `impl Trait` 1.7 | 2.6 (arguments become named parameters); `Fn` bounds 1.4; type parameters on methods of trait
+impls 1.2; operator trait impls 1.0 | 0.3; `?Sized` 0.8; `.await` 0.7 | 0.9; async fns 0.4; impls for references 0.4 and primitives 0.3; `Drop` impls 0.24; blanket impls 0.14 (one exists); const generics 0.1.

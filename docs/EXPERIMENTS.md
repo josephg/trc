@@ -195,7 +195,33 @@ binary (6 of 6, and 3 of 3 for the current recipe, on leaf). What remains is cha
 Correctness of the PGO binary (23a91b4): the same bytes as the plain build for all 51 benchmark files at `-j 1` and 8 on the M1, and all tests pass.
 For b2e0b12, also all 27 files of that time on leaf.
 
-## 20. Closures and fn values
+## 20. A benchmark with traits at real rates
+`minigen --profile real`; rates, evidence and remaining misses are in SPEC 13.4. New default inputs: `r30`, `r100`, `r1m` (`bench/inputs/README.md`).
+
+**How much the assumed number of instances matters.** The same 100 k program with `--instances F`. Core of 23a91b4, plain build, `-j 1`, minimum of 25 interleaved
+runs on the shared M1 under load (load average 12), so differences under 3% mean nothing.
+
+| F | mean K | fns after instantiation | code lines | total | ns per token | code |
+|---|---|---|---|---|---|---|
+| 0 | 1.08 | 7,965 | 94.5 k | 36.4 ms | 54.6 | 1.09 MB |
+| **1** | 1.90 | 9,519 | 99.6 k | 40.6 ms | 56.9 | 1.40 MB |
+| 2 | 3.69 | 13,089 | 110.2 k | 46.9 ms | 58.4 | 1.99 MB |
+| 4 | 7.42 | 20,293 | 137.4 k | 66.0 ms | 64.0 | 3.44 MB |
+
+- The file grows with F too, since more instances need more uses, so compare the time per token: doubling K costs 3%, four times K 13%. The measured
+  applications have a mean K of 2.5-3.2, between the second and third row. So the choice of K moves the time per token by a few percent. Whether it changes the order of two designs
+  was not tested; check with `--instances 2` when a change is about instantiation.
+- For orientation, same conditions: r100 40.6 ms against k100 30.7 (56.9 and 42.1 ns per token). r1m 489 ms against m1 341 at `-j 1` (11 runs; 66.3 and 47.0 ns per token), 237 against 113 at `-j 8`.
+  r1m gains 2.1x from 8 threads and m1 3.0x. Why is not investigated, and the machine was busy: measure on `leaf` with PGO builds before drawing conclusions.
+- The two programs differ in more than traits (nodes per line, calls, literals), so the ratio r100 to k100 is **not** the cost of traits.
+
+**Checks.** rustc accepts all programs, they exit with 0, and core prints the same: 360 programs of 300, 1,500 and 6,000 lines, 25 of 30,000 lines, 50 of 2,000 lines with `--instances` 0 and 3,
+and r30, r100, r1m. The four files of the table give the same bytes at `-j 1`, 3 and 8. Output of the older profiles is unchanged (105 hashes).
+
+**Difference between core and rustc found on the way (not fixed):** type arguments on an enum variant imported by name. `enum Opt<T> { None, Some(T) } use Opt::*; let y = None::<u32>;` is accepted by rustc; core says "type
+annotations needed". The generator writes `Opt::<u32>::None`.
+
+## 21. Closures and fn values
 Design and the rejected alternatives: docs/design/closures.md. All numbers from the M1, which other work shared; **to be confirmed on leaf**.
 
 Programs without closures, instructions at `-j 1` (minimum of 5), PGO builds trained on equal programs. "main" is 137525b, 23a91b4 plus the fix of the layout race.
@@ -221,3 +247,6 @@ The closure form has 60% (k1) and 39% (k8) of the lines, so it saves lexing and 
 - Training on closures (`run_closures`, two minigen programs) gives another 2.2-2.9% on closure code and changes nothing beyond noise elsewhere.
 - The comparison with rustc on random closures (sizes of all closures and results) found what hand-written tests had not: captures of patterns, of slices of
   arrays, and of array elements under `move`.
+
+Difference from the output of main: two of 11,167 functions of traits l2-k8-s1 (and similar in r100), because expected types now reach struct literals, so
+a struct is built in place instead of copied. All other functions only move. Programs print the same.

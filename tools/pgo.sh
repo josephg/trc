@@ -39,6 +39,7 @@ tr1_k1    --profile traits --level 1 --lines 3000 --instances 1
 tr1_k4    --profile traits --level 1 --lines 3000 --instances 4
 tr2_k1    --profile traits --level 2 --lines 3000 --instances 1
 tr2_k4    --profile traits --level 2 --lines 3000 --instances 4
+real      --profile real --lines 6000
 cl_k1     --profile closures --lines 3000 --instances 1 --seed 9100
 cl_k4     --profile closures --lines 3000 --instances 4 --seed 9101
 P
