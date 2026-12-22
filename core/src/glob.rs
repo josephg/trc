@@ -1015,6 +1015,31 @@ impl G {
         if self.modules[m as usize].globs != 0 { return self.lookup_globs::<false, false>(m, sym, ns, m).0; }
         0
     }
+    /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
+    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
+        let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
+        if own(m).0 != 0 { return false; }
+        // Mostly there is one: `use super::*`.
+        let one = self.globs[self.modules[m as usize].globs as usize - 1];
+        if one.next == 0 && dk(one.target) == d::MOD && own(di(one.target) as u32).0 != 0 { return false; }
+        let (mut seen, mut i, mut found) = (vec![m], 0, 0);
+        while i < seen.len() {
+            let cur = seen[i];
+            i += 1;
+            let mut gl = self.modules[cur as usize].globs;
+            while gl != 0 {
+                let gb = self.globs[gl as usize - 1];
+                gl = gb.next;
+                if cur != m && !self.is_visible(gb.vis, m) { continue; }
+                let is_mod = dk(gb.target) == d::MOD;
+                let t = di(gb.target) as u32;
+                let (r, v) = own(if is_mod { t } else { TYOWN | t });
+                if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
+                else if is_mod && !seen.contains(&t) { seen.push(t); }
+            }
+        }
+        false
+    }
     /// What `sym` is in module `m`, and where that is visible, seen from module `from`: a name that arrives in several ways counts as visible if one of them is.
     pub fn lookup_vis(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
         let e = self.names.get(m, sym);

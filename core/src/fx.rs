@@ -192,7 +192,17 @@ impl<'g> Fx<'g> {
         r
     }
     #[inline]
-    fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def { self.cached(m, sym, ns, || self.g.lookup(m, sym, ns)) }
+    fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def {
+        self.cached(m, sym, ns, || {
+            let r = self.g.lookup(m, sym, ns);
+            self.one(m, sym, ns, r);
+            r
+        })
+    }
+    /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
+    fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
+        if r != 0 && self.g.modules[m as usize].globs != 0 && sym < SCOPE && self.g.clash(m, sym, ns) { fail(self.p.max(1) - 1, format!("`{}` is ambiguous: several glob imports have something of this name", self.g.name(sym))); }
+    }
     /// Associated item or variant `sym` of a nominal type.
     #[inline]
     fn assoc(&self, ty: Ty, sym: u32) -> Def { self.cached(TYOWN | ty, sym, 1, || self.g.names.get(TYOWN | ty, sym).val) }
@@ -204,7 +214,7 @@ impl<'g> Fx<'g> {
         if self.g.sees(m, self.module) { return Ok(self.lookup(m, sym, ns)); }
         // Under a key of its own is what every module can see.
         let mut v = 0;
-        let r = self.cached(m | FAR, sym, ns, || { let r; (r, v) = self.g.lookup_vis(m, sym, ns, self.module); if v <= ROOT { r } else { 0 } });
+        let r = self.cached(m | FAR, sym, ns, || { let r; (r, v) = self.g.lookup_vis(m, sym, ns, self.module); self.one(m, sym, ns, r); if v <= ROOT { r } else { 0 } });
         if v <= ROOT { return Ok(r); }
         if self.g.sees(v, self.module) { Ok(self.g.lookup_vis(m, sym, ns, self.module).0) } else { Err(()) }
     }
