@@ -113,6 +113,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
+- Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, other library names in `extern crate std as x`, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
 - Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe` of fn pointers is not checked: an extern fn becomes a safe `extern "C" fn` pointer, and calling an `unsafe` pointer needs no `unsafe` block. `putchar as extern "C" fn(..)` etc. are fine otherwise.
 - `?Sized`, and provided methods on `str` and `[T]`: not supported, see traits.md for what they would take.
