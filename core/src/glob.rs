@@ -310,6 +310,8 @@ pub struct G {
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
     pub bare: Mutex<Vec<u32>>, pub owned: AtomicBool,
+    /// The features that the crate asks for, and where it has an attribute that starts with `rustc_`.
+    pub feats: Mutex<Vec<u32>>, pub rattr: AtomicU32,
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// See `ctor_fn`.
@@ -1580,7 +1582,10 @@ impl G {
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
-    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }
+    pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && !self.feature(&["core_intrinsics"]) }
+    /// Does the crate have one of these features? Code of other crates may be read here too: then it is enough that one has the word.
+    #[cold]
+    pub fn feature(&self, l: &[&str]) -> bool { let own = self.feats.lock().unwrap(); l.iter().any(|x| self.syms.find(x).is_some_and(|s| own.contains(&s) || self.crates.len() > 2)) }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[self.real(di(x) as u32) as usize].parent { 0 => 0, p => mkdef(d::MOD, self.real(p)) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.

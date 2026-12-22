@@ -40,6 +40,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if matches!(n, "core" | "std") { fail(p, "unsupported: path to an attribute of the library"); }
         fail(p, format!("cannot find `{n}`, of which an attribute is used here"));
     }
+    if n.starts_with("rustc_") { g.rattr.fetch_max(p, Relaxed); }
     match n {
         // Without `--test` these fns do not exist.
         "test" | "bench" | "test_case" => *r |= OFF,
@@ -57,7 +58,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         "feature" => {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
-            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
+            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } g.feats.lock().unwrap().push(t >> 6); } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
         _ if IGNORED.contains(&n) => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => fail(p, format!("unsupported attribute `{n}`")),

@@ -891,6 +891,8 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     }
     if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; loop { while g.tok(q) & 63 != k::MACID { q += 1; } if at_mac(g, h.p) || g.tok(q) & 63 == k::EOF || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null() { x.missing(q); } q += 1; } }
     im.check(g);
+    let p = g.rattr.load(Relaxed);
+    if p != 0 && *g.core != (0, 0) && g.core.1 != u32::MAX && !g.feature(&["rustc_attrs", "staged_api", "intrinsics", "rustc_allow_const_fn_unstable"]) { fail(p, format!("use of an internal attribute: `{}`", g.name(g.tok(p) >> 6))); }
     let f = g.names.get(root, s::MAIN).val;
     if dk(f) == d::FN && g.fns[di(f)].module == root && g.fns[di(f)].body != 0 { *g.main.get_mut() = di(f) as u32; }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
