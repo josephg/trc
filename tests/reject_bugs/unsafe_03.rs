@@ -1,0 +1,1 @@
+unsafe fn u() {} extern "C" { fn exit(x: i32); } static mut M: i32 = 1; struct S; impl S { unsafe fn m(&self) {} unsafe fn a() {} } trait T { unsafe fn t(&self); fn s(&self) {} } impl T for S { unsafe fn t(&self) {} } fn call<F: Fn()>(f: F) {} fn main() { S.m(); }
