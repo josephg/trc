@@ -263,6 +263,8 @@ pub struct G {
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
     /// Bounds on the parameters of associated types in impls: impl, item.
     pub wheres: Mutex<Vec<(u32, u32, Vec<Bound>)>>,
+    /// Bounds written with `for<'a>`.
+    pub binders: Mutex<Vec<Bound>>,
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,

@@ -101,7 +101,7 @@ impl Fx<'_> {
             let f = g.fns[di(x)];
             // Said elsewhere, in better words.
             if f.np - f.nig != own { self.check_impl_fn(&f); }
-            self.enter_wf(0, 0, Some(&f));
+            self.enter_wf(0, 0, Some(&f), f.sig);
             let mut todo = vec![(tf.ret, self.nz(f.ret))];
             while let Some((p, v)) = todo.pop() {
                 if !g.hasj(p) { continue; }
