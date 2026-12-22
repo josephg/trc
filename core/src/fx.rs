@@ -1587,6 +1587,9 @@ impl<'g> Fx<'g> {
     /// Lifetimes were given in the last list: if that is the one of fn `f`, which is called or used here, it must take them.
     #[cold]
     fn lifes_given(&mut self, f: &Func, method: bool) { let at = std::mem::take(&mut self.ltat); if self.g.skip_angles(at) == self.p { crate::life::given(self.g, f, at, method); } }
+    /// The same for `V::<'a>` of an enum.
+    #[cold]
+    fn variant_lifes(&mut self, v: Def, ty: Ty) { let at = std::mem::take(&mut self.ltat); if dk(v) == d::VARIANT && self.g.skip_angles(at) == self.p { let a = &self.g.adts[self.adt_of(ty).unwrap() as usize]; crate::life::of_type(self.g, mkdef(d::TYPE, a.ty), at); } }
     /// Fails if parameter `t` of this fn, which may have no size, is argument `i` of fn `f`, which needs one. `own`: the parameters of this fn like that, once known.
     #[inline(never)]
     fn passes(&self, t: Ty, f: u32, i: u32, own: &mut Option<u64>) {
@@ -2677,7 +2680,7 @@ impl<'g> Fx<'g> {
         if fun.np != 0 { if want != NONE && self.is_var(ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } } ret = self.sh(ret); }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
         if (f as u32) < NBF || fun.tr == DROP + 1 || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
-        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } }
+        if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 { self.err(format!("unsupported: intrinsic `{}`", self.g.name(fun.name))); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
         let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else { 0 };
         self.emit_call(target, ret, base, dst, how)
@@ -3290,7 +3293,7 @@ impl<'g> Fx<'g> {
                 _ => self.err("expected expression"),
             },
             k::DOT2 | k::DOT2EQ if self.on() => self.range_val(None, want),
-            k::HASH => { let (q, r) = crate::collect::attrs(self.g, self.p); if r & crate::collect::OFF != 0 { self.err("removing an expression is not supported in this position"); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
+            k::HASH => { self.g.needs(self.p, crate::mac::EXPRA); let (q, r) = crate::collect::attrs(self.g, self.p); if r & crate::collect::OFF != 0 { self.err("removing an expression is not supported in this position"); } self.p = q; if self.dr { self.unary::<true>(want, dst) } else { self.unary::<false>(want, dst) } }
             _ => self.mac_expr(want, dst),
         }
     }
@@ -3358,6 +3361,7 @@ impl<'g> Fx<'g> {
             }
             d::CTOR | d::VARIANT => {
                 let (ty, fields, n, kind) = self.ctor(vd, own);
+                if self.ltat != 0 { self.variant_lifes(vd, ty); }
                 if kind == 2 && nx == k::EQ { return self.destructure(tk, self.p); }
                 if self.g.adts[self.adt_of(ty).unwrap() as usize].np != 0 && want != NONE && nx != k::DOT { let w = self.sh(want); if self.adt_of(w) == self.adt_of(ty) { self.unify(ty, w); } }
                 if kind == 1 && nx == k::LP {
@@ -3587,7 +3591,7 @@ impl<'g> Fx<'g> {
         if self.g.tok(end + 1) == k::EQ && self.takes_apart(self.p) && self.g.tok(self.p - 1) != k::STAR { return self.destructure(self.p, end + 1); }
         self.p += 1;
         if self.p == end { self.p += 1; return Self::unit(); }
-        if self.t() == k::HASH && crate::collect::attrs(self.g, self.p).1 & crate::collect::OFF != 0 { self.err("unsupported: `cfg` that removes the first element of a tuple"); }
+        if self.t() == k::HASH && self.has_comma(self.p, end) { let (q, r) = crate::collect::attrs(self.g, self.p); if r & crate::collect::OFF != 0 { self.err("unsupported: `cfg` that removes the first element of a tuple"); } self.p = q; }
         let ns = std::mem::replace(&mut self.nostruct, false);
         // Tuple or parenthesised? The comma after the first element tells. Only if a tuple is expected,
         // which either could be, must that be known before parsing it.
@@ -4764,7 +4768,7 @@ impl<'g> Fx<'g> {
         self.gener = fun.np != 0;
         self.cur = f as u32;
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
-        if fun.np != 0 && !fun.derived() { self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); if fun.anon { for i in self.psc.len() as u32..fun.np as u32 { self.psc.push((opaque::NONAME, t::PARAM0 + i, 0)); } } }
+        if fun.np != 0 && !fun.derived() { self.module = fun.module; self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); if fun.anon { for i in self.psc.len() as u32..fun.np as u32 { self.psc.push((opaque::NONAME, t::PARAM0 + i, 0)); } } }
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(fun); } self.assume_fn(fun); }
         let mut ptys = g.tylist.slice(fun.params as usize, fun.nparams as usize);
         let nptys: Vec<Ty>;

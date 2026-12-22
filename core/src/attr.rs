@@ -88,6 +88,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
 /// Fails at `p`, unless a later `cfg` cuts out what the attribute that ends before `end` is of.
 #[cold]
 fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
+    let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
     while on && g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
         if g.tok(q + 2) == tok(k::IDENT, s::CFG) && g.tok(q + 3) & 63 == k::LP { on = g.cfg(&mut (q + 4)); if !on { return; } }
@@ -112,6 +113,7 @@ pub fn placed(g: &G, p: u32, end: u32, at: u32) {
 /// The item after the attribute: index in `PLACES`, or 32.
 #[inline(never)]
 fn place(g: &G, p: u32, end: u32) -> u32 {
+    let (p, end) = if g.tok(end) & 63 == k::RP && g.tok(p - 2) == kw(s::UNSAFE) { (p - 2, end + 1) } else { (p, end) };
     if g.tok(end) & 63 != k::RB || g.tok(p - 1) & 63 != k::LB || g.tok(p - 2) != k::HASH { return 32; }
     let mut q = end + 1;
     while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { q += 2 + (g.tok(q + 1) >> 6); }
