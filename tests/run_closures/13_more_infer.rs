@@ -61,6 +61,9 @@ fn ret_fn(k: i64) -> fn(&Pt) -> i64 {
     }
     if k == 1 { |p| p.y } else { |p| p.x * p.y }
 }
+fn twice<A, F: Fn(A, A) -> A, G: Fn(i64) -> A>(f: F, g: G) -> A {
+    f(g(1), g(2))
+}
 fn main() {
     let b = Btn { cb: |x| x.wrapping_mul(3), alt: |p| p.x - p.y };
     p((b.cb)(5) + (b.alt)(&Pt { x: 9, y: 2 }));
@@ -113,4 +116,8 @@ fn main() {
     let bb = |x: bool, y| x && y;
     p(bb(true, false) as i64);
     nl();
+    // A written type settles the bound's type before the body is checked.
+    p(twice(|x: (i64, i64), y| (x.0 + y.0, y.1), |n| (n, n * 5)).1);
+    p(twice(|x, y| -> (i64, i64) { (x.0 + y.0, y.1) }, |n| (n, n * 7)).1);
+    p(twice(|x: &str, y| if y.len() > 9 { x } else { y }, |_| "abc").len() as i64);
 }
