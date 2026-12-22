@@ -746,6 +746,9 @@ pub fn str_bytes(src: &[u8], off: usize) -> Vec<u8> {
         for p in s..e { if !(t[p] == b'\r' && t[p + 1] == b'\n') { v.push(t[p]); } }
         return v;
     }
+    // Mostly as it is written.
+    let own = &t[q + 1..e - 1];
+    if kind != Lit::C && !own.iter().fold(false, |a, c| a | matches!(c, b'\\' | b'\r')) { return own.to_vec(); }
     let r = unescape(t, q + 1, e - 1, kind, &mut |c, byte| if byte { v.push(c as u8) } else { v.extend(char::from_u32(c).unwrap().encode_utf8(&mut [0; 4]).as_bytes()) });
     if let Err(e) = r { fail(0, e.1); }
     v
@@ -808,7 +811,7 @@ pub fn int_lit(src: &[u8], off: usize) -> Option<(u128, u32)> {
 fn classify_matches_the_class_table() {
     for c in 0..=255u8 { for at in 0..64 { for fill in [b' ', b'a', 0, 255] {
         let mut b = [fill; 64]; b[at] = c;
-        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u128) << i);
+        let bits = |f: fn(u8) -> bool| (0..64).fold(0u64, |m, i| m | (f(b[i]) as u64) << i);
         assert_eq!(classify(b.as_ptr()), (bits(|x| CLASS[x as usize] & 1 != 0), bits(|x| CLASS[x as usize] & 8 != 0), bits(|x| x == b'\n')), "byte {c} at {at}");
     } } }
 }

@@ -101,7 +101,7 @@ impl Open {
             if !e.define(ns, x, v) {
                 ok = false;
             }
-            if ns == 1 && matches!(dk(x), d::CONST | d::CTOR | d::VARIANT) { g.mark(im.name); }
+            if ns == 1 && matches!(dk(x), d::CONST | d::CTOR | d::VARIANT) { g.mark(im.name, 1); }
         }
         ok
     }

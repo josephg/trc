@@ -1110,11 +1110,11 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let vis = mods.get(g, x.vis, m);
         g.adts.set(id as usize, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
         g.new_adt(ty, id, x.kind == 3, vis);
-        if matches!(x.kind, 1 | 2) { g.mark(x.name); }
+        if matches!(x.kind, 1 | 2) { g.mark(x.name, 1); }
     }
     for (i, x) in p.variants.iter().enumerate() {
         g.variants.set(b.variants as usize + i, Variant { adt: x.adt + b.adts, ..*x });
-        if matches!(x.kind, 1 | 2) { g.mark(x.name); }
+        if matches!(x.kind, 1 | 2) { g.mark(x.name, 1); }
         if !g.names.at(TYOWN | b.ty + x.adt, x.name).define(1, mkdef(d::VARIANT, b.variants + i as u32), 0) { bad.push((TYOWN | b.ty + x.adt, x.name)); }
     }
     for (i, x) in p.aliases.iter().enumerate() { g.aliases.set(b.aliases as usize + i, Alias { module: md(x.module), ..*x }); }
@@ -1132,7 +1132,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     }
     for x in &p.names {
         let n = b.name(g, mods, x);
-        if dk(n.val) == d::CONST { g.mark(n.sym); }
+        if dk(n.val) == d::CONST { g.mark(n.sym, 1); }
         let e = g.names.at(n.m, n.sym);
         let vis = if dk(n.val) == d::CTOR { ctor_vis(g, &g.adts[di(n.val)]) } else { n.vis };
         if (n.ty != 0 && !e.define(0, n.ty, n.vis)) | (n.val != 0 && !e.define(1, n.val, vis)) { bad.push((n.m, n.sym)); }
