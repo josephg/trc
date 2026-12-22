@@ -24,6 +24,7 @@ impl Fx<'_> {
         let e = if self.incl { self.leaf(e) } else { e };
         if self.dr && mode == 0 && self.nd(e.ty) { self.bind_value(name, e); return; }
         let (ty, v) = if mode == 0 { (e.ty, self.rv(e).v) } else { let e = if mode == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, mode, e.ty); } (self.ptr_to(self.sh(e.ty), mode), v) };
+        if mode == 0 && matches!(v, F(..)) && self.unsized_(ty) { self.no_size(ty, self.p - 1); }
         // A later alternative of an or-pattern re-binds the same storage.
         if let Some(x) = self.bound(name) { self.must(x.ty, ty); self.assign(E { ty, v: x.v }, E { ty, v }); return; }
         let pl = self.storage(ty);
@@ -178,7 +179,7 @@ impl Fx<'_> {
         if rk(v) == TMP { let i = self.b.insts[ri(v)]; if i.op == op::FCONST { return self.b.cval(if self.fkind(e.ty) == KF32 { i.b } else { i.a }).unwrap() as i128; } }
         self.b.cval(v).unwrap() as i128
     }
-    fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty, self.p - 1)); } if neg && self.wide(e.ty) { return self.wneg(e, true); } if neg && self.is_flo(e.ty) { let r = self.s(e); return E { ty: e.ty, v: S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty, v); self.imm(v) } _ => self.e1(op::NEG, e.ty, r, 0) }) }; } if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
+    fn unary_lit(&mut self, ty: Ty) -> E { let neg = self.eat(k::MINUS); if neg { self.neg = self.p; } if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE) && self.t() != kw(s::TRUE) && self.t() != kw(s::FALSE) { self.err("expected pattern"); } let e = self.primary(ty, ND); if neg { self.negs.push((e.ty, self.p - 1)); } if neg && self.wide(e.ty) { return self.wneg(e, true); } if neg && self.is_flo(e.ty) { let r = self.s(e); return E { ty: e.ty, v: S(match self.b.cval(r) { Some(v) => { let v = self.fneg(e.ty, v); self.imm(v) } _ => self.e1(op::NEG, e.ty, r, 0) }) }; } if neg { let S(r) = e.v else { unreachable!() }; let v = self.b.cval(r).unwrap(); return E { ty: e.ty, v: S(self.imm(v.wrapping_neg())) }; } e }
     pub(super) fn strip(&mut self, mut e: E, mut mode: u32) -> (E, u32) {
         loop { let t = self.sh(e.ty); e.ty = t; let m = mods(t); if m == 0 { if self.learn(t) { continue; } return (e, mode); } let kd = self.der(t).0; if kd > MUTREF { return (e, mode); }  mode = if kd == REF || mode == REF { REF } else { MUTREF }; e = self.deref(e); }
     }
@@ -196,6 +197,7 @@ impl Fx<'_> {
     #[cold]
     fn ref_shape(&mut self, ty: Ty) -> Ty { let v = self.newvar(false); let r = self.ptr_to(v, if self.g.tok(self.p - 1) == kw(s::MUT) { MUTREF } else { REF }); self.unify(ty, r); r }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
+        if crate::par::here() < self.low { self.deep(); }
         let t = self.t();
         match t & 63 {
             k::KW if t == kw(s::UNDERSCORE) => { self.p += 1; }
@@ -560,6 +562,7 @@ impl Fx<'_> {
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {
+        if crate::par::here() < self.low { fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply"); }
         let g = self.g;
         if ty <= t::NEVER { return; }
         let obj = |o: u32| unsafe { &*g.objs[o as usize] };

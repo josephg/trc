@@ -24,8 +24,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
-    let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs).into_iter().map(|f| f as usize).collect();
-    let Order { all, lits, ipos } = o;
+    let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs, true).into_iter().map(|f| f as usize).collect();
+    let Order { all, lits, ipos, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
     let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();

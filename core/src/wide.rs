@@ -232,14 +232,6 @@ impl Fx<'_> {
         let hi = if is_signed(from) { let n = self.imm(63); self.bin(op::SHR, t::I64, lo, n) } else { let c = self.e2(op::LT, from, r, z); let c = self.flag(c); self.bin(op::WSUB, W, z, c) };
         self.wjoin(to, lo, hi)
     }
-    /// An integer literal that a wide type is expected for, or that needs one.
-    #[cold]
-    pub(super) fn wide_int(&mut self, ty: Ty, v: u128, tk: u32) -> E {
-        if self.wide(ty) { let ty = self.sh(ty); let min = matches!(self.g.tok(tk - 1), k::MINUS) as u128; if ty == t::I128 && v > i128::MAX as u128 + min { fail(tk, "literal out of range for `i128`"); } return self.wlit(ty, v); }
-        // Only if its type is known later on to be one.
-        if ty & LOCAL != 0 { self.negs.push((ty, tk | 1 << 31)); } else { let m = format!("literal out of range for `{}`", self.tn(ty)); fail(tk, m); }
-        E { ty, v: S(self.imm(v as i64)) }
-    }
     #[cold]
     pub(super) fn wide_method(&mut self, ty: Ty, name: u32, a: E) -> E {
         if name == s::WNEG { self.p += 1; return self.wneg(a, true); }

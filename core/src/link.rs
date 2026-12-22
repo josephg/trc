@@ -9,9 +9,9 @@ pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
 
-/// The fns from `extern` blocks: all of this crate in the order of their declaration, those of other crates that `o` refers to in the order of the references.
-pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)]) -> Vec<u32> {
-    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f| { let f = &g.fns[f as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 }).collect();
+/// The fns from `extern` blocks: those of this crate that `o` refers to, or `all`, in the order of their declaration, those of other crates that `o` refers to in the order of the references.
+pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)], all: bool) -> Vec<u32> {
+    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f_| { let f = &g.fns[f_ as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 && (all || o.ext.used[f_ as usize - o.ext.lo]) }).collect();
     if !*g.has_externs { return l; }
     let mut seen = vec![false; g.base.fns as usize];
     let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
@@ -29,17 +29,29 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32> }
+pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
+/// Which fns from `lo` on are referred to; the imported ones are among them.
+struct Ext { lo: usize, used: Vec<bool> }
+impl Ext {
+    fn new(g: &G) -> Self {
+        let is = |i: &usize| g.fns[*i].body == 0 && g.fns[*i].tr == 0;
+        let lo = (g.base.fns as usize..g.fns.len()).find(is).unwrap_or(0);
+        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)] }
+    }
+    #[inline]
+    fn note(&mut self, t: u32) { if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
+}
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
 pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, fnobjs: &[(u32, u32)]) -> Order {
+    let mut ext = Ext::new(g);
     let mut all = batches.to_vec();
     let lit = *g.nstr1 as usize;
     let mut lits: Vec<usize> = vec![];
     let mut ipos = vec![u32::MAX; g.insts.len()];
     let mut seen = vec![false; g.objs.len()];
     // Code that the values of constants point to.
-    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } };
+    let mut add = |t: u32, all: &mut Vec<Batch>| if t & RINST != 0 { let id = (t & (RINST - 1)) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } } else { ext.note(t & (RINST - 1)); };
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let mut i = 0;
     while i < all.len() {
@@ -50,7 +62,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], insts: *const Batch, f
             else if r.target >> 30 != 2 { add(r.target, &mut all); }
         }
     }
-    Order { all, lits, ipos }
+    Order { all, lits, ipos, ext }
 }
 /// Lists object `o`, made while bodies were compiled, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
@@ -79,7 +91,7 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
 }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
-    let Order { all: batches, lits, ipos } = o;
+    let Order { all: batches, lits, ipos, .. } = o;
     let mut bases = Vec::with_capacity(batches.len());
     let mut at = s.hdr;
     for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }
