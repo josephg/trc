@@ -68,3 +68,19 @@ nested `if` and parentheses to depth 400): ns/token falls or stays flat, because
 `minigen --profile generics` against the same program written out by hand; 3 seeds, `-j 1`, loaded M1, **preliminary**. An extra instance is
 ~1.5x cheaper than hand-written code in the body pass (1.9 against 2.8 us) and ~2x end to end, not 3x. With one instance per body the generic
 form is ~1.6x **slower** in total (26 against 16 ms on seed 1). Whether that is the shared-IR design or its implementation is open.
+
+## 15. `leaf`: a quiet x86-64 machine, and what its counters say
+
+`leaf` (Ryzen 9 7950X, Linux, idle) runs `core` as a cross-compiler since 43b2935; output is byte-identical to the Mac's. Use
+`tools/leaf.sh COMMIT[,COMMIT] k100 m1 -- -n 25 -j 1`. Always pin: at `-j 8`, spanning both CCDs costs 12% on m1. Port at 8ead3a9, minima in ms:
+
+| m1 | -j 1 | 2 | 4 | 8 | 16 (8 cores + SMT) |
+|---|---|---|---|---|---|
+| total | 259.9 | 147.1 | 89.0 | 61.6 | 53.1 |
+
+`baseline` takes 914 ms there, so `core` is 3.5x faster on one thread. Per token at `-j 1`: ~354 instructions, ~200 cycles, 2.8 branch misses,
+7.2 L1i misses (`ic_tag_hit_miss.instruction_cache_miss`; the generic `L1-icache-load-misses` event reads ~30x lower, do not use it).
+The kernel takes 12% of cycles (21,496 page faults). L1i is 32 KB there against 192 KB on the M1, so code size may matter more on x86.
+
+**Cost of the fuzz fixes (13), now resolved:** 8ead3a9 (before) against 43b2935 (after), 25 interleaved runs: m1 261.0 -> 264.0 ms (+1.2%, medians
++1.0%), bodies +1.7%; k100 +1.5%. Instructions +0.7%, branch misses +0.1%, L1i misses +8%: the likely cause is more code in the hot path.

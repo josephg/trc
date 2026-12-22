@@ -41,7 +41,7 @@ Checks at the stopping point, all on the current build:
 - `tools/bench.py -n N compA,compB files..` interleaved per-phase minimums. `tools/prof.sh compiler file [threads] [lines]`.
 - `target/bench/`: frozen inputs `k10.rs`, `k100.rs`, `m1.rs`; saved builds `d1`..`d7`; `src_before_generics/`.
 - Debug aids in `core`: `--time`, `--reps N`, `--map` (function addresses), env `SUBT=1` (sub-phase times), `LEXDBG=1`.
-- Local git repository since 2026-12-22 (no remote). `target/` and `reference/` are ignored, so the frozen inputs are not in git.
+- Local git repository since 2026-12-22 (no remote; mirrored to `leaf:~/src/derust` for benchmarks, see EXPERIMENTS 15). `target/` and `reference/` are ignored, so the frozen inputs are not in git.
 
 ## How the design works (details in the code comments)
 - Tokens are the AST: u32 each, open brackets hold the distance to their partner. Bodies are parsed, checked, lowered and
