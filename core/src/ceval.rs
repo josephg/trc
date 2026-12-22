@@ -60,6 +60,7 @@ pub fn eval(g: &G, c: usize) {
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
+        if kc.import != 0 { return None; }
         if kc.kind != 0 { reserve(g, c); }
         if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
         fx.p += 1;
@@ -67,8 +68,15 @@ pub fn eval(g: &G, c: usize) {
         fx.const_init(kc.ty)
     });
     let ty = kc.ty;
+    if kc.import != 0 {
+        if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
+        if mods(ty) == 0 && (ty == t::STR || matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
+        kc.obj = g.obj(Obj { bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true });
+        g.cells.lock().unwrap().push((kc.obj, c as u32));
+    }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
+    if kc.import != 0 { state(g, c).store(2, Release); POOL.with(|p| p.borrow_mut().push(fx)); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) { fx.store_init(ty); let o = run(g, &fx.b.ir(), kc.tok, false, if kc.kind != 0 { kc.obj } else { NONE }); if fx.cmut { legit(g, kc.kind, ty, o, kc.tok); } }
@@ -340,6 +348,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
 fn object(g: &G, o: u32, tk: u32, stat: bool) -> &Obj {
     let c = unsafe { &*g.objs[o as usize] }.own;
     if c != NONE {
+        if g.consts[c as usize].import != 0 { fail(tk, format!("cannot access extern static `{}`", g.name(g.consts[c as usize].name))); }
         if g.consts[c as usize].kind == 2 && !stat { fail(tk, "constant accesses mutable global memory"); }
         need(g, c as usize);
     }
@@ -465,6 +474,9 @@ fn publish(g: &G, mem: &mut [Mem], i: usize, cst: bool, into: u32, var: bool) ->
     if mem[i].id != 0 { return mem[i].id; }
     let rel = std::mem::take(&mut mem[i].relocs);
     let mut relocs: Vec<_> = rel.iter().map(|&(o, c)| (o, if c.obj >= GLOB { c.obj - GLOB } else { publish(g, mem, c.obj as usize - 1, false, NONE, var) }, c.v as u32)).collect();
+    if relocs.iter().any(|r| unsafe { &*g.objs[r.1 as usize] }.own != NONE) {
+        for r in &mut relocs { let c = unsafe { &*g.objs[r.1 as usize] }.own; if c != NONE { let i = g.consts[c as usize].import; if i & crate::attr::OWN != 0 { r.1 = g.consts[(i & !crate::attr::OWN) as usize].obj; } } }
+    }
     relocs.sort_unstable();
     if relocs.iter().any(|r| r.0 % g.pw != 0) { fail(0, "unsupported: address in a packed field of a constant or static"); }
     let bytes = std::mem::take(&mut mem[i].bytes);

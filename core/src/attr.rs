@@ -176,10 +176,12 @@ impl G {
     }
 }
 /// In `Func::import` of a fn without a body: it is another one of the program; or, before linking, the symbol of the literal that names it.
-pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30;
+/// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
+pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
     pub fn link_name(&self, f: &Func) -> &str { if f.import & (LINK | OWN) != LINK { self.name(f.name) } else { self.linked(f.name, f.import & !LINK) } }
+    pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE { return self.name(name); }
         let b = str_bytes(self.lit(lit), 0);
@@ -193,6 +195,13 @@ impl G {
         if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
+            if f & OWN != 0 {
+                let x = self.consts.at((f & !OWN) as usize);
+                if x.import != 0 { x.import = lit | LINK; continue; }
+                let n = self.linked(x.name, lit);
+                if n == "main" || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
+                continue;
+            }
             let x = self.fns.at(f as usize);
             if x.body == 0 { x.import = lit | LINK; continue; }
             let n = self.linked(x.name, lit);
@@ -202,8 +211,16 @@ impl G {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let Some(&f) = names.get(self.link_name(x)) else { continue };
+            if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if !self.fns[f as usize].cabi { fail(x.sig, "unsupported: this names a fn of the program that is not `extern \"C\"`"); }
             self.fns.at(i).import = f | OWN;
+        }
+        for i in 0..self.consts.len() {
+            let x = self.consts.at(i);
+            if x.import == 0 { continue; }
+            let Some(&f) = names.get(self.link_name_of(x)) else { continue };
+            if f & OWN == 0 { fail(x.tok - 1, "unsupported: this names a fn of the program"); }
+            x.import = f;
         }
         true
     }

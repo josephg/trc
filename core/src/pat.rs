@@ -541,7 +541,7 @@ impl Fx<'_> {
             if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }
             let e = if self.incl { self.leaf(e) } else { e };
             let of = obj(r.1).own;
-            if of != NONE { if g.consts[of as usize].kind == 2 { fail(tk, "constant cannot be used as pattern: it refers to mutable memory"); } crate::ceval::need(g, of as usize); }
+            if of != NONE { if g.consts[of as usize].import != 0 { fail(tk, "constant cannot be used as pattern: it refers to memory of another library"); } if g.consts[of as usize].kind == 2 { fail(tk, "constant cannot be used as pattern: it refers to mutable memory"); } crate::ceval::need(g, of as usize); }
             // Statics may refer to each other in circles.
             if self.cpin.contains(&(r.1, r.2, to)) { fail(tk, "constant cannot be used as pattern: it refers to itself"); }
             self.cpin.push((r.1, r.2, to));

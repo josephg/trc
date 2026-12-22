@@ -107,7 +107,8 @@ Impl        = "impl" Generics? Type "{" ( OuterAttr* Vis? ( Fn | Const ) )* "}"
 Const       = "const" IDENT ":" Type "=" Expr ";"
 Static      = "static" "mut"? IDENT ":" Type "=" Expr ";"
 TypeAlias   = "type" IDENT Generics? "=" Type ";"
-ExternBlock = "unsafe"? "extern" STRING? "{" ExternFn* "}"
+ExternBlock = "unsafe"? "extern" STRING? "{" ( ExternFn | ExternStatic )* "}"    // after `unsafe extern`, `safe` or `unsafe` may stand before `fn` and `static`
+ExternStatic = "static" "mut"? IDENT ":" Type ";"
 ExternFn    = OuterAttr* Vis? "fn" IDENT "(" ( ( IDENT | "_" ) ":" Type ),* ")" ( "->" ( Type | "!" ) )? ";"
 Generics    = "<" LIFETIME,* ">"                (* Tier 0: lifetimes only; extended in 11.1 *)
 ```
@@ -399,6 +400,8 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
 - `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
 - `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
+- A static of an `extern` block is the static of this program with that name for the linker (`no_mangle`, `export_name`, `link_name`), else one of a library that is there when the program starts; on wasm that is an error. Constants
+  may take its address, not read it.
 - `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
 
 ### 6.6 Method calls

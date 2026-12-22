@@ -2502,6 +2502,7 @@ impl<'g> Fx<'g> {
         (a, self.inst(k.ty, gv))
     }
     fn const_place(&mut self, c: usize) -> E {
+        if self.g.consts[c].import != 0 { return self.outer_static(c); }
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it. Nothing is read of
         // a value without size, but it may be a cycle.
         if self.cmode && self.g.consts[c].kind != 0 { crate::ceval::declare(self.g, c); if self.cls(self.g.consts[c].ty) == Cls::Unit { crate::ceval::need(self.g, c); } } else { crate::ceval::need(self.g, c); }
@@ -2509,6 +2510,17 @@ impl<'g> Fx<'g> {
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);
         E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }
+    }
+    /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
+    #[cold]
+    fn outer_static(&mut self, c: usize) -> E {
+        crate::ceval::need(self.g, c);
+        let k = &self.g.consts[c];
+        if k.import & crate::attr::OWN != 0 { let v = self.const_place((k.import & !crate::attr::OWN) as usize).v; if !self.cmode { return E { ty: k.ty, v }; } }
+        // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the static, not of its slot.
+        if self.cmode { return E { ty: k.ty, v: L(mk(OBJ, k.obj), 0) }; }
+        let p = self.load(t::USIZE, mk(OBJ, k.obj), 0);
+        E { ty: k.ty, v: L(p, 0) }
     }
     fn aggdst(&mut self, ty: Ty, dst: Dst) -> (Dst, V) { if dst.p != NOREF { (dst, Done) } else { let d = self.memlocal(ty); (d, M(d.p, 0)) } }
     fn primary(&mut self, want: Ty, dst: Dst) -> E {

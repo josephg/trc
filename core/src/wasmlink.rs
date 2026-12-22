@@ -24,6 +24,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
+    if let Some(x) = cells(g, cgs, &o, &mut vec![]).first() { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; let k = &g.consts[c as usize]; fail(k.tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", g.link_name_of(k))); }
     let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs).into_iter().map(|f| f as usize).collect();
     let Order { all, lits, ipos } = o;
     let wasi = g.target.name == "wasm32-wasip1";

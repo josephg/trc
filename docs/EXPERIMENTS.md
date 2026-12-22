@@ -913,6 +913,8 @@ Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_
 | attributes | +0.2% | +0.2% | +0.2% | +0.2% | 4,963 |
 | `repr` (main before it: 5,017) | +0.2% | +0.2% | +0.2% | +0.2% | 5,035 |
 | patterns, exhaustiveness | +0.1% | +0.1% | +0.3% | +0.3% | 5,152 |
+| statics, `const { }`, promotion (medians in time, -j 1) | +0.6% | 0.0% | +0.9% | | 5,799 |
+| the same with main 31470d8 | +0.2% | -0.1% | -0.3% | -0.1% | 6,363 of 18,682 |
 
 **Attributes.** Those that occur in most files are found by symbol number, all others by text in a cold fn, so the table of predefined symbols does not grow. Positions in bodies cost one compare per element of a list. `feature` accepts nearly every name: a list of what is known would be 600 names of the
 compiler and as many of the library, and what a feature allows is an error of its own where it is used. The exceptions are those that change meaning silently (`never_type_fallback`, `no_core`, two of the patterns of 2024).
@@ -925,3 +927,9 @@ listed per fn, with their type and what alignment they still have, only if the c
 The rest waits for the end of the body, when types are known, and goes through the algorithm of rustc (a matrix taken apart by columns), without its search for unreachable arms, which is only a lint. So the check costs nothing measurable in the benchmarks. `tools/patfuzz.py`
 found no difference to rustc in 200 programs with 30,000 matches, neither in which are exhaustive nor in which arm is taken.
 Text is compared in words of 8, 4, 2 and 1 bytes with immediates after its length: no call, and constants can be evaluated through it. A decision tree would test less often than arm after arm, but has not been needed.
+
+**Statics and constants.** Evaluation is on demand, from any thread, under one lock. An object of a static exists before its value, so that statics can point to each other in circles; one of which only the address was needed gets its value when the outermost
+evaluation ends. The value is published by a new pointer in the table, never by changing the object: other threads may be reading it. Promotion looks at the tokens of an operand of `&` before compiling it (is this constant, by rustc's rules?), and only operands of `&` pay.
+A `const { }` or promoted value in a generic fn becomes a constant with the parameters of the fn. Constants in branches that are not taken must have a value too: a mark in the IR says where such a branch begins, and only bodies that have one are read again.
+Statics of `extern` blocks are reached through the slots that calls to imported fns use anyway; in data the loader puts the address itself.
+

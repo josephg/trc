@@ -27,6 +27,23 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
+/// The slots of statics from `extern` blocks that code or data refer to, as (object, import), in the order of the references. Puts the names among the imports.
+#[inline]
+pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
+    let l = g.cells.lock().unwrap();
+    if l.is_empty() { return vec![]; }
+    let m: std::collections::HashMap<u32, u32> = l.iter().copied().collect();
+    let mut out: Vec<(usize, usize)> = vec![];
+    let mut add = |ob: u32| {
+        let Some(&c) = m.get(&ob) else { return };
+        if out.iter().any(|x| x.0 == ob as usize) { return; }
+        let n = g.link_name_of(&g.consts[c as usize]);
+        out.push((ob as usize, names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 })));
+    };
+    for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if r.target >> 30 == 1 { add(r.target & 0x3fff_ffff); } } }
+    for i in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { for r in unsafe { &(*g.objs[i]).relocs } { add(r.1); } }
+    out
+}
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
 pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32> }

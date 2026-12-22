@@ -37,6 +37,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
     let (mut names, exit) = imports(g, &externs(g, cgs, &o, &fnobjs));
+    let cells = cells(g, cgs, &o, &mut names);
     let start = names.len();
     names.push("__libc_start_main");
     let mut parts = vec![]; // import, the one behind it, code
@@ -51,7 +52,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let ndyn = 12 + files.len();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`.
     let (panic, entry) = (n * 6, n * 6 + 16);
-    let p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16, page: PAGE });
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16, page: PAGE });
+    for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
     let (batches, bases, got) = (&p.batches[..], &p.bases[..], p.text);
     let (stubs, panic, entry) = (p.extra, p.extra + panic, p.extra + entry);
     let code = |t: u32| code_at(g, batches, bases, &p.ipos, fnpos, stubs, 6, t);
@@ -77,7 +79,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let part = entry + 48; // `k`-th of `parts`: at `part + k * 24`
     for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
     let mut slots: Vec<(usize, u64)> = vec![];
-    for i in 0..g.objs.len() { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs { slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize] + add as u64)); } } }
+    for i in 0..g.objs.len() { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
+        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend([p.oaddr[i] + o as u64, (c.1 as u64 + 1) << 32 | 1, add as u64]); continue; }
+        slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize] + add as u64)); } } }
     slots.sort_unstable();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
