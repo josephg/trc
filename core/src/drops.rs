@@ -16,7 +16,7 @@ pub enum Own {
 /// the stack was this high, else `u32::MAX`. `tail`: a temporary of a statement, or
 /// of the last expression of a block, which began at that height: a jump drops it before what is below, after what is above. `cond`: such a one that may not come to be.
 #[derive(Clone, Copy)]
-pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: Own, cond: bool }
+pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: Own, cond: bool, out: u32 /* label + 1 in `cx` of the outermost labelled block around, if it is a temporary of the statement around that */ }
 /// A binding by value of a pattern not known to match yet: moves path `src` to `p`. `sel`: only if each of these locals has the
 /// value given, innermost first.
 #[derive(Clone)]
@@ -37,8 +37,10 @@ pub struct Drops {
     pub under: bool,
     pub extm: bool, // the next temporary is of that kind
     pub lim: u32,
-    /// `Sch::tail` of what becomes due now.
+    /// `Sch::tail` of what becomes due now, or `LABT`.
     pub tail: u32,
+    /// `Sch::out` and `Sch::tail` for `LABT`.
+    pub out: (u32, u32),
     labs: u32,
     /// The last test for a variant: label to go to if it fails, path, variant.
     test: (u32, u32, u32),
@@ -50,6 +52,8 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
+/// `Drops::tail` in the last expression of a labelled block before edition 2024.
+pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
 const COND: u32 = 2; // may never come to be
 
@@ -173,11 +177,16 @@ impl Fx<'_> {
     pub(super) fn drop_run(&mut self, m: usize, n: usize) { for i in (m..n).rev() { let s = self.d.sch[i]; self.drop_due(s); } }
     /// A jump out of all scopes since the stack was `m` high.
     #[inline]
-    pub(super) fn exit_to(&mut self, m: usize) { if self.due() > m { self.exit_far(m); } }
+    pub(super) fn exit_to(&mut self, m: usize) { if self.due() > m { self.exit_far(m, 0); } }
+    /// A `break` to entry `i` of `cx`, whose scope began at height `m`.
+    #[inline]
+    pub(super) fn exit_cx(&mut self, m: usize, i: usize) { if self.due() > m { self.exit_far(m, i as u32 + 1); } }
+    /// The labelled block that is entry `i` of `cx` is over: its temporaries belong to the statement around it.
+    pub(super) fn outlive(&mut self, i: usize) { for s in &mut self.d.sch { if s.out == i as u32 + 1 { s.out = 0; } } }
     #[inline(never)]
-    fn exit_far(&mut self, m: usize) {
+    fn exit_far(&mut self, m: usize, to: u32) {
         if self.dead { return; }
-        let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| self.d.sch[i].lim > m as u32).map(|i| { let x = self.d.sch[i]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i as u32 + 2 }, i) }).collect();
+        let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| { let s = &self.d.sch[i]; s.lim > m as u32 && s.out.wrapping_sub(1) >= to }).map(|i| { let x = self.d.sch[i]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i as u32 + 2 }, i) }).collect();
         l.sort_unstable();
         for (_, i) in l.into_iter().rev() { let s = self.d.sch[i]; self.drop_due(s); }
     }
@@ -191,11 +200,11 @@ impl Fx<'_> {
         if !self.nd(ty) { return; }
         let path = self.root(p, ty, 0);
         if init { self.ev(op::INITP, path, 0); } else { self.ev(op::MOVEP, path, NONE); }
-        self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false });
+        self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false, out: 0 });
     }
     /// A value in flight at `p + off`, until `land` or `take_arg`.
     #[inline(never)]
-    pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false }); } }
+    pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
     #[inline]
     pub(super) fn land(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.own != Own::Part }); } }
     #[inline(never)]
@@ -205,7 +214,7 @@ impl Fx<'_> {
     /// A place for an argument that is compiled later than those after it, though evaluated before them.
     pub(super) fn reserve(&mut self, ty: Ty) -> (Ref, u32) { let p = self.memlocal(ty).p; let q = self.root(p, ty, 0); self.ev(op::MOVEP, q, NONE); (p, q) }
     /// From here on the argument may be there.
-    pub(super) fn await_(&mut self, ty: Ty, (p, path): (Ref, u32)) { self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false }); }
+    pub(super) fn await_(&mut self, ty: Ty, (p, path): (Ref, u32)) { self.d.sch.push(Sch { ty, p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); }
     /// The last argument queued is the one.
     pub(super) fn arrive(&mut self, (p, path): (Ref, u32)) {
         let (a, _) = *self.args.last().unwrap();
@@ -223,11 +232,13 @@ impl Fx<'_> {
     pub(super) fn own_temp(&mut self, e: E, track: bool) -> E {
         let ext = std::mem::take(&mut self.d.extm);
         let p = match e.v() { M(p, 0) if rk(p) == ADDR && self.b.lroot.get(ri(p)).is_none_or(|q| *q == 0) => p, _ => { let d = self.memlocal(e.ty()); self.put(d, e); if let M(q, 0) = e.v() { if !self.cmode && rk(q) == TMP && self.b.insts[ri(q)].op == op::ACADDR { self.b.shared.push((ri(d.p) as u32, q)); } } d.p } };
-        let cond = ext && self.b.labels.len() as u32 != self.d.labs;
+        // A `break` may go around what the last expression of a labelled block makes.
+        let lab = self.d.tail == LABT;
+        let cond = if ext { self.b.labels.len() as u32 != self.d.labs } else { lab };
         let path = if track || cond { self.root(p, e.ty(), if cond { COND } else { 0 }) } else { NONE };
         if path != NONE { self.ev(op::INITP, path, 0); }
         if cond { self.d.moves += 1; }
-        self.d.sch.push(Sch { ty: e.ty(), p, off: 0, path, lim: if ext { self.d.lim } else { u32::MAX }, tail: self.d.tail, own: Own::Value, cond });
+        self.d.sch.push(Sch { ty: e.ty(), p, off: 0, path, lim: if ext { self.d.lim } else { u32::MAX }, tail: if lab { self.d.out.1 } else { self.d.tail }, own: Own::Value, cond, out: if lab && !ext { self.d.out.0 } else { 0 } });
         E::new(e.ty(), L(p, 0))
     }
     /// A value nobody uses.
@@ -351,7 +362,7 @@ impl Fx<'_> {
         for (i, x) in l.iter().enumerate() {
             if l[..i].iter().any(|y| y.p == x.p) || !self.nd(x.ty) { continue; }
             let path = self.b.lroot.get(ri(x.p)).map_or(NONE, |q| q.wrapping_sub(1));
-            self.d.sch.push(Sch { ty: x.ty, p: x.p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false });
+            self.d.sch.push(Sch { ty: x.ty, p: x.p, off: 0, path, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false, out: 0 });
         }
     }
     #[inline]
@@ -362,7 +373,7 @@ impl Fx<'_> {
     pub(super) fn begin_env(&mut self) {
         self.reset_drops();
         self.new_path(NONE, LIVE_IN, NONE, (mk(LOC, 0), 0));
-        self.d.sch.push(Sch { ty: NONE, p: mk(LOC, 0), off: 0, path: 0, lim: u32::MAX, tail: u32::MAX, own: Own::Env, cond: false });
+        self.d.sch.push(Sch { ty: NONE, p: mk(LOC, 0), off: 0, path: 0, lim: u32::MAX, tail: u32::MAX, own: Own::Env, cond: false, out: 0 });
     }
     /// The place `e` is all of variable `i` of an enclosing body.
     pub(super) fn note_captured(&mut self, i: u32, e: E) {

@@ -593,6 +593,9 @@ impl<'g> Fx<'g> {
         if self.binds.len() != old && old != 0 { fail(start, "unsupported: nested associated type constraints"); }
         b
     }
+    /// Is the lifetime at the cursor written `'r#name`? The lexer does not say.
+    #[cold]
+    fn raw_life(&self) -> bool { let q = self.g.srcpos(self.p); self.g.src[self.g.offset(q)..].starts_with(b"'r#") }
     /// Skips `for<'a>`: lifetimes are not checked.
     fn for_lifetimes(&mut self) { if self.t() == kw(s::FOR) && self.at_lt(1) { self.p = self.g.skip_angles(self.p + 1); } }
     /// `(T, U)`, as a list.
@@ -2191,7 +2194,7 @@ impl<'g> Fx<'g> {
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }
                 let (ext, under) = (std::mem::take(&mut self.d.ext), std::mem::take(&mut self.d.under));
-                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
+                if ext || under { let more = self.more(); let t = self.t() & 63; (self.d.ext, self.d.under) = (ext && !more && (matches!(t, k::IDENT | k::LT | k::SHL | k::LP | k::LB | k::LC | k::MACID | k::NTO) || t == k::LIFE && self.peek(2) & 63 == k::LC || t == k::KW && !matches!(self.t() >> 6, s::MOVE | s::LOOP | s::WHILE | s::FOR | s::BREAK | s::RETURN | s::CONTINUE)), under && matches!(t, k::LP | k::MACID | k::NTO) && !more); }
                 let e = self.primary(want, dst);
                 if DR { self.d.extm = under; }
                 let e = self.postfix::<DR>(e);
@@ -2977,7 +2980,7 @@ impl<'g> Fx<'g> {
             k::LB => self.array(want, dst),
             k::LC => self.block(want, dst),
             k::OR | k::OROR => self.closure(want, dst),
-            k::LIFE => { if t >> 6 <= s::UNDERSCORE { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
+            k::LIFE => { if t >> 6 <= s::UNDERSCORE && !self.raw_life() { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE => { self.p += 1; E::new(t::BOOL, S(self.imm((t == kw(s::TRUE)) as i64))) }
                 s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::NPRE.. => self.path_expr(want, dst),
@@ -3488,7 +3491,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn let_chain_on(&mut self, start: u32, guard: bool, m: usize, mut l: Vec<(u32, usize)>) -> u32 {
         if self.t() == k::ANDAND {
-            if !guard && !self.g.since2024() { self.err("let chains are only allowed in Rust 2024 or later"); }
+            if !guard && !self.g.since2024() { let mut q = start; if self.g.tok(q) != kw(s::LET) { q = self.p; while self.g.tok(q) != kw(s::LET) { q += 1; } } fail(q, "let chains are only allowed in Rust 2024 or later"); }
             let mut q = start; while q < self.p { let t = self.g.tok(q); if t == k::OROR { fail(q, "`||` operators are not supported in let chain conditions"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
         }
         let div = self.div;
@@ -3736,7 +3739,7 @@ impl<'g> Fx<'g> {
         self.div = false;
         let e = if whole { let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.block(w, d); m = sofar(self); e } else if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
         let due = self.cx[i].due;
-        if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_to(due); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_to(due); }
+        if self.dr && self.clash(m.dst, due) && self.cls(e.ty()) == Cls::Agg { let e = self.temp(e); self.exit_cx(due, i); let e = self.pre0(e); self.join(&mut m, e); } else { self.join(&mut m, e); self.exit_cx(due, i); }
         self.cx[i].brk = m.out; self.cx[i].res = E::new(m.ty, if m.any { Done } else { Unit }); self.cx[i].slot = m.slot; self.cx[i].mem = m.mem; self.cx[i].never = m.never;
         let b = self.cx[i].brk; self.jmp(b);
         self.cx[i].broken |= !self.div; self.div = true;
@@ -3746,7 +3749,10 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn labelled(&mut self, label: u32, want: Ty, dst: Dst) -> E {
         let (due, tail, div) = (self.due(), self.d.tail, self.div);
-        self.d.tail = due as u32;
+        // Before edition 2024 the temporaries of its last expression live as long as those of the statement around it.
+        let old = self.d.out;
+        if !self.dr || self.d.y24 { self.d.tail = due as u32; } else if tail != drops::LABT { (self.d.out, self.d.tail) = ((self.cx.len() as u32 + 1, tail.min(due as u32)), drops::LABT); }
+        let lab = self.d.tail == drops::LABT;
         let brk = self.label();
         let m = self.merge(want, dst);
         self.cx.push(LoopCx { due, broken: false, label, brk, cont: NONE, res: E::new(t::NEVER, Unit), dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop: true, mem: false, never: false });
@@ -3756,8 +3762,8 @@ impl<'g> Fx<'g> {
         self.div = div | !c.broken;
         self.bind(c.brk);
         let e = self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty(), want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v() != Unit, mem: c.mem, never: c.never }, dst);
-        self.leave(due);
-        self.d.tail = tail;
+        if !lab { self.leave(due); } else if tail != drops::LABT { self.outlive(self.cx.len()); }
+        (self.d.tail, self.d.out) = (tail, old);
         e
     }
     fn enter_loop(&mut self, label: u32, want: Ty, dst: Dst, is_loop: bool) -> u32 {
@@ -3928,7 +3934,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || self.d.y24 { s0 as u32 } else { under.min(m as u32) }; }
+            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || self.d.y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }

@@ -676,6 +676,8 @@ variant's fields for enums). References and raw pointers never drop.
   operand of `&&` and `||` drop theirs at once; `match` and `if let` scrutinee temporaries live to the end of the
   statement; those in the head of a `for` until the loop ends. `let x = &temp;` extends the temporary to the block.
   `let _ = value();` drops at once.
+- **Labelled blocks**: what the tail of `'a: { .. }` borrows for a `let` lives on as for any block, but not what `break 'a &x()` borrows. Before edition 2024 the other temporaries of the tail live as long as
+  those of the statement around the block, also if a `break 'a` in the tail leaves it after they were made; one before that means that they never are.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
 - **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot
