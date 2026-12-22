@@ -213,7 +213,7 @@ Assignee  = "_" | "(" Assignee,* ")" | "[" Assignee,* "]" | PathExpr "(" Assigne
 Postfix   = Primary ( "." ( IDENT | INT ) | "." IDENT "(" Expr,* ")" | "(" Expr,* ")" | "[" Index "]" )*
 Index     = Expr | Expr? ".." Expr? | Expr? "..=" Expr
 If        = "if" Cond Block ( "else" ( If | Block ) )?
-Cond      = ExprNS | "let" Pattern "=" ExprNS   (* no let chains: && and || need parentheses here *)
+Cond      = ExprNS | "let" Pattern "=" ExprNS ( "&&" Cond )* | ExprNS "&&" Cond   (* chains with `let`: edition 2024, in guards everywhere; what `let` looks at ends at && and || *)
 While     = "while" Cond Block
 Loop      = "loop" Block
 For       = "for" PatNoAlt "in" ( ExprNS ( ".." | "..=" ) ExprNS | "(" Range ")" ) Block
@@ -344,6 +344,9 @@ One forward pass over the body in source order with unification suffices:
 ### 6.2 Expression types
 - `if` without `else`: `()`. `if`/`match` arms: a common type; diverging arms are ignored.
 - `loop`: type of its `break` values (`()` for a bare `break`, `!` if there is none). `while`, `for`, `=`, `op=`: `()`.
+- `derive(Default)` on an enum: the variant with `#[default]`, exactly one and without fields. Parameters get no bounds from it.
+- `offset_of!(T, a.0.b)`: a constant if `T` is known. In core it is `builtin # offset_of(..)`, as in the real one. Unstable there and here an error: variants of enums, slices.
+- `'a: { .. }`: the type of its tail and of the values of `break 'a x`, which must name the label. A `break` or `continue` without a label whose nearest loop or labelled block is such a block is an error (E0695), even if there is a loop around it; `continue 'a` as well (E0696).
 - `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block in which an expression of type
   `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
   of `&&` and `||` and the body of `while` and `for` do not count (also of `while true`), an `if` or `match` only if its head or
@@ -560,6 +563,9 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
   initialisation, mutability.
 - Reachability of patterns.
 - `derive(Copy)` with non-`Copy` fields; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
+  atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
+  `&` to a cell in the final value of a const or static, if it is not a static's (E0492). What counts is the value: `&None` is fine, and so is a cell that was overwritten with `None`,
+  which rustc rejects. Of `*const T` and in constants with type parameters it is not checked. Fns of `core::intrinsics` need `core_intrinsics` named somewhere;
   the deny-by-default lints of §9.
 
 Everything else a program can get wrong (unknown names, type mismatches, wrong arity, missing fields, bad casts, missing
@@ -673,6 +679,14 @@ variant's fields for enums). References and raw pointers never drop.
   operand of `&&` and `||` drop theirs at once; `match` and `if let` scrutinee temporaries live to the end of the
   statement; those in the head of a `for` until the loop ends. `let x = &temp;` extends the temporary to the block.
   `let _ = value();` drops at once.
+- **Labelled blocks**: what the tail of `'a: { .. }` borrows for a `let` lives on as for any block, but not what `break 'a &x()` borrows. Before edition 2024 the other temporaries of the tail live as long as
+  those of the statement around the block, also if a `break 'a` in the tail leaves it after they were made; one before that means that they never are.
+- **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
+  condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
+- **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot
+  stand beside a `let`, and `e` ends at `&&` or `||`. If a part fails, what those before it left is dropped, last first, then what `else`, the next arm or the
+  end of the loop does follows. In an arm, what a `let` in the guard binds drops before what the pattern binds. Unsupported, with an error: such a guard
+  behind alternatives of which several may match a value.
 - An exit in the middle of an expression drops finished owned operands first, then temporaries.
 - By-value captures are fields of the closure: dropped in the order of first use, parts of one variable in field order. With
   `move`, a `Copy` field is copied and its owner stays outside. Moving out of a type with `Drop` captures all of it.
@@ -701,7 +715,7 @@ macros that define macros, and calls as expressions, statements, patterns, types
 
 Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines.
 
-Rejected, though rustc accepts it: what Mini lacks anyway (labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
+Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ## 12. Left out, and why
@@ -712,7 +726,7 @@ a macro as an item whose definition arrives by import and that defines macros fo
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
 | `dyn Trait`, `async` | Large and separable; after Tier 1. |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
-| Items in fn bodies, `const fn`, let chains | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
+| Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
 
 ## 13. Representativeness

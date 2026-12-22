@@ -10,6 +10,11 @@ struct Set { l: Vec<(u32, u32)>, /* some value has an escape */ esc: bool }
 #[derive(Default)]
 pub struct Cfg { set: OnceLock<Set>, old: Mutex<Vec<(u32, &'static Set)>> }
 impl G {
+    /// Is the crate whose code this thread reads of edition 2024 or later?
+    pub fn since2024(&self) -> bool {
+        let m = crate::image::away();
+        if m == 0 { self.crates.last() } else { self.crates.iter().find(|c| c.root == m) }.unwrap().edition.as_str() >= "2024"
+    }
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.
     fn cfgs(&self) -> &Set {
         let m = crate::image::away();
@@ -133,7 +138,7 @@ impl G {
     }
     /// Skips attributes and all that they cut out, up to `end`: the position of what stays, or `end`. `skip`: finds the end of what is cut out.
     pub fn present(&self, mut p: u32, end: u32, skip: impl Fn(u32) -> u32) -> u32 {
-        while p < end && self.tok(p) == k::HASH { let (q, r) = crate::collect::attrs(self, p); self.attributed(q, end); if r & OFF == 0 { return q; } p = skip(q); }
+        while p < end && self.tok(p) == k::HASH { let (q, r) = if end == NONE { crate::collect::variant_attrs(self, p) } else { crate::collect::attrs(self, p) }; self.attributed(q, end); if r & OFF == 0 { return q; } p = skip(q); }
         p
     }
 }

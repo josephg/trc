@@ -452,6 +452,7 @@ pub mod hint {
 }
 pub mod mem {
     use super::intrinsics;
+    pub use super::__offset_of as offset_of;
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
@@ -489,6 +490,7 @@ pub mod mem {
         #[inline] pub const unsafe fn assume_init_mut(&mut self) -> &mut T { &mut *self.as_mut_ptr() }
     }
 }
+#[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {

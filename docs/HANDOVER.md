@@ -1,8 +1,8 @@
 # Handover (2026-12-22)
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
-- numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; open: `fma` in software, `log`, `sin`, `pow` and the like, orderings as const parameters (what the real core passes), lints for wrong orderings, E0492 (a const that borrows a const with a cell).
-- surface: const generics -> `impl Trait` (arguments, results) -> GATs -> labelled blocks, let chains, `union`, `offset_of!`, `#[default]`, variadic extern fns -> specialization.
+- numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; open: `fma` in software, `log`, `sin`, `pow` and the like, orderings as const parameters (what the real core passes).
+- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]` -> `union` (branch `unions`) -> trait checks still missing (E0276, bounds of associated types) -> variadic extern fns, `try {}` -> specialization.
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
 - crates: performance round -> macros 2.0, builtin macros as items, "read over" list -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.

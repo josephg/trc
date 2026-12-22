@@ -25,6 +25,11 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn intrinsic(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }
+        if fun.intr > intr::TRANSMUTE && self.g.in_core(fun.module) && !self.g.in_core(self.module) && !matches!(self.g.name(fun.name), "copy" | "copy_nonoverlapping" | "write_bytes") && self.g.syms.find("core_intrinsics").is_none() {
+            self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
+        }
+        if fun.intr == intr::OTHER { return None; }
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
@@ -102,6 +107,28 @@ impl Fx<'_> {
             }
         };
         Some(E::new(ret, S(v)))
+    }
+    /// The lint `invalid_atomic_ordering`: a call that has just been read, with an ordering written out that makes it panic. Can be allowed; where is not looked at.
+    fn ord_lint(&self, what: u8) {
+        let g = self.g;
+        // The start of its arguments.
+        let (mut q, mut d) = (self.p - 1, 0);
+        loop { match g.tok(q) & 63 { k::RP | k::RB | k::RC | k::NTC => d += 1, k::LP | k::LB | k::LC | k::NTO => { d -= 1; if d == 0 { break; } } _ => {} } q -= 1; }
+        let end = self.p - 1;
+        q += 1;
+        if what != intr::OFENCE { let mut s = q - 2; if g.tok(s) == k::GT { return; } if g.tok(s) & 63 == k::IDENT { s -= 1; } if g.tok(s) != k::DOT { return; } }
+        for _ in 0..match what { intr::OLOAD | intr::OFENCE => 0, intr::OSTORE | intr::OUPDATE => 1, _ => 3 } { while q < end && g.tok(q) != k::COMMA { q += if opens(g.tok(q)) { (g.tok(q) >> 6) + 1 } else { 1 }; } q += 1; }
+        // A path, whose last name is that of a variant; of what enum is clear from the type.
+        while q + 2 < end && g.tok(q + 1) == k::PATH { q += 2; }
+        if q >= end || g.tok(q) & 63 != k::IDENT || q + 1 != end && g.tok(q + 1) != k::COMMA { return; }
+        let bad: &[&str] = match what { intr::OSTORE => &["Acquire", "AcqRel"], intr::OFENCE => &["Relaxed"], _ => &["Release", "AcqRel"] };
+        if !bad.contains(&g.name(g.tok(q) >> 6)) || g.syms.find("invalid_atomic_ordering").is_some() { return; }
+        fail(q, match what {
+            intr::OLOAD => "atomic loads cannot have `Release` or `AcqRel` ordering",
+            intr::OSTORE => "atomic stores cannot have `Acquire` or `AcqRel` ordering",
+            intr::OFENCE => "memory fences cannot have `Relaxed` ordering",
+            _ => "the ordering of a failed `compare_exchange` or `fetch_update` may not be `Release` or `AcqRel`, since it does not write",
+        });
     }
     /// The ordering that type argument `gv` stands for, one of the types in `core::intrinsics::ord`.
     fn order(&self, gv: u32) -> u32 {
