@@ -77,7 +77,7 @@ impl Fx<'_> {
             return None;
         }
         match self.lk(t) {
-            Lt::FnPtr(l) => { let mut l = self.elems(l); if l.last() == Some(&t::CABI) { l.pop(); } let r = l.pop().unwrap(); Some((3, self.tuple(&l), r)) }
+            Lt::FnPtr(l) => { let l = self.elems(l); let n = marks(&l).0; Some((3, self.tuple(&l[..n]), l[n])) }
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { let c = self.clo_of(t); Some((c.kind, c.params, c.ret)) }
             _ => None,
@@ -88,8 +88,8 @@ impl Fx<'_> {
         let mut x = me;
         while mods(x) != 0 { x = self.deref_ty(x).1; }
         if self.is_var(x) { return Pick::Maybe; }
-        // Only fns with Rust's own ABI have the `Fn` traits.
-        if match self.lk_any(x) { Lt::FnPtr(l) => self.elems(l).last() == Some(&t::CABI), Lt::FnDef(f, _) => self.g.fns[f as usize].cabi, _ => false } { return Pick::No; }
+        // Only safe fns with Rust's own ABI have the `Fn` traits.
+        if match self.lk_any(x) { Lt::FnPtr(l) => marks(&self.elems(l)).1 != 0, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.cabi || f.unsaf } _ => false } { return Pick::No; }
         let want = self.pair(args).1;
         match self.callable(me) { Some((k, p, _)) if k as u32 > tr - FNONCE && self.same(p, want) != 0 => Pick::Builtin, _ => Pick::No }
     }
@@ -97,7 +97,7 @@ impl Fx<'_> {
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
         let w = self.sh(want);
-        if let Lt::FnPtr(l) = self.lk_any(w) { let mut l = self.elems(l); let r = l.pop(); return if r == Some(t::CABI) { (None, None) } else { (Some(self.tuple(&l)), r) }; }
+        if let Lt::FnPtr(l) = self.lk_any(w) { let l = self.elems(l); let (n, m) = marks(&l); return if m & 1 != 0 { (None, None) } else { (Some(self.tuple(&l[..n])), Some(l[n])) }; }
         if !self.is_var(w) { return (None, None); }
         let mut todo: Vec<Bound> = self.pending.iter().map(|o| Bound { tr: o.tr, args: o.args }).collect();
         let (mut ps, mut ret) = (None, None);
@@ -188,7 +188,7 @@ impl Fx<'_> {
     fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(f, _) = self.lk_any(e.ty) { if self.g.fns[f as usize].cabi { l.push(t::CABI); } }
+        if let Lt::FnDef(f, _) = self.lk_any(e.ty) { let f = &self.g.fns[f as usize]; let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI); }
         let l = self.tuple(&l);
         E { ty: self.mkfnptr(l), v: S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty))) }
     }
@@ -198,7 +198,15 @@ impl Fx<'_> {
     /// `e`, of type `f`, does not have type `w`: is it a fn item or closure for a fn pointer?
     #[cold]
     pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
-        if let Lt::FnPtr(_) = self.lk_any(w) { if self.is_code(f) { let r = self.reify(e); self.must(w, r.ty); return E { ty: w, v: r.v }; } }
+        if let Lt::FnPtr(a) = self.lk_any(w) {
+            let r = if self.is_code(f) { self.reify(e) } else { e };
+            if let Lt::FnPtr(b) = self.lk_any(r.ty) {
+                // Safe ones go where unsafe ones may be.
+                let (a, mut b) = (self.elems(a), self.elems(b));
+                let ty = if marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty };
+                self.must(w, ty); return E { ty: w, v: r.v };
+            }
+        }
         self.must(w, f);
         e
     }
@@ -244,11 +252,6 @@ impl Fx<'_> {
         }
         let e = self.decay(e);
         if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.kctx { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
-        // An enum that is not held in a register because of its alignment.
-        if let (true, 0, M(p, o) | L(p, o), Some(a)) = (is_int(to), mods(from), e.v, self.adt_of(from)) {
-            let x = &self.g.adts[a as usize];
-            if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let ty = self.tagty(a); let v = S(self.load(ty, p, o)); return self.cast(E { ty, v }, to); }
-        }
         // All that would also happen without the cast.
         if mods(from) != 0 && mods(to) != 0 { return self.coerce(e, to); }
         if !self.is_var(from) && self.unify(from, to) { return E { ty: to, v: e.v }; }
@@ -268,6 +271,7 @@ impl Fx<'_> {
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.kctx && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
+        if let Lt::FnPtr(l) = self.lk_any(ty) { if marks(&self.elems(l)).1 & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         let (mut once, mut me) = (false, NOREF);

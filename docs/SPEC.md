@@ -400,7 +400,7 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
 - `e[i]`: base is an array or slice, `i: usize`, bounds-checked.
 - `&e[a..b]`, `&mut e[a..b]`, also `a..`, `..b`, `..`, `a..=b`: the result is a slice reference. Range indexing must be
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
-- `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
+- `static mut` is an ordinary place. Any use but `&raw` of all of it needs `unsafe`. Mutability is unchecked.
 
 ### 6.6 Method calls
 To resolve `e.m(args)` with `e: T`, build the candidate types: `T`, then repeatedly strip one `&`/`&mut` (not raw
@@ -540,7 +540,7 @@ with status 1. Recovery and message quality are out of scope.
 
 A Mini compiler may accept these although rustc rejects them. Programs in the tests and workloads never do this.
 - Borrow rules, lifetimes (including undeclared or missing ones), use after move, `Copy`-ness, use before
-  initialisation, mutability, `unsafe`.
+  initialisation, mutability.
 - Unknown escapes in strings (what follows is lost); a bare CR in strings and doc comments; doc comments with nothing after them, inner ones after items.
 - Reachability of patterns.
 - `derive(Copy)` with non-`Copy` fields; `Sync` for statics; literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
