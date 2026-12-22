@@ -472,7 +472,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         tail = e; seek!(e);
                         continue;
                     } }
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { if n > 0 && unsafe { *out.add(n - 1) } & 63 == k::IDENT && !(open.len() > mac.0 as usize && open[mac.0 as usize] - mac.1 < 3) { mac = (open.len() as u32, n as u32); } unsafe { inner.set_len(ni); } bang(out, n, syms, if POS { None } else { Some((src, st)) }, if open.is_empty() { None } else { Some(&mut *inner) }); (room, ni) = (inner.as_mut_ptr(), inner.len()); push!(k::BANG, st) } } else if c == b'#' { push!(k::HASH, st) } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
