@@ -150,7 +150,7 @@ impl G {
         for i in x.t0..x.t0 + x.nt {
             let a = &self.atys[i as usize];
             if a.name == s::IMPL || self.type_wants_sized(a.tok) { continue; }
-            if a.gt != 0 { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
+            if self.tok(a.tok) == k::LT { return Some(format!("the associated type `{}` has generic parameters", n(a.name))); }
         }
         for f in x.f0..x.f0 + x.nf {
             let y = &self.fns[f as usize];
@@ -163,6 +163,12 @@ impl G {
             if self.names_self(tr, y.ret, true) { return Some(format!("method `{name}` references the `Self` type in its return type")); }
             if y.np != y.nig { return Some(format!("method `{name}` has generic type parameters")); }
             if ps[0] != t::PARAM0 && !self.dispatches(ps[0]) { return Some(format!("the `self` parameter of method `{name}` cannot be dispatched on")); }
+            // An auto trait holds for an object only if it is one of its own.
+            if self.bounds.slice(y.b0 as usize, y.nb as usize).iter().any(|b| {
+                if b.tr & BIND == 0 { return !self.is_auto(b.tr) && self.trargs(b.tr, &b.args).iter().any(|t| self.names_self(tr, *t, true)); }
+                let (a, v) = self.pair(b.args);
+                self.names_self(tr, v, true) || self.trargs(self.atys[(b.tr & !BIND) as usize].tr, &a).iter().any(|t| self.names_self(tr, *t, true))
+            }) { return Some(format!("method `{name}` references the `Self` type in its `where` clause")); }
         }
         None
     }
@@ -454,6 +460,17 @@ impl Fx<'_> {
         for b in g.dyn_asks(tr, d) { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); }
         self.proofs.pop();
     }
+    /// Does the trait of `dyn` type `x` have a method `name` that takes `self` this way?
+    #[cold]
+    pub(super) fn of_object(&mut self, x: Ty, name: u32, rm: u32) -> bool {
+        let g = self.g;
+        let Lt::Dyn(d, _) = self.lk(x) else { unreachable!() };
+        let tr = g.shape(d).0;
+        if tr == NONE { return false; }
+        let mut l = vec![Bound { tr, args: self.identity(tr) }];
+        g.supers(&mut l);
+        l.iter().any(|b| b.tr & BIND == 0 && { let t = g.traits[b.tr as usize]; (t.f0..t.f0 + t.nf).any(|f| { let y = &g.fns[f as usize]; y.name == name && y.has_self && g.by(y) == rm && !g.odd_self(y) }) })
+    }
     /// From here on it is known what holds for `dyn` type `t`.
     #[cold]
     #[inline(never)]
@@ -484,7 +501,7 @@ impl Fx<'_> {
                 let mut l = vec![];
                 if me.tr & BIND == 0 { self.all_sup(me, t1, &mut l); }
                 let mine = parts[0].args;
-                let i = if l.len() == 1 { 0 } else { l.iter().position(|x| self.same(*x, mine) != 0)? };
+                let i = if l.len() == 1 { 0 } else { let n: Vec<usize> = (0..l.len()).filter(|i| self.same(l[*i], mine) != 0).collect(); let [i] = n[..] else { return None }; i };
                 if !self.unify(l[i], mine) { return None; }
                 me.tr != t1 || self.same(me.args, mine) != 2
             };
@@ -535,7 +552,7 @@ impl Fx<'_> {
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
         let mut t = self.sh(t);
         loop {
-            let Lt::App(d, s, n) = (if mods(t) != 0 { return t } else { self.lk(t) }) else { return t };
+            let (d, s, n) = match if mods(t) != 0 { return t } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => match self.adt_of(t) { Some(d) => (d, 0, 0), None => return t } };
             let x = self.g.adts[d as usize].tail;
             if x == t::UNIT { return t; }
             let gv = self.ltl.len() as u32;

@@ -3002,7 +3002,7 @@ impl<'g> Fx<'g> {
                 // The types `Self` may be, each with the kind of receiver that fits this step.
                 let mut ways = [(c, adj), (NONE, 0)];
                 if adj != 0 { ways[1] = (self.ptr_to(c, adj), 0); } else if mods(c) != 0 { let (kd, i) = self.der(c); if kd <= MUTREF { ways[1] = (self.sh(i), kd); } }
-                for (x, rm) in ways { if x != NONE && self.has_inherent(x, name, rm) { self.plain = true; return self.method(e, name); } }
+                for (x, rm) in ways { if x != NONE && self.has_inherent(x, name, rm) { if self.dynamic(x) && self.of_object(x, name, rm) { fail(nt, "multiple applicable items in scope"); } self.plain = true; return self.method(e, name); } }
                 let mut hit = None;
                 for env in [true, false] {
                     for (x, rm) in ways {
