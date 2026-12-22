@@ -409,9 +409,9 @@ impl Fx<'_> {
         inner.clear();
         let outer = replace(&mut self.b, inner);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base);
-        let up = (self.incl, self.slow, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
+        let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
-        (self.incl, self.slow, self.vbase) = (true, true, self.vars.len() as u32);
+        (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
@@ -445,7 +445,7 @@ impl Fx<'_> {
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
-        (self.incl, self.slow, self.vbase) = (up.0, up.1, up.2);
+        (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
         let params = self.tuple(tys);
         let mut caps = Vec::with_capacity(items.len());
         let mut v = Unit;
@@ -757,7 +757,7 @@ impl Fx<'_> {
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> Ty {
         let x = self.vars[it.var as usize];
-        let e = if self.slow { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
+        let e = if self.fast == 0 { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
         let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
         let mut path = vec![it.at.node];
         loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }
