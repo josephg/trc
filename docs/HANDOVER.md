@@ -29,7 +29,7 @@ From 3 on, every feature is done when it works on all three targets. The share o
 
 
 ## Where things stand
-`core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, from one file or a tree of files, to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
+`core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
 
 It runs on macOS/arm64 and on Linux/x86-64, and on both makes programs for arm64 macOS, x86-64 Linux (glibc 2.17 or later) and wasm32 (`--target`, default: the host), with the same bytes from both. Design: docs/design/targets.md.
@@ -54,11 +54,14 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `load.rs` files and chunks, positions of tokens; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
   pass, with `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
-  `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
+  `image.rs` libraries and their images, `opts.rs` command line, `lib/core.rs` our core (docs/design/core.md); `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (see "In flight"). `experiments/` one-off measurements.
 - `tests/run*`, `panic`, `spec_*` must behave as with rustc; `reject*`, `spec_*_err` must be rejected (`tests/reject.sh`); `tests/chunks.sh`: the place of the cuts between chunks does not matter.
 - `tools/check.sh` build + tests for the host's target and wasm32-wasip1 + one hash per target over all outputs (~30 s); `--leaf` runs it on both machines and compares the hashes (~45 s); `--pgo` takes the PGO binary. New tests: raise the numbers after `need`. `tests/quick.sh COMPILER files..` differential
   run against rustc.
+- `tests/crates*`: programs of several crates in one file each (`//@ name.rs: dependencies`), `tests/crates.py DIR COMPILER`; `crates_err` must be rejected at the `//~`. `tests/damage.py` damages libraries, `tests/cargo.sh` builds a workspace with cargo, `tools/split.py` compiles every other test as
+  library and program. `tools/cratebench.py COMPILER` times programs of several crates (EXPERIMENTS 36).
+- `tools/embed.sh OUT`: a compiler with the images of core for all targets inside. Others make them on first use as `derust-core-*.img` beside the binary; old ones can be deleted.
 - `tools/upstream.py`, on leaf `tools/upstream_leaf.sh COMMIT --shim`: tests of rustc and others, 15 s; baselines in `tests/upstream/`, `--bugs` for the known bugs. Results and what to do next: docs/research/upstream-tests.md.
 - `tools/pgo.sh` profile-guided build (15-30 s): `target/pgo/core/derust-pgo`. `cargo build --release` stays the everyday build.
 - `tests/target.sh COMPILER TARGET files..` the same for any target that runs here. `tests/run_c` is about C fns, `run_libc` needs a real libc (not wasm), `run_linux` glibc.
@@ -113,7 +116,9 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
-- Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, other library names in `extern crate std as x`, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
+- Several crates: what waits is listed in docs/design/crates.md, "As built". Not rejected: `non_exhaustive` for users of a crate, unsafe traits of other crates in safe impls, duplicate `no_mangle` statics.
+- Each use of a constructor or closure as a fn pointer makes a new fn, so two such pointers differ.
+- Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
 - Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe` of fn pointers is not checked: an extern fn becomes a safe `extern "C" fn` pointer, and calling an `unsafe` pointer needs no `unsafe` block. `putchar as extern "C" fn(..)` etc. are fine otherwise.
 - `?Sized`, and provided methods on `str` and `[T]`: not supported, see traits.md for what they would take.
@@ -129,7 +134,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
-- Importing the same item twice by name (`use a::f; use b::f;`, E0252 if both are one item) is accepted. Not checked in strings: see SPEC 10. No raw strings or `r#name`, also in `#[path = r".."]` and `mod r#type;`.
+- Not checked in strings: see SPEC 10. No raw strings or `r#name`, also in `#[path = r".."]` and `mod r#type;`.
 - Two globs with different items of one name (E0659) are found where the name is used in a body or signature, but not when `use a::f;` names it through module `a`, nor for macros: there one of the two is taken.
 - Diagnostics are minimal and there is no borrow checking.
 

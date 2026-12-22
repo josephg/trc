@@ -17,7 +17,7 @@ work on integers, and programs that use nothing of this should not pay.
 | Bodies of core and of derives | read when something refers to them, as those of an image will be | [M] the median crate uses 168 names of std |
 | Inference | one pass stays. Two changes were needed | [M] 82 of 89 patterns; the other 7 lack a feature, none lacks inference |
 | Inlining | on IR, per instance, of kept bodies: fns of core, derived fns, closures, `#[inline]`. **Not** all small fns | [M] below; all small fns costs 4 times the compile time |
-| Where core lives | text inside the compiler until images are merged, then an image | [M] text costs 1.0-1.1 ms per program that uses it |
+| Where core lives | an image below every crate | [M] 0.05 ms per program; as text it was 1.0-1.1 |
 
 ## 1. Lang items and lowering
 `collect.rs` turns the attribute into an index, `G::lang` holds fn, trait or type per index. Lowering is in `core/src/ops.rs`:
@@ -127,10 +127,9 @@ slice, integer and `mem`/`ptr` methods; then alloc (`Box`, `Vec`, `String`, `Rc`
 bitreverse rotate_left rotate_right three_way_compare`, `copy copy_nonoverlapping write_bytes read_via_copy write_via_move compare_bytes`, `offset arith_offset ptr_offset_from ptr_offset_from_unsigned`, `transmute discriminant_value`,
 `unreachable assume likely unlikely cold_path type_id`.
 
-**Where it lives.** Now: a crate loaded by `load.rs` as one more file; `core`, `std` and `alloc` all name it. Text costs 10.8M instructions, about 1 ms, per program (18.7M to 29.5M for an empty one): lexing, collecting, signatures.
-So it is only loaded if needed: `core_named` looks for `std::`, or `Option`, `Result`, `Iterator`, `PartialEq` used as a type or trait that the program does not define. If that says no and there is an error, all starts again with core. A wrong guess costs time only.
-The scan costs 0.8-1.1% of instructions in the benchmark programs. **All this is temporary**: with core as an image (design/crates.md) loading is cheap and there is nothing to guess. The image must hold the table of lang items, the module of the prelude and its
-macros, what derives and `lang` add to traits, types and fns, and bodies that are made on demand; derived fns have no tokens.
+**Where it lives.** In an image below every crate, see "Our core" in crates.md. `core`, `std` and `alloc` all name it. It costs a program that does not use it 0.05 ms, one that does no more than its bodies. Is it the crate being compiled? Then `lang` attributes count and `lang_items` fills
+`G::lang` and `G::prel`, which the image keeps. `g.in_core(module)` asks whether something is of it. After a change of `core.rs` nothing has to be done: the hash of the compiler changes, and with it the name of the image. Check all of it, not only what programs use, with
+`derust --crate-type lib --crate-name core core/src/lib/core.rs -o FILE`.
 
 **`wasmrt.rs`** is not part of it. It is what libc is elsewhere (`malloc`, `memcpy`, `write`): C names, one target. Later it is a crate of its own beside core, like `compiler_builtins`, through the same mechanism: bodies on demand, in the image of the wasm target. Core must not refer to
 it, since on the other targets the same names come from the system.
@@ -194,10 +193,10 @@ Each step ends with `check.sh` on three targets, `core.sh`, new reject tests, fu
 | 4, done but for `#[default]` and bounds with projections | Derives as IR | derived against text of rustc's expansion, `minigen` | 0 |
 | 5 | Items and `use` in fns, `const fn` (`ceval` over kept bodies, limit on steps), `impl Trait` in arguments (a hidden parameter), then in results | `pat.py` 89 of 89, upstream `tests/ui` | [I] below 0.5%; fns with items inside need a look ahead in `collect` |
 | 6 | Inliner rewritten: three passes, `#[inline]`, callers and callees with drops, wasm from the start | all tests with and without it give the same output, `runs.py` | 0 if nothing is to be inlined |
-| 7, now next | Core as an image; the guess and the restart go | `split.sh` | wins about 1 ms where core is used, and the 1% of the scan |
+| 7, done | Core as an image; the guess and the restart are gone | `split.sh` | wins about 1 ms where core is used, and the 1% of the scan |
 | 8 | `?Sized`, then `Box`, `Vec`, `String` | | bodies with `?Sized` only |
 
-The order is now 7, 8, and 5 as others get to it; 6 after `Vec`, when drops in inlined fns can be tested.
+The order is now 8, and 5 as others get to it; 6 after `Vec`, when drops in inlined fns can be tested.
 
 **A benchmark: `r100i`, `r1mi`.** `minigen --profile real --core`, all rates per 1000 lines as counted, everything else as in r100:
 `?` 28.6 instead of `match` and `return` (2.4% of them with a real `From`); 13.9 calls on iterators, of them `map` 4, `enumerate`/`zip`/`rev`/.. 3, `collect` 0.7, `sum`/`fold` 0.3; closures 9.2; of `for` loops 17% over integer ranges, the rest over slices, adapters and parameters;

@@ -859,6 +859,51 @@ What went wrong in it, for whoever writes the real one:
 - *Derives as text*: 20% of r100 at the rate of real code.
 - *Error types of `?` taken as equal if unknown*: rejects valid closures.
 
+## 36. Several crates, images, core as an image
+Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
+
+**Single files pay** for the new layer below them (f301351, with core in an image, against fe218ae with core as text; medians of 30, %):
+
+| | r100 | r1m | k100 | m1 | r100m |
+|---|---|---|---|---|---|
+| `-j 1` | +3.2 | +2.4 | +2.9 | +3.4 | +2.9 |
+| `-j 8` | +2.7 | +0.8 | +3.0 | +0.5 | +1.7 |
+
+This is more than the 1-2% that were the goal. Counted for m1 at `-j 1`: user instructions +1.1%, page faults equal, user cycles +5%. The same binary with `--no-core` runs 1% fewer instructions than main and still takes 3% more cycles. So the larger part seems to be the layout of the
+code, which changes from build to build: the build before (456e3d6 against d49ade6) had +0.6% on m1 and +1.0% on r1m at `-j 1`. Not proven; no build with another layout was tried. The crates alone, before core came in (f34e6ce against e77ea7b): +0.9 to 1.4% at `-j 1`, +0.1 to 2.7% at `-j 8`.
+
+**What core below everything cost at first**: 4-6%. Found and removed:
+- *Tokens lost their huge pages* (`-j 1`): the reservation started with those of the image. 6,700 more page faults on m1, 9 ms. Now the first token of the program is on the start of a huge page.
+- *One struct with a bound* (`FlatMap<I, U: IntoIterator, F>`) made the check of all types in signatures necessary, 2 ms on m1, 4 on r1m. Now it is noted whether a type with bounds is applied at all.
+- What did not matter: mapping the image. `setup` takes the same 0.2 ms (`-j 1`) and 0.4 ms (`-j 8`) with and without core.
+
+An empty program: 0.65 ms with core below it, 0.59 with `--no-core` (Mac, plain build). As text, core cost 1.0-1.1 ms.
+
+**Programs of several crates** (`tools/cratebench.py`, f301351, whole processes started from Python, minimum of 7, ms):
+
+| | `-j 1` | `-j 8` |
+|---|---|---|
+| `fn main() {}` | 1.3 | 1.4 |
+| one line, calls one fn of a library of 1.5M lines | 1.7 | 3.4 |
+| calls all of that library | 303 | 67 |
+| makes the library (136-142 MB) | 376 | 126 |
+| 8 crates of 45K lines, each uses all before it: first / last library | 14 / 39 | 7 / 25 |
+| the program on top | 70 | 20 |
+| all nine one after the other (153-178 MB of libraries) | 277 | 151 |
+| the 8 crates do not use each other: program, first time (makes the common image) | 211 | 118 |
+| the same again | 70 | 20 |
+
+- The last of the chain takes 3 times as long as the first, because it writes all below it again. That is the price of "one image has everything". With std (17 MB) below each crate of a large tree this will show. Ways out: sections that name a place in the file of the image below, or files that share blocks.
+- A library is only checked, its bodies are compiled in the program that uses them. So a workspace compiles a body once per program, not per crate; a second program does the work again.
+
+**Correctness.** Each test of the suite as library and driver behaves as the whole program does (`tools/split.py`, 508 on the Mac, 509 on leaf, 259 on wasip1, no exceptions). Programs are the same for every `-j` and both hosts; the images are not above `-j 1` (symbols are numbered by schedule).
+
+**tests/ui** (with `--shim`, aux crates now built): 6,305 of 18,682 relevant pass (1fc6c03).
+
+**Found by the way**
+- 305 tests with auxiliary crates showed checks that are missing in general and were hidden by "no crates": E0277 for `[NonCopy; n]`, order and number of generic parameters, E0659 in imports, E0200.
+- A pattern of a private field: `exh.rs` compared a visibility that still had a flag in it. Only `split.py` saw it.
+
 ## 37. Features without library design (branch `surface`)
 Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_surface`, `tests/reject_surface`. Cost: M user instructions at `-j 1`, PGO, leaf, against the commit before.
 

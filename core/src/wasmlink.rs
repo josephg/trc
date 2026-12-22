@@ -21,14 +21,15 @@ fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
 pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
-    let lit = *g.nstr1 as usize;
+    let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = g.fnobjs.lock().unwrap();
-    let Order { all, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+    let o = order(g, cgs, batches, insts, &fnobjs);
+    let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs).into_iter().map(|f| f as usize).collect();
+    let Order { all, lits, ipos } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.
-    let rt: Vec<usize> = (0..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
+    let rt: Vec<usize> = (g.base.fns as usize..g.fns.len()).filter(|&f| g.modules[g.fns[f].module as usize].parent == *g.files.rt).collect();
     let find = |n: &str| rt.iter().copied().find(|&f| g.fns[f].body != 0 && g.link_name(&g.fns[f]) == n);
-    let ext: Vec<usize> = (NBF as usize..g.fns.len()).filter(|&f| g.fns[f].body == 0 && g.fns[f].tr == 0 && g.fns[f].import & crate::attr::OWN == 0).collect();
     let mut fidx = vec![0u32; g.fns.len()];
     let outside: Vec<usize> = ext.iter().copied().filter(|&f| { let n = g.link_name(&g.fns[f]); find(n).is_none() && !OWN.contains(&n) }).collect();
     let mut imports: Vec<(&str, usize)> = vec![];
@@ -51,15 +52,15 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
         first.push(base + (OWN.len() + sigs.len()) as u32);
         let c = &cgs[b.worker as usize];
         let (x, y) = (c.fns.partition_point(|f| f.0 < b.start), c.fns.partition_point(|f| f.0 < b.end));
-        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 && !g.is_lazy(f as usize) { fidx[f as usize] = n; n += 1; } } }
+        if i < batches.len() { let mut n = first[i]; for f in b.f0..b.f1 { let q = &g.fns[f as usize]; if q.body != 0 && q.np == 0 { fidx[f as usize] = n; n += 1; } } }
         sigs.extend(c.fns[x..y].iter().map(|f| f.1));
     }
     for &f in &ext { let n = g.link_name(&g.fns[f]); if let Some(x) = find(n) { fidx[f] = fidx[x]; } else if let Some(i) = OWN.iter().position(|x| *x == n) { fidx[f] = base + i as u32; } }
-    for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.import & crate::attr::OWN != 0 {
+    if *g.direct == u32::MAX { for f in NBF as usize..g.fns.len() { let x = &g.fns[f]; if x.body == 0 && x.import & crate::attr::OWN != 0 {
         let y = x.import & !crate::attr::OWN;
         if imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
         fidx[f] = fidx[y as usize];
-    } }
+    } } }
     let help = [base, find(HELP[1]).map_or(0, |f| fidx[f]), find(HELP[2]).map_or(0, |f| fidx[f])];
     let func = |t: u32| if t & RINST != 0 { first[ipos[(t & (RINST - 1)) as usize] as usize] } else { fidx[t as usize] };
     // Fns whose address is taken, in the order of the code; 0 is not a fn.
@@ -86,10 +87,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let mut at = STACK;
     let mut zeros = vec![];
-    for i in (1..lit).chain(lits.iter().copied()) {
+    for i in (start..lit).chain(lits.iter().copied()) {
         if oaddr[i] != 0 { continue; }
         let o = ob(i);
-        if i < lit && o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; }
+        if (i < lit || o.var) && zero(o) { zeros.push(i); continue; }
         at = a(at, o.align.max(1) as usize); oaddr[i] = at as u32; at += o.bytes.len();
     }
     let dend = at;

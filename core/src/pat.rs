@@ -122,7 +122,7 @@ impl Fx<'_> {
                 k::INT | k::INTBIG | k::CHAR | k::BYTE if one(self, q + 1) => (1, t),
                 k::MINUS if self.g.tok(q + 1) & 63 == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
                 k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
-                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) => {
+                k::IDENT | k::KW if t & 63 == k::IDENT || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) => {
                     let p = std::mem::replace(&mut self.p, q);
                     let v = self.scope[(t >> 6) as usize];
                     self.scope[(t >> 6) as usize] = 0;
@@ -148,7 +148,7 @@ impl Fx<'_> {
     /// The kind of a type that is some float.
     fn fkind(&self, ty: Ty) -> u8 { match self.kind(ty) { 0 => KF64, k => k } }
     fn patlit1(&mut self, ty: Ty) -> i128 {
-        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER) {
+        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) {
             let q = self.p;
             match self.path() {
                 P::Def(_, v) if dk(v) == d::CONST => {
@@ -242,7 +242,7 @@ impl Fx<'_> {
                 if self.p != end { self.err("expected `)`"); }
                 self.p += 1;
             }
-            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
+            k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH if match t & 63 { k::PATH => !self.at_mac_path(), k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..), k::NTO => self.nt_kind() == fr::PATH, _ => true } => {
                 let start = self.p;
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), _ => { fail(start, "expected pattern") } };
                 let nx = self.t() & 63;
@@ -334,7 +334,7 @@ impl Fx<'_> {
         }
         self.p += 1;
         let u = self.t();
-        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE);
+        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO) && u & 63 != k::KW || u & 63 == k::KW && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
         if !ends && t == k::DOT2EQ { fail(self.p - 1, "inclusive range with no end"); }
         let hi = ends.then(|| self.patval(e.ty));
         if !(is_int(ty) || ty == t::CHAR || is_float(ty) || ty & LOCAL != 0) { fail(start, "only `char` and numeric types are allowed in range patterns"); }
@@ -541,7 +541,7 @@ impl Fx<'_> {
     fn const_val(&mut self, c: usize, own: Ty, tk: u32, want: Ty) -> (Ty, Cv) {
         let g = self.g;
         if g.consts[c].np == 0 {
-            if g.consts[c].state != 2 { crate::ceval::eval(g, c); }
+            crate::ceval::need(g, c);
             let c = &g.consts[c];
             return (c.ty, if c.scalar { Cv::Num(c.val as i128) } else { Cv::At(c.obj, 0) });
         }

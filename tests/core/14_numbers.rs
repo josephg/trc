@@ -22,7 +22,7 @@ fn main() {
     u(ord(Some(Q(1, -5).cmp(&Q(1, 5))))); u(Q(1 << 100, 0).max(Q(5, 5)).0); u((3u128).max(1 << 65)); f(big(&[1.0, 5.5, -3.0])); u(big(&[1, 1 << 90, 3u128]));
     u((V::A(1.0) == V::A(1.0)) as u128 * 100 + (V::B { t: 5 } == V::B { t: 6 }) as u128 * 10 + (V::C.clone() == V::C) as u128);
     let mut s = 0i128; for x in -5i128..20 { s = s * 3 + x; } for x in (0..=3u128).rev() { s += x as i128; } u(s as u128);
-    f([0.1, 0.2, 0.3].iter().sum::<f64>()); f([1.5f32, 2.5].iter().map(|x| x * 2.0).sum::<f32>() as f64); u((1..=30u128).sum()); f(f64::from(1.5f32) + f64::from(7u8) + f64::from(-3i32)); u(i128::from(-5i64) as u128 + u128::from('a')); let w: u128 = 5u32.into(); u(w);
+    f([0.1, 0.2, 0.3].iter().sum::<f64>()); f([1.5f32, 2.5].iter().map(|x| x * 2.0).sum::<f32>() as f64); u((1..=30u128).sum()); f(f64::from(1.5f32) + f64::from(7u8) + f64::from(-3i32)); u((i128::from(-5i64) + 97) as u128); u(u128::from('a')); let w: u128 = 5u32.into(); u(w);
     let mut a = [1.0f64; 3]; a[1] += 2.0; a[2] *= &4.0; a[0] -= a[1] / a[2]; a[1] %= 2.0; for x in &a { f(*x); } let r = &a[0]; f(r * 2.0 + *r - -r); let k = &(1u128 << 70); u(k + k); u(!k >> 3);
     let mut h = H(7); std::hash::Hash::hash(&Q(1 << 70, -1), &mut h); u(std::hash::Hasher::finish(&h) as u128); let o: Option<f64> = Some(2.5); f(o.map(|x| x * x).unwrap_or(0.0)); let e: Result<i128, f32> = Err(1.0); u(e.unwrap_or(-3) as u128);
     match p { P { x, y: 2, .. } if x < 1.5 => f(x), _ => f(0.0) } let t = (1.0, 2i128); u((t < (1.0, 3)) as u128); u(ord((2.0, 1).partial_cmp(&(1.0, 1))));

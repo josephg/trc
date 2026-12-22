@@ -67,7 +67,12 @@ def flags(t):
             i += 1; x += ('' if len(x) == 2 else '=') + l[i]
         i += 1
         if x.startswith('--cfg'): out += ['--cfg', x[6:].strip("'").replace("\\\"", '"')]
-        elif x.startswith('--crate-type'): (t.need.add('crates without main (libraries)') if 'lib' in x and 'dy' not in x and 'c' not in x[12:].replace('crate', '') else None) if 'bin' not in x else None
+        elif x.startswith('--crate-type'):
+            if x[13:] in ('lib', 'rlib'): out += ['--crate-type', 'lib']
+            elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
+        elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate']): pass # `auxiliary` names them all
+        elif x.startswith('--crate-name'): out.append(x)
+        elif x.startswith('-Cmetadata'): out.append(x)
         elif x == '--test': t.need.add('--test (test harness)')
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic)', x) or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
@@ -148,11 +153,12 @@ def run(cmd, cwd, sec, env=None):
     rd = lambda f: open(f, 'rb').read(1 << 20)
     return r, rd(o), rd(e)
 
-def compile_(t, src, args, sec=10):
+def compile_(t, src, args, sec=10, out=None):
     """('ok' | 'error' | 'crash' | 'hang', message, line or None, column, file)"""
-    try: os.remove(os.path.join(A.dir, 'prog'))
+    out = out or os.path.join(A.dir, 'prog')
+    try: os.remove(out)
     except FileNotFoundError: pass
-    r, o, e = run([A.cc, src, '-o', os.path.join(A.dir, 'prog'), '-j', '1'] + (['--target', A.target] if A.cross else []) + A.cc_args + args, os.path.dirname(src), sec)
+    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + A.cc_args + args, os.path.dirname(src), sec)
     e = e.decode('utf-8', 'replace'); first = e.strip().split('\n')[0]
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
@@ -165,8 +171,45 @@ def compile_(t, src, args, sec=10):
 DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|\bCommand\s*::\s*new\b|\bfork\s*\(|\bexecv|\bkill\s*\(|std::fs|\bsetrlimit\b|\bremove_dir')
 SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
 MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
-def judge(t, src, args):
+def auxiliary(t, shim):
+    """Builds the crates that a test needs. (their options, None) or (None, (status, message))"""
+    d = os.path.join(A.dir, 'aux'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
+    done = {}
+    def build(t, top):
+        out = []
+        for x in t.d['aux-build'] + t.d['aux-crate']:
+            alias, _, f = x.rpartition('='); alias = alias.split(':')[-1]
+            p = os.path.normpath(os.path.join(top, f.strip()))
+            if p not in done:
+                done[p] = None; u = load(p, f, t.rev if t.rev and re.search(r'//@\s*revisions:.*\b' + re.escape(t.rev) + r'\b', open(p, errors='replace').read()) else None); u.need = set(); args = flags(u)
+                if u.d['proc-macro'] or re.search(r'crate_type\s*=\s*"proc-macro"|^\s*extern crate proc_macro', u.src, re.M): return ('gap', 'proc macros')
+                if u.skip: return ('skip', u.skip)
+                m = re.search(r'^\s*#!\[crate_name\s*=\s*"(\w+)"', u.src, re.M); name = m.group(1) if m else os.path.basename(p)[:-3].replace('-', '_')
+                deps = build(u, top)
+                if isinstance(deps, tuple): return deps
+                # rustc finds those built before in the same directory
+                deps = sum((['--extern', '='.join(x)] for x in done.values() if x and x[0] != name), []) + deps
+                src = p
+                if shim:
+                    import upstream_shim
+                    new = upstream_shim.apply(u.src)
+                    if new is not None: src = os.path.join(d, f'shim{len(done)}.rs'); open(src, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
+                lib = os.path.join(d, f'{len(done)}-{name}')
+                kind, msg, line, *_ = compile_(u, src, args + ['--crate-type', 'lib', '--crate-name', name] + deps, out=lib)
+                if kind != 'ok': return ('gap' if kind == 'error' else 'wrong-' + kind, f'in {os.path.basename(p)}: {msg}')
+                done[p] = (name, lib)
+            if done[p] is None: return ('gap', 'crates in a circle')
+            out += ['--extern', f'{alias or done[p][0]}={done[p][1]}']
+        return out
+    try: r = build(t, os.path.join(os.path.dirname(t.path), 'auxiliary'))
+    except (OSError, IndexError) as e: return None, ('gap', f'other crates: {e}')
+    return (None, r) if isinstance(r, tuple) else (r, None)
+def judge(t, src, args, shim=False):
     """(status, message)"""
+    if t.d['aux-build'] or t.d['aux-crate']:
+        ext, bad = auxiliary(t, shim)
+        if bad: t.where = (None, 0); return bad
+        args = args + ext
     kind, msg, line, col, file = compile_(t, src, args)
     t.where = (line, col)
     if kind == 'crash': return 'wrong-crash', msg
@@ -262,7 +305,7 @@ def case(path, name, rev):
         t.mode = t.mode or 'run-pass'; t.edition = '2021'
         if A.kind == 'miri': t.flags += ['--cfg', 'miri']
     t.need = set(); args = flags(t); gates(t, *UN)
-    if t.d['aux-build'] or t.d['aux-crate'] or t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
+    if t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
     if t.d['proc-macro']: t.need.add('proc macros')
     if 'needs-unwind' in t.d: t.need.add('unwinding (catch_unwind, drops after a panic)')
     if t.mode == 'any':
@@ -285,7 +328,7 @@ def case(path, name, rev):
         new = upstream_shim.apply(t.src)
         if new is not None:
             open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
-            s2, m2 = judge(t, p, args)
+            s2, m2 = judge(t, p, args, True)
             if s2 != 'gap': st, msg = ('shim', '') if s2 == 'pass' else (s2, 'with shim: ' + m2)
             else: msg += '  || ' + m2; t.shimmed = m2
     return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition
@@ -448,7 +491,7 @@ def suite(a, s):
         old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):
             l = [(r[0], old.get(r[0], 'gap'), r[1], r[2]) for r in res if f(old.get(r[0], 'gap'), r[1])]
-            print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:40 if title == 'worse' else 10]]
+            print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:300 if title == 'worse' else 10]]
 
 def rustc(a, top, r):
     name, _, rev = r[0].partition('#'); f = os.path.join(top, name + '.rs'); d = os.path.join(a.tmp, 'rustc'); os.makedirs(d, exist_ok=True)
