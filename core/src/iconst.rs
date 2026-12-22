@@ -129,7 +129,7 @@ impl Fx<'_> {
         let mark = self.undo.len();
         let mut hid: Vec<(u32, u32)> = vec![];
         for i in 0..mark { let n = self.undo[i].0; if n as usize != mac && !hid.iter().any(|h| h.0 == n) { hid.push((n, replace(&mut self.scope[n as usize], 0))); } }
-        let (ty, known) = self.const_expr(want, one);
+        let (ty, known) = self.const_expr(want, one, !one);
         let ty = if one { ty } else { want };
         for (n, v) in hid { self.scope[n as usize] = v; }
         let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op == op::NOP));

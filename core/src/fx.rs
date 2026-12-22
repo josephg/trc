@@ -3684,14 +3684,14 @@ impl<'g> Fx<'g> {
         if calls || self.b.locals.iter().any(|l| holds(l.ty)) { fail(tk, "the size for values of type `Self` cannot be known: `Self: Sized` is needed"); }
     }
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
-    pub fn const_init(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, false).1 }
-    /// Reads an expression into local 0, or if `one` an operand, for which `ty` is but a hint. Returns its type, and the value if that is a known number.
-    fn const_expr(&mut self, ty: Ty, one: bool) -> (Ty, Option<i64>) {
+    pub fn const_init(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, false, false).1 }
+    /// Reads an expression into local 0, or if `one` an operand, for which `ty` is but a hint, or just a `block`. Returns its type, and the value if that is a known number.
+    fn const_expr(&mut self, ty: Ty, one: bool, block: bool) -> (Ty, Option<i64>) {
         (self.d.ext, self.d.lim) = (self.dr, 0);
         self.holes = true;
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
-        let e = if !one { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
+        let e = if block { self.primary(ty, d) } else if !one { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
         let e = if one { self.b.locals[0].ty = e.ty; e } else { self.coerce(e, ty) };
         let e = self.rv(e);
         self.leave(0);

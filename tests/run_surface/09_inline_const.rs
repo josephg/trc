@@ -17,5 +17,6 @@ fn main() {
     let v: u8 = const { 200 + 50 }; w(v as i32); let x = const { 3 }; let y: i64 = x; w(y as i32); let t = const { (1u8, 2, 'c') }; w(t.1 + t.0 as i32);
     let d = const { D(77) }; let c = || const { 6 } + 1; w(c()); const { () } let z = const { &&9 }; w(**z);
     let q: Option<u8> = const { None }; w(q.is_none() as i32); let p: fn(i32) = const { w }; p(12);
-    while const { false } {} let arr = [const { 7u16 }; 4]; w(arr[3] as i32);
+    w(ops(64)); while const { false } {} let arr = [const { 7u16 }; 4]; w(arr[3] as i32);
 }
+fn ops(x: i32) -> i32 { x / const { 4 } / 2 + 3 * const { 5 } - const { 1 } }
