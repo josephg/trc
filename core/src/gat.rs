@@ -2,6 +2,9 @@
 //! `Tk::Proj` are a pair: those of the trait, and a tuple of the type's own (`G::own_split`). Its parameters come behind those of the trait or impl.
 use super::*;
 
+/// In `binds`: with the name, `Item: Bounds`, and the type is where they are.
+pub(super) const LATER: u32 = 1 << 31;
+
 impl Fx<'_> {
     /// The arguments `<..>` at the cursor of associated type `it`, whose trait has the arguments `a`: those of `Tk::Proj`.
     #[inline]
@@ -75,8 +78,28 @@ impl Fx<'_> {
             match t & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => q += t >> 6, k::GE | k::SHREQ | k::EOF | k::SEMI => return None, _ => {} }
             q += 1;
             // Below 0: the end of the list around it.
-            if d <= 0 { return (d == 0 && self.g.tok(q) == k::EQ).then_some(q); }
+            if d <= 0 { return (d == 0 && matches!(self.g.tok(q), k::EQ | k::COLON)).then_some(q); }
         }
+    }
+    /// `Item: Bounds` in the arguments of a trait, from the bounds: they are read by `bounds_at` once the trait is known.
+    #[cold]
+    pub(super) fn later_bounds(&mut self, name: u32, own: Ty) {
+        self.used = true; self.binds.push((name | LATER, self.p, own));
+        let mut d = 0;
+        loop {
+            let t = self.t();
+            match t & 63 { k::COMMA | k::GT | k::GE | k::SHREQ if d == 0 => return, k::SHR if d < 2 => { self.half = d == 1; return; } k::EOF | k::SEMI => self.err("expected `>`"), k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => self.p += t >> 6, _ => {} }
+            self.p += 1;
+        }
+    }
+    #[cold]
+    pub(super) fn bounds_at(&mut self, it: u32, a: Ty, at: u32, out: &mut Vec<Bound>, tk: u32) {
+        let me = self.proj(it, a, tk);
+        let old = (self.p, self.half, self.halfo, self.sized);
+        (self.p, self.half, self.halfo) = (at, false, false);
+        self.bound_list(me, out);
+        if !matches!(self.t() & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ) { self.err("expected `,` or `>`"); }
+        (self.p, self.half, self.halfo, self.sized) = old;
     }
     /// Reads the parameters and bounds of associated type `a` of trait `i`, whose parameters are in scope.
     #[cold]
