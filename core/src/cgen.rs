@@ -93,14 +93,14 @@ impl Fx<'_> {
     }
     /// An operand (`one`) or expression that must be a constant number: its type (`NEVER` for an integer of any type) and value.
     pub(super) fn const_num(&mut self, want: Ty, one: bool) -> (Ty, i64) {
-        let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true));
+        let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         let (p, checks, n0) = (self.p, self.chk.len(), self.pos());
         let e = if !one { self.expr(want, ND) } else { self.unary::<false>(want, ND) };
         let e = if want != NONE { self.coerce(e, want) } else { e };
         self.psc = psc;
-        (self.cmode, self.dr, self.holes) = old;
+        (self.cmode, self.dr, self.holes, self.kctx) = old;
         let ty = self.norm(e.ty, false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }

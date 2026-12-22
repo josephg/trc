@@ -308,10 +308,11 @@ name may occur once in a pattern, and once in a parameter list.
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
 - `!` occurs only as a fn return type; it is also the type of diverging expressions.
-- Field order, padding, enum tag size and niche use are the implementation's choice, as in rustc. Programs must not
-  observe them: `size_of` results may be used for allocation but not printed. `size_of::<T>()` must be a multiple of the
-  alignment, and an array has no extra padding. Suggested: declaration order with C alignment; enum = tag (1/2/4 bytes)
-  + union of payloads. Zero-sized types are ordinary values.
+- Layout of `repr(Rust)` types: field order and padding are the implementation's choice, but what Rust guarantees must hold:
+  `Option<T>` (and any enum of the same shape) of `&T`, `&mut T`, fn pointers, and later `Box`, `NonNull` and `NonZero*` has the size,
+  alignment and C ABI of `T`, with `None` all zero. Goal beyond that: the sizes of rustc (fields ordered by alignment, invalid values
+  of `bool`, `char`, references and enums hold the tag, also through several levels), because programs and upstream tests assert them.
+  TODO on main 7bfe82c: neither is there yet; `Option<&u8>` has 16 bytes, fields are in the order of declaration.
 - A type containing itself without indirection is an error and must be detected, not looped on. Same for cycles among
   type aliases and among consts.
 - Enum discriminants count up from 0, or from the previous explicit `= constant` plus 1. Explicit discriminants are
@@ -402,6 +403,8 @@ Places: locals, statics, `*e`, `e.f`, `e[i]`, and temporaries holding any other 
   directly under `&`/`&mut`, or be the receiver of a method call. `str` cannot be indexed or sliced.
 - A static of an `extern` block is the static of this program with that name for the linker (`no_mangle`, `export_name`, `link_name`), else one of a library that is there when the program starts; on wasm that is an error. Constants
   may take its address, not read it.
+- Imports that only code refers to that `main` does not get to are left out, so they need not exist; not on wasm, where they are imported all the same.
+- An error while a constant is evaluated is reported at the statement of its initialiser that was running.
 - `static mut` is an ordinary place. Mutability and the need for `unsafe` are unchecked.
 
 ### 6.6 Method calls
@@ -454,7 +457,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
 - A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
-- Not checked: `Sync` of statics. Missing: statics in `extern` blocks ("unsupported").
+- Not checked: `Sync` of statics.
 
 ## 8. Evaluation
 

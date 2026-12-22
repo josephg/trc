@@ -22,7 +22,9 @@ pub const HDR: usize = 0x400;
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
-    let (mut imp_names, exit) = imports(g, &externs(g, cgs, &o, &fnobjs));
+    let mut ext = externs(g, cgs, &o, &fnobjs);
+    live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
+    let (mut imp_names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut imp_names);
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let ni = imp_names.len();

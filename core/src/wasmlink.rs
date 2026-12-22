@@ -20,10 +20,12 @@ fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v
 fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !(-64..64).contains(&v) { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8 & 127); }
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
-pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let fnobjs = g.fnobjs.lock().unwrap();
     let o = order(g, cgs, batches, insts, &fnobjs);
+    // Calls that never happen need a fn of the right type all the same, so all these are imported.
+    live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
     if let Some(x) = cells(g, cgs, &o, &mut vec![]).first() { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; let k = &g.consts[c as usize]; fail(k.tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", g.link_name_of(k))); }
     let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs).into_iter().map(|f| f as usize).collect();
     let Order { all, lits, ipos } = o;
