@@ -280,7 +280,7 @@ impl Fx<'_> {
     // ------------------------------------------------------------ arguments
     /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
     #[inline]
-    pub(super) fn has_clo(&self) -> bool { self.t() & 63 == k::LC || self.at_clo() }
+    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if t & 63 == k::LP { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// The same for the token at `q`, in any number of parentheses.
@@ -323,7 +323,7 @@ impl Fx<'_> {
         loop {
             let t = g.tok(q);
             match t & 63 {
-                k::LP | k::LB | k::LC => { q += (t >> 6) + 1; due = false; continue; }
+                k::LP | k::LB | k::LC | k::NTO => { q += (t >> 6) + 1; due = false; continue; }
                 k::RP | k::EOF => { if l.last() != Some(&q) || l.len() == n + 1 { l.push(q); } l.truncate(n + 1); if l.len() == n + 1 { l[n] = q; } return l; }
                 k::COMMA => { l.push(q + 1); due = true; }
                 k::OR if due => { q += 1; while g.tok(q) != k::OR { match g.tok(q) & 63 { k::LP | k::LB | k::LC => q += g.tok(q) >> 6, k::RP | k::EOF => break, k::LT => { q = g.skip_angles(q); continue; } _ => {} } q += 1; } }
@@ -415,7 +415,7 @@ impl Fx<'_> {
                 if s.dr { s.declare(ptys[i], vals[i], true); }
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
-                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { s.push_var(nt >> 6, ptys[i], vals[i]); }
+                if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { let n = s.bsym(q, nt >> 6); s.push_var(n, ptys[i], vals[i]); }
                 else { s.bind_base = s.undo.len(); s.p = pats[i]; let b0 = s.pends(); s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
@@ -433,9 +433,9 @@ impl Fx<'_> {
         inner.clear();
         let outer = replace(&mut self.b, inner);
         let saved = (replace(&mut self.ret, ret), self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base);
-        let up = (self.incl, self.slow, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
+        let up = (self.incl, self.fast, self.vbase, { let x = self.npool.pop().unwrap_or_default(); replace(&mut self.notes, x) });
         let mark = self.undo.len();
-        (self.incl, self.slow, self.vbase) = (true, true, self.vars.len() as u32);
+        (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, (NOREF, 0, NOREF));
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
@@ -468,7 +468,7 @@ impl Fx<'_> {
         (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode), self.tagc, self.bind_base) = saved;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
-        (self.incl, self.slow, self.vbase) = (up.0, up.1, up.2);
+        (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
         let params = self.tuple(tys);
         let mut caps = Vec::with_capacity(items.len());
         let mut v = Unit;
@@ -780,7 +780,7 @@ impl Fx<'_> {
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> Ty {
         let x = self.vars[it.var as usize];
-        let e = if self.slow { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
+        let e = if self.fast == 0 { self.slow_var(it.var) } else { E { ty: x.ty, v: x.v } };
         let shift = |v: V, o: u32| match v { L(p, q) | M(p, q) => L(p, q + o), v => v };
         let mut path = vec![it.at.node];
         loop { let par = nodes[*path.last().unwrap() as usize].par; if par == NONE { break; } path.push(par); }

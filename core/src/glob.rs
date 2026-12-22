@@ -1,6 +1,6 @@
 //! Global program tables: types, items, names. Written in serial phases (or under `lock`), then
 //! read lock-free by the body workers.
-use crate::{lex::*, util::*};
+use crate::{lex::*, mac::*, util::*};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
@@ -64,6 +64,8 @@ pub mod d {
     pub const TRAIT: u32 = 10;
     /// Associated type: of a trait, index in `G::atys`; as item of an impl, the token of its value.
     pub const ATYPE: u32 = 11;
+    /// Index in `Macs::list`.
+    pub const MACRO: u32 = 12;
 }
 pub fn mkdef(k: u32, i: u32) -> Def { k << 28 | i }
 pub fn dk(x: Def) -> u32 { x >> 28 }
@@ -72,7 +74,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 #[derive(Clone, Copy)]
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
-pub struct Module { pub parent: u32, pub globs: u32 /* head of glob list + 1 */ }
+pub struct Module { pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */ }
 #[derive(Clone, Copy)]
 pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
@@ -217,6 +219,12 @@ pub struct G {
     pub main: Phase<u32>,
     pub nstr0: Phase<u32>, // range of objects created by const/static evaluation
     pub nstr1: Phase<u32>,
+    /// Number of symbols in the source.
+    pub nsym: usize,
+    /// Macros: tokens from position `x0` on are expansions, each with a `side` word. See `mac`.
+    pub x0: u32,
+    pub side: *mut u32,
+    pub mac: Box<Shared>,
 }
 unsafe impl Sync for G {}
 unsafe impl Send for G {}
@@ -320,10 +328,9 @@ impl G {
     pub fn tok(&self, i: u32) -> u32 { unsafe { *self.toks.add(i as usize) } }
     pub fn name(&self, sym: u32) -> &str {
         if sym < s::NPRE { return PRE[sym as usize]; }
-        let o = self.syms.names[..][sym as usize] as usize;
-        let mut e = o;
-        while self.src[e].is_ascii_alphanumeric() || self.src[e] == b'_' { e += 1; }
-        std::str::from_utf8(&self.src[o..e]).unwrap()
+        let l = self.lit(sym);
+        let e = l.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap();
+        std::str::from_utf8(&l[..e]).unwrap()
     }
 
     // ---- types
@@ -895,7 +902,7 @@ impl G {
     }
 
     // ---- names
-    fn is_visible(&self, vis: u32, mut from: u32) -> bool { while from != vis { if from == 0 { return false; } from = self.modules[from as usize].parent; } true }
+    pub fn is_visible(&self, vis: u32, mut from: u32) -> bool { while from != vis { if from == 0 { return false; } from = self.modules[from as usize].parent; } true }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
     pub fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def {
@@ -942,7 +949,7 @@ impl G {
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(&self.src, self.syms.names[sym as usize] as usize); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false }) });
         (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
     }
 }
@@ -955,16 +962,21 @@ impl std::ops::Index<std::ops::RangeFull> for VArr<u32> { type Output = VArr<u32
 
 // ---------------------------------------------------------------- item collection
 /// Walks item tokens, skipping bodies via bracket partners, and fills the global tables.
-pub struct Collect<'g> { pub g: &'g G, pub p: u32, pub m: u32 }
-impl Collect<'_> {
+pub struct Collect<'g> { pub g: &'g G, pub p: u32, pub m: u32, /// Only if there are macros.
+    pub x: Option<Box<X<'static>>>, pub late: Vec<Late> }
+impl<'g> Collect<'g> {
+    pub fn new(g: &'g G, p: u32, m: u32) -> Self { Collect { g, p, m, x: None, late: vec![] } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
     fn eat(&mut self, t: u32) -> bool { let r = self.t() == t; self.p += r as u32; r }
     fn want(&mut self, t: u32, what: &str) { if !self.eat(t) { fail(self.p, format!("expected {what}")); } }
     fn ident(&mut self) -> u32 { let t = self.t(); if t & 63 != k::IDENT { fail(self.p, "expected identifier"); } self.p += 1; t >> 6 }
+    /// Skips `! (..)`, or the type `!`.
+    #[cold]
+    fn skip_call(&mut self) { if self.g.tok(self.p - 1) & 63 == k::MACID { self.p += 1; self.skip_group(); } else { self.p += 1; } }
     fn skip_group(&mut self) { self.p += (self.t() >> 6) + 1; }
-    /// Skips attributes; returns the traits derived, as in `Adt::derive`.
+    /// Skips attributes; returns the traits derived, as in `Adt::derive`, and `USED` or `EXPORTED`.
     pub fn attrs(&mut self) -> u8 {
         let mut r = 0;
         while self.t() == k::HASH {
@@ -973,6 +985,8 @@ impl Collect<'_> {
             let end = self.p + (self.t() >> 6);
             match self.g.tok(self.p + 1) >> 6 {
                 s::ALLOW..=s::DOC => {}
+                s::MACRO_USE => r |= USED,
+                s::MACRO_EXPORT => r |= EXPORTED,
                 s::DERIVE => for q in self.p + 3..end - 1 { let t = self.g.tok(q); if t == tok(k::IDENT, s::CLONE) { r |= 1 << CLONE; } else if t == tok(k::IDENT, s::COPY) { r |= 1 << COPY; } else if t != k::COMMA { fail(q, "unsupported derive"); } }
                 _ => fail(self.p + 1, "unsupported attribute"),
             }
@@ -994,6 +1008,8 @@ impl Collect<'_> {
     }
     fn define(&mut self, owner: u32, sym: u32, ty: Def, val: Def, vis: u32) {
         let e = self.g.names.get_mut().slot(owner, sym);
+        // An import may turn out to be one of a macro only.
+        if (dk(e.ty) == d::IMPORT && ty != 0 || dk(e.val) == d::IMPORT && val != 0) && self.g.syms.macs.load(Relaxed) { if ty != 0 { e.ty = 0; } if val != 0 { e.val = 0; } }
         if ty != 0 { if e.ty != 0 { fail(self.p, format!("`{}` is defined multiple times", self.g.name(sym))); } e.ty = ty; e.tvis = vis; }
         if val != 0 { if e.val != 0 { fail(self.p, format!("`{}` is defined multiple times", self.g.name(sym))); } e.val = val; e.vvis = vis; }
     }
@@ -1009,32 +1025,35 @@ impl Collect<'_> {
     fn skip_where(&mut self) { if self.t() == kw(s::WHERE) { while !matches!(self.t() & 63, k::LC | k::SEMI) { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if matches!(self.t() & 63, k::LP | k::LB) { self.p += self.t() >> 6; } self.p += 1; } } }
     pub fn items(&mut self, end: u32) { while self.p < end { let t = self.t(); if t & 63 == k::GAP { self.p += t >> 6; } else { self.item(); } } }
     fn skip_to_semi(&mut self) { loop { match self.t() & 63 { k::SEMI => break, k::LP | k::LB | k::LC => self.skip_group(), k::EOF => fail(self.p, "expected `;`"), _ => self.p += 1 } } self.p += 1; }
-    fn item(&mut self) {
-        let derive = self.attrs();
-        if derive & 3 == 1 << COPY { *self.g.hc.get_mut() = true; }
+    pub fn item(&mut self) {
+        let first = self.p;
+        let flags = self.attrs();
+        if flags & 3 == 1 << COPY { *self.g.hc.get_mut() = true; }
         let start = self.p;
         let vis = self.vis();
         let g = self.g;
         let mut t = self.t();
         if t == kw(s::UNSAFE) && matches!(g.tok(self.p + 1), x if x == kw(s::TRAIT) || x == kw(s::IMPL)) { self.p += 1; t = self.t(); }
-        if t & 63 != k::KW { fail(self.p, "expected item"); }
+        if t & 63 != k::KW { if self.p == start && self.at_mac() { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         self.p += 1;
         match t >> 6 {
             s::MOD => {
                 let n = self.ident();
                 if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                 let end = self.p + (self.t() >> 6);
-                let id = g.modules.push(Module { parent: self.m, globs: 0 });
+                let id = g.modules.push(Module { name: n, parent: self.m, globs: 0 });
                 self.define(self.m, n, mkdef(d::MOD, id), 0, vis);
                 let old = std::mem::replace(&mut self.m, id);
+                let scope = self.scope();
                 self.p += 1; self.items(end); self.p = end + 1; self.m = old;
+                if flags & USED == 0 { self.leave_scope(scope); }
             }
             s::USE => { self.use_tree(vec![], vis); self.want(k::SEMI, "`;`"); }
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
                 self.eat(kw(s::EXTERN)); if self.t() & 63 != k::STR { fail(self.p, "expected ABI string"); } self.p += 1;
                 if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                 let end = self.p + (self.t() >> 6); self.p += 1;
-                while self.p < end { self.attrs(); let vis = self.vis(); self.want(kw(s::FN), "`fn`"); let (n, f) = self.func(1); self.define(self.m, n, 0, f, vis); }
+                self.extern_items(end);
                 self.p = end + 1;
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let (n, f) = self.func(0); if n == s::MAIN && self.m == 0 { *g.main.get_mut() = di(f) as u32; } self.define(self.m, n, 0, f, vis); }
@@ -1043,7 +1062,7 @@ impl Collect<'_> {
                 let id = g.adts.len() as u32;
                 let isen = t == kw(s::ENUM);
                 let ty = g.new_ty(if isen { Tk::Enum(id) } else { Tk::Struct(id) }, 0);
-                let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, derive, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0 };
+                let mut a = Adt { name, module: self.m, tok: self.p, ty, fields: 0, nfields: 0, kind: 3, tag: 0, derive: flags & 3, variants: g.variants.len() as u32, nvariants: 0, gt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0 };
                 let td = mkdef(d::TYPE, ty);
                 if isen {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
@@ -1074,15 +1093,12 @@ impl Collect<'_> {
                 let (gt, _) = self.skip_generics();
                 let ty_tok = self.p;
                 let mut for_tok = 0;
-                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } self.p += 1; }
-                let end = self.p + (self.t() >> 6); self.p += 1;
+                while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() == kw(s::FOR) { for_tok = if for_tok == 0 { self.p } else { for_tok }; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
+                let end = self.p + (self.t() >> 6);
+                if self.waits() { self.p = end + 1; return self.wait(first); }
+                self.p += 1;
                 let mut items = vec![];
-                while self.p < end {
-                    self.attrs(); self.vis();
-                    if self.eat(kw(s::FN)) { items.push(self.func(0)); continue; }
-                    if self.eat(kw(s::TYPE)) { let n = self.ident(); self.want(k::EQ, "`=`"); items.push((n, mkdef(d::ATYPE, self.p))); self.skip_to_semi(); continue; }
-                    if self.eat(kw(s::CONST)) { items.push(self.konst(0)); } else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); items.push(self.func(0)); }
-                }
+                self.impl_items(end, &mut items);
                 self.p = end + 1;
                 g.impls.get_mut().push(Impl { module: self.m, gt, ty_tok, for_tok, items });
             }
@@ -1091,37 +1107,61 @@ impl Collect<'_> {
                 let id = g.traits.len() as u32;
                 let mut a = Trait { name, module: self.m, gt, tok: self.p, np: n + 1, f0: g.fns.len() as u32, nf: 0, c0: g.consts.len() as u32, nc: 0, t0: g.atys.len() as u32, nt: 0, b0: 0, ns: 0, nb: 0, state: 0, sized: false };
                 while self.t() & 63 != k::LC { if self.t() == k::EOF { fail(self.p, "expected `{`"); } self.p += 1; }
-                let end = self.p + (self.t() >> 6); self.p += 1;
-                while self.p < end {
-                    self.attrs();
-                    let (nm, x);
-                    if self.eat(kw(s::TYPE)) {
-                        nm = self.ident(); x = mkdef(d::ATYPE, g.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0 }));
-                        if !matches!(self.t(), k::COLON | k::SEMI) { fail(self.p, "expected `:` or `;`"); }
-                        self.skip_to_semi();
-                        self.define(TROWN | id, nm, x, 0, 0);
-                    } else {
-                        if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); let c = g.consts.at(di(x)); (c.tr, c.self_ty, c.igt, c.np) = (id + 1, t::PARAM0, gt, n + 1); }
-                        else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); (nm, x) = self.func(2); let f = g.fns.at(di(x)); (f.tr, f.self_ty, f.igt) = (id + 1, t::PARAM0, gt); }
-                        self.define(TROWN | id, nm, 0, x, 0);
-                    }
-                    let n = nm;
-                    g.tsym.set(n as usize, g.titems.push(TItem { def: x, tr: id, next: g.tsym.raw_get(n) }) + 1);
-                }
+                let end = self.p + (self.t() >> 6);
+                if self.waits() { self.p = end + 1; return self.wait(first); }
+                self.p += 1;
+                self.trait_items(end, id, gt, n);
                 self.p = end + 1;
                 a.nf = g.fns.len() as u32 - a.f0; a.nc = g.consts.len() as u32 - a.c0; a.nt = g.atys.len() as u32 - a.t0;
                 g.traits.push(a);
                 self.define(self.m, name, mkdef(d::TRAIT, id), 0, vis);
                 self.define(self.m, SCOPE | id, mkdef(d::TRAIT, id), 0, vis);
             }
-            s::CONST => { let (n, c) = self.konst(0); self.mark(n); self.define(self.m, n, 0, c, vis); }
+            s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.mark(n); self.define(self.m, n, 0, c, vis); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let (n, c) = self.konst(1 + m as u8); self.define(self.m, n, 0, c, vis); }
             s::TYPE => { let n = self.ident(); self.skip_generics(); self.want(k::EQ, "`=`"); let a = g.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, self_ty: NONE }); self.define(self.m, n, mkdef(d::ALIAS, a), 0, vis); self.skip_to_semi(); }
-            _ => fail(start, "expected item"),
+            _ => { self.p = start; if self.at_mac() { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }
+        }
+    }
+    fn extern_items(&mut self, end: u32) {
+        while self.p < end {
+            let flags = self.attrs();
+            if self.t() & 63 != k::KW && self.at_mac() { self.mac(flags, false, &mut |c, e| c.extern_items(e)); continue; }
+            let vis = self.vis(); self.want(kw(s::FN), "`fn`"); let (n, f) = self.func(1); self.define(self.m, n, 0, f, vis);
+        }
+    }
+    fn impl_items(&mut self, end: u32, items: &mut Vec<(u32, Def)>) {
+        while self.p < end {
+            let flags = self.attrs(); self.vis();
+            if self.eat(kw(s::FN)) { items.push(self.func(0)); continue; }
+            if self.eat(kw(s::TYPE)) { let n = self.ident(); self.want(k::EQ, "`=`"); items.push((n, mkdef(d::ATYPE, self.p))); self.skip_to_semi(); continue; }
+            if self.eat(kw(s::CONST)) { items.push(self.konst(0)); continue; }
+            if self.t() != kw(s::UNSAFE) && self.at_mac() { self.mac(flags, false, &mut |c, e| c.impl_items(e, items)); continue; }
+            self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); items.push(self.func(0));
+        }
+    }
+    /// The items of trait `id`, which has `n` parameters at `gt`.
+    fn trait_items(&mut self, end: u32, id: u32, gt: u32, n: u32) {
+        let g = self.g;
+        while self.p < end {
+            let flags = self.attrs();
+            let (nm, x);
+            if self.eat(kw(s::TYPE)) {
+                nm = self.ident(); x = mkdef(d::ATYPE, g.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0 }));
+                if !matches!(self.t(), k::COLON | k::SEMI) { fail(self.p, "expected `:` or `;`"); }
+                self.skip_to_semi();
+                self.define(TROWN | id, nm, x, 0, 0);
+            } else {
+                if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); let c = g.consts.at(di(x)); (c.tr, c.self_ty, c.igt, c.np) = (id + 1, t::PARAM0, gt, n + 1); }
+                else if self.t() & 63 != k::KW && self.at_mac() { self.mac(flags, false, &mut |c, e| c.trait_items(e, id, gt, n)); continue; }
+                else { self.eat(kw(s::UNSAFE)); self.want(kw(s::FN), "`fn`"); (nm, x) = self.func(2); let f = g.fns.at(di(x)); (f.tr, f.self_ty, f.igt) = (id + 1, t::PARAM0, gt); }
+                self.define(TROWN | id, nm, 0, x, 0);
+            }
+            g.tsym.set(nm as usize, g.titems.push(TItem { def: x, tr: id, next: g.tsym.raw_get(nm) }) + 1);
         }
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
-        let name = self.ident();
+        let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         let c = self.g.consts.push(Konst { name, module: self.m, self_ty: NONE, tok: self.p, ty: 0, state: 0, kind, val: 0, obj: 0, scalar: false, igt: 0, tr: 0, np: 0, b0: 0, nb: 0 });
         self.skip_to_semi();
         (name, mkdef(d::CONST, c))
@@ -1132,7 +1172,7 @@ impl Collect<'_> {
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
         let sig = self.p; self.skip_group();
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
-            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
+            loop { match self.t() & 63 { k::LC => break, k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind == 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); b } };
         let f = self.g.fns.push(Func { name, module: self.m, self_ty: NONE, sig, body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, import: 0, igt: 0, gt, tr: 0, b0: 0, nb: 0, nig: 0, np: 0 });
         (name, mkdef(d::FN, f))
@@ -1169,9 +1209,22 @@ impl Collect<'_> {
     }
 }
 
-/// Resolves all `use` declarations to a fixpoint.
-pub fn resolve_imports(g: &G) {
+/// Resolves all `use` declarations.
+pub fn resolve_imports(g: &G, c: &mut Collect) {
+    if g.syms.macs.load(Relaxed) { resolve_macros(g, c); } else { resolve_names(g); }
+    for im in g.imports.iter() {
+        if im.done { continue; }
+        if im.glob { fail(im.path[0].1, "unresolved import"); }
+        let e = g.names.get_mut().slot(im.module, im.name);
+        if dk(e.ty) == d::IMPORT { e.ty = 0; }
+        if dk(e.val) == d::IMPORT { e.val = 0; }
+        if e.ty == 0 && e.val == 0 && g.names.get(im.module, MACSYM | im.name).ty == 0 { fail(im.path.last().unwrap().1, format!("unresolved import `{}`", g.name(im.name))); }
+    }
+}
+/// Resolves them as far as possible, to a fixpoint.
+pub fn resolve_names(g: &G) {
     let imports = g.imports.get_mut();
+    let macs = g.syms.macs.load(Relaxed);
     let mut last = usize::MAX;
     loop {
         let mut left = 0;
@@ -1200,6 +1253,7 @@ pub fn resolve_imports(g: &G) {
             }
             let e = g.names.get_mut().slot(im.module, im.name);
             let mut set = false;
+            if macs && im.name != s::UNDERSCORE { for (new, old) in [(a, e.ty), (if im.type_only { 0 } else { b }, e.val)] { if new != 0 && old != 0 && dk(old) != d::IMPORT && (new != old || n == 1 && dk(old) == d::FN && g.fns[di(old)].module == im.module && im.path[0].0 == im.name) { fail(im.path.last().unwrap().1, format!("`{}` is defined multiple times", g.name(im.name))); } } }
             if a != 0 && (dk(e.ty) == d::IMPORT || e.ty == 0) { e.ty = a; e.tvis = im.vis; set = true; }
             if b != 0 && !im.type_only && (dk(e.val) == d::IMPORT || e.val == 0) { e.val = b; e.vvis = im.vis; set = true; }
             if dk(a) == d::TRAIT { let e = g.names.get_mut().slot(im.module, SCOPE | di(a) as u32); if e.ty == 0 || im.vis == 0 { e.ty = a; e.tvis = im.vis; } }
@@ -1210,14 +1264,6 @@ pub fn resolve_imports(g: &G) {
         }
         if left == 0 || (!progress && left == last) { break; }
         last = left;
-    }
-    for im in imports.iter() {
-        if im.done { continue; }
-        if im.glob { fail(im.path[0].1, "unresolved import"); }
-        let e = g.names.get_mut().slot(im.module, im.name);
-        if dk(e.ty) == d::IMPORT { e.ty = 0; }
-        if dk(e.val) == d::IMPORT { e.val = 0; }
-        if e.ty == 0 && e.val == 0 { fail(im.path.last().unwrap().1, format!("unresolved import `{}`", g.name(im.name))); }
     }
 }
 /// Alias to a nominal type used as a path prefix; only simple path aliases can be prefixes.

@@ -11,7 +11,11 @@ kinds! { EOF IDENT KW INT INTBIG CHAR BYTE STR BSTR LIFE
   MULEQ DIVEQ REMEQ ADDEQ SUBEQ SHLEQ SHREQ ANDEQ XOREQ OREQ
   STAR SLASH PCT PLUS MINUS SHL SHR AND XOR OR
   EQEQ NE LT GT LE GE ANDAND OROR BANG
-  GAP /* end of a lexer chunk; payload = distance to the next chunk's first token */ }
+  GAP /* end of a lexer chunk; payload = distance to the next chunk's first token */
+  MACID /* identifier directly before a `!`: only macros have that */ ODD /* see `odd` */
+  NTO NTC /* invisible brackets around a macro fragment; `NTO` like the others, payload of `NTC`: its kind, see `mac::fr` */ }
+/// `ODD` tokens: legal only within macros. `TRAP` starts what `panic!` stands for: TRAP `(` message and arguments `)`.
+pub mod odd { use super::{k, tok}; pub const DOLLAR: u32 = tok(k::ODD, 0); pub const QUEST: u32 = tok(k::ODD, 1); pub const TILDE: u32 = tok(k::ODD, 2); pub const TRAP: u32 = tok(k::ODD, 3); }
 
 macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types, clippy::upper_case_acronyms)] #[repr(u32)] enum S_ {$($n),*, N_}
   pub mod s { use super::S_; $(pub const $n: u32 = S_::$n as u32;)* pub const $cnt: u32 = S_::N_ as u32; }
@@ -29,7 +33,13 @@ syms! { NPRE:
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
   READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
-  FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop" }
+  FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
+  MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
+  // Kinds of macro fragments, in the order of `mac::fr`
+  FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item" FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
+  FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
+  // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
+  STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" }
 pub const NKW: u32 = s::BOOL; // `_` counts as a keyword
 
 #[inline]
@@ -41,6 +51,11 @@ pub const fn kw(sym: u32) -> u32 {
     tok(k::KW, sym)
 }
 
+/// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is its `side` word, see `mac`.
+pub const XMAX: usize = 1 << 28;
+pub const UNMATCHED: &str = "unmatched closing bracket";
+/// Symbols that macros may add, see `Syms::fresh`.
+const FRESH: usize = 1 << 25;
 /// Lock-free symbol table. Names of up to 8 bytes are their own key (exact); longer ones use a
 /// 63-bit hash with the top bit set. Ids are dense but schedule-dependent: never order by them.
 pub struct Syms {
@@ -51,6 +66,8 @@ pub struct Syms {
     next: Alone<AtomicU32>,
     pub names: VArr<u32>,
     pub full: std::sync::atomic::AtomicBool,
+    /// Was there a `MACID`?
+    pub macs: std::sync::atomic::AtomicBool,
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -71,8 +88,9 @@ impl Syms {
             mask: AtomicU64::new(cap as u64 - 1),
             solo,
             next: Alone(AtomicU32::new(0)),
-            names: VArr::new(if solo { src_len + PRE.len() + 2 } else { cap + 1 }),
+            names: VArr::new(if solo { src_len + PRE.len() + 2 } else { cap + 1 } + FRESH),
             full: false.into(),
+            macs: false.into(),
         };
         for (i, n) in PRE.iter().enumerate() {
             let mut b = [0u8; 40];
@@ -83,6 +101,13 @@ impl Syms {
     }
     pub fn count(&self) -> usize {
         self.next.0.load(Relaxed) as usize
+    }
+    /// A symbol that is not in the table, for text made by a macro at `off`. The caller knows how many others there are.
+    pub fn fresh(&self, off: u32) -> Option<u32> {
+        let id = self.next.0.fetch_add(1, Relaxed);
+        if id as usize >= FRESH { return None; }
+        self.names.set(id as usize, off);
+        Some(id)
     }
     /// Moves to a table four times the size. Ids stay the same.
     #[cold]
@@ -249,11 +274,11 @@ fn classify(p: *const u8) -> (u64, u64, u64) {
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
 #[rustfmt::skip]
-static PUNCT: [[u8; 4]; 128] = { // [single, with '=', doubled, special handling]
+static PUNCT: [[u8; 4]; 128] = { // without `!`: [single, with '=', doubled, special handling]
     let mut t = [[0u8; 4]; 128];
     macro_rules! p { ($c:literal, $a:ident) => { t[$c as usize] = [k::$a as u8, 0, 0, 0] }; ($c:literal, $a:ident, $e:ident) => { t[$c as usize] = [k::$a as u8, k::$e as u8, 0, 0] }; ($c:literal, $a:ident, $e:ident, $d:ident) => { t[$c as usize] = [k::$a as u8, k::$e as u8, k::$d as u8, 0] }; }
     p!(b',', COMMA); p!(b';', SEMI); p!(b'#', HASH); p!(b'@', AT);
-    p!(b'=', EQ, EQEQ); p!(b'!', BANG, NE); p!(b'+', PLUS, ADDEQ); p!(b'*', STAR, MULEQ); p!(b'%', PCT, REMEQ); p!(b'^', XOR, XOREQ);
+    p!(b'=', EQ, EQEQ); p!(b'+', PLUS, ADDEQ); p!(b'*', STAR, MULEQ); p!(b'%', PCT, REMEQ); p!(b'^', XOR, XOREQ);
     p!(b'&', AND, ANDEQ, ANDAND); p!(b'|', OR, OREQ, OROR); p!(b'-', MINUS, SUBEQ); p!(b'<', LT, LE, SHL); p!(b'>', GT, GE, SHR);
     p!(b':', COLON); t[b':' as usize][2] = k::PATH as u8; p!(b'.', DOT); t[b'.' as usize][2] = k::DOT2 as u8;
     t };
@@ -323,7 +348,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         tail = st + 1;
         macro_rules! two { ($k:expr) => {{ push!($k as u32, st); tail = st + 2; if off < 63 { b.start &= b.start - 1; } else { seek!(st + 2); } }}; }
         macro_rules! close { ($k:ident, $o:ident) => {{
-            let Some(o) = open.pop() else { return Err(LexErr(st, "unmatched closing bracket")) };
+            let Some(o) = open.pop() else { return Err(LexErr(st, UNMATCHED)) };
             let ot = unsafe { &mut *out.add(o as usize) };
             if *ot != k::$o { return Err(LexErr(st, "mismatched closing bracket")); }
             *ot = tok(k::$o, n as u32 - o); push!(tok(k::$k, 0), st); }}; }
@@ -369,7 +394,10 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             _ => {
                 if c >= 128 { return Err(LexErr(st, "unexpected character")); }
                 let t = PUNCT[c as usize];
-                if t[0] == 0 { return Err(LexErr(st, "unexpected character")); }
+                if t[0] == 0 {
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms, if POS { None } else { Some((src, st)) }); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
+                    continue;
+                }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
                 else if d == c && t[2] != 0 {
                     let e = at!(st + 2);
@@ -389,6 +417,26 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     Ok(n)
 }
 
+/// Notes that the last token is directly before a `!`, and as its `side` word where it starts (+ 1): `line!` wants to know.
+#[cold]
+#[inline(never)]
+fn bang(out: *mut u32, n: usize, syms: &Syms, at: Option<(&[u8], usize)>) {
+    if n == 0 { return; }
+    let t = unsafe { &mut *out.add(n - 1) };
+    if *t & 63 != k::IDENT { return; }
+    *t += k::MACID - k::IDENT;
+    if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); }
+    let Some((src, mut p)) = at else { return };
+    while p > 0 && src[p - 1].is_ascii_whitespace() { p -= 1; }
+    let e = p;
+    while p > 0 && CLASS[src[p - 1] as usize] & 1 != 0 { p -= 1; }
+    // Not known if there is a comment in between.
+    if p != e { unsafe { *out.add(n - 1 + XMAX) = p as u32 + 1; } }
+}
+/// The token for a character that only macros use.
+#[cold]
+#[inline(never)]
+fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::DOLLAR, b'?' => odd::QUEST, b'~' => odd::TILDE, _ => return Err(LexErr(st, "unexpected character")) }) }
 /// The start of the identifier right before the `"` at `q`, which makes the literal an unknown kind.
 #[cold]
 fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {

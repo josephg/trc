@@ -11,6 +11,7 @@ impl Fx<'_> {
     /// Is the group that begins at `q`, itself or what is in it, a pattern when something is assigned to it? `(x)` is not.
     pub(super) fn takes_apart(&self, q: u32) -> bool {
         let end = q + (self.g.tok(q) >> 6);
+        if self.g.tok(q) & 63 == k::NTO { let c = if self.g.tok(q + 1) & 63 == k::NTO { q + 1 } else { self.ctor_group(q + 1) }; return if matches!(self.g.tok(q + 1) & 63, k::LP | k::LB) { q + 1 + (self.g.tok(q + 1) >> 6) + 1 == end && self.takes_apart(q + 1) } else { c != 0 && c + (self.g.tok(c) >> 6) + 1 == end && (c != q + 1 || self.takes_apart(c)) }; }
         let t = self.g.tok(q + 1);
         self.g.tok(q) & 63 != k::LP || q + 1 == end || matches!(t & 63, k::LP | k::LB | k::DOT2) || t == kw(s::UNDERSCORE) || self.has_comma(q + 1, end)
     }
@@ -40,7 +41,7 @@ impl Fx<'_> {
         for x in out.l {
             self.p = x.tk;
             let pl = self.binary(1, NONE, ND);
-            if !matches!(pl.v, Var(_) | L(..) | F(..) | Unit) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RB | k::RC) { self.err("invalid left-hand side of assignment"); }
+            if !matches!(pl.v, Var(_) | L(..) | F(..) | Unit) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RB | k::RC | k::NTC) { self.err("invalid left-hand side of assignment"); }
             let pl = self.own(pl);
             let path = if dr { self.path_at(pl) } else { NONE };
             let r = self.pre(E { ty: x.ty, v: x.v });
@@ -60,6 +61,7 @@ impl Fx<'_> {
         if t == kw(s::UNDERSCORE) && tk + 1 == end { self.p += 1; return; }
         let close = |s: &Self, q: u32| q + (s.g.tok(q) >> 6);
         match t & 63 {
+            k::NTO if close(self, tk) + 1 == end => { self.p += 1; self.take_apart(e, end - 1, out); self.p = end; }
             k::LP | k::LB if close(self, tk) + 1 == end && self.takes_apart(tk) => {
                 let end = end - 1;
                 self.p += 1;
@@ -146,7 +148,7 @@ impl Fx<'_> {
                 self.p = end + 1;
             }
             _ => {
-                if tk + 1 == end && t & 63 == k::IDENT && self.scope[(t >> 6) as usize] == 0 {
+                if tk + 1 == end && t & 63 == k::IDENT && self.var_at(tk, t >> 6) == 0 {
                     if let P::Def(_, x) = self.path() { if dk(x) == d::CTOR && self.g.adts[di(x)].kind == 2 { let ty = self.ctor(x, NONE).0; self.must(e.ty, ty); return; } }
                 }
                 let e = if self.incl { self.leaf(e) } else { e };
@@ -170,7 +172,7 @@ impl Fx<'_> {
         let (mut q, mut l, mut a) = (self.p, vec![], self.p);
         while q < end {
             let t = self.g.tok(q);
-            match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::COMMA => { if a == q { fail(q, "expected expression"); } l.push((a, q)); a = q + 1; } _ => {} }
+            match t & 63 { k::LP | k::LB | k::LC | k::NTO => q += t >> 6, k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => { q = self.g.skip_angles(q + 1); continue; } k::COMMA => { if a == q { fail(q, "expected expression"); } l.push((a, q)); a = q + 1; } _ => {} }
             q += 1;
         }
         if a < end { l.push((a, end)); }

@@ -36,7 +36,7 @@ Checks at the stopping point, all on the current build:
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer and lock-free symbols; `glob.rs` types, names, item pass; `fx.rs` fused parse + check + IR
   pass; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs` linker; `ceval.rs` constants; `par.rs` worker threads;
-  `heap.rs` allocator for short lists; `main.rs` driver.
+  `heap.rs` allocator for short lists; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (sub-agent, see below).
 - `tools/check.sh` build + tests + determinism (~12 s); `--pgo` runs the same on the PGO binary. `tests/quick.sh COMPILER files..` differential
   run against rustc.
@@ -79,13 +79,14 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Last measured serial phases at 8T on m1: item walk ~8 ms, imports ~4, impls ~2.4, discriminants ~2.5, consts ~2.3.
 
 ## Known gaps and bugs
-- Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md.
+- Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `?Sized`, and provided methods on `str` and `[T]`: not supported, see traits.md for what they would take.
 - Types that only `!` was given to become `!`, as in rustc 1.100.1 in every edition. Older versions, and older notes here, say `()`.
 - Accepted, though rustc rejects it: `-return 2`, `a[return 2]` and `&{ return 2 }` where a slice is expected; `fn f<'a>` called as `f::<'static>`;
   `t as fn(_, _) -> _`; an alias with `_` that nothing uses. Rejected, though rustc accepts it: `[T; _]`, `&&_` where the inner type is still
   open, `clone_from`, moving some elements out of an array that is a variable (`[a, _] = v`), and an unsafe builtin method as a fn value (`<*const u8>::add`).
 - `tools/dropfuzz.py --cc COMPILER -n N -s SEED` writes random programs about moves and drops and compares with rustc. A tenth are rejected by rustc and skipped.
+- Macros: differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.

@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do case $1 in --src) src=$2; shift;; --out) out=$2; shift;; 
   --skip) skip=$2; shift;; --list) list=1;; --release) release=1;; --recipe-id) id=1;; *) sed -n 2,15p "$0"; exit 2;; esac; shift; done
 
 # --- The recipe. Never train on what the benchmarks measure: k10, k100, m1 and gen-s1..s3 (seeds 1-3) stay out. ---
-TESTS="run panic run_generics run_traits run_closures run_drop" # directories in tests/ whose programs all compile
+TESTS="run panic run_generics run_traits run_closures run_drop run_macros" # directories in tests/ whose programs all compile
 programs() { cat <<P
 normal    --profile normal --lines 24000
 huge_fn   --profile huge_fn --lines 6000
@@ -45,6 +45,9 @@ cl_k4     --profile closures --lines 3000 --instances 4 --seed 9101
 dr_k1     --profile drop --lines 3000 --instances 1 --seed 9200
 dr_k4     --profile drop --lines 3000 --instances 4 --seed 9201
 real_cd   --profile real --closures --drop --lines 6000 --seed 9202
+ma_k1     --profile macros --lines 2000 --uses 1 --seed 9300
+ma_k8     --profile macros --lines 3000 --uses 8 --seed 9301
+real_m    --profile real --closures --drop --macros --lines 6000 --seed 9302
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed, unless given (closures with seed 9017 do not compile).
 RUNS="1 4"                               # thread counts, one training run each

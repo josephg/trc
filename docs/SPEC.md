@@ -7,7 +7,7 @@ thousand lines, but with the compile-time profile of ordinary Rust.
 this document is silent, valid Mini means what Rust means. Where this document and rustc disagree about a program both
 accept, this document is wrong.
 - **Tier 0** (§1–§10): the whole non-generic language. Implement first.
-- **Tier 1** (§11): generics, traits, closures, `Drop`.
+- **Tier 1** (§11): generics, traits, closures, `Drop`, macros.
 - §12: what is left out and why. §13: measured Rust statistics and the workload generator.
 - Tests: `tests/run/*.rs` (Tier 0), `tests/run_tier1/*.rs`, `tests/panic/*.rs`.
 
@@ -17,7 +17,7 @@ defined result, except that the compiler itself must not crash or hang.
 ## 1. Program
 
 A program is one UTF-8 file: the crate root module. It must contain `fn main()` with no parameters and no return type.
-There is no standard library, no macros and no prelude. IO and allocation go through `extern "C"` libc functions.
+There is no standard library and no prelude; macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
 
 ```rust
 extern "C" {
@@ -574,6 +574,31 @@ variant's fields for enums). References and raw pointers never drop.
   `move`, a `Copy` field is copied and its owner stays outside. Moving out of a type with `Drop` captures all of it.
 - A const whose evaluation would drop a value is an error.
 - A panic runs no destructors (§8.3).
+
+### 11.6 Macros
+`macro_rules!` as in Rust 2021, with all fragment specifiers (`block expr expr_2021 ident item lifetime literal meta pat pat_param path stmt tt ty vis`), repetitions, `$crate`,
+macros that define macros, and calls as expressions, statements, patterns, types and items, also in impls, traits and `extern` blocks.
+- **Tokens** that only macros may contain: `$`, `?`, `~`. An identifier directly before `!` is a macro call.
+- **Matching** is that of rustc: rules in order, no going back into a fragment, "local ambiguity" and "no rules expected" are errors, as are
+  tokens that may not follow a fragment. An error inside a fragment ends the compilation; the next rule is not tried. A matched `expr`, `ty`, `pat`, .. is opaque to further macros and one operand. At most 128 nested calls.
+- **Hygiene**: locals and labels from the body of a macro are separate from those of its caller. Everything else (items, fields, methods, types, lifetimes) is not.
+- **Scope**: textual, `#[macro_use]` on modules, `#[macro_export]` to the crate root, `use` of macros, paths.
+- **Statements**: `m!{..}` and `m!(..);` are statements, `m!(..)` at the end of a block is its value; a `;` after the call goes to the last expression of the expansion. A macro in statement position may
+  bind variables for the statements after it.
+- **Built in**: `stringify! concat! line! column! file! module_path! cfg! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
+  also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
+- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated, not formatted; the message is not printed.
+- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), procedural macros, `macro` items, `include!`, `asm!`, `$$` and `${..}` (unstable).
+
+**Differences from rustc.** Accepted, though rustc rejects it:
+- errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;
+- `$p { .. }` in an expression with a `path` fragment `$p`; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
+- an import of a macro that clashes with an exported macro of the root (E0255), a name that is both in textual scope and in a module (E0659), `#[macro_use(name)]`.
+
+Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines. Doc comments are not `#[doc]` attributes.
+
+Rejected, though rustc accepts it: what Mini lacks anyway (floats, `let .. else`, labelled blocks, items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
+a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ## 12. Left out, and why
 

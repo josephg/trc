@@ -16,12 +16,16 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     p as *mut u8
 }
 
+/// No page is larger.
+pub const PAGE: usize = 1 << 16;
 /// Zeroing one huge page costs about as much as this many bytes' worth of faults on small ones.
 const SMALL: usize = 256 << 10;
 /// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written. Linux
 /// backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to pay for one, the first
 /// `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
-pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
+pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(bytes, sure, 0) }
+/// The same with `more` bytes behind it that will hardly ever be used.
+pub fn reserve_more(bytes: usize, sure: usize, more: usize) -> *mut u8 {
     #[cfg(target_os = "linux")]
     {
         extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
@@ -30,7 +34,7 @@ pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
         if bytes >= HUGE + small {
             let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
             unsafe {
-                let p = reserve(bytes + HUGE).add(small);
+                let p = reserve(bytes + more + HUGE).add(small);
                 let p = p.add(p.align_offset(HUGE));
                 madvise(p as *mut c_void, n, 14); // MADV_HUGEPAGE; only a hint, so failure is fine
                 return p.sub(small);
@@ -38,19 +42,20 @@ pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
         }
     }
     let _ = sure;
-    reserve(bytes)
+    reserve(bytes + more)
 }
 
 /// Maps a file read-only, followed by at least `pad` zero bytes. Pages are faulted in by whoever
 /// touches them first, which moves the cost of reading into the parallel lexer. The file must not
 /// be truncated while the compiler runs.
-pub fn map_file(path: &str, pad: usize) -> std::io::Result<(&'static [u8], usize)> {
+/// `more` bytes that can be written to follow at the next multiple of `PAGE` after file and padding.
+pub fn map_file(path: &str, pad: usize, more: usize) -> std::io::Result<(&'static [u8], usize)> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;
     let md = f.metadata()?;
     if !md.is_file() { return Err(std::io::Error::other("not a regular file")); }
     let len = md.len() as usize;
-    let p = reserve(len + pad + (1 << 16));
+    let p = reserve(len + pad + PAGE + more);
     if len != 0 {
         // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
         let q = unsafe { mmap(p as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };

@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust
 if [ "$1" = --pgo ]; then D=$PWD/target/pgo/core/derust-pgo; tools/pgo.sh || exit 1; else
 (cd core && cargo build --release 2>&1 | grep -E '^error' -A9) && { echo BUILD FAILED; exit 1; }; fi
-( tests/quick.sh $D target/bench/k10.rs tests/run/*.rs tests/panic/*.rs > $T/q; grep -v '^ok' $T/q; echo "tests: $(grep -c '^ok' $T/q) ok, $(grep -cE '^(FAIL|ORACLE)' $T/q) bad" ; grep -q '^ok' $T/q && ! grep -qE '^(FAIL|ORACLE)' $T/q || touch $T/bad ) &
+( tests/quick.sh $D target/bench/k10.rs tests/run/*.rs tests/panic/*.rs tests/run_macros/*.rs > $T/q; grep -v '^ok' $T/q; echo "tests: $(grep -c '^ok' $T/q) ok, $(grep -cE '^(FAIL|ORACLE)' $T/q) bad" ; grep -q '^ok' $T/q && ! grep -qE '^(FAIL|ORACLE)' $T/q || touch $T/bad ) &
 ( tests/quick.sh $D target/bench/k100.rs | tail -4 ) &
-( for f in k10 k100 m1 r100; do [ -s target/bench/$f.rs ] || { echo "$f: MISSING target/bench/$f.rs, see bench/inputs/README.md"; touch $T/bad; continue; }; n=$(for j in 1 1 2 3 8 8 8; do $D target/bench/$f.rs -o $T/$f -j $j || echo failed $j; shasum < $T/$f; done | sort -u | wc -l); echo "$f: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad; done ) &
+( for f in k10 k100 m1 r100 r100m; do [ -s target/bench/$f.rs ] || { echo "$f: MISSING target/bench/$f.rs, see bench/inputs/README.md"; touch $T/bad; continue; }; n=$(for j in 1 1 2 3 8 8 8; do $D target/bench/$f.rs -o $T/$f -j $j || echo failed $j; shasum < $T/$f; done | sort -u | wc -l); echo "$f: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad; done ) &
 wait; [ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }
