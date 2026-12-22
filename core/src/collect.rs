@@ -260,9 +260,10 @@ impl<'g> Collect<'g> {
             }
             s::USE => { self.use_tree(0, vis); self.want(k::SEMI, "`;`"); }
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
+                let uns = t == kw(s::UNSAFE);
                 self.eat(kw(s::EXTERN)); self.p = g.abi(self.p);
                 if konst && self.t() != kw(s::FN) { fail(self.p, "expected `fn`"); }
-                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e)); }
+                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr |= CDEF | if t == kw(s::UNSAFE) { UNSAFE } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); } else { if g.tok(start) == kw(s::PUB) { fail(start, NOVIS); } self.block(first, |c, e| c.extern_items(e, uns)); }
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(0); if t == kw(s::UNSAFE) { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, false); } self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
@@ -421,16 +422,19 @@ impl<'g> Collect<'g> {
         self.done.push(std::mem::take(&mut self.o));
         if self.x.is_none() { self.marks.push(Mark::Hole); }
     }
-    fn extern_items(&mut self, end: u32) -> bool {
+    /// `uns`: `unsafe extern`, the only kind in which fns may be `safe`.
+    fn extern_items(&mut self, end: u32, uns: bool) -> bool {
         while self.p < end {
             let first = self.p;
             let flags = self.attrs();
             if flags & OFF != 0 { self.p = self.g.skip_item(self.p); continue; }
-            if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.extern_items(e); }); continue; }
+            if self.t() & 63 != k::KW && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| { c.extern_items(e, uns); }); continue; }
             let start = self.p;
             let vis = self.vis(); if self.t() == kw(s::STATIC) { fail(self.p, "unsupported: statics in `extern` blocks"); }
             // `safe` is no keyword.
-            let safe = self.t() & 63 == k::IDENT && self.g.name(self.t() >> 6) == "safe"; if safe { self.p += 1; } else { self.eat(kw(s::UNSAFE)); }
+            let safe = self.t() & 63 == k::IDENT && self.g.name(self.t() >> 6) == "safe";
+            if (safe || self.t() == kw(s::UNSAFE)) && !uns { fail(self.p, "items in `extern` blocks without an `unsafe` qualifier cannot have safety qualifiers"); }
+            if safe { self.p += 1; } else { self.eat(kw(s::UNSAFE)); }
             self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); if !safe { self.o.fns[di(f)].tr |= UNSAFE; } if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } self.define(n, 0, f, vis, at);
         }
         true

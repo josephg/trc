@@ -62,7 +62,7 @@ struct LoopCx { due: usize, broken: bool /* there is a `break`, not counting tho
 struct Mark { p: u32, n: u32, x: usize, bs: u32, dead: bool, due: usize, recs: usize, drops: u32 }
 /// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`)
 /// went to memory, so the others do too.
-struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms may still be converted */ back: bool, ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */ }
+struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms may still be converted */ back: bool, /* all arms are fn items or closures */ code: bool, ty: Ty, want: Ty, hint: Ty, dst: Dst, slot: u32, any: bool, mem: bool, never: bool /* an arm of type `!` */ }
 /// `Mac`: the path names a macro; the cursor is back at its start.
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
@@ -2698,7 +2698,7 @@ impl<'g> Fx<'g> {
                     let i = if self.t() & 63 == k::LIFE { self.p += 1; self.label_at(self.p - 1) } else { self.cx.len().checked_sub(1) };
                     let Some(i) = i else { fail(tk, "break or continue outside of a loop") };
                     if t == kw(s::CONTINUE) { let m = self.cx[i].due; self.exit_to(m); let c = self.cx[i].cont; self.jmp(c); self.div = true; return Self::never(); }
-                    let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never } };
+                    let sofar = |s: &Self| { let c = &s.cx[i]; Merge { out: c.brk, back: false, code: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never } };
                     let mut m = sofar(self);
                     self.div = false;
                     let e = if self.at_end() { Self::unit() } else { if !self.cx[i].is_loop { self.err("break with value outside `loop`"); } let (w, mut d) = self.mw(&m); if self.dr && self.clash(d, self.cx[i].due) { d = ND; } let e = self.expr(w, d); m = sofar(self); e };
@@ -2981,10 +2981,10 @@ impl<'g> Fx<'g> {
         let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let mut el = NONE;
+        let (mut el, mut code) = (NONE, false);
         if want != NONE { let w = self.sh(want); if mods(w) == 0 { match self.lk(w) { Lt::Array(e, _) | Lt::Slice(e) => el = e, _ => {} } } }
         let open = el == NONE || self.is_var(el);
-        if el == NONE { el = self.newvar(false); }
+        if el == NONE { el = self.newvar(false); code = true; }
         let (ds, v) = self.aggdst(NONE, dst);
         let mut n = 0u32;
         while self.p < end {
@@ -2994,6 +2994,7 @@ impl<'g> Fx<'g> {
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
             self.d.ext = ext;
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
+            if code { if n == 0 { code = self.is_code(e.ty); } else { if let Some(t) = self.raised(el, e.ty) { el = t; } code = false; } }
             let e = if n == 0 && self.is_var(el) && !matches!(self.t() & 63, k::SEMI) { self.decay(e) } else { e };
             let (w, f) = (self.sh(el), self.sh(e.ty));
             let e = if n != 0 && open && w != f && mods(w) != 0 && mods(f) != 0 {
@@ -3056,20 +3057,24 @@ impl<'g> Fx<'g> {
     }
 
     // ---- control flow
+    /// After fn items: is the next arm no closure? It may be `unsafe`, see `raise`.
+    #[cold]
+    fn other_code(&self) -> bool { !self.at_clo_in(self.p + (self.t() & 63 == k::LC) as u32) }
     /// Destination and expected type for the next arm of a merge.
-    fn mw(&self, m: &Merge) -> (Ty, Dst) { (if m.any && m.want == NONE && mods(self.sh(m.ty)) == 0 { m.ty } else { m.hint }, m.dst) }
+    fn mw(&self, m: &Merge) -> (Ty, Dst) { (if m.any && m.want == NONE && m.code && self.other_code() { NONE } else if m.any && m.want == NONE && mods(self.sh(m.ty)) == 0 { m.ty } else { m.hint }, m.dst) }
     /// The operand of `&` is told `[T]` where `&[T]` is expected, but is itself an array.
     pub(crate) fn unsized_(&self, t: Ty) -> bool { t != NONE && { let t = self.sh(t); mods(t) == 0 && t >= t::STR && matches!(self.lk(t), Lt::Slice(_) | Lt::Link(t::STR)) } }
     fn merge(&mut self, want: Ty, dst: Dst) -> Merge {
         // Two fresh locals: a scalar uses the first, a fat pointer both, an aggregate the first as memory.
         let hint = want;
         let want = if self.unsized_(want) || want & LOCAL != 0 && self.is_var(want) { NONE } else { want };
-        if dst.p != NOREF || want == t::UNIT { return Merge { out: 0, back: true, ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false, never: false }; }
+        if dst.p != NOREF || want == t::UNIT { return Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst, slot: NOREF, any: false, mem: false, never: false }; }
         let l = self.newlocal(NONE, 0); self.newlocal(NONE, 0);
-        Merge { out: 0, back: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false }
+        Merge { out: 0, back: true, code: true, ty: t::NEVER, want, hint, dst: Dst { p: mk(ADDR, l), off: 0 }, slot: l, any: false, mem: false, never: false }
     }
     fn join(&mut self, m: &mut Merge, e: E) {
         if self.sh(e.ty) == t::NEVER { m.never = true; return; }
+        if m.want == NONE && m.code { self.raise(m, &e); }
         let w = if m.want != NONE { m.want } else if m.any { m.ty } else { NONE };
         let e = if w == NONE { self.decay(e) } else if m.want == NONE && mods(self.sh(w)) != 0 && mods(self.sh(e.ty)) != 0 { self.lub(m, e) } else { self.coerce(e, w) };
         if !m.any { m.any = true; m.ty = if w != NONE { w } else { e.ty }; }
@@ -3317,7 +3322,7 @@ impl<'g> Fx<'g> {
         let head = self.label();
         if !self.dead { self.b.labels[head as usize].refs += 1; self.bind(head); }
         let (brk, cont) = (self.label(), if is_loop { head } else { self.label() });
-        let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, back: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false } };
+        let m = if is_loop { self.merge(want, dst) } else { Merge { out: 0, back: true, code: true, ty: t::NEVER, want: t::UNIT, hint: t::UNIT, dst: ND, slot: NOREF, any: false, mem: false, never: false } };
         self.cx.push(LoopCx { due: self.due(), broken: false, label, brk, cont, res: E { ty: t::NEVER, v: Unit }, dst: m.dst, slot: m.slot, want: m.want, hint: m.hint, is_loop, mem: false, never: false });
         head
     }
@@ -3342,7 +3347,7 @@ impl<'g> Fx<'g> {
             self.dead = true;
             self.div = div | !c.broken;
             self.bind(c.brk);
-            return self.merged(Merge { out: c.brk, back: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never }, dst);
+            return self.merged(Merge { out: c.brk, back: false, code: false, ty: c.res.ty, want: c.want, hint: c.hint, dst: c.dst, slot: c.slot, any: c.res.v != Unit, mem: c.mem, never: c.never }, dst);
         }
         if t == kw(s::WHILE) {
             let head = self.enter_loop(label, t::UNIT, ND, false);

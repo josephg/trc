@@ -195,6 +195,24 @@ impl Fx<'_> {
     /// Where values of different fn types may meet, as in the arms of an `if`: pointers from the first on.
     #[inline(never)]
     pub(super) fn decay(&mut self, e: E) -> E { if self.is_code(e.ty) { self.reify(e) } else { e } }
+    /// If `w` is a pointer to a safe fn and `f` an unsafe fn or a pointer to one: `w` as an unsafe pointer.
+    pub(super) fn raised(&mut self, w: Ty, f: Ty) -> Option<Ty> {
+        let (w, f) = (self.sh(w), self.sh(f));
+        let Lt::FnPtr(a) = self.lk_any(w) else { return None };
+        let mut a = self.elems(a);
+        let m = match self.lk_any(f) { Lt::FnPtr(b) => marks(&self.elems(b)).1, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.cabi as u8 + 2 * f.unsaf as u8 } _ => 0 };
+        if m != marks(&a).1 + 2 { return None; }
+        a.extend([t::CABI; 2]);
+        let a = self.tuple(&a);
+        Some(self.mkfnptr(a))
+    }
+    /// Before `e` becomes one of the values in `m`. As in rustc the first arm may become unsafe because of the second, and in an `if` any of them.
+    #[inline(never)]
+    pub(super) fn raise(&mut self, m: &mut Merge, e: &E) {
+        if m.any && m.back { if let Some(t) = self.raised(m.ty, e.ty) { m.ty = t; } }
+        if m.any { m.back = false; }
+        m.code = self.is_code(e.ty);
+    }
     /// `e`, of type `f`, does not have type `w`: is it a fn item or closure for a fn pointer?
     #[cold]
     pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
@@ -310,7 +328,7 @@ impl Fx<'_> {
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
-    fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
+    pub(super) fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
     pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32) {
