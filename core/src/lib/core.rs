@@ -24,6 +24,11 @@ pub mod ops {
         "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
+    // Their methods are not there yet: calls are made by the compiler.
+    #[lang = "fn_once"] pub trait FnOnce<Args> { type Output; }
+    #[lang = "fn_mut"] pub trait FnMut<Args>: FnOnce<Args> {}
+    #[lang = "fn"] pub trait Fn<Args>: FnMut<Args> {}
+    #[lang = "drop"] pub trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub trait Neg { type Output; fn neg(self) -> Self::Output; }
     #[lang = "not"] pub trait Not { type Output; fn not(self) -> Self::Output; }
     macro_rules! unary { ($($T:ident $f:ident $o:tt [$($t:ty)*])*) => { $($(
@@ -57,8 +62,8 @@ pub mod ops {
 }
 pub mod cmp {
     use self::Ordering::*;
-    #[lang = "eq"] pub trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
-    #[lang = "Eq"] pub trait Eq: PartialEq {}
+    #[lang = "partial_eq"] pub trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
+    #[lang = "eq"] pub trait Eq: PartialEq {}
     #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
         #[inline] pub fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
@@ -291,7 +296,8 @@ pub mod intrinsics {
     #[rustc_intrinsic] pub unsafe fn drop_in_place<T>(p: *mut T) { drop_in_place(p) }
 }
 pub mod marker {
-    pub use Copy;
+    #[lang = "sized"] pub trait Sized {}
+    #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "send"] pub unsafe auto trait Send {}
     impl<T: ?Sized> !Send for *const T {} impl<T: ?Sized> !Send for *mut T {}
     unsafe impl<T: Sync + ?Sized> Send for &T {}
@@ -312,7 +318,7 @@ pub mod marker {
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
     impl<T: ?Sized> super::fmt::Debug for PhantomData<T> {}
 }
-pub mod clone { pub use Clone; }
+pub mod clone { #[lang = "clone"] pub trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
 pub mod hint {
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
@@ -808,7 +814,9 @@ pub mod prelude {
         pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
         pub use crate::convert::{AsMut, AsRef, From, Into};
         pub use crate::default::Default;
-        pub use crate::marker::{Send, Sync, Unpin};
+        pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
+        pub use crate::clone::Clone;
+        pub use crate::ops::{Drop, Fn, FnMut, FnOnce};
         pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, IntoIterator, Iterator};
         pub use crate::option::Option::{self, None, Some};
         pub use crate::result::Result::{self, Err, Ok};
