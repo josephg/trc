@@ -277,6 +277,8 @@ pub struct G {
     pub dr: Phase<bool>,
     /// Is any struct `repr(packed)`?
     pub packed: AtomicBool,
+    /// Is there a union in this crate?
+    pub unions: AtomicBool,
     /// Fns without parameters that have to do with opaque types, see `Fx::opqs`.
     pub lates: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope. See `leaked`.
@@ -774,7 +776,7 @@ impl G {
         }
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
-    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }
+    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| self.nd(t) != 0) }
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the runs between them, last first.
     pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
         let Tk::Array(e, n) = self.tys[t as usize] else { return self.drop_fields(t) };
@@ -798,6 +800,8 @@ impl G {
         if ad.kind != 3 { add(NONE, ad.fields, ad.nfields); } else { for v in ad.variants..ad.variants + ad.nvariants { let x = &self.variants[v as usize]; add(v, x.fields, x.nfields); } }
         l
     }
+    /// What is in a union is never dropped or looked at.
+    pub fn is_union(&self, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.repr & attr::UNION != 0) }
     pub fn all_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |_| true) }
     /// Does `clone` just copy the bits of concrete type `t`?
     pub fn flat(&self, t: Ty) -> bool {
@@ -810,7 +814,7 @@ impl G {
         }
     }
     /// The fields whose `clone` does more, as in `drop_fields`.
-    pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| !self.flat(t)) }
+    pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { if self.is_union(t) { return vec![]; } self.parts(t, |t| !self.flat(t)) }
     /// The nominal type definition behind `t`, if any.
     pub fn adt(&self, t: Ty) -> Option<&Adt> { if mods(t) != 0 { return None; } match self.tys[t as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(&self.adts[a as usize]), _ => None } }
     /// The code of the `drop` that type `t` itself implements: `Reloc::target`.
@@ -1362,6 +1366,7 @@ impl G {
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];
+        if ad.repr & attr::UNION != 0 { let l = layout::overlaid(p, ad.repr, of); return (self.lay_ok(l.size, l.align), PLAIN); }
         if ad.kind != 3 {
             let l = layout::fields(p, ad.repr, Shape::Sized, of);
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };

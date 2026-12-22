@@ -124,7 +124,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             }
             continue;
         }
-        if t < t::NPRIM || ob.relocs.is_empty() { continue; }
+        if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) { continue; }
         if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
         for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
@@ -146,6 +146,7 @@ fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 {
         match g.tys[t as usize] {
             Tk::Array(el, n) => { let z = g.layout(el).size; todo.extend((0..n as u32).map(|i| (el, off + i * z))); }
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => r |= m,
+            _ if g.is_union(t) => r |= m,
             Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => { r |= 1; todo.extend(live(g, t, ob, off)); }
             _ => { if g.adt(t).is_some_and(|a| a.drop != 0) { r |= 2; } todo.extend(live(g, t, ob, off)); }
         }

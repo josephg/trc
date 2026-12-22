@@ -5,7 +5,7 @@ matches by value and by `ref mut`, and prints what it finds. The output must be 
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 PRE = '''#![allow(warnings)]
-use std::cell::{Cell, UnsafeCell}; use std::mem::{size_of, align_of, MaybeUninit};
+use std::cell::{Cell, UnsafeCell}; use std::mem::{size_of, align_of, ManuallyDrop, MaybeUninit};
 extern "C" { fn putchar(c: i32) -> i32; }
 fn num(n: u64) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
 fn out(n: u64) { num(n); unsafe { putchar(32); } }
@@ -22,6 +22,7 @@ static X: [u8; 4] = [1, 2, 3, 4];
 #[derive(Clone, Copy, PartialEq)] enum Void {}
 #[derive(Clone, Copy, PartialEq)] enum C2 { A, B } #[derive(Clone, Copy, PartialEq)] enum C3 { A = -1, B = 5, C = 300 } #[derive(Clone, Copy, PartialEq)] #[repr(u8)] enum CU { A = 3, B, C }
 #[derive(Clone, Copy, PartialEq)] enum One { A }
+union Un<T> { v: ManuallyDrop<T>, b: [u8; 3], n: () } #[repr(C)] union Uc<T> { b: u16, v: ManuallyDrop<T> } #[repr(align(8))] union Ua<T> { v: ManuallyDrop<T>, w: ManuallyDrop<(T, bool)> }
 '''
 class T:
     """rs: its name. val(r): an expression, or None. h(e): statements that mix the place `e` into `h`. cp: `Copy` and `PartialEq`. un: no values. st: allowed in statics"""
@@ -49,7 +50,11 @@ class Gen:
             e, n = s.ty(d - 1), r.choice([0, 1, 2, 3])
             def val(r, e=e, n=n): l = [e.val(r) for _ in range(n)]; return None if None in l else '[' + ', '.join(l) + ']'
             return T(f'[{e.rs}; {n}]', val, lambda q, e=e, n=n: ' '.join(e.h(f'{q}[{i}]') for i in range(n)), e.cp, e.un and n > 0, e.st)
-        if x < .86: return s.tup([s.ty(d - 1) for _ in range(r.randint(2, 4))])
+        if x < .81:
+            e, w = s.ty(d - 1), r.choice(['Un', 'Uc', 'Ua', 'ManuallyDrop'])
+            if w == 'ManuallyDrop': return T(f'ManuallyDrop<{e.rs}>', lambda r: (lambda v: v and f'ManuallyDrop::<{e.rs}>::new({v})')(e.val(r)), lambda q: f'{{ let q = &*{q}; {e.h("(*q)")} }}', False, e.un, e.st)
+            return T(f'{w}<{e.rs}>', lambda r: (lambda v: v and f'{w}::<{e.rs}> {{ v: ManuallyDrop::new({v}) }}')(e.val(r)), lambda q: f'{{ let q = unsafe {{ &*{q}.v }}; {e.h("(*q)")} }}', False, False, e.st)
+        if x < .87: return s.tup([s.ty(d - 1) for _ in range(r.randint(2, 4))])
         if x < .95: return s.opt(s.ty(d - 1))
         if x < .97:
             a, b = s.ty(d - 1), s.ty(d - 1)

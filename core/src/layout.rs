@@ -65,6 +65,13 @@ pub fn fields(l: &[Part], repr: u32, shape: Shape, of: &mut Vec<u32>) -> Laid {
     }
     r
 }
+/// A union: any bytes may be in it, so it has no niche, and there is always some value.
+pub fn overlaid(l: &[Part], repr: u32, of: &mut Vec<u32>) -> Laid {
+    of.resize(of.len() + l.len(), 0);
+    let pack = if repr & attr::PACKED != 0 { 1 << (repr & 7) } else { u8::MAX };
+    let al = l.iter().map(|f| f.align.min(pack)).max().unwrap_or(1).max(if repr & attr::ALIGNED != 0 { 1 << (repr & 7) } else { 1 });
+    Laid { size: up(l.iter().map(|f| f.size).max().unwrap_or(0), al), align: al, niche: None }
+}
 /// Sorts a few numbers by a key, equal ones as they are.
 fn arrange<K: Ord + Copy>(l: &mut [u32], key: impl Fn(u32) -> K) {
     if l.len() > 16 { return l.sort_by_key(|i| key(*i)); }

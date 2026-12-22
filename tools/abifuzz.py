@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """abifuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [-t TARGET] [--tmp DIR] [--keep]
-Random signatures with structs, arrays and many arguments, called in both directions between a program and C compiled by clang: directly, through fn
+Random signatures with structs, unions, arrays and many arguments, called in both directions between a program and C compiled by clang: directly, through fn
 pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. Needs clang; for wasm32-wasip1 also
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`."""
 import argparse, glob, os, random, re, shutil, subprocess, sys, tempfile
@@ -24,6 +24,9 @@ class Gen:
     def struct(s, i):
         t = T(); t.k, t.rs, t.c, t.f, want, small, fl = 'st', f'S{i}', f'S{i}', [], s.r.choice([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 16, 17, 20, 24, 31, 32, 33, 40, 150]), s.r.random() < .4, s.fl
         if fl and s.r.random() < .4: s.fl = 1 # all of them floats
+        if s.r.random() < .25:
+            t.k = 'un'; t.f = [(f'f{j}', s.field(want, small)) for j in range(s.r.randint(1, 4))]; s.fl = fl
+            t.al = max(f.al for _, f in t.f); t.size = (max(f.size for _, f in t.f) + t.al - 1) // t.al * t.al; return t
         at = 0
         while at < want: f = s.field(want, small); at = (at + f.al - 1) // f.al * f.al; t.f.append((f'f{len(t.f)}', f)); at += f.size
         s.fl = fl; t.al = max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
@@ -33,11 +36,14 @@ class Gen:
         f.pv, f.rv = [s.val(t) for t in f.p], f.ret and s.val(f.ret); f.how = s.r.choice(['plain', 'open', 'fwd']); return f
     def val(s, t):
         if t.k == 'st': return [s.val(f) for _, f in t.f]
+        # Of a union one field is set and looked at.
+        if t.k == 'un': i = s.r.randrange(len(t.f)); return i, s.val(t.f[i][1])
         if t.k == 'arr': return [s.val(t.e) for _ in range(t.n)]
         if t.rs == 'bool': return s.r.randint(0, 1)
         if t.rs[0] == 'f': return s.r.choice([-3, 7, 1 << 20, 12345, -999999]) / 4 + s.r.randint(0, 99)
         n = 8 * t.size; v = s.r.choice([0] * (t.rs[0] == 'O') + [s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
     def lit(s, t, v, rs):
+        if t.k == 'un': n, f = t.f[v[0]]; x = s.lit(f, v[1], rs); return f'{t.rs} {{ {n}: {x} }}' if rs else f'({t.c}){{.{n} = {x}}}'
         if t.k == 'st': a = [s.lit(f, x, rs) for (_, f), x in zip(t.f, v)]; return f'{t.rs} {{ ' + ', '.join(f'{n}: {x}' for (n, _), x in zip(t.f, a)) + ' }' if rs else f'({t.c}){{' + ', '.join(a) + '}'
         if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
         if t.rs[0] == 'f': return f'{v}{t.rs if rs else "f" if t.rs == "f32" else ""}'
@@ -46,6 +52,7 @@ class Gen:
         v &= (1 << 128) - 1; h = f'({t.c})'
         return f'({h}{v >> 64:#x}ull << 64 | {h}{v & (1 << 64) - 1:#x}ull)' if t.size == 16 else f'({t.c}){v & (1 << 64) - 1:#x}ull'
     def checks(s, t, v, at, rs):
+        if t.k == 'un': n, f = t.f[v[0]]; l = s.checks(f, v[1], f'{at}.{n}', rs); return [c if c.startswith('unsafe') else f'unsafe {{ {c} }}' for c in l] if rs else l
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]
         if rs and t.rs[0] == 'O': return [f'if usz({at}) != {v} {{ bad(@); }} if {at}.is_none() != {["false", "true"][v == 0]} {{ bad(@); }}']
@@ -54,11 +61,11 @@ class Gen:
     def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
     def c(s):
         o = ['#include <stdint.h>\n#include <stddef.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
-        for t in s.structs: o.append('typedef struct { ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
+        for t in s.structs: o.append(f'typedef {"union" if t.k == "un" else "struct"} {{ ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
         for f in s.fns:
             r, ps = f.ret.c if f.ret else 'void', ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)) or 'void'
             ck = s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) for c in s.checks(t, v, f'a{j}', 0)], 1000 + f.i)
-            spoil = ' '.join(f'((volatile unsigned char *)&a{j})[0] ^= 0xff;' for j, t in enumerate(f.p) if t.k == 'st') # the copy is the callee's
+            spoil = ' '.join(f'((volatile unsigned char *)&a{j})[0] ^= 0xff;' for j, t in enumerate(f.p) if t.k in ('st', 'un')) # the copy is the callee's
             o.append(f'{r} c_{f.i}({ps}) {{ {ck} {spoil} {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
             call, a = f'{r} (*p)({ps})', ', '.join(s.lit(t, v, 0) for t, v in zip(f.p, f.pv))
             o.append(f'void c_cb{f.i}({call}) {{ {f"{r} x = p({a});" if f.ret else f"p({a});"} {s.body(s.checks(f.ret, f.rv, "x", 0), 2000 + f.i) if f.ret else ""} }}')
@@ -66,7 +73,7 @@ class Gen:
     def rs(s, dl):
         o = ['#![allow(warnings)]\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
         if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
-        for t in s.structs: o.append(f'#[repr(C)] #[derive(Clone, Copy)] struct {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
+        for t in s.structs: o.append(f'#[repr(C)] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
         d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
         def sym(n, ty): m.append(f'let {n}: {ty} = {{ let p = dlsym(h, b"{n}\\0" as *const u8); *(&p as *const *mut u8 as *const {ty}) }};')
         if dl: m.append('let h = dlopen(b"LIB\\0" as *const u8, 2);'); sym('c_bad', 'extern "C" fn() -> i32')

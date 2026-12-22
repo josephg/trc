@@ -68,7 +68,8 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig {
         let mut sse = 0;
         (if l.size == 0 { By::None } else if l.kind != 0 { By::Val } else if arch == Arch::Arm64 {
             let (mut n, mut k) = (0, 0);
-            if l.size <= 32 { leaves(g, t, 0, &mut |_, x| { if n == 0 { k = x; } else if x != k { k = 0; } n += 1; }); }
+            // How often a part is there does not count: some may be in the same place, in a union.
+            if l.size <= 32 { leaves(g, t, 0, &mut |_, x| { if n == 0 { k = x; } else if x != k { k = 0; } n = 1; }); n = l.size >> (k & 3); }
             if k & FL != 0 && n <= 4 && n << (k & 3) == l.size { By::Hfa(k, n) } else if l.size <= 16 { By::Bytes } else { By::Ref }
         } else if arch == Arch::X64 {
             let (mut int, mut bad) = (0u8, l.size > 16);

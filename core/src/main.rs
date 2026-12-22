@@ -173,7 +173,7 @@ fn derives(g: &'static G) {
         }
     }
 }
-/// `f` of each associated type in `t` that depends on parameters.
+/// Calls `f` for the projections of parameters in `t`.
 fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
     match g.tys[(t & BASE) as usize] {
         Tk::Proj(_, e) => { if g.hasp(t) { f(t & BASE); } projs(g, e, f) }
@@ -381,7 +381,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
     };
@@ -832,17 +832,49 @@ fn copies(g: &'static G, fx: &mut fx::Fx) {
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if fx.builtin(COPY, t) != 2 { fail(im.tok, format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t))); } }
     }
 }
-/// What derives `Copy` or `Clone` must have fields that are that, given that its parameters are.
-fn derived_copies(g: &'static G, fx: &mut fx::Fx) {
-    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) {
-        for tr in [COPY, CLONE] {
-            if a.derive >> tr & 1 == 0 || a.nf == 0 { continue; }
+/// The fields of unions are what needs no drop as one can see: `Copy`, `ManuallyDrop`, references, or tuples and arrays of these.
+#[cold]
+fn unions(g: &'static G, fx: &mut fx::Fx) {
+    fn fits(g: &G, fx: &mut fx::Fx, t: Ty) -> bool {
+        if mods(t) != 0 { return true; }
+        match g.tys[t as usize] {
+            Tk::Tuple(a, n) => (a..a + n).all(|i| fits(g, fx, g.tylist[i as usize])),
+            Tk::Array(e, _) => fits(g, fx, e),
+            Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize] => true,
+            _ => fx.builtin(COPY, t) == 2,
+        }
+    }
+    for i in g.base.adts as usize..g.adts.len() {
+        let a = &g.adts[i];
+        if a.repr & attr::UNION == 0 { continue; }
+        if a.nf == 0 { fail(a.tok - 1, "unions cannot have zero fields"); }
+        fx.enter_wf(a.b0, a.nb, None);
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); if !fits(g, fx, t) { fail(a.tok, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } }
+        // What `derive(Clone)` makes for a union is a copy.
+        if a.derive & 3 == 1 << CLONE {
+            let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
+            fx.assume_all(&l.iter().map(|t| Bound { tr: CLONE, args: *t }).collect::<Vec<_>>());
+            fx.demand(COPY, if a.np == 0 { a.ty } else { g.intern_app(i as u32, &l) }, a.tok - 1);
+        }
+    }
+}
+/// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
+fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
+    let easy = |t: Ty| if mods(t) != 0 { g.deref(t).0 != MUTREF } else { t < t::NPRIM };
+    for i in g.base.adts as usize..g.adts.len() {
+        let a = &g.adts[i];
+        if a.derive & 3 == 0 { continue; }
+        let fs = g.fields.slice(a.f0 as usize, a.nf as usize);
+        if fs.iter().all(|f| easy(f.ty)) { continue; }
+        for tr in [CLONE, COPY] {
+            // What a union does is said in `unions`.
+            if a.derive >> tr & 1 == 0 || tr == CLONE && a.repr & attr::UNION != 0 { continue; }
             fx.enter_wf(a.b0, a.nb, None);
-            if a.np != 0 { let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect(); for f in g.fields.slice(a.f0 as usize, a.nf as usize) { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } fx.assume_all(&l); }
-            for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
-                let t = fx.nz(f.ty);
-                if tr == CLONE { fx.demand(CLONE, t, a.tok - 1); } else if fx.builtin(COPY, t) != 2 { fail(a.tok - 1, format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t))); }
-            }
+            // As in `derived_bounds`.
+            let mut l: Vec<_> = (0..a.np).map(|i| Bound { tr, args: t::PARAM0 + i }).collect();
+            if a.np != 0 { for f in fs { projs(g, f.ty, &mut |t| l.push(Bound { tr, args: t })); } }
+            fx.assume_all(&l);
+            for f in fs { if easy(f.ty) { continue; } let t = fx.nz(f.ty); if fx.builtin(tr, t) != 2 { fail(a.tok, if tr == CLONE { format!("the trait bound `{}: Clone` is not satisfied", g.tyname(t)) } else { format!("the trait `Copy` cannot be implemented for this type: a field is `{}`, which is not `Copy`", g.tyname(t)) }); } }
         }
     }
 }
@@ -1157,7 +1189,8 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2) { well_formed(g, &mut fx); }
     if *g.dr { drop_bounds(g, &mut fx); }
-    derived_copies(g, &mut fx);
+    copy_fields(g, &mut fx);
+    if g.unions.load(Relaxed) { unions(g, &mut fx); }
     if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }
     if !lib { let mf = g.fns[*g.main as usize]; 
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
