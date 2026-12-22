@@ -1,4 +1,4 @@
-mod arm64; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod imports; mod ir; mod lex; mod link; mod mac; mod macho; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use par::par;
@@ -697,6 +697,7 @@ fn signatures(g: &'static G, threads: usize) {
     subt("layouts");
     fn_signatures(g, &mut fx, threads);
     subt("fnsigs");
+    cabi::check(g);
     if tr { self_by_value(g); overlaps(g, &mut fx); }
     for i in 0..g.timpls.len() { fx.check_impl(&g.timpls[i]); }
     if *g.adtb { well_formed(g, &mut fx); }
