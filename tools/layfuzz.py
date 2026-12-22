@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""layfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--sizes]
+"""layfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--sizes] [-t TARGET]
 Random structs, enums, tuples and arrays. A program prints size, alignment and offsets of all of them, then sends values of each through locals, statics, constants, generic fns, `==`, `clone`,
 matches by value and by `ref mut`, and prints what it finds. The output must be that of the same program built by rustc. `--sizes`: only the first part."""
 import argparse, os, random, subprocess, sys, tempfile
@@ -126,16 +126,17 @@ class Gen:
         return '\n'.join(o) + '\nfn main() { ' + ' '.join(b) + ' }\n'
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true')
+    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true'); a.add_argument('-t')
     a = a.parse_args(); tmp = a.tmp or tempfile.mkdtemp(); os.makedirs(tmp, exist_ok=True)
+    tg, wt = ['--target', a.t] if a.t else [], ['wasmtime', 'run'] if a.t and 'wasm' in a.t else []
     def run(cmd): p = subprocess.run(['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace'); return p.returncode, p.stdout, p.stderr
     def one(seed):
         f = f'{tmp}/l{seed}'; g = Gen(seed); src = g.program(a.sizes); open(f + '.rs', 'w').write(src)
-        c, _, e = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-C', 'debuginfo=0', f + '.rs', '-o', f + '.r'])
+        c, _, e = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-C', 'debuginfo=0'] + tg + [f + '.rs', '-o', f + '.r'])
         if c: return seed, 'rustc: ' + next((l for l in e.splitlines() if l.startswith('error')), '?')
-        c, _, e = run([a.cc, f + '.rs', '-o', f + '.d'])
+        c, _, e = run([a.cc] + tg + [f + '.rs', '-o', f + '.d'])
         if c: return seed, 'does not compile: ' + ' '.join(e.split('\n')[:2])[:300]
-        x, y = run([f + '.r']), run([f + '.d'])
+        x, y = run(wt + [f + '.r']), run(wt + [f + '.d'])
         if x[:2] == y[:2]:
             if not a.keep: [os.remove(f + z) for z in ('.rs', '.r', '.d')]
             return seed, None
