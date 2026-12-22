@@ -1946,8 +1946,10 @@ impl<'g> Fx<'g> {
     fn s(&mut self, e: E) -> Ref { match self.rv(e).v() { S(r) => r, _ if self.dead || self.sh(e.ty()) == t::NEVER => self.imm(0), L(p, o) | M(p, o) if self.is_var(e.ty()) => self.load(e.ty(), p, o), _ => { let m = format!("expected scalar value, found `{}`", self.tn(e.ty())); self.err(m) } } }
     /// Writes a value to memory.
     fn put(&mut self, d: Dst, e: E) {
-        match self.rv(e).v() { Unit | Done => {} S(r) => self.store(e.ty(), d.p, d.off, r), F(a, b) => { self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + self.g.pw, b) } M(p, o) | L(p, o) => self.copy(e.ty(), d.p, d.off, p, o), _ => unreachable!() }
+        match self.rv(e).v() { Unit | Done => {} S(r) => self.store(e.ty(), d.p, d.off, r), F(a, b) => { self.has_size(e); self.store(t::USIZE, d.p, d.off, a); self.store(t::USIZE, d.p, d.off + self.g.pw, b) } M(p, o) | L(p, o) => self.copy(e.ty(), d.p, d.off, p, o), _ => unreachable!() }
     }
+    /// Two words are a pointer or, not to be moved, a place without a known size.
+    fn has_size(&self, e: E) { let t = self.sh(e.ty()); if mods(t) == 0 && self.unsized_(t) { self.no_size(t, self.p.saturating_sub(1)); } }
     fn memlocal(&mut self, ty: Ty) -> Dst { let l = self.newlocal(ty, MEM); Dst { p: mk(ADDR, l), off: 0 } }
     fn temp(&mut self, e: E) -> E { let d = self.memlocal(e.ty()); self.put(d, e); E::new(e.ty(), L(d.p, 0)) }
     /// Every use of a `const` is a new value, though all read one object: gives places inside it their
@@ -4692,7 +4694,7 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) { for a in self.g.base.aliases as usize..self.g.aliases.len() { if self.g.aliases[a].state != 2 { self.reset(); (self.p, self.module) = (self.g.aliases[a].tok, self.g.aliases[a].module); self.alias_ty(a); } } }
     /// A type of which there can be values.
     #[inline]
-    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); if t >= t::STR && mods(t) == 0 && self.unsized_(t) { self.no_size(t, q) } t }
+    pub fn ty(&mut self) -> Ty { let q = self.p; let t = self.ty_unsized(); if t >= t::STR && mods(t) == 0 && self.unsized_(t) { self.no_size(t, q) } if t >= t::STR && mods(t) == 0 && t & LOCAL == 0 && self.g.tail_unknown(t) && self.g.endless_tail(t) { fail(q, format!("recursive type `{}` has infinite size", self.tn(t))); } t }
     #[cold]
     pub fn no_size(&self, t: Ty, tk: u32) -> ! { fail(tk, format!("the size for values of type `{}` cannot be known", self.tn(t))) }
     fn slice(&mut self, e: Ty) -> Ty { if e & LOCAL == 0 { self.intern(Tk::Slice(e)) } else { self.mkslice(e) } }

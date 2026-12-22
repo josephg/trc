@@ -1275,17 +1275,30 @@ impl G {
     #[cold]
     #[inline(never)]
     fn find_tail(&self, t: Ty) -> u8 {
-        let c = match self.tys[t as usize] {
-            _ if t == t::STR => LEN_TAIL,
-            Tk::Slice(_) => LEN_TAIL,
-            Tk::Dyn(..) => DYN_TAIL,
-            // Not kept while the fields are not known.
-            Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
-            _ => match self.tail_type(t) { t::UNIT => SIZED, x if mods(x) != 0 => SIZED, x if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => OPEN_TAIL, x => self.tail(x) },
+        let mut u = t;
+        let mut n = 0;
+        let c = loop {
+            n += 1;
+// Endless: an error once its layout is needed.
+            if n > 200 { return SIZED; }
+            match self.tys[u as usize] {
+                _ if u == t::STR => break LEN_TAIL,
+                Tk::Slice(_) => break LEN_TAIL,
+                Tk::Dyn(..) => break DYN_TAIL,
+                // Not kept while the fields are not known.
+                Tk::App(a, ..) | Tk::Struct(a) if self.adts[a as usize].state != 2 => return SIZED,
+                _ => match self.tail_type(u) { t::UNIT => break SIZED, x if mods(x) != 0 => break SIZED, x if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL, x => u = x },
+            }
         };
         unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).store(c, Relaxed); }
         c
     }
+    /// Was `tail` asked in vain, before the fields are known or because it is endless?
+    #[inline]
+    pub fn tail_unknown(&self, t: Ty) -> bool { unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).load(Relaxed) == 0 } }
+    /// Does the struct `t` end in itself?
+    #[cold]
+    pub fn endless_tail(&self, mut t: Ty) -> bool { for _ in 0..200 { t = self.tail_type(t); if t == t::UNIT || mods(t) != 0 || t < t::NPRIM { return false; } } true }
     /// What the last field of the struct `t` ends in, if that may have no size, or `()`.
     pub fn tail_type(&self, t: Ty) -> Ty {
         match self.tys[t as usize] { Tk::App(a, s, n) => { let x = self.adts[a as usize].tail; if x == t::UNIT { x } else { self.subst(x, self.tylist.slice(s as usize, n as usize)) } } Tk::Struct(a) => self.adts[a as usize].tail, _ => t::UNIT }
