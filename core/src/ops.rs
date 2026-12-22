@@ -4,7 +4,7 @@ use super::*;
 
 impl<'g> Fx<'g> {
     #[inline]
-    pub(super) fn on(&self) -> bool { *self.g.core != 0 }
+    pub(super) fn on(&self) -> bool { self.g.core.0 != 0 }
     pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]

@@ -51,9 +51,11 @@ pub struct Macro {
     ctxs: Vec<u32>,
     /// Outside of fns: where it comes in the order of the source, see `X::until`. Is there a `macro_rules` in its rules, and what other macros?
     pub order: AtomicU32, rules: bool, calls: Vec<u32>,
+    /// Its opening bracket. The symbol that `$crate` becomes: that of the crate it is in.
+    pub open: u32, dollar: u32,
 }
 impl Macro {
-    fn new(name: u32, native: Native, depth: u32, at: u32) -> Self { Macro { name, arms: vec![], native, depth, exported: false, at, ctxs: vec![], order: 0.into(), rules: false, calls: vec![] } }
+    fn new(name: u32, native: Native, depth: u32, at: u32) -> Self { Macro { name, arms: vec![], native, depth, exported: false, at, ctxs: vec![], order: 0.into(), rules: false, calls: vec![], open: 0, dollar: 0 } }
     /// Can it be seen in the rules that expansions define macros? `known`: names of macros that do.
     pub fn makes(&self, known: &[bool]) -> bool { self.rules || self.calls.iter().any(|c| known[*c as usize]) }
 }
@@ -82,7 +84,7 @@ impl Scope {
 /// `MACSYM | name` in the names table: macros by path. The definition is `d::MACRO` with an index in `Shared::list`.
 pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
-const CORE: u32 = (1 << 28) - 1;
+const CORE: u32 = 0;
 
 /// The macros of `core` that need no more than others. `~` is `odd::TRAP`. Only scalars can be compared, so `assert_eq` and the like
 /// can take their operands by value. Temporaries in these end with the call.
@@ -109,10 +111,14 @@ pub struct Shared {
     pub text: Alone<AtomicUsize>,
     /// `#![recursion_limit]`
     pub limit: AtomicU32,
-    /// `#![crate_name]`: symbol of the literal, or 0.
-    pub krate: AtomicU32,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
-    pub list: VArr<&'static Macro>,
+    /// Those of an image are null until somebody asks for them: see `G::mac_of`.
+    pub list: VArr<*const Macro>,
+    pub defs: VArr<MDef>,
+    /// Have the macros of `core` been entered?
+    pub core: Phase<bool>,
+    /// Is there a `#[macro_use] extern crate`? Its macros are under `EXT | MACSYM | name` in the root.
+    pub uses: Phase<bool>,
     /// Textual scopes: (name, index in `list`, what was in scope before: index + 1). Likewise.
     pub scopes: VArr<(u32, u32, u32)>,
     /// From which token position on which scope (index + 1 in `scopes`) holds, until the next entry or the end of that expansion.
@@ -123,8 +129,27 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), krate: AtomicU32::new(0), list: VArr::new(n), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
-    pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m]) }
+    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
+    pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
+}
+/// A macro as it is in an image.
+#[derive(Clone, Copy)]
+pub struct MDef { pub name: u32, pub open: u32, pub at: u32, pub depth: u32, pub exported: bool, pub native: Native }
+impl Macro { pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at, depth: self.depth, exported: self.exported, native: self.native } } }
+impl G {
+    /// Macro `i` outside of fns.
+    #[inline]
+    pub fn mac_of(&self, i: usize) -> &'static Macro { let m = self.mac.list.read(i as u32); if m.is_null() { self.old_mac(i) } else { unsafe { &*m } } }
+    #[cold]
+    fn old_mac(&self, i: usize) -> &'static Macro {
+        let x = self.mac.defs[i];
+        let mut m = if x.native == Native::No { define(self, x.name, x.open, x.at, x.depth) } else { Macro { ctxs: vec![0], ..Macro::new(x.name, x.native, x.depth, x.at) } };
+        m.exported = x.exported;
+        // Another thread may do the same.
+        let m: &'static Macro = Box::leak(Box::new(m));
+        self.mac.list.publish(i, m);
+        m
+    }
 }
 
 /// What the lexer reports as an identifier before a `!` is one.
@@ -134,7 +159,9 @@ pub fn norm(t: u32) -> u32 { if t & 63 == k::MACID { t - k::MACID + k::IDENT } e
 pub fn opens(t: u32) -> bool { matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) }
 #[inline]
 fn closes(t: u32) -> bool { matches!(t & 63, k::RP | k::RB | k::RC | k::NTC) }
-fn path_kw(t: u32) -> bool { t & 63 == k::KW && matches!(t >> 6, s::SELF | s::SELFTY | s::SUPER | s::CRATE) }
+/// Also `$crate`, which has a symbol of its own per crate.
+pub fn dollar(t: u32) -> bool { t & 63 == k::KW && t >> 6 >= s::NPRE }
+fn path_kw(t: u32) -> bool { t & 63 == k::KW && (matches!(t >> 6, s::SELF | s::SELFTY | s::SUPER | s::CRATE) || t >> 6 >= s::NPRE) }
 fn literal(t: u32) -> bool { matches!(t & 63, k::INT..=k::BSTR) || t == kw(s::TRUE) || t == kw(s::FALSE) }
 fn begins_expr(t: u32) -> bool {
     match t & 63 {
@@ -218,7 +245,7 @@ impl Skim<'_> {
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL => self.path_expr(q, ns),
             k::KW => match t >> 6 {
                 s::TRUE | s::FALSE | s::UNDERSCORE => q + 1,
-                s::SELF | s::SELFTY | s::SUPER | s::CRATE => self.path_expr(q, ns),
+                s::SELF | s::SELFTY | s::SUPER | s::CRATE | s::NPRE.. => self.path_expr(q, ns),
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
                 s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } self.body(q) }
@@ -354,7 +381,7 @@ impl Skim<'_> {
     fn vis(&self, q: u32) -> u32 {
         if self.t(q) & 63 == k::NTO && self.nt(q) == fr::VIS { return self.group(q); }
         if !self.is(q, s::PUB) { return q; }
-        if self.t(q + 1) & 63 == k::LP && (self.is(q + 2, s::IN) || (self.is(q + 2, s::CRATE) || self.is(q + 2, s::SELF) || self.is(q + 2, s::SUPER)) && self.t(q + 3) == k::RP) { self.group(q + 1) } else { q + 1 }
+        if self.t(q + 1) & 63 == k::LP && (self.is(q + 2, s::IN) || (self.is(q + 2, s::CRATE) || dollar(self.t(q + 2)) || self.is(q + 2, s::SELF) || self.is(q + 2, s::SUPER)) && self.t(q + 3) == k::RP) { self.group(q + 1) } else { q + 1 }
     }
     /// The end of the item at `q`, or `None` if there is none.
     fn item(&mut self, q: u32) -> Option<u32> {
@@ -697,6 +724,7 @@ impl Def_<'_> {
 pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let end = q + (g.tok(q) >> 6);
     let mut m = Macro::new(name, Native::No, depth, at);
+    (m.open, m.dollar) = (q, g.crate_at(q).dollar);
     let mut p = q + 1;
     if p == end { fail(q, "macros must contain at least one rule"); }
     while p < end {
@@ -824,8 +852,8 @@ impl<'g> X<'g> {
         let mut q = p;
         while g.tok(q) & 63 != k::MACID { if g.tok(q) != k::PATH && !matches!(g.tok(q) & 63, k::IDENT | k::KW) { fail(q, "expected identifier"); } q += 1; }
         let sym = g.tok(q) >> 6;
-        let global = |x: Def| if dk(x) == d::MACRO && macs.list[di(x)].order.load(Relaxed) <= self.until { macs.list[di(x)] as *const Macro } else { std::ptr::null() };
-        let core = || global(g.names.get(CORE, sym).ty);
+        let global = |x: Def| if dk(x) == d::MACRO { let m = g.mac_of(di(x)); if di(x) < g.base.macs as usize || m.order.load(Relaxed) <= self.until { m as *const Macro } else { std::ptr::null() } } else { std::ptr::null() };
+        let core = || global(g.names.get(CORE, MACSYM | sym).ty);
         if !matches!(g.tok(q + 2) & 63, k::LP | k::LB | k::LC) { fail(q + 2, "expected one of `(`, `[`, or `{`"); }
         let m = if q == p {
             let mut l = self.live;
@@ -845,15 +873,15 @@ impl<'g> X<'g> {
             let key = (h, sym, self.module);
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
             if found.is_null() && c.get().0 == key { return (c.get().1, q, q + 2); }
-            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = macs.list[x.1 as usize]; found = m; if m.depth <= depth { break; } } h = x.2; }
-            if found.is_null() { found = global(g.lookup(self.module, MACSYM | sym, 0)); if found.is_null() { found = core(); } }
+            while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = g.mac_of(x.1 as usize); found = m; if m.depth <= depth { break; } } h = x.2; }
+            if found.is_null() { found = global(g.lookup(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { found = core(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 || *g.core != 0 && x == mkdef(d::MOD, *g.core) }) { return (core(), q, q + 2); } }
-            let mut x = if a != p { g.names.get(0, g.tok(a) >> 6).ty } else { g.first(self.module, g.tok(a) >> 6, 0) };
+            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 || x == mkdef(d::MOD, g.core.0) }) { return (core(), q, q + 2); } }
+            let mut x = if a != p { g.outside(self.module, g.tok(a) >> 6) } else { g.first(self.module, g.tok(a) >> 6, 0) };
             a += 2;
             while a < q { let t = g.tok(a); x = if x == 0 { 0 } else if t == kw(s::SUPER) { g.up(x) } else { g.member(x, t >> 6, 0, self.module) }; a += 2; }
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, self.module, q).0) } else { std::ptr::null() }
@@ -1009,7 +1037,7 @@ impl<'g> X<'g> {
                     i = j;
                 }
                 Out::Close(_) => unreachable!(),
-                Out::Crate(q) => { self.need(1); let c = self.own(m, q); self.push(kw(s::CRATE), c); }
+                Out::Crate(q) => { self.need(1); let c = self.own(m, q); self.push(kw(m.dollar), c); }
                 Out::Nt(s, e) => { self.flat(s, e, Some(m)); }
                 Out::Var(v, mode) => {
                     let x = &arm.vars[v as usize];
@@ -1285,13 +1313,13 @@ impl G {
         self.new_text(&v)
     }
     fn module_path(&self, m: u32) -> String {
-        if m > ROOT { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
-        let n = self.mac.krate.load(Relaxed);
-        if n != 0 { return String::from_utf8_lossy(&str_bytes(self.lit(n), 0)).into_owned(); }
-        std::path::Path::new(&self.path).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))
+        let x = &self.modules[m as usize];
+        if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
     }
     pub fn tok_text(&self, t: u32) -> String {
         match t & 63 {
+            k::KW if t >> 6 >= s::NPRE => "$crate".into(),
             k::IDENT | k::MACID | k::KW => self.name(t >> 6).into(),
             k::LIFE => format!("'{}", self.name(t >> 6)),
             k::INT => (t >> 6).to_string(),
@@ -1356,8 +1384,9 @@ const PTEXT: [&str; 47] = ["(", "[", "{", ")", "]", "}", ",", ";", ":", "::", ".
 // ---------------------------------------------------------------- items
 /// Enters the macros of `core`: `n` tokens at `p`.
 pub fn prelude(g: &G, p: u32, n: u32) {
-    let add = |name: u32, m: Macro| g.names.set(CORE, name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m)))));
+    let add = |name: u32, m: Macro| g.names.set(CORE, MACSYM | name, 0, mkdef(d::MACRO, g.mac.add(Box::leak(Box::new(m)))));
     for (i, native) in [Native::Stringify, Native::Concat, Native::Line, Native::Column, Native::File, Native::ModulePath, Native::Cfg, Native::CompileError].into_iter().enumerate() { let name = s::STRINGIFY + i as u32; add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) }); }
+    *g.mac.core.get_mut() = true;
     let mut q = p;
     while q < p + n { let (name, open, after) = rules(g, q); add(name, define(g, name, open, GLOBAL, 0)); q = after; }
 }
@@ -1386,7 +1415,7 @@ pub fn macro_imports(g: &G) -> bool {
         let mut v = 0;
         let x = if im.up == 0 {
             let mut x = g.lookup(im.module, MACSYM | sym, 0);
-            if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && (l.0 >= X0) == (tk >= X0)).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
+            if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
@@ -1397,7 +1426,7 @@ pub fn macro_imports(g: &G) -> bool {
         if old == x { continue; }
         if old != 0 { fail(tk, format!("the name `{}` is defined multiple times", g.name(im.name))); }
         // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
-        let own = if im.up != 0 { v } else if macs.list[di(x)].exported { 0 } else { ROOT };
+        let own = if im.up != 0 { v } else if g.mac_of(di(x)).exported { 0 } else { *g.root };
         let vis = if g.is_visible(own, im.vis) { im.vis } else { own };
         g.names.get_mut().reserve(1);
         g.names.at(im.module, MACSYM | im.name).define(0, x, vis); macs.paths.set(im.name as usize, 1); any = true;

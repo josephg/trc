@@ -5,6 +5,10 @@ edition = "2021"
 
 [workspace]
 
+# Images for all targets inside the compiler: see tools/embed.sh.
+[features]
+embed = []
+
 [profile.release]
 opt-level = 3
 lto = "fat"

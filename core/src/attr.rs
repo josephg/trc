@@ -39,8 +39,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" { value(g, p, end); } *r |= SYMBOL; }
         "link" => link(g, p, end),
-        "crate_type" => { let v = value(g, p, end); if g.lit(v)[..].starts_with(b"\"bin\"") { return; } fail(p, "unsupported: crate types other than `bin`") }
-        "crate_name" => g.mac.krate.store(value(g, p, end), Relaxed),
+        // `opts` has read them.
+        "crate_type" | "crate_name" => { value(g, p, end); }
         "recursion_limit" => {
             let v = value(g, p, end);
             match std::str::from_utf8(&str_bytes(g.lit(v), 0)).ok().and_then(|x| x.parse().ok()) { Some(n) => g.mac.limit.store(n, Relaxed), None => fail(p, "`limit` must be a non-negative integer") }
@@ -91,6 +91,17 @@ pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     let mut r = None;
     each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
+}
+/// The names in the `#[macro_use(..)]` at `p..end`; `None` if there is one without a list.
+pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
+    let (mut l, mut all) = (vec![], false);
+    each(g, p, end, &mut |p, end| {
+        if g.tok(p) >> 6 != s::MACRO_USE { return; }
+        if p + 1 == end { all = true; return; }
+        if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `macro_use` attribute input"); }
+        for q in p + 2..end - 1 { if g.tok(q) & 63 == k::IDENT { l.push(q); } else if g.tok(q) != k::COMMA { fail(q, "malformed `macro_use` attribute input"); } }
+    });
+    if all { None } else { Some(l) }
 }
 /// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
 /// integer type for the discriminant, or 0.
@@ -176,9 +187,10 @@ impl G {
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
     }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
-    pub fn connect(&self) {
+    /// Returns whether there may be some.
+    pub fn connect(&self) -> bool {
         let l = self.exports.lock().unwrap();
-        if l.is_empty() { return; }
+        if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
             let x = self.fns.at(f as usize);
@@ -193,5 +205,6 @@ impl G {
             if !self.fns[f as usize].cabi { fail(x.sig, "unsupported: this names a fn of the program that is not `extern \"C\"`"); }
             self.fns.at(i).import = f | OWN;
         }
+        true
     }
 }
