@@ -1204,7 +1204,7 @@ pub fn resolve_names(g: &G) {
             }
             let e = g.names.get_mut().slot(im.module, im.name);
             let mut set = false;
-            if macs { for (new, old) in [(a, e.ty), (if im.type_only { 0 } else { b }, e.val)] { if new != 0 && old != 0 && dk(old) != d::IMPORT && (new != old || n == 1 && dk(old) == d::FN && g.fns[di(old)].module == im.module && im.path[0].0 == im.name) { fail(im.path.last().unwrap().1, format!("`{}` is defined multiple times", g.name(im.name))); } } }
+            if macs && im.name != s::UNDERSCORE { for (new, old) in [(a, e.ty), (if im.type_only { 0 } else { b }, e.val)] { if new != 0 && old != 0 && dk(old) != d::IMPORT && (new != old || n == 1 && dk(old) == d::FN && g.fns[di(old)].module == im.module && im.path[0].0 == im.name) { fail(im.path.last().unwrap().1, format!("`{}` is defined multiple times", g.name(im.name))); } } }
             if a != 0 && (dk(e.ty) == d::IMPORT || e.ty == 0) { e.ty = a; e.tvis = im.vis; set = true; }
             if b != 0 && !im.type_only && (dk(e.val) == d::IMPORT || e.val == 0) { e.val = b; e.vvis = im.vis; set = true; }
             if dk(a) == d::TRAIT { let e = g.names.get_mut().slot(im.module, SCOPE | di(a) as u32); if e.ty == 0 || im.vis == 0 { e.ty = a; e.tvis = im.vis; } }
