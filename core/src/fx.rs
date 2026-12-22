@@ -1804,7 +1804,7 @@ impl<'g> Fx<'g> {
                             self.bind_targs(nt, f.nig as u32, f.np as u32, gv);
                             pt = self.inst(pt, gv);
                             gv
-                        } else { if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
+                        } else { self.no_targs(nt); if !self.unify(f.self_ty, ty) { fail(nt, format!("method `{}` is not implemented for `{}`", self.g.name(name), self.tn(ty))); } 0 };
                         let base = self.args.len();
                         if mods(pt) != 0 { let e = if mods(pt) == MUTREF { self.own(e) } else { e }; let v = self.addr_of(e); if self.incl { self.note_ref(v, mods(pt), e.ty); } self.push_arg(E { ty: pt, v }); }
                         else if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.push_mem(d.p, pt); }
@@ -1947,6 +1947,8 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(l); self.lt.truncate(m);
         r
     }
+    #[inline]
+    fn no_targs(&self, tk: u32) { if !self.targs.is_empty() { fail(tk, "this item takes 0 generic arguments"); } }
     fn bind_targs(&mut self, tk: u32, nig: u32, np: u32, gv: u32) {
         if self.targs.is_empty() { return; }
         let l = std::mem::take(&mut self.targs);
@@ -2210,7 +2212,7 @@ impl<'g> Fx<'g> {
                     self.bind_targs(tk, f.nig as u32, f.np as u32, gv);
                     if !self.tq.is_empty() { let l = std::mem::take(&mut self.tq); if let Some(tr) = f.of_trait() { if l.len() as u32 + 1 != self.g.traits[tr as usize].np { fail(tk, "wrong number of generic arguments for the trait"); } for (i, t) in l.into_iter().enumerate() { let v = self.ltl[gv as usize + 1 + i]; self.unify(v, t); } } }
                     gv
-                } else { 0 };
+                } else { self.no_targs(tk); 0 };
                 if nx != k::LP { return self.fn_value(di(vd), gv, tk); }
                 self.call(di(vd), b, 0, dst, gv, want)
             }
@@ -2242,6 +2244,7 @@ impl<'g> Fx<'g> {
                 E { ty, v }
             }
             d::CONST => {
+                self.no_targs(tk);
                 let e = self.const_ref(di(vd), own, tk);
                 let mut q = tk - 1;
                 while self.g.tok(q) & 63 == k::LP { q -= 1; }
@@ -2270,8 +2273,16 @@ impl<'g> Fx<'g> {
     fn ctor(&mut self, x: Def, own: Ty) -> (Ty, u32, u32, u8) {
         let ai = if dk(x) == d::VARIANT { self.g.variants[di(x)].adt } else { di(x) as u32 };
         let a = self.g.adts[ai as usize];
+        let own = if self.targs.is_empty() { own } else { self.ctor_targs(a.ty, own) };
         let ty = if a.np == 0 { self.g.layout(a.ty); a.ty } else if own != NONE && self.adt_of(self.sh(own)) == Some(ai) { own } else { let s = self.fresh(a.np); let t = self.newlt(Lt::App(ai, s, a.np)); if a.nb != 0 { self.wf_app(ai, t, self.p - 1); } t };
         if dk(x) == d::VARIANT { let v = &self.g.variants[di(x)]; (ty, v.fields, v.nfields, v.kind) } else { (ty, a.fields, a.nfields, a.kind) }
+    }
+    /// `None::<T>` and `S::<T>(..)` give the arguments of the type after the constructor.
+    #[cold]
+    fn ctor_targs(&mut self, ty: Ty, own: Ty) -> Ty {
+        let l = std::mem::take(&mut self.targs);
+        if own != NONE { self.err("type arguments are not allowed on this constructor"); }
+        self.apply(self.p - 1, ty, &l)
     }
     fn tagty(&self, adt: u32) -> Ty { let kd = self.g.adts[adt as usize].tag; (if kd & 4 != 0 { t::I8 } else { t::U8 }) + (kd & 3) as u32 }
     fn tag(&mut self, x: Def, ds: Dst) { if dk(x) == d::VARIANT { let v = self.g.variants[di(x)]; let c = self.imm(v.disc); let ty = self.tagty(v.adt); self.store(ty, ds.p, ds.off, c); } }
