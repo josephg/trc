@@ -894,6 +894,16 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; } }
     }
 }
+/// Checks that the bounds of items meet those of the traits they name.
+fn wf_bounds(g: &'static G, fx: &mut fx::Fx) {
+    let asks = |l: &[Bound]| l.iter().any(|b| b.tr & BIND == 0 && { let t = &g.traits[b.tr as usize]; t.nb != t.ns });
+    let of = |b0: u32, nb: u32| g.bounds.slice(b0 as usize, nb as usize);
+    for f in g.base.fns as usize..g.fns.len() { let f = g.fns[f]; let l = of(f.b0, f.nb as u32); if asks(l) { fx.enter_wf(0, 0, Some(&f)); fx.wf_bounds(l, f.sig); } }
+    for (b0, nb, tok) in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize).iter().map(|a| (a.b0, a.nb, a.tok - 1)).chain(g.timpls.slice(g.base.timpls as usize, g.timpls.len() - g.base.timpls as usize).iter().map(|i| (i.b0, i.nb, i.tok))).chain(g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize).iter().map(|t| (t.b0, t.nb, t.tok - 1))) {
+        let l = of(b0, nb);
+        if asks(l) { fx.enter_wf(b0, nb, None); fx.wf_bounds(l, tok); }
+    }
+}
 /// Checks that types outside of bodies meet the bounds of the structs and enums they apply.
 fn well_formed(g: &'static G, fx: &mut fx::Fx) {
     for f in g.base.fns as usize..g.fns.len() {
@@ -986,6 +996,7 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
 fn discs(g: &G, a: &Adt) {
     for v in a.variants..a.variants + a.nvariants { g.disc(v as usize); }
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
+    if a.repr & attr::C != 0 && a.repr >> 8 != 0 && vs.iter().all(|v| v.kind == 2) { fail(a.tok - 1, "conflicting representation hints"); }
     if vs.iter().all(|v| v.tok == 0) { return; }
     let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
     l.sort_unstable();
@@ -1046,6 +1057,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("check impls");
     if der0 != g.timpls.len() { derived_fields(g, &mut fx, der0); }
     subt("derived fields");
+    if tr && g.traits.slice(0, g.traits.len()).iter().any(|t| t.nb != t.ns) { wf_bounds(g, &mut fx); }
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2) { well_formed(g, &mut fx); }
     if *g.dr { drop_bounds(g, &mut fx); }
@@ -1057,6 +1069,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if mf.nparams != 0 || mf.ret != t::UNIT && mf.ret != t::NEVER { fail(mf.sig, "`main` must take no arguments and return `()`"); } }
     *g.nstr0.get_mut() = g.objs.len() as u32;
     ceval::all(g);
+    for c in g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize) { if c.kind != 0 && c.ty >= t::NEVER && mods(c.ty) == 0 && g.lx(c.ty).un { fail(c.tok - 1, "static of uninhabited type"); } }
     let sync = g.lang[La::SYNC as usize];
     if g.core.0 != 0 { for c in &g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)[..] { if c.kind == 1 && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) { fail(c.tok + 1, format!("`{}` cannot be shared between threads safely", g.tyname(c.ty))); } } }
     if tr { for c in g.base.consts as usize..g.consts.len() { fx.check_const(c); } }

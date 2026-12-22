@@ -194,6 +194,15 @@ impl Fx<'_> {
         self.unify(ty, t);
         if !self.pending.is_empty() { self.poll(true); }
     }
+    /// A deny-by-default lint of rustc: the new variable `n` has the name of a variant of its type.
+    #[cold]
+    fn like_variant(&mut self, t: Ty, n: u32) {
+        let mut t = self.sh(t);
+        while mods(t) != 0 { t = self.der(t).1; t = self.sh(t); }
+        let Some(a) = self.adt_of(t) else { return };
+        let x = self.g.names.get(TYOWN | self.g.adts[a as usize].ty, n).val;
+        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && self.g.syms.find("bindings_with_variant_name").is_none() { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
+    }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
     fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
     /// `&pat` or `&mut pat` for a value of unknown type.
@@ -209,7 +218,7 @@ impl Fx<'_> {
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
                 let q = self.p; let n = self.ident(); self.no_shadow(q, n); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } if self.g.patsym.raw_get(t >> 6) != 0 && mode == 0 && self.peek(1) != k::AT { self.like_variant(e.ty, t >> 6); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
                 self.p += 1; let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let q = self.p;
@@ -252,6 +261,7 @@ impl Fx<'_> {
                 let (td, vd) = match self.path() { P::Def(a, b) => (a, b), P::MinMax(..) => (0, 0), P::Mac => return self.mac_pat(e, mode, fl), P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"), _ => { fail(start, "expected pattern") } };
                 let nx = self.t() & 63;
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) { let (e, _) = self.strip(e, mode); self.p = start; return self.range_or_lit(e, fl); }
+                if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
                 let td = self.unalias(td);
