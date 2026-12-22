@@ -640,6 +640,7 @@ impl<'g> Fx<'g> {
             match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::LP => {
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
+                if self.t() == kw(s::USE) { self.err("precise capturing lists may not be parenthesized"); }
                 let (mut q, mut d) = (self.p, 0); while q < end { match self.g.tok(q) & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHL => d += 2, k::SHR => d -= 2, k::PLUS if d == 0 => fail(q, "expected `)`, found `+`"), k::LP | k::LB => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
                 self.bound_list(me, out);
                 if self.p != end || matches!(self.g.tok(end - 1) & 63, k::LP | k::PLUS | k::LIFE) { self.err("expected a bound and `)`"); }
@@ -1264,7 +1265,7 @@ impl<'g> Fx<'g> {
             Tk::FnDef(f, e) => { let e = self.inst(e, gv); self.mkfndef(f, e) }
             Tk::Tuple(a, n) => { let (l, c) = list(self, a, n); if c { self.intern_tuple(&l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::Tuple(s, n)) } }
             Tk::App(d, a, n) => { let (l, c) = list(self, a, n); if c { self.g.intern_app(d, &l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l.iter()); self.newlt(Lt::App(d, s, n)) } }
-            Tk::Proj(it, a) => { if self.hiding { if let Some(h) = self.hid.iter().find(|h| h.0 == it) { return self.remod(h.1, mods(t)); } } let a = self.inst(a, gv); self.proj(it, a, self.p.saturating_sub(1)) }
+            Tk::Proj(it, a) => { if self.hiding { let it = self.g.defined(it); if let Some(h) = self.hid.iter().find(|h| h.0 == it) { return self.remod(h.1, mods(t)); } } let a = self.inst(a, gv); self.proj(it, a, self.p.saturating_sub(1)) }
             _ => t & BASE,
         };
         self.remod(r, mods(t))
@@ -2810,8 +2811,10 @@ impl<'g> Fx<'g> {
         self.close_gt(); self.want(k::PATH, "`::`");
         let sym = self.ident();
         self.targs.clear();
-        if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
-        if self.t() == k::PATH { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
+        // Of a type in the middle of the path they are its own, see `own_args`.
+        let inner = self.t() == k::PATH && (!self.at_lt(1) || self.g.tok(self.g.skip_angles(self.p + 1)) == k::PATH);
+        if !inner && self.t() == k::PATH { self.p += 1; self.targs = self.targ_list(); }
+        if inner { let t = self.item_ty(b, sym, self.p - 1); return self.tyrel(t, false); }
         self.pty = ty;
         if let Lt::Tuple(s, n) = self.lk_any(b.args) { if self.g.traits[b.tr as usize].np != 1 { self.used = true; self.tq = (1..n).map(|i| self.telem(self.sh(b.args), s, i)).collect(); } }
         P::Def(0, self.g.names.get(TROWN | b.tr, sym).val)
@@ -2823,8 +2826,10 @@ impl<'g> Fx<'g> {
         let tk = self.p;
         let sym = self.ident();
         self.targs.clear();
-        if self.t() == k::PATH && self.at_lt(1) { self.p += 1; self.targs = self.targ_list(); }
-        if self.t() == k::PATH { let t = self.assoc_ty(ty, sym, kwself, tk); return self.tyrel(t, false); }
+        // Of a type in the middle of the path they are its own, see `own_args`.
+        let inner = self.t() == k::PATH && (!self.at_lt(1) || self.g.tok(self.g.skip_angles(self.p + 1)) == k::PATH);
+        if !inner && self.t() == k::PATH { self.p += 1; self.targs = self.targ_list(); }
+        if inner { let t = self.assoc_ty(ty, sym, kwself, tk); return self.tyrel(t, false); }
         let ty = self.sh(ty);
         self.pty = ty;
         if mods(ty) == 0 && is_int(ty) && (sym == s::MIN || sym == s::MAX) { return P::MinMax(ty, sym == s::MAX); }
@@ -4178,8 +4183,15 @@ impl<'g> Fx<'g> {
         self.impls = 0;
         if !self.apb.is_empty() || self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         self.p += 1;
-        (self.impls, self.chain) = (if fun.tr != 0 { opaque::TRET } else if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
-        fun.ret = if self.eat(k::ARROW) { if fun.body == 0 { self.ty_unsized() } else { self.ty() } } else { t::UNIT };
+        (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
+        fun.ret = if self.eat(k::ARROW) {
+            let at = self.p;
+            if tr { self.impls = opaque::TRET; }
+            let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() };
+            // The body defines an opaque type as that of any fn does.
+            if tr && fun.body != 0 && self.impls & opaque::MET != 0 { (self.p, self.impls) = (at, opaque::RET); self.ty(); }
+            t
+        } else { t::UNIT };
         (self.impls, fun.opaques) = (0, self.chain.1);
         if fun.opaques != 0 && fun.cabi { fail(fun.sig, "unsupported: `impl Trait` in the signature of an extern fn"); }
         fun.nparams = n as u32;
