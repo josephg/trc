@@ -9,19 +9,21 @@ fn show(n: usize) { num(n); unsafe { putchar(32); } }
 #[derive(Clone, Copy)] struct G<T> { a: u8, t: T, b: u16 }
 #[derive(Clone, Copy)] struct P<A, B>(A, B);
 #[derive(Clone, Copy)] enum En<T> { No, One(T), Two { k: u8, v: T } }
+static T0: [u64; 4] = [1; 4];
 fn id<T>(t: T) -> T { t }
 fn pair<T: Copy>(t: T) -> (T, u8, T) { (t, 3, t) }
 fn wrap<T>(t: T) -> Option<T> { Some(t) }
+impl<T: Copy> G<T> { fn get(&self) -> T { self.t } fn by(self, k: u8) -> (u8, T) { (k, self.t) } }
 fn sel<T>(a: T, b: T, c: bool) -> T { if c { a } else { b } }
 '''
-PTR=['"abc"','"hello"','&[1u16, 2, 3][..]','&[1u32, 2][..]','&[(1u8, 2u32); 3][..]','&7u64','&(1u8, 2u16)','&[1u16; 5]','&&5u8','&"pq"']
+PTR=['&T0[..1 + 2]','&[[1u8; 3], [2; 3]][..]','"abc"','"hello"','&[1u16, 2, 3][..]','&[1u32, 2][..]','&[(1u8, 2u32); 3][..]','&7u64','&(1u8, 2u16)','&[1u16; 5]','&&5u8','&"pq"']
 def prog(r):
     cnt=[0]
     def v():
         cnt[0]+=1; return 'v%d'%cnt[0]
     # use: statements that look at reference expression e (of type &_)
     def use(e,d=0):
-        k=r.randrange(11)
+        k=r.randrange(15)
         if d>2: k=0
         x=v()
         if k==0: return f'show(size_of_val({e})); show(align_of_val({e}));'
@@ -34,6 +36,10 @@ def prog(r):
         if k==7: return f'let {x} = pair({e}); show({x}.1 as usize); '+use(f'{x}.{r.choice("02")}',d+1)
         if k==8: return f'if let Some({x}) = wrap({e}) {{ '+use(x,d+1)+' }'
         if k==9: return f'let {x} = &{e}; '+use('*'+x if r.random()<.5 else x,d+1).replace('**','**')
+        if k==10: return f'let {x} = &raw const *{e}; let {x} = unsafe {{ &*{x} }}; '+use(x,d+1)
+        if k==11: return f'let {x} = G {{ a: 1, t: {e}, b: 2 }}; let {x} = {x}.{r.choice(["get()","by(2).1"])}; '+use(x,d+1)
+        if k==12: return f'let {x} = || {e}; let {x} = {x}(); '+use(x,d+1)
+        if k==13: return f'let mut {x} = {e}; let {x}r = &mut {x}; *{x}r = {e}; '+use(x,d+1)
         return f'let {x} = sel({e}, {e}, {r.choice(["true","false"])}); '+use(x,d+1)
     # shape: (type-with-hole value builder, pattern binding)
     def shape(d=0):
@@ -62,8 +68,8 @@ def prog(r):
         x=v(); y=v(); return f'let {y} = {i_(i)}; let {o} = |{x}| {{ let {y}: &_ = {x}; {use(y)} show({y}n); }}; {o}({e});'.replace(y+'n','1').replace(f'let {y} = {i_(i)}; ','',1)
     def i_(i): return '0'
     fs=[]
-    for j in range(4): fs.append(f'fn f{j}() {{ {block()} }}')
-    return HEAD+'\n'.join(fs)+'\nfn main() { f0(); f1(); f2(); f3(); }\n'
+    for j in range(4): fs.append(f'fn f{j}{r.choice(["","","<T>"])}() {{ {block()} }}')
+    return HEAD+'\n'.join(fs)+'\nfn main() { '+' '.join(f'f{j}{"::<u8>" if f"fn f{j}<T>" in fs[j] else ""}();' for j in range(4))+' }\n'
 def run(cmd, t):
     try: p = subprocess.run(cmd, capture_output=True, timeout=t, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (20, 20)))
     except subprocess.TimeoutExpired: return 'timeout', b'', b''
