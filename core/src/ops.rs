@@ -36,15 +36,22 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(l.ty), self.sh(r.ty));
         self.call_tr(self.lang(o[(tk - k::STAR) as usize]), 0, &[a, b], base, ND, NONE)
     }
-    /// `place op= r` for types that have it from an impl.
+    /// `place op= r` for types that have it from an impl; the cursor is after the operator. Unlike the builtin ones this evaluates the place first.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_assign(&mut self, tk: u32, pl: E, r: E) {
+    pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         let o = [La::MUL_A, La::DIV_A, La::REM_A, La::ADD_A, La::SUB_A, La::SHL_A, La::SHR_A, La::BITAND_A, La::BITXOR_A, La::BITOR_A];
+        let pl = self.own(pl);
+        let v = self.addr_of(pl);
+        let t0 = self.pos();
+        let r = self.expr(NONE, ND);
+        self.hzv(v, t0);
         let base = self.args.len();
-        self.push_ref(pl); self.push_val(r);
         let (a, b) = (self.sh(pl.ty), self.sh(r.ty));
+        let ty = self.g.ptr_to(a, REF);
+        self.push_arg(E { ty, v }); self.push_val(r);
         self.call_tr(self.lang(o[(tk - k::MULEQ) as usize]), 0, &[a, b], base, ND, NONE);
+        Self::unit()
     }
     #[cold]
     #[inline(never)]
