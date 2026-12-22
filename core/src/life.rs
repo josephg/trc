@@ -330,6 +330,48 @@ fn long(g: &G) -> Vec<u64> {
     for i in g.imports.slice(0, g.imports.len()) { if i.name != i.sym && long[i.sym as usize / 64] >> (i.sym % 64) & 1 != 0 { long[i.name as usize / 64] |= 1 << (i.name % 64); } }
     long
 }
+/// Does type or alias `x` take the lifetimes in the list at `i` of a body, of which there are some?
+#[cold]
+pub fn of_type(g: &G, x: Def, i: u32) {
+    let (lt, name) = match dk(x) { d::TYPE => match g.adt(di(x) as u32) { Some(a) => (a.lt, a.name), _ => return }, d::ALIAS => (g.aliases[di(x)].lt, 0), _ => return };
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[] };
+    let count = |q: u32| { let mut n = 0; if q != 0 { w.heads(q, |p, _| n += (w.t(p) & 63 == k::LIFE) as u32); } n };
+    let (c, n) = (count(lt), count(i));
+    if c != n { fail(i, format!("`{}` takes {c} lifetime arguments but {n} were supplied", if name == 0 { "this type alias" } else { g.name(name) })); }
+}
+/// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are known only from the arguments.
+pub fn given(g: &G, f: &Func, i: u32, method: bool) {
+    if f.import != 0 || g.tok(f.sig) & 63 != k::LP { return; }
+    let w = W { g, module: 0, me: 0, names: vec![], cand: vec![], fresh: 0, lax: true, long: &[] };
+    let life = |q: u32| w.t(q) & 63 == k::LIFE;
+    let (a, pe) = (w.back(f.sig), f.sig + (w.t(f.sig) >> 6));
+    let end = if f.body != 0 { f.body } else { w.semi(pe) };
+    let wh = match g.find_where(pe) { 0 => end, x => x.min(end) };
+    let mut own = vec![];
+    if a != f.sig { w.heads(a, |p, _| if life(p) { own.push(p); }); }
+    let has = |a: u32, b: u32, n: u32| (a..b).any(|q| w.t(q) == n);
+    // Known only from the arguments: those that bounds do not name and that are in parameters, or nowhere.
+    let mut bound = vec![];
+    let mut q = f.sig + 1;
+    // `impl Trait<'a>` is a parameter with a bound.
+    while q < pe { if w.t(q) == kw(s::IMPL) { let e = w.ext(q + 1, pe, true); bound.extend((q..e).map(|q| w.t(q)).filter(|t| t & 63 == k::LIFE)); q = e; } else { q += 1; } }
+    let late = |p: u32| { let n = w.t(p); w.t(p + 1) != k::COLON && !bound.contains(&n) && !(a..f.sig).any(|q| q != p && w.t(q) == n) && !has(wh, end, n) && (has(f.sig, pe, n) || !has(pe, wh, n)) };
+    let early = own.iter().filter(|p| !late(**p)).count();
+    let (mut some, mut plain, mut q) = (early != own.len(), true, f.sig + 1);
+    while q < pe {
+        let t = w.t(q);
+        if w.t(q + 1) & 63 == k::LP && (t & 63 == k::IDENT || t == kw(s::FN)) { q += 2 + (w.t(q + 1) >> 6); continue; }
+        some |= matches!(t, k::AND | k::ANDAND) && !life(q + 1) || t & 63 == k::LIFE && t >> 6 == s::UNDERSCORE;
+        plain &= t & 63 != k::IDENT && t & 63 != k::NTO;
+        q += 1;
+    }
+    let mut n = 0;
+    w.heads(i, |p, _| n += life(p) as usize);
+    // For a method rustc only warns. A path in its parameters may have lifetimes that are left out.
+    if n == early || method && (some || !plain) { return; }
+    if some { fail(i + 1, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present"); }
+    fail(i, format!("this function takes {early} lifetime arguments but {n} were supplied"));
+}
 /// Checks the headers in which there is something to check, `G::lifeq`.
 pub fn check(g: &G) {
     let mut l = std::mem::take(&mut *g.lifeq.lock().unwrap());
