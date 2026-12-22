@@ -129,11 +129,11 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
-- Several crates: what waits is listed in docs/design/crates.md, "As built". Not rejected: `non_exhaustive` for users of a crate, unsafe traits of other crates in safe impls, duplicate `no_mangle` statics.
+- Several crates: what waits is listed in docs/design/crates.md, "As built". Not rejected: `non_exhaustive` for users of a crate, duplicate `no_mangle` statics.
 - Each use of a method that is built in (`clone` of a primitive) as a fn pointer makes a new fn, so two such pointers differ.
 - Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
 - Not implemented: `dyn`, `impl Trait`. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
-- `unsafe` of fn pointers is not checked: an extern fn becomes a safe `extern "C" fn` pointer, and calling an `unsafe` pointer needs no `unsafe` block. `putchar as extern "C" fn(..)` etc. are fine otherwise.
+- `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
 - `T: ?Sized` is read, and arguments, bindings, fields and signatures are checked for sizes, but a fn cannot be used with an unsized type (`f::<str>`), nor may the last field of a struct be unsized. Provided methods on `str` and `[T]`: see traits.md.
 - Any nesting ends in "nested too deeply", not in a stack overflow (`Fx::low`, `par::low`); selection and normalisation are bounded by `fuel`, `projd`, `waits` and `DEPTH`. New recursion over types, expressions or patterns must go through one of these.
 - An item in a fn that names something outside it which a local variable of the fn hides: rustc says E0434, we take the outer item (`static X`/`fn f` outside, `let f` in the fn, `f` in an inner fn).

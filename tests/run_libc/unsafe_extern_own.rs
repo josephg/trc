@@ -1,0 +1,1 @@
+unsafe extern "C" { safe static A: i32; static C: i32; } mod m { #[no_mangle] static mut A: i32 = 5; #[no_mangle] static C: i32 = 6; } fn main() { assert!(A == 5); let p = &raw const C; assert!(unsafe { *p + C } == 12); }
