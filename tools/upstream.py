@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""upstream.py --cc COMPILER [options] [FILTER..] : runs tests of other Rust compilers with COMPILER and reports. docs/research/upstream-tests.md.
+
+  --rust DIR     checkout of rustc, only read (default: $RUST_SRC or ~/3rdparty/rust)      --suite NAME[,NAME]  ui (default), crashes, miri, cranelift, gcc, or
+  -j N           processes (default: 4 on macOS, else 16)                                  a directory: gccrs' tests, or the examples in .md files
+  --cc-args STR  further arguments for COMPILER                                            --target T   as COMPILER's --target; programs are not started then
+  --shim         once more with tools/upstream_shim.rs what a missing part of Rust stopped; `shim` = passes with it
+  --update       write the results to tests/upstream/SUITE.txt; without it they are compared with that file: what got worse or better
+  --next         which missing features to do next, from all tests that must compile (greedy order)
+  --show STATUS  names and messages of the tests with this status (or prefix: `wrong`)      --json FILE  everything
+  --rustc        for wrong cases: does the installed rustc agree with the test?             --tmp DIR    default: target/upstream/tmp
+  --bugs         only the small programs in tests/upstream/bugs.txt
+  --mutate SEED  changes every test at random and only checks that COMPILER neither crashes nor hangs; --keep DIR: copies of those that do
+  FILTER         only tests whose name contains one of these
+
+Statuses. `pass`; `weak`: rejected in the right line, but because of something derust cannot do; `shim`;  `gap`: something is missing, and derust says so by rejecting;
+`reject`: rejected although no missing feature is seen in the test: a wrong rejection, or a hole in upstream_features.py;
+wrong-crash, wrong-hang (compiler), wrong-run (output, exit code, signal, hang of the program), wrong-accept (must be rejected);
+late-check: accepted by decision, SPEC 10 (visibility, unsafe, exhaustiveness, names of lifetimes); late-borrowck, late-lint, late-gate: only rustc's borrow checker, lints or feature gates reject it;  `skip`: not for us, with a reason.
+Every program and compiler runs with limits of time and file size, in an own directory. Programs that use the network or start others are only compiled."""
+import argparse, collections, glob, json, multiprocessing, os, re, shutil, signal, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import upstream_features as uf
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+A = None
+
+# --- directives of compiletest
+DIRECTIVE = re.compile(r'^[ \t]*//@[ \t]*(?:\[([^\]\n]*)\][ \t]*)?([\w-]+)(?:[ \t]*:[ \t]*(.*?)|[ \t]+(.*?))?[ \t\r]*$', re.M)
+class Test: pass
+def facts(target):
+    if 'darwin' in target: return {'macos', 'apple', 'unix', '64bit', 'aarch64', target}
+    if 'wasm' in target: return {'wasm', 'wasm32', '32bit', 'wasi', target}
+    return {'linux', 'unix', 'gnu', '64bit', 'x86_64', 'x86', 'elf', target}
+NEEDS_OK = {'needs-subprocess', 'needs-threads', 'needs-run-enabled', 'needs-target-std', 'needs-deterministic-layouts', 'needs-unwind', 'needs-dynamic-linking', 'needs-typical-atomics', 'needs-symlink', 'needs-backends'}
+IGNORE_OK = ('ignore-compare-mode', 'ignore-parallel-frontend', 'ignore-backends', 'ignore-stage', 'ignore-nightly', 'ignore-rustc', 'ignore-std', 'ignore-llvm', 'ignore-gdb', 'ignore-lldb', 'ignore-cdb', 'ignore-coverage', 'ignore-cross', 'ignore-remote', 'ignore-pass', 'ignore-tidy')
+FLAG_OK = re.compile(r'-O|-g|-[AWDF]\S*|--(allow|warn|deny|forbid|force-warn|cap-lints|check-cfg|error-format|diagnostic-width|color|json|remap-path\S*|edition|test-threads|verbose)\b.*|-v|-C(opt-level|debuginfo|codegen-units|strip|metadata|inline|incremental|prefer-dynamic|linker|link-arg|link-args|lto|embed-bitcode|save-temps|rpath|no-prepopulate|extra-filename|symbol-mangling|split-debuginfo|relocation-model|force-frame|default-linker|target-cpu)\S*|'
+    r'-Z(unstable-options|next-solver|ui-testing|deduplicate|mir-opt|inline|validate-mir|verify|threads|write-long|polonius|print-type|trait-solver|no-codegen|lint-mir|lint-llvm|emit-stack|span|macro-backtrace|teach|simulate|track|cross-crate|mir-enable|thir|always-encode|share-generics|fewer|identify|time|self-profile|merge|plt|incremental|query-dep|dump|no-|tiny|treat|allow-features|internal|link|borrowck|miri|parse|location-detail|random|flatten|eagerly|human|panic-in|maximal|saturating|binary|precise|coherence|translate|extra|call-metadata|mutable|relax|unpretty=normal)\S*')
+
+def load(path, name, rev=None):
+    """What compiletest knows about a test in one revision."""
+    t = Test(); t.path, t.name, t.rev = path, name + ('#' + rev if rev else ''), rev
+    t.src = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+    t.mode, t.edition, t.flags, t.skip, t.revs, t.d = None, '2015', [], None, [], collections.defaultdict(list)
+    fx = facts(A.target)
+    for m in DIRECTIVE.finditer(t.src) if '//@' in t.src else ():
+        revs, k, v = m.group(1), m.group(2), m.group(3) if m.group(3) is not None else m.group(4) or ''
+        if k == 'revisions': t.revs += v.split(); continue
+        if revs and rev not in [r.strip() for r in revs.split(',')]: continue
+        t.d[k].append(v)
+        if k in ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash', 'check-fail', 'build-fail'): t.mode = k
+        elif k == 'edition': t.edition = '2015' if v.startswith('..') else v.split('..')[0].strip() or '2015'
+        elif k == 'compile-flags': t.flags += v.split()
+        elif k in ('ignore-test', 'ignore-auxiliary', 'ignore-tidy', 'should-fail', 'known-bug', 'add-minicore', 'pp-exact', 'incremental', 'ignore-pass'):
+            if k != 'ignore-tidy' and k != 'ignore-pass': t.skip = {'ignore-test': 'switched off upstream', 'ignore-auxiliary': 'part of another test', 'should-fail': 'test of compiletest', 'known-bug': 'known bug of rustc', 'add-minicore': 'nightly: no_core with minicore', 'pp-exact': 'rustc output', 'incremental': 'incremental compilation'}[k]
+        elif k.startswith('ignore-') and k[7:] in fx: t.skip = 'not for this target'
+        elif k.startswith('only-') and k[5:] not in fx and k != 'only-nightly': t.skip = 'other targets'
+        elif k.startswith('needs-') and k not in NEEDS_OK:
+            if k != 'needs-crate-type' or set(v.replace(',', ' ').split()) - {'bin', 'lib', 'rlib'}: t.skip = 'needs LLVM, asm, sanitizers ..: ' + k
+    return t
+
+def flags(t):
+    """Arguments for derust; sets skip or need."""
+    out, i, l = [], 0, t.flags
+    while i < len(l):
+        x = l[i]
+        if x in ('-C', '-Z', '-l', '-L', '-A', '-W', '-D', '-F', '--cfg', '--crate-type', '--target', '--check-cfg', '--extern', '--emit', '--print', '--cap-lints', '--crate-name', '--error-format', '--diagnostic-width', '--color', '--edition', '--allow', '--warn', '--deny', '--forbid', '--force-warn', '--remap-path-prefix', '--explain') and i + 1 < len(l):
+            i += 1; x += ('' if len(x) == 2 else '=') + l[i]
+        i += 1
+        if x.startswith('--cfg'): out += ['--cfg', x[6:].strip("'").replace("\\\"", '"')]
+        elif x.startswith('--crate-type'): (t.need.add('crates without main (libraries)') if 'lib' in x and 'dy' not in x and 'c' not in x[12:].replace('crate', '') else None) if 'bin' not in x else None
+        elif x == '--test': t.need.add('--test (test harness)')
+        elif x.startswith('--target'): t.skip = 'other targets'
+        elif re.match(r'-C(overflow-checks|debug-assertions|panic)', x) or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
+        elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
+    if t.rev: out += ['--cfg', t.rev.replace('-', '_')]
+    return out
+
+# --- unstable features
+def features():
+    lang = lambda f, kinds: set(re.findall(r'^    \((?:' + kinds + r'), ([a-z0-9_]+)', open(os.path.join(A.rust, 'compiler/rustc_feature/src', f)).read(), re.M))
+    un, acc, std = lang('unstable.rs', 'unstable|incomplete|internal'), lang('accepted.rs', 'accepted'), set()
+    for c in ('core', 'alloc', 'std'):
+        std |= set(re.findall(r'feature\(([a-z0-9_]+)\)', open(os.path.join(A.rust, 'library', c, 'src/lib.rs')).read()))
+    return un, acc, std & un
+def gates(t, un, acc, std):
+    for m in re.finditer(r'#!\s*\[\s*(?:cfg_attr\s*\((.*?),\s*)?feature\s*\(([^)]*)\)', t.src, re.S):
+        if m.group(1) and t.rev and m.group(1).strip() != t.rev and re.fullmatch(r'\w+', m.group(1).strip()): continue
+        for x in re.findall(r'\w+', re.sub(r'//[^\n]*', '', m.group(2))):
+            if x in acc: continue
+            if x in std: t.need.add('nightly, used by the real std: ' + x)
+            elif x in un: t.skip = t.skip or 'nightly: ' + x
+            else: t.need.add('unstable library')
+
+# --- what rustc says
+BORROWCK = set('E0161 E0373 E0381 E0382 E0384 E0499 E0500 E0501 E0502 E0503 E0505 E0506 E0507 E0508 E0509 E0510 E0515 E0521 E0524 E0594 E0596 E0597 E0626 E0712 E0713 E0716 ' # compiler/rustc_borrowck
+    'E0309 E0310 E0311 E0312 E0477 E0478 E0482 E0490 E0491 E0495 E0621 E0623 E0759'.split())                      # regions
+REGION = re.compile(r'lifetime may not live long enough|borrowed data escapes|does not live long enough|captured variable cannot escape|higher-ranked (lifetime|subtype) error|is not general enough|lifetime errors were found|cannot infer an appropriate lifetime|cannot borrow|cannot assign to|cannot move out|use of (moved|borrowed)|may outlive borrowed|hidden type for .* captures lifetime')
+def expected(t):
+    """[(class, code, message)] from the .stderr, classes: borrowck, lint, gate, error."""
+    base = t.path[:-3]; r = []
+    for p in ([f'{base}.{t.rev}.stderr', f'{base}.{t.rev}.64bit.stderr'] if t.rev else []) + [base + '.stderr', base + '.64bit.stderr']:
+        if os.path.exists(p): break
+    else: return None
+    for b in re.split(r'\n(?=(?:error|warning)(?:\[|:))', '\n' + open(p, errors='replace').read()):
+        m = re.match(r'\n?error(?:\[(E\d+)\])?: (.*)', b)
+        if not m or 'aborting due to' in m.group(2): continue
+        code, msg = m.group(1) or '', m.group(2)
+        c = 'gate' if code in ('E0658', 'E0554') else 'borrowck' if code in BORROWCK or not code and REGION.search(msg) else \
+            'lint' if not code and re.search(r'#\[(deny|forbid|warn)\(|requested on the command line|implied by `-|lint level is defined here', b) else 'error'
+        r.append((c, code, msg))
+    # Only the first error of a lint says that it is one.
+    if any(c == 'lint' for c, _, _ in r) and re.search(r'(deny|forbid)\s*\(', t.src): r = [('lint', c, m) if not c and k == 'error' else (k, c, m) for k, c, m in r]
+    return r
+CLI = re.compile(r'invalid `--|^incorrect value `|^unknown (crate type|unstable option|codegen option|lint level)|^argument for `|^`-[ZC]|^options `-|`--json`|codegen option|^unstable option `|invalid character .* in crate name|RUST_MIN_STACK|LLVM|dynamic linking when')
+# SPEC 10: accepted but not checked, by decision. Names of lifetimes, exhaustiveness, unsafe, visibility, Copy of fields.
+UNCHECKED = set('E0106 E0261 E0262 E0263 E0496 E0581 E0582 E0637 E0726 E0195 E0004 E0005 E0133 E0603 E0616 E0624 E0451 E0364 E0365 E0204'.split())
+ANNOT = re.compile(r'//(?:\[([\w\-,]+)\])?~(\?|\||[v^]*)\s*([A-Za-z]*)(.*)')
+def annotations(src, rev):
+    """Lines with an ERROR, and whether there are errors without a line."""
+    lines, free, last = {}, False, None
+    if '~' not in src: return lines, free
+    for n, l in enumerate(src.split('\n'), 1):
+        m = ANNOT.search(l)
+        if not m or m.group(1) and (not rev or rev not in m.group(1).split(',')): continue
+        a = m.group(2)
+        if a == '|': at = last
+        elif a == '?': at = None
+        else: at = last = n + (len(a) if a.startswith('v') else -len(a))
+        if m.group(3).upper() == 'ERROR':
+            if at is None: free = True
+            else: lines.setdefault(at, []).append(m.group(4).strip(' :'))
+    return lines, free
+
+# --- running
+LIMIT = ['/bin/sh', '-c', 'echo 0 > /proc/self/coredump_filter; ulimit -c 0 -t "$0" -f 131072; exec "$@"'] if sys.platform == 'linux' else ['/bin/sh', '-c', 'ulimit -c 0; ulimit -t "$0"; ulimit -f 131072; exec "$@"']
+if sys.platform == 'linux': LIMIT[2] = LIMIT[2].replace('ulimit -c 0 -t "$0" -f 131072', 'ulimit -c 0; ulimit -t "$0"; ulimit -f 131072') # dash; the filter: a core dump of the compiler's reserved memory takes minutes
+def run(cmd, cwd, sec, env=None):
+    """(exit code, negative for signals, None for a hang; stdout; stderr)"""
+    o, e = os.path.join(A.dir, 'stdout'), os.path.join(A.dir, 'stderr')
+    with open(o, 'wb') as fo, open(e, 'wb') as fe:
+        p = subprocess.Popen(LIMIT + [str(sec)] + cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, env=env, start_new_session=True)
+        try: r = p.wait(sec + 2)
+        except subprocess.TimeoutExpired: r = None
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+        if r is None: p.wait()
+    if r in (-signal.SIGXCPU, -signal.SIGKILL): r = None
+    rd = lambda f: open(f, 'rb').read(1 << 20)
+    return r, rd(o), rd(e)
+
+def compile_(t, src, args, sec=10):
+    """('ok' | 'error' | 'crash' | 'hang', message, line or None, column, file)"""
+    try: os.remove(os.path.join(A.dir, 'prog'))
+    except FileNotFoundError: pass
+    r, o, e = run([A.cc, src, '-o', os.path.join(A.dir, 'prog'), '-j', '1'] + (['--target', A.target] if A.cross else []) + A.cc_args + args, os.path.dirname(src), sec)
+    e = e.decode('utf-8', 'replace'); first = e.strip().split('\n')[0]
+    if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
+    if r == 0: return 'ok', '', None, 0, ''
+    if r == 1 and first.startswith('error: ') and 'internal' not in first[:20]:
+        m = re.search(r'^ --> (.*):(\d+):(\d+)$', e, re.M)
+        return 'error', first[7:], int(m.group(2)) if m else None, int(m.group(3)) if m else 0, m.group(1) if m else ''
+    m = re.search(r'overflowed its stack|panicked at .*\n.*|internal.*', e)
+    return 'crash', (f'signal {-r}: ' if r < 0 else f'exit {r}: ') + (m.group().replace('\n', ' ') if m else first)[:200], None, 0, ''
+
+DANGER = re.compile(r'\bstd\s*::\s*net\b|\bTcp(Listener|Stream)\b|\bUdpSocket\b|\bCommand\s*::\s*new\b|\bfork\s*\(|\bexecv|\bkill\s*\(|std::fs|\bsetrlimit\b|\bremove_dir')
+SYNTAX = re.compile(r'^(expected|unexpected|unclosed|mismatched closing|unterminated|unknown (literal|escape)|bad |invalid (integer|left)|pattern without|break or continue)')
+MISSING = re.compile(r'^unsupported|^calls are not allowed in const|^expected ABI string|^expected scalar value|cannot be compared$|^unsupported operation in constant')
+def judge(t, src, args):
+    """(status, message)"""
+    kind, msg, line, col, file = compile_(t, src, args)
+    t.where = (line, col)
+    if kind == 'crash': return 'wrong-crash', msg
+    if kind == 'hang': return 'wrong-hang', msg
+    if t.mode in ('check-fail', 'build-fail'):
+        ex = expected(t); lines, free = annotations(t.src, t.rev)
+        late = {c for c, _, _ in ex or []}
+        if any(CLI.search(m) or c in ('E0602',) for _, c, m in ex or []): return 'skip', 'command line of rustc'
+        if kind == 'ok':
+            codes = ' '.join(sorted({c or m for k, c, m in ex or [] if k == 'error'}))[:160]
+            if not ex: # no .stderr: by the annotations
+                l = sum(lines.values(), []); codes = '; '.join(l)[:160]
+                return ('late-borrowck' if l and all(REGION.search(x) or any(c in x for c in BORROWCK) for x in l) else 'wrong-accept'), codes
+            if 'error' in late: return ('late-check' if all(c in UNCHECKED for k, c, _ in ex if k == 'error') else 'wrong-accept'), codes
+            return ('late-' + ('borrowck' if 'borrowck' in late else 'gate' if 'gate' in late else 'lint'), ' '.join(sorted({c or m for _, c, m in ex}))[:160])
+        if file and os.path.basename(file) != os.path.basename(src):
+            try: lines, free = annotations(open(file, errors='replace').read(), t.rev)
+            except OSError: lines = {}
+        if line in lines:
+            if MISSING.search(msg): return 'weak', msg
+            code = re.compile('|'.join(re.escape(c) for c in {c for _, c, _ in ex or [] if c}) or '$^')
+            said = ' '.join(lines[line])
+            # rustc's syntax errors have no code: a syntax error of ours where rustc complains about something with a code is a feature we lack
+            if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584', ' '.join(c for _, c, _ in ex)): return 'weak', msg
+            return 'pass', msg
+        if free or not lines: return 'weak', msg
+        return 'gap', msg
+    if kind == 'error': return 'gap', msg
+    if t.mode in ('check-pass', 'build-pass'): return 'pass', ''
+    if A.cross: return 'pass', 'only compiled'
+    if DANGER.search(t.src): return 'pass', 'only compiled'
+    d = os.path.join(A.dir, 'run'); shutil.rmtree(d, ignore_errors=True); os.mkdir(d)
+    env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LANG='C.UTF-8')
+    for x in t.d['exec-env']:
+        k, _, v = x.partition('='); env[k] = v
+    r, o, e = run([os.path.join(A.dir, 'prog')] + ' '.join(t.d['run-flags']).split(), d, 10, env)
+    if r is None: return 'wrong-run', 'hang'
+    how = f'signal {-r}' if r < 0 else f'exit {r}'
+    if t.mode == 'run-pass':
+        if r: return 'wrong-run', how + ' ' + e.decode('utf-8', 'replace')[:100].replace('\n', ' ')
+        if 'check-run-results' in t.d:
+            for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout']:
+                if os.path.exists(p):
+                    if open(p, 'rb').read() != o: return 'wrong-run', 'stdout differs'
+                    break
+        if getattr(t, 'output', '') and not re.match(t.output.replace('\\r', '\r').replace('\\n', '\n'), o.decode('utf-8', 'replace')): return 'wrong-run', 'stdout differs: ' + repr(o[:60])
+        return 'pass', ''
+    want = int((t.d['failure-status'] or ['101'])[0])
+    ok = r < 0 if t.mode == 'run-crash' else r == want if t.mode == 'run-fail' else r != 0
+    return ('pass', '') if ok else ('wrong-run', how)
+
+def one(a):
+    path, name = a
+    if A.mutate: return mutant(path, name)
+    try: revs = load(path, name).revs or [None]
+    except Exception as e: return [(name, 'skip', f'cannot be read: {e}', None, [], None, None)]
+    return [case(path, name, r) for r in revs]
+UN = None
+def mutant(path, name):
+    """The test with a few tokens removed, doubled, swapped or replaced, or cut off: must end in a program or an error."""
+    import random
+    src = open(path, encoding='utf-8', errors='surrogateescape', newline='').read(); rnd = random.Random(f'{A.mutate} {name}')
+    if len(src) > 100000: return []
+    w = [t[1] for t in uf.tokens(src)]
+    if len(w) < 3: return []
+    for _ in range(rnd.choice((1, 1, 2, 4))):
+        i, j, k = rnd.randrange(len(w)), rnd.randrange(len(w)), rnd.randrange(6)
+        if k == 0: w[i] = ''
+        elif k == 1: w[i] += ' ' + w[i]
+        elif k == 2: w[i], w[j] = w[j], w[i]
+        elif k == 3: w[i] = w[j]
+        elif k == 4: w[i] = rnd.choice('( ) { } [ ] < > :: , ; = & * ! ? . .. | || => -> # $ - fn impl mut let match if self Self 0 1 _ \'a "s"'.split())
+        elif rnd.random() < .2: w = w[:i + 1]
+        else: w[min(i, j):min(i, j) + abs(i - j) % 9] = []
+        if not w: return []
+    text = ' '.join(w)
+    if A.shim: # gets further into the compiler
+        import upstream_shim
+        try: text = upstream_shim.apply(text) or text
+        except IndexError: pass
+    p = os.path.join(A.dir, 'mutant.rs'); open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(text)
+    kind, msg, line, *_ = compile_(None, p, [])
+    if kind in ('crash', 'hang') and A.keep: shutil.copy(p, os.path.join(A.keep, name.replace('/', '_') + '.rs'))
+    return [(name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], 'any', None)]
+def case(path, name, rev):
+    global UN
+    UN = UN or features()
+    t = load(path, name, rev)
+    if A.kind == 'ui': t.mode = t.mode or 'check-fail'
+    elif A.kind == 'crashes': t.mode = 'any'
+    elif A.kind == 'dg': gcc(t)
+    else:
+        t.mode = t.mode or 'run-pass'; t.edition = '2021'
+        if A.kind == 'miri': t.flags += ['--cfg', 'miri']
+    t.need = set(); args = flags(t); gates(t, *UN)
+    if t.d['aux-build'] or t.d['aux-crate'] or t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
+    if t.d['proc-macro']: t.need.add('proc macros')
+    if 'needs-unwind' in t.d: t.need.add('unwinding (catch_unwind, drops after a panic)')
+    if t.mode == 'any':
+        kind, msg, line, *_ = compile_(t, path, args)
+        return t.name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], t.mode, t.edition
+    if t.skip:
+        # Any input must end in a program or an error: only that is checked.
+        kind, msg, line, *_ = compile_(t, path, args)
+        return (t.name, 'wrong-' + kind, msg, None, [], t.mode, t.edition) if kind in ('crash', 'hang') else (t.name, 'skip', t.skip, None, [], t.mode, t.edition)
+    try: t.need |= uf.needs(t.src)
+    except Exception as e: t.need.add(f'cannot be read: {e!r}')
+    if not t.path.endswith('mod.rs') and re.search(r'^\s*(pub(\([^)]*\))? )?mod \w+;', t.src, re.M): t.need.add('modules in files')
+    if any(x.startswith(('flag ', '--test')) for x in t.need): # not what the test is about without the flag
+        kind, msg, line, *_ = compile_(t, path, args); t.where = (line, 0)
+        st, msg = ('wrong-' + kind, msg) if kind in ('crash', 'hang') else ('gap', 'no such flag: ' + ' '.join(x for x in t.need if x.startswith(('flag ', '--test'))))
+    else: st, msg = judge(t, path, args)
+    if A.shim and st == 'gap' and t.mode not in ('check-fail', 'build-fail') and not msg.startswith('no such flag') and 'check-run-results' not in t.d: # the shim prints nothing
+        p = os.path.join(A.dir, 'shim.rs')
+        import upstream_shim
+        new = upstream_shim.apply(t.src)
+        if new is not None:
+            open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
+            s2, m2 = judge(t, p, args)
+            if s2 != 'gap': st, msg = ('shim', '') if s2 == 'pass' else (s2, 'with shim: ' + m2)
+            else: msg += '  || ' + m2; t.shimmed = m2
+    return t.name, st, msg, t.where[0], sorted(t.need), t.mode, t.edition
+
+def gcc(t):
+    """gccrs: DejaGnu comments."""
+    s = t.src; t.edition = '2021'; do = re.search(r'dg-do\s+(\w+)', s)
+    t.mode = 'check-fail' if re.search(r'dg-(error|excess-errors)|xfail', s) else 'run-pass' if do and do.group(1) == 'run' or '/execute/' in t.path else 'check-pass'
+    m = re.search(r'dg-shouldfail', s); t.mode = 'run-fail' if m else t.mode
+    m = re.search(r'dg-(?:additional-)?options\s+"([^"]*)"', s)
+    if m and '-frust-compile-until' in m.group(1): t.skip = 'stops after a phase of gccrs'
+    if 'xfail' in s and 'dg-error' not in s: t.skip = 'expected failure of gccrs'
+    s2 = [];
+    for n, l in enumerate(s.split('\n'), 1):
+        for x in re.finditer(r'dg-error\s+"((?:[^"\\]|\\.)*)"(?:\s+"[^"]*"\s*(?:\{[^}]*(?:\{[^}]*\}[^}]*)*\})?\s*(\.?-?\d+|0))?', l):
+            at = x.group(2); at = n if not at else n + int(at[1:]) if at.startswith('.') else int(at)
+            s2.append((at, x.group(1)))
+    out = re.findall(r'dg-output\s+"((?:[^"\\]|\\.)*)"', s); t.output = ''.join(out)
+    global annotations; annotations = lambda src, rev, l=s2: ({a: [m for b, m in l if b == a] for a, _ in l if a > 0}, any(a <= 0 for a, _ in l))
+
+def start(a):
+    global A
+    A = a; A.dir = os.path.join(A.tmp, f'w{os.getpid()}'); os.makedirs(A.dir, exist_ok=True)
+    sys.dont_write_bytecode = True
+
+# --- reports
+def baseline_write(p, res, head):
+    by = collections.defaultdict(lambda: collections.defaultdict(list))
+    for n, st, *_ in res:
+        if st not in ('gap', 'skip'): d, _, f = n.rpartition('/'); by[st][d].append(f)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(head)
+        for st in sorted(by):
+            f.write(f'= {st}\n')
+            for d in sorted(by[st]): f.write(f'{d or "."}: {" ".join(sorted(by[st][d]))}\n')
+def baseline_read(p):
+    r, st = {}, None
+    for l in open(p):
+        if l.startswith('= '): st = l[2:].strip()
+        elif l[0] != '#': d, _, fs = l.strip().partition(': '); r.update({(f'{d}/' if d != '.' else '') + f: st for f in fs.split()})
+    return r
+
+def bugs(a):
+    start(a); k, bad, n = '', 0, 0
+    for l in open(os.path.join(a.baseline, 'bugs.txt')):
+        if l[0] == '=': k = l[2:].strip()
+        if l[0] in '#=': continue
+        name, want, code = l.rstrip('\n').split(' | ', 2); p = os.path.join(A.dir, name + '.rs'); open(p, 'w').write(code.replace('\\n', '\n')); n += 1
+        got, msg, *_ = compile_(None, p, [])
+        if got == 'ok' and not A.cross: r, *_ = run([os.path.join(A.dir, 'prog')], A.dir, 10); got = 'run' if r == 0 else f'exit {r}'
+        got = {'error': 'rej', 'ok': 'run'}.get(got, got)
+        if got != want: bad += 1; print(f'{k}: {name}: wanted {want}, got {got} {msg}')
+    print(f'{n - bad} of {n} are right now')
+
+def probes():
+    """The features whose probe the compiler rejects."""
+    miss, why = set(), {}
+    for name, group, _, probe in uf.F:
+        if probe is None: miss.add(name); why[name] = 'no probe'; continue
+        p = os.path.join(A.dir, 'probe.rs'); open(p, 'w').write(probe)
+        k, msg, *_ = compile_(None, p, [])
+        if k == 'ok' and not A.cross:
+            r, *_ = run([os.path.join(A.dir, 'prog')], A.dir, 10)
+            if r != 0: k, msg = 'bad', f'exit {r}'
+        if k != 'ok': miss.add(name); why[name] = f'{k}: {msg}'
+    return miss, why
+
+def greedy(tests, miss, n, title, free=()):
+    """In which order to do the missing features so that most tests become possible early. Counts tests, all of whose needs are there."""
+    group = {x[0]: x[1] for x in uf.F}
+    left = [frozenset(x for x in t if (x in miss or x not in uf.KNOWN) and x not in free) for t in tests]
+    done, out = set(), []; ready = sum(not s for s in left); alone = collections.Counter(next(iter(s)) for s in left if len(s) == 1); some = collections.Counter(x for s in left for x in s)
+    print(f'\n{title}: {len(left)} tests, {ready} need nothing that is missing\n  step  +tests  total  alone  used by  feature')
+    while len(out) < n:
+        gain = collections.Counter()
+        for s in left:
+            s = s - done
+            if s: gain_ = 1.0 / len(s) ** 3; [gain.update({x: gain_}) for x in s]
+        if not gain: break
+        b = gain.most_common(1)[0][0]; done.add(b); now = sum(not (s - done) for s in left); out.append(b)
+        print(f'  {len(out):4}  {now - ready:6}  {now:5}  {alone[b]:5}  {some[b]:7}  {b} [{group.get(b, "-")}]'); ready = now
+    return out
+
+def main():
+    global A
+    p = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__, usage=argparse.SUPPRESS)
+    p.add_argument('--cc', required=True); p.add_argument('--cc-args', default=''); p.add_argument('--rust', default=os.environ.get('RUST_SRC', os.path.expanduser('~/3rdparty/rust')))
+    p.add_argument('-j', type=int, default=4 if sys.platform == 'darwin' else 16); p.add_argument('--suite', default='ui'); p.add_argument('--target'); p.add_argument('--tmp', default=os.path.join(ROOT, 'target/upstream/tmp'))
+    for x in ('shim', 'update', 'next', 'rustc', 'bugs'): p.add_argument('--' + x, action='store_true')
+    p.add_argument('--show', action='append', default=[]); p.add_argument('--json'); p.add_argument('--mutate'); p.add_argument('--keep'); p.add_argument('--baseline', default=os.path.join(ROOT, 'tests/upstream')); p.add_argument('--steps', type=int, default=40); p.add_argument('filter', nargs='*')
+    a = p.parse_args(); a.cc, a.tmp, a.rust, a.cc_args = os.path.abspath(a.cc), os.path.abspath(a.tmp), os.path.abspath(a.rust), a.cc_args.split()
+    if a.keep: a.keep = os.path.abspath(a.keep); os.makedirs(a.keep, exist_ok=True)
+    a.cross = bool(a.target); a.target = a.target or ('aarch64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu')
+    a.tmp = os.path.join(a.tmp, f'run{os.getpid()}')
+    try:
+        if a.bugs: return bugs(a)
+        for s in a.suite.split(','): suite(a, s)
+    finally: shutil.rmtree(a.tmp, ignore_errors=True)
+
+def examples(a, top):
+    """The examples in Markdown files (the Reference), as rustdoc tests them, written to files of their own."""
+    out = os.path.join(a.tmp, 'examples')
+    for p in glob.glob(glob.escape(top) + '/**/*.md', recursive=True):
+        for n, m in enumerate(re.finditer(r'^( *)(?:> )?```rust([^\n]*)\n(.*?)^ *(?:> )?```', open(p, errors='replace').read(), re.M | re.S)):
+            how = set(re.findall(r'\w+', m.group(2)))
+            if 'ignore' in how: continue
+            code = [re.sub(r'^\s*#(?: |$)', '', re.sub('^> ?', '', l[len(m.group(1)):])).replace('##', '#', 1) for l in m.group(3).split('\n')]
+            head = [l for l in code if l.startswith('#![')]; code = '\n'.join(l for l in code if not l.startswith('#!['))
+            if not re.search(r'\bfn\s+main\b', code): code = 'fn main() {\n' + code + '\n}\n'
+            f = os.path.join(out, os.path.relpath(p, top)[:-3], f'{n:03}.rs'); os.makedirs(os.path.dirname(f), exist_ok=True)
+            open(f, 'w').write('\n'.join([f'//@ {"check-fail" if "compile_fail" in how else "check-pass" if "no_run" in how else "run-fail" if "should_panic" in how else "run-pass"}'] + head) + '\n' + code)
+    return out
+
+def suite(a, s):
+    places = dict(ui='tests/ui', crashes='tests/crashes', miri='src/tools/miri/tests/pass', cranelift='compiler/rustc_codegen_cranelift/example', gcc='compiler/rustc_codegen_gcc/tests/run')
+    top = os.path.join(a.rust, places[s]) if s in places else os.path.abspath(s); a.kind = s if s in ('ui', 'crashes', 'miri') else 'run' if s in places else 'dg'
+    label = s if s in places else 'gccrs' if 'gcc/testsuite' in top else 'reference' if glob.glob(top + '/**/*.md', recursive=True) else os.path.basename(top)
+    if label == 'reference': top, a.kind = examples(a, top), 'run'
+    fs = sorted((p, os.path.relpath(p, top)[:-3]) for p in glob.glob(glob.escape(top) + '/**/*.rs', recursive=True) if '/auxiliary/' not in p)
+    fs = [f for f in fs if not a.filter or any(x in f[1] for x in a.filter)]
+    t0 = time.time()
+    with multiprocessing.get_context('fork').Pool(a.j, start, (a,)) as pool:
+        res = sorted((x for l in pool.imap_unordered(one, fs, 16) for x in l), key=lambda x: x[0])
+        miss, why = pool.apply(probes)
+    # `gap` without a missing feature in sight
+    res = [(n, 'reject' if st == 'gap' and mode not in ('check-fail', 'build-fail') and not any(x in miss or x not in uf.KNOWN for x in need) else st, msg, line, need, mode, ed) for n, st, msg, line, need, mode, ed in res]
+    count = collections.Counter(r[1] for r in res)
+    print(f'{label}: {len(fs)} files, {len(res)} tests in {time.time() - t0:.0f} s')
+    good = ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash')
+    cols = collections.Counter((r[1], 'must compile' if r[5] in good else 'must be rejected' if r[5] else '') for r in res)
+    print(f'  {"":14} {"all":>6} {"must compile":>13} {"must be rejected":>17}')
+    for st, n in sorted(count.items()): print(f'  {st:14} {n:6} {cols[st, "must compile"]:13} {cols[st, "must be rejected"]:17}')
+    rel = [r for r in res if r[1] != 'skip']; ok = sum(r[1] in ('pass', 'shim') for r in rel)
+    print(f'  relevant {len(rel)}, pass {ok} = {100 * ok / max(1, len(rel)):.1f}%')
+    norm = lambda m: re.sub(r'`[^`]*`', '`..`', m)
+    if not a.show:
+        for st, title in (('skip', 'not relevant'), ('gap', 'messages of missing features'), ('reject', 'rejected, reason unknown')):
+            c = collections.Counter((re.sub(r'(nightly): .*', r'\1 feature', r[2]) if st == 'skip' else norm(r[2].split('  || ')[-1])) for r in res if r[1] == st)
+            print(f'\n{title}:'); [print(f'  {n:6}  {m}') for m, n in c.most_common(25)]
+    for r in res:
+        if any(r[1].startswith(x) for x in a.show):
+            extra = rustc(a, top, r) if a.rustc and r[1].startswith('wrong') else ''
+            print(f'{r[1]:12} {r[0]}:{r[3] or ""}  {r[2]}{extra}' + (f'  needs {[x for x in r[4] if x in miss or x not in uf.KNOWN]}' if r[1] == 'gap' else ''))
+    if a.next:
+        good_ = [(r[4], r) for r in res if r[5] in good and r[1] != 'skip']
+        print(f'\n{len(miss)} of {len(uf.F)} known features are missing.')
+        wrongly = collections.Counter(x for r in res if r[1] == 'pass' and r[5] in good for x in r[4] if x in miss)
+        if wrongly: print('  seen in tests that pass, so the pattern or the probe is too coarse:', dict(wrongly.most_common(12)))
+        lib = {x[0] for x in uf.F if x[1] in ('lib', 'macro') or x[0].startswith('derive(')}
+        greedy([t for t, r in good_ if r[5].startswith('run')], miss, a.steps, 'Tests that run')
+        greedy([t for t, _ in good_], miss, a.steps, 'All that must compile')
+        greedy([t for t, _ in good_], miss, a.steps, 'The same, if the whole library were there', lib)
+    if a.json: json.dump(dict(results=res, missing=why), open(a.json, 'w'))
+    if a.mutate: return
+    p = os.path.join(a.baseline, label + '.txt')
+    if a.update:
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+    elif os.path.exists(p):
+        old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
+        for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):
+            l = [(r[0], old.get(r[0], 'gap'), r[1], r[2]) for r in res if f(old.get(r[0], 'gap'), r[1])]
+            print(f'\n{title} than the baseline: {len(l)}'); [print(f'  {n}: {x} -> {y}  {m[:120]}') for n, x, y, m in l[:40 if title == 'worse' else 10]]
+
+def rustc(a, top, r):
+    name, _, rev = r[0].partition('#'); f = os.path.join(top, name + '.rs'); d = os.path.join(a.tmp, 'rustc'); os.makedirs(d, exist_ok=True)
+    for ed in dict.fromkeys(['2021', r[6] or '2021']):
+        p = subprocess.run(['timeout', '30', 'rustc', '--edition', ed, '-Awarnings', '-o', d + '/x'] + (['--cfg', rev.replace('-', '_')] if rev else []) + [f], capture_output=True, text=True, cwd=d, env=dict(os.environ, RUSTC_BOOTSTRAP='1'))
+        m = re.search(r'^error.*', p.stderr, re.M)
+        said = f'   [rustc {ed}: ' + (m.group()[:140] if m else 'accepts' if p.returncode == 0 else f'exit {p.returncode}')
+        if m is None: break
+    return said + ']'
+
+if __name__ == '__main__': main()

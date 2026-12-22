@@ -31,6 +31,62 @@ const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [
 /// Pretend to be this rustc.
 const VERSION: &str = "1.100.0";
 
+/// `#![crate_type]` and `#![crate_name]` at the start of a file: whether it is a library must be known before it is read.
+fn inner(path: &str) -> (Option<String>, Option<String>) {
+    use std::io::Read;
+    let (mut b, mut r) = (vec![], (None, None));
+    let Ok(mut f) = std::fs::File::open(path) else { return r };
+    // Mostly the first piece is enough.
+    let mut more = |b: &mut Vec<u8>| (&mut f).take(1 << 14).read_to_end(b).unwrap_or(0) != 0;
+    if !more(&mut b) { return r; }
+    loop {
+        match heads(&b, &mut r) { true => return r, false => if !more(&mut b) { return r; } }
+    }
+}
+/// Returns whether something other than an inner attribute comes within `b`.
+fn heads(b: &[u8], r: &mut (Option<String>, Option<String>)) -> bool {
+    let mut p = if b.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+    // Behind blanks and comments; the end of `b` if that is within one.
+    let skip = |mut p: usize| loop {
+        if p >= b.len() { return b.len(); }
+        if b[p].is_ascii_whitespace() { p += 1; continue; }
+        if b[p..].starts_with(b"//") { p += b[p..].iter().position(|c| *c == b'\n').unwrap_or(b.len() - p); continue; }
+        if !b[p..].starts_with(b"/*") { return p; }
+        let mut d = 0;
+        loop { match b.get(p..p + 2) { None => return b.len(), Some(b"/*") => { d += 1; p += 2; } Some(b"*/") => { d -= 1; p += 2; if d == 0 { break; } } _ => p += 1 } }
+    };
+    if b[p..].starts_with(b"#!") { let q = skip(p + 2); if q >= b.len() { return false; } if b[q] != b'[' { p += b[p..].iter().position(|c| *c == b'\n').unwrap_or(b.len() - p); } }
+    loop {
+        p = skip(p);
+        if p + 1 >= b.len() { return false; }
+        if b[p] != b'#' { return true; }
+        p = skip(p + 1);
+        if p >= b.len() { return false; } if b[p] != b'!' { return true; }
+        p = skip(p + 1);
+        if p >= b.len() { return false; } if b[p] != b'[' { return true; }
+        let q = skip(p + 1);
+        for (n, to) in [(&b"crate_type"[..], &mut r.0), (b"crate_name", &mut r.1)] {
+            if !b[q..].starts_with(n) { continue; }
+            let e = skip(q + n.len());
+            if b.get(e) != Some(&b'=') { continue; }
+            let e = skip(e + 1);
+            if b.get(e) != Some(&b'"') { continue; }
+            if let Some(n) = b[e + 1..].iter().position(|c| *c == b'"') { *to = Some(String::from_utf8_lossy(&b[e + 1..e + 1 + n]).into_owned()); }
+        }
+        let mut d = 0;
+        loop {
+            p = skip(p);
+            match b.get(p) {
+                None => return false, Some(b'[' | b'(' | b'{') => d += 1, Some(b']' | b')' | b'}') => d -= 1,
+                Some(b'"') => { p += 1; while p < b.len() && b[p] != b'"' { p += 1 + (b[p] == b'\\') as usize; } }
+                _ => {}
+            }
+            p += 1;
+            if d == 0 { break; }
+        }
+    }
+}
+
 pub fn parse(args: &[String]) -> Opts {
     // (option, its value) and what is not an option.
     let (mut l, mut free): (Vec<(&str, &str)>, Vec<&str>) = (vec![], vec![]);
@@ -69,7 +125,11 @@ pub fn parse(args: &[String]) -> Opts {
     let (mut types, extra) = (vec![], codegen("extra-filename"));
     for t in all("--crate-type").iter().flat_map(|t| t.split(',')) { types.push(t); }
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
-    let name = last("--crate-name").map_or_else(|| free.first().map_or(String::new(), |i| std::path::Path::new(i).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))), |n| n.into());
+    // What the file itself says about these; the command line comes first.
+    let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
+    if let (true, Some(t)) = (types.is_empty(), &ty) { types.push(t); }
+    if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
+    let name = last("--crate-name").or(own.as_deref()).map_or_else(|| free.first().map_or(String::new(), |i| std::path::Path::new(i).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))), |n| n.into());
     let dir = last("--out-dir").map_or(String::new(), |d| format!("{}/", d.trim_end_matches('/')));
     if has("--print") {
         for p in all("--print") { print(p, target, &types, &format!("{name}{extra}")); }

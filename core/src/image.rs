@@ -33,7 +33,7 @@ struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 #[repr(C)]
 struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
-struct Info { crates: Vec<Crate>, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)> }
+struct Info { crates: Vec<Crate>, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, exports: Vec<(u32, u32)> }
 
 /// Eight bytes at a time, four sums side by side.
 pub fn hash(t: &[u8]) -> u64 {
@@ -80,7 +80,7 @@ impl Info {
         });
         o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
         o.l(&self.cuts, |o, c| for x in c { o.n(*x); });
-        o.l(&self.log, |o, x| o.n((x.0 as u64) << 32 | x.1 as u64));
+        for l in [&self.log, &self.exports] { o.l(l, |o, x| o.n((x.0 as u64) << 32 | x.1 as u64)); }
         o.0
     }
     fn unpack(b: &[u8]) -> Option<Info> {
@@ -88,8 +88,8 @@ impl Info {
         let crates = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, files: (i.n()? as u32, i.n()? as u32) }))?;
         let files = i.l(|i| Some((i.s()?, i.n()?, i.n()?, i.n()? as u32)))?;
         let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
-        let log = i.l(|i| i.n().map(|x| ((x >> 32) as u32, x as u32)))?;
-        Some(Info { crates, files, cuts, log })
+        let mut pairs = || i.l(|i| i.n().map(|x| ((x >> 32) as u32, x as u32)));
+        Some(Info { crates, files, cuts, log: pairs()?, exports: pairs()? })
     }
 }
 
@@ -155,7 +155,7 @@ pub fn save(g: &G, threads: usize) -> &'static mut [u8] {
             let i = files.iter().rposition(|f| std::ptr::eq(f.0, c.file)).unwrap_or_else(|| { files.push((c.file, (c.file.path.clone(), c.file.s as u64, c.file.e as u64, c.file.rank.load(Relaxed)))); files.len() - 1 });
             cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, i as u64]);
         }
-        Info { crates: g.crates.to_vec(), files: files.into_iter().map(|f| f.1).collect(), cuts, log: g.mac.log.to_vec() }
+        Info { crates: g.crates.to_vec(), files: files.into_iter().map(|f| f.1).collect(), cuts, log: g.mac.log.to_vec(), exports: g.exports.lock().unwrap().clone() }
     };
     // Regions: what, where in it, content.
     let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym).into_iter().enumerate().map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) })).collect();
@@ -170,7 +170,7 @@ pub fn save(g: &G, threads: usize) -> &'static mut [u8] {
     // Text ends with whole pages, so what is free begins at one.
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).max().unwrap_or(0).next_multiple_of(PAGE);
     let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, mactext: mactext as u64, xnext: xnext as u64,
-        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5, hsum: 0, mtime: 0 };
+        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6, hsum: 0, mtime: 0 };
     let (keys, symtab) = symbols(&g.syms, nsym);
     let names = names(&g.names);
     let mut types: Vec<u64> = vec![];
@@ -311,7 +311,9 @@ impl Image {
         g.mac.list.set_len(g.mac.defs.len());
         g.mac.text.0.store(h.mactext as usize, Relaxed);
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
+        g.packed.store(h.flags & 64 != 0, Relaxed);
         *g.mac.log.get_mut() = self.info.log.clone();
+        *g.exports.lock().unwrap() = self.info.exports.clone();
         *g.crates.get_mut() = self.info.crates.clone();
         let files: Vec<&'static File> = self.info.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
         *g.files.cuts.get_mut() = self.info.cuts.iter().map(|c| &*Box::leak(Box::new(Cut { s: c[0] as usize, e: c[1] as usize, base: c[2] as u32, n: c[3] as u32, file: files[c[4] as usize], offs: Default::default() }))).collect();
@@ -320,7 +322,7 @@ impl Image {
 }
 impl G {
     /// Are there fns declared in `extern` blocks?
-    fn externs(&self) -> bool { *self.has_externs || (self.base.fns as usize..self.fns.len()).any(|f| { let f = &self.fns[f]; f.body == 0 && f.tr == 0 }) }
+    fn externs(&self) -> bool { *self.has_externs || (self.base.fns as usize..self.fns.len()).any(|f| { let f = &self.fns[f]; f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0 }) }
     /// The crate that has the token at `q`, or whose macros made it.
     pub fn crate_at(&self, q: u32) -> &Crate { let l = &*self.crates; l.iter().rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q }).unwrap_or(&l[0]) }
 }

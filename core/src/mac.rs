@@ -13,7 +13,6 @@ pub const CTX: u32 = 1 << 31;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
-pub const LIMIT: u32 = 128;
 /// In a captured range: its first (last) token is the second (first) half of a `>>`.
 const HALF: u32 = 1 << 31;
 pub const GLOBAL: u32 = (1 << 26) - 1;
@@ -110,6 +109,8 @@ pub struct Shared {
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: Alone<AtomicUsize>,
+    /// `#![recursion_limit]`
+    pub limit: AtomicU32,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
     /// Those of an image are null until somebody asks for them: see `G::mac_of`.
     pub list: VArr<*const Macro>,
@@ -128,7 +129,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
 }
 /// A macro as it is in an image.
@@ -508,6 +509,7 @@ impl G {
         if x.t(q) == k::EQ { q = x.expr(q + 1, false); }
         q + (self.tok(q) == k::COMMA) as u32
     }
+    pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
         let mut x = Skim { g: self, half: false, halfo: false, cmp: false };
@@ -895,7 +897,7 @@ impl<'g> X<'g> {
     pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
         let (m, q, open) = self.find(p);
         if m.is_null() { self.missing(q); }
-        if self.depth >= LIMIT { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
+        if self.depth >= self.g.mac.limit.load(Relaxed) { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
         // Neither the list of macros nor their boxes change while one is expanded.
         let (a, b) = self.expand(unsafe { &*m }, q, open);
         (a, b, open + (self.g.tok(open) >> 6) + 1)

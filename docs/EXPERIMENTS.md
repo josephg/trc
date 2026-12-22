@@ -813,3 +813,19 @@ hops was quadratic. No wrong code. `wasm-tools validate` accepts k100, r100m, r1
 | race, 30 s | 0 of about 1,030 | 0 of about 1,030 |
 
 Twelve programs of dropfuzz never end, with rustc either (same first megabyte). The script had kept their output in memory, now limited to 20 MB.
+
+## 37. Features without library design (branch `surface`)
+Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_surface`, `tests/reject_surface`. Cost: M user instructions at `-j 1`, PGO, leaf, against the commit before.
+
+| Feature | r100 | r1m | k100 | m1 | tests/ui passed (with shim) |
+|---|---|---|---|---|---|
+| before | 261.4 | 2,653 | 207.9 | 2,047 | 4,640 |
+| attributes | +0.2% | +0.2% | +0.2% | +0.2% | 4,963 |
+| `repr` (main before it: 5,017) | +0.2% | +0.2% | +0.2% | +0.2% | 5,035 |
+
+**Attributes.** Those that occur in most files are found by symbol number, all others by text in a cold fn, so the table of predefined symbols does not grow. Positions in bodies cost one compare per element of a list. `feature` accepts nearly every name: a list of what is known would be 600 names of the
+compiler and as many of the library, and what a feature allows is an error of its own where it is used. The exceptions are those that change meaning silently (`never_type_fallback`, `no_core`, two of the patterns of 2024).
+Most of what tests/ui still wants here is `define_opaque` (360 tests, with `type X = impl T`), then attributes of rustc's own.
+
+**`repr`.** Unaligned loads and stores need nothing on any of the three machines: arm64 `ldur` or an address computed first, x86-64 `movups`, wasm's alignment is a hint. Only the reference to a packed field must be found: places inside packed structs are
+listed per fn, with their type and what alignment they still have, only if the crate has a packed struct. Alignment above 16 would need frames that align themselves.

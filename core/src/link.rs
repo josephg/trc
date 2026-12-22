@@ -1,5 +1,5 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
-use crate::{cg::*, glob::*, util::*};
+use crate::{attr::OWN, cg::*, glob::*, util::*};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
@@ -11,7 +11,7 @@ unsafe impl Sync for Img {}
 
 /// The fns from `extern` blocks: all of this crate in the order of their declaration, those of other crates that `o` refers to in the order of the references.
 pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)]) -> Vec<u32> {
-    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f| { let f = &g.fns[f as usize]; f.body == 0 && f.tr == 0 }).collect();
+    let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f| { let f = &g.fns[f as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 }).collect();
     if !*g.has_externs { return l; }
     let mut seen = vec![false; g.base.fns as usize];
     let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
@@ -23,7 +23,7 @@ pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)]) -> Ve
 /// The names of the imported fns, noted in `Func::import`, and the number of `exit`.
 pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let mut names = vec![];
-    for &i in ext { let n = g.name(g.fns[i as usize].name); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i as usize).import = j as u32; }
+    for &i in ext { let n = g.link_name(&g.fns[i as usize]); let j = names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 }); g.fns.at(i as usize).import = j as u32; }
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
@@ -74,6 +74,7 @@ pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.
 pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>, stubs: usize, stub: usize, t: u32) -> usize {
     if t & RINST != 0 { return bases[ipos[(t & (RINST - 1)) as usize] as usize]; }
     let fi = &g.fns[t as usize];
+    if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {

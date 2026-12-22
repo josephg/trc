@@ -112,7 +112,7 @@ impl Fx<'_> {
             k::IDENT | k::KW | k::LT | k::SHL if { let q = self.ctor_group(tk); q != 0 && close(self, q) + 1 == end } => {
                 let P::Def(td, vd) = self.path() else { self.err("invalid left-hand side of assignment") };
                 let named = self.t() & 63 == k::LC;
-                let td = if dk(td) == d::ALIAS { let t = self.alias_ty(di(td)); self.tdef(t) } else { td };
+                let td = self.unalias(td);
                 let x = match dk(vd) { d::VARIANT => vd, d::CTOR if !named => vd, _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] { Tk::Struct(a) => mkdef(d::CTOR, a), _ => 0 }, _ => 0 };
                 if x == 0 { self.err("invalid left-hand side of assignment"); }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 { self.err("refutable pattern in an assignment"); }

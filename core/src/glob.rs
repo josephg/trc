@@ -1,9 +1,9 @@
 //! Global program tables: types, items, names. Written in serial phases (or under `lock`), then
 //! read lock-free by the body workers.
-use crate::{lex::*, mac::*, util::*};
+use crate::{attr, lex::*, mac::*, util::*};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::Mutex;
 
 // ---------------------------------------------------------------- types
@@ -85,9 +85,9 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub tag: u8, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 #[derive(Clone, Copy)]
-pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64, pub fields: u32, pub nfields: u32, pub kind: u8 }
+pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */,
@@ -143,7 +143,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
 #[derive(Clone, Copy)]
 pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
-pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty, pub state: u8, pub self_ty: Ty }
+pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub np: u32 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
 #[derive(Clone, Copy)]
 pub struct Step { pub up: u32, pub sym: u32, pub tok: u32 }
@@ -199,10 +199,12 @@ pub struct G {
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
     pub atys: VArr<AType>,
-    /// Impls: 0 still being read, 1 headers and bounds known, 2 associated types too.
+    /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
+    /// Is any struct `repr(packed)`?
+    pub packed: AtomicBool,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
     /// Per type: `nd` + 1, or 0 if not known yet. One atomic byte; workers that race write the same.
@@ -223,6 +225,8 @@ pub struct G {
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
     pub fnobjs: Mutex<Vec<(u32, u32)>>,
+    /// Fns with a name for the linker, see `attr::symbol`.
+    pub exports: Mutex<Vec<(u32, u32)>>,
     pub modules: VArr<Module>,
     pub globs: VArr<Glob>,
     pub fields: VArr<Field>,
@@ -255,6 +259,8 @@ pub struct G {
     pub root: Phase<u32>,
     /// What was there before this crate.
     pub base: Phase<crate::image::Base>,
+    /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
+    pub direct: Phase<u32>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -525,7 +531,7 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
-            if depth > 128 { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128.max(self.mac.limit.load(Relaxed)) { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
@@ -618,6 +624,7 @@ impl G {
             Tk::App(a, s, n) => (a, self.tylist.slice(s as usize, n as usize)),
             _ => return vec![],
         };
+        crate::ceval::fields(self, a);
         let ad = &self.adts[a as usize];
         let mut l = vec![];
         let mut add = |v: u32, f: u32, n: u32| for i in f..f + n { let t = self.subst(self.fields[i as usize].ty, args); if which(t) { l.push((v, i, t)); } };
@@ -925,18 +932,20 @@ impl G {
             }
             Tk::Array(e, n) => { let f = self.layout(e); self.lay_ok(f.size as u64 * n as u64, f.align) }
             Tk::Struct(a) | Tk::Enum(a) => {
+                crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
                 if Layout::unpack(self.lay.read(ty)).align == 1 { fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
                 self.lay.publish(i, ACTIVE.pack());
                 if ad.np != 0 { fail(ad.tok, format!("missing generic arguments for `{}`", self.name(ad.name))); }
-                if ad.kind != 3 { let (sz, al) = self.lay_fields(ad.fields, ad.nfields, 0); self.lay_ok(up(sz, al), al) } else {
+                if ad.kind != 3 { let (sz, al) = self.lay_fields(ad.fields, ad.nfields, 0, ad.repr); self.lay_adt(&ad, sz, al) } else {
                     let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
                     let kind = self.enum_tag(a);
                     let lg = kind & 3;
-                    if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 { Layout { size: 1 << lg, align: 1 << lg, kind } } else {
+                    if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { Layout { size: 1 << lg, align: 1 << lg, kind } } else {
                         let (mut ms, mut ma) = (1u64 << lg, 1u8 << lg);
-                        for v in vs { let (s, a) = self.lay_fields(v.fields, v.nfields, 1 << lg); ms = ms.max(s); ma = ma.max(a); }
-                        self.lay_ok(up(ms, ma), ma)
+                        let start = if ad.repr & attr::C != 0 { let al = vs.iter().map(|v| self.lay_fields(v.fields, v.nfields, 0, 0).1).max(); up(ms, al.unwrap_or(1)) } else { ms };
+                        for v in vs { let (s, a) = self.lay_fields(v.fields, v.nfields, start, 0); ms = ms.max(s); ma = ma.max(a); }
+                        self.lay_adt(&ad, ms, ma)
                     }
                 }
             }
@@ -944,17 +953,21 @@ impl G {
                 // Computed on demand by any worker; racing workers write equal values. There is no
                 // ACTIVE marker (another thread's would look like recursion), only a depth limit.
                 thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-                let ad = self.adts[a as usize];
+                crate::ceval::fields(self, a);
+                let mut ad = self.adts[a as usize];
+                if ad.kind == 3 && ad.tag == 0 { ad.tag = self.enum_tag(a); }
                 if DEPTH.get() > 200 { DEPTH.set(0); fail(ad.tok, format!("recursive type `{}` has infinite size", self.name(ad.name))); }
                 DEPTH.set(DEPTH.get() + 1);
                 let args = self.tylist.slice(s as usize, n as usize);
                 let mut of = Vec::with_capacity(ad.nf as usize);
-                let run = |of: &mut Vec<u32>, f: u32, n: u32, start: u64| { let (mut sz, mut al) = (start, 1u8); for j in f..f + n { let l = self.layout(self.subst(self.fields[j as usize].ty, args)); sz = up(sz, l.align); of.push(sz as u32); sz += l.size as u64; al = al.max(l.align); } (sz, al) };
-                let r = if ad.kind != 3 { let (sz, al) = run(&mut of, ad.fields, ad.nfields, 0); self.lay_ok(up(sz, al), al) } else {
+                let run = |of: &mut Vec<u32>, f: u32, n: u32, start: u64| { let (mut sz, mut al) = (start, 1u8); for j in f..f + n { let l = self.layout(self.subst(self.fields[j as usize].ty, args)); let fa = self.field_align(l.align, ad.repr); sz = up(sz, fa); of.push(sz as u32); sz += l.size as u64; al = al.max(fa); } (sz, al) };
+                let r = if ad.kind != 3 { let (sz, al) = run(&mut of, ad.fields, ad.nfields, 0); self.lay_adt(&ad, sz, al) } else {
                     let lg = ad.tag & 3;
                     let (mut ms, mut ma) = (1u64 << lg, 1u8 << lg);
-                    for v in self.variants.slice(ad.variants as usize, ad.nvariants as usize) { let (s, a) = run(&mut of, v.fields, v.nfields, 1 << lg); ms = ms.max(s); ma = ma.max(a); }
-                    self.lay_ok(up(ms, ma), ma)
+                    let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
+                    let start = if ad.repr & attr::C != 0 { let al = vs.iter().map(|v| run(&mut vec![], v.fields, v.nfields, 0).1).max(); up(ms, al.unwrap_or(1)) } else { ms };
+                    for v in vs { let (s, a) = run(&mut of, v.fields, v.nfields, start); ms = ms.max(s); ma = ma.max(a); }
+                    self.lay_adt(&ad, ms, ma)
                 };
                 self.appoff.publish(i, self.offs.extend(&of));
                 DEPTH.set(DEPTH.get() - 1);
@@ -966,13 +979,34 @@ impl G {
         self.lay.publish(i, l.pack());
         l
     }
+    /// The discriminant of variant `v`. Those that a constant asks for before all are known are evaluated then.
+    #[inline]
+    pub fn disc(&self, v: usize) -> i64 { let x = &self.variants[v]; if x.state == 2 { x.disc } else { crate::ceval::disc(self, v) } }
+    /// Is `t` an enum without fields, held in a register? May be asked before its layout can be computed.
+    #[inline]
+    pub fn is_cenum(&self, t: Ty) -> bool { let Tk::Enum(a) = self.tys[t as usize] else { return false }; if *self.ready == 3 { self.layout(t).kind != 0 } else { self.unit_only(a) } }
+    #[cold]
+    fn unit_only(&self, a: u32) -> bool {
+        let vs = || { let a = &self.adts[a as usize]; self.variants.slice(a.variants as usize, a.nvariants as usize).iter() };
+        if vs().any(|v| v.kind != 2) { crate::ceval::fields(self, a); }
+        self.adts[a as usize].drop == 0 && self.adts[a as usize].repr & attr::ALIGNED == 0 && self.adts[a as usize].np == 0 && vs().all(|v| v.nfields == 0)
+    }
+    /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
+    #[cold]
+    pub fn early(&self, a: u32) {
+        crate::ceval::fields(self, a);
+        let x = self.adts[a as usize];
+        if x.np != 0 { if x.kind == 3 && x.tag == 0 { self.enum_tag(a); } } else if !self.is_cenum(x.ty) { self.layout(x.ty); }
+    }
     /// Chooses and records the tag type of an enum.
     pub fn enum_tag(&self, a: u32) -> u8 {
         let ad = self.adts[a as usize];
-        let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
-        let (lo, hi) = vs.iter().fold((0, 0), |(l, h), v| (v.disc.min(l), v.disc.max(h)));
+        let (lo, hi) = (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).fold((0, 0), |(l, h), v| (v.min(l), v.max(h)));
         let lg = if lo >= -128 && hi <= 127 || lo >= 0 && hi <= 255 { 0 } else if lo >= -32768 && hi <= 32767 || lo >= 0 && hi <= 65535 { 1 } else if lo >= i32::MIN as i64 && hi <= i32::MAX as i64 || lo >= 0 && hi <= u32::MAX as i64 { 2 } else { 3 };
-        let kind = 8 | lg | ((lo < 0) as u8) << 2;
+        let mut kind = 8 | lg | ((lo < 0) as u8) << 2;
+        // As C does it: at least an `int`.
+        if ad.repr & attr::C != 0 { kind = kind.max(10 | kind & 4); }
+        if ad.repr >> 8 != 0 { kind = self.layout(ad.repr >> 8).kind; }
         self.adts.at(a as usize).tag = kind;
         kind
     }
@@ -987,9 +1021,16 @@ impl G {
         }
     }
     fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= 1 << 31 { fail(0, "type too large"); } Layout { size: size as u32, align, kind: 0 } }
-    fn lay_fields(&self, f: u32, n: u32, start: u64) -> (u64, u8) {
+    /// Of a struct or enum the fields of which end at `size`.
+    fn lay_adt(&self, a: &Adt, size: u64, mut align: u8) -> Layout {
+        if a.repr & attr::ALIGNED != 0 { align = align.max(1 << (a.repr & 7)); }
+        self.lay_ok(up(size, align), align)
+    }
+    #[inline]
+    fn field_align(&self, al: u8, repr: u32) -> u8 { if repr & attr::PACKED != 0 { al.min(1 << (repr & 7)) } else { al } }
+    fn lay_fields(&self, f: u32, n: u32, start: u64, repr: u32) -> (u64, u8) {
         let (mut sz, mut al) = (start, 1);
-        for j in f..f + n { let l = self.layout(self.fields[j as usize].ty); sz = up(sz, l.align); self.fields.at(j as usize).off = sz as u32; sz += l.size as u64; al = al.max(l.align); }
+        for j in f..f + n { let l = self.layout(self.fields[j as usize].ty); let fa = self.field_align(l.align, repr); sz = up(sz, fa); self.fields.at(j as usize).off = sz as u32; sz += l.size as u64; al = al.max(fa); }
         (sz, al)
     }
     pub fn tyname(&self, t: Ty) -> String {
@@ -1025,7 +1066,7 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6); n += 1; } _ => {} }
+            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT => d -= 1, k::SHR => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { f(t >> 6); n += 1; } _ => {} }
             if q + 1 < end && t != k::LT { head = false; }
             q += 1;
         }
@@ -1170,9 +1211,13 @@ impl G {
     pub fn crate_of(&self, mut m: u32) -> u32 { let r = *self.root; if m >= r { return r; } while m != 0 && self.modules[m as usize].parent != 0 { m = self.modules[m as usize].parent; } m }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates are compiled when something refers to them, like instances.
     #[inline]
-    pub fn plain_fn(&self, f: u32) -> u32 { if f < self.base.fns { self.dep_fn(f) } else { f } }
+    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct { self.dep_fn(f) } else { f } }
     #[cold]
-    fn dep_fn(&self, f: u32) -> u32 { if self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) } }
+    fn dep_fn(&self, f: u32) -> u32 {
+        let x = &self.fns[f as usize];
+        let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
+        if f >= self.base.fns || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
+    }
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();

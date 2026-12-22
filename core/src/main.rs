@@ -1,4 +1,4 @@
-mod arm64; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod lex; mod link; mod load; mod mac; mod macho; mod opts; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod lex; mod link; mod load; mod mac; mod macho; mod opts; mod par; mod sha; mod target; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -207,12 +207,12 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(),
+        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), adtb: Phase::new(false), kinsts: VArr::new(1 << 24), kmap: Default::default(), klock: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
@@ -251,6 +251,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
         if *g.main == u32::MAX && !o.lib { fail(0, "`main` function not found in crate"); }
+        *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
     }));
     if let Err(e) = r { report(g, &e); return 1; }
@@ -401,15 +402,15 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     }
     late
 }
-/// Resolves function signatures in parallel. Aliases are resolved up front; whatever needs a constant
+/// Resolves function signatures in parallel. Aliases are resolved up front, one after the other; whatever needs a constant
 /// evaluated is put aside and done serially, because evaluation memoises into shared tables.
 fn fn_signatures(g: &'static G, fx: &mut fx::Fx, threads: usize) {
     let n = g.fns.len();
     let first = g.base.fns as usize;
     let threads = threads.min((n - first) / 512 + 1);
     fx.resolve_aliases();
-    if threads == 1 { sig_batch(g, fx, first..n, false); return; }
     subt(" aliases");
+    if threads == 1 { sig_batch(g, fx, first..n, false); return; }
     let next = AtomicUsize::new(first);
     let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
@@ -740,6 +741,16 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
     out
 }
 
+/// Evaluates the discriminants of enum `a`; no two may be the same.
+fn discs(g: &G, a: &Adt) {
+    for v in a.variants..a.variants + a.nvariants { g.disc(v as usize); }
+    let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
+    if vs.iter().all(|v| v.tok == 0) { return; }
+    let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
+    l.sort_unstable();
+    for w in l.windows(2) { if w[0].0 == w[1].0 { fail(w[1].1.max(a.tok), format!("discriminant value `{}` assigned more than once", w[0].0)); } }
+}
+
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 /// `lib`: there is no `main`.
 fn signatures(g: &'static G, threads: usize, lib: bool) {
@@ -765,65 +776,15 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if !l.is_empty() { let x = g.adts.at(i); (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32); *g.adtb.get_mut() = true; }
     }
     subt("impls");
-    // Two rounds: field types first (enum discriminants may use consts), then discriminants.
-    let mut fields = |mut p: u32, a: &Adt, kind: u8| -> (u32, u32) {
-        let (m, ty, gt) = (a.module, a.ty, a.gt);
-        let first = g.fields.len() as u32;
-        if kind == 2 { return (first, 0); }
-        let end = p + (g.tok(p) >> 6);
-        p += 1;
-        let mut n = 0;
-        while p < end {
-            p = g.present(p, end, |q| g.skip_field(q, end));
-            if p >= end { break; }
-            // Fields of variants are as visible as the enum.
-            let vis = if a.kind != 3 { collect::vis_at(g, m, &mut p) } else if g.tok(p) == lex::kw(lex::s::PUB) { fail(p, "visibility qualifiers are not permitted here") } else { 0 };
-            let name = if kind == 0 { if g.tok(p) & 63 != lex::k::IDENT || g.tok(p + 1) != lex::k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { n };
-            if gt != 0 { fx.enter_adt(a); } else { fx.reset(); }
-            (fx.p, fx.module, fx.self_ty) = (p, m, if gt == 0 { ty } else { NONE });
-            let fty = fx.ty();
-            if kind == 0 { for j in first..first + n { if g.fields[j as usize].name == name { fail(p - 2, "field is already declared"); } } }
-            let leak = g.hidden(fty, if a.kind == 3 { a.vis } else { vis }).is_some();
-            g.fields.push(Field { name, ty: fty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
-            n += 1; p = fx.p;
-            if p < end { if g.tok(p) != lex::k::COMMA { fail(p, "expected `,`"); } p += 1; }
-        }
-        (first, n)
-    };
-    for i in g.base.adts as usize..g.adts.len() {
-        let a = *g.adts.at(i);
-        let f0 = g.fields.len() as u32;
-        if a.kind != 3 { let (f, n) = fields(a.tok, g.adts.at(i), a.kind); let x = g.adts.at(i); x.fields = f; x.nfields = n; } else {
-            let mut p = a.tok + 1;
-            for v in a.variants..a.variants + a.nvariants {
-                p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-                let kd = g.variants[v as usize].kind;
-                let (f, n) = fields(p, g.adts.at(i), kd);
-                let x = g.variants.at(v as usize); x.fields = f; x.nfields = n;
-                if kd != 2 { p += (g.tok(p) >> 6) + 1; }
-                while g.tok(p) != lex::k::COMMA && g.tok(p) & 63 != lex::k::RC { if matches!(g.tok(p) & 63, lex::k::LP | lex::k::LB | lex::k::LC) { p += g.tok(p) >> 6; } p += 1; }
-                p += 1;
-            }
-        }
-        let x = g.adts.at(i); x.f0 = f0; x.nf = g.fields.len() as u32 - f0;
-    }
-    let mut fx = fx::Fx::new(g);
-    for i in g.base.adts as usize..g.adts.len() {
-        let a = *g.adts.at(i);
-        if a.kind != 3 { continue; }
-        let mut p = a.tok + 1;
-        let mut next = 0i64;
-        for v in a.variants..a.variants + a.nvariants {
-            p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-            if g.variants[v as usize].kind != 2 { p += (g.tok(p) >> 6) + 1; }
-            if g.tok(p) == lex::k::EQ { fx.reset(); (fx.p, fx.module, fx.self_ty) = (p + 1, a.module, a.ty); next = fx.const_disc(); p = fx.p; }
-            g.variants.at(v as usize).disc = next; next += 1;
-            if g.tok(p) == lex::k::COMMA { p += 1; }
-        }
-    }
+    // A constant that one of these needs may need others.
+    for i in g.base.adts as usize..g.adts.len() { ceval::fields(g, i as u32); }
+    subt("fields");
+    for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }
     subt("discs");
     for i in g.base.adts as usize..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
     subt("layouts");
+    *g.ready.get_mut() = 3;
+    let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);
     subt("fnsigs");
