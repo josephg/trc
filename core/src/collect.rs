@@ -501,7 +501,6 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
     g.fns.set_len(b.fns as usize); g.consts.set_len(b.consts as usize); g.adts.set_len(b.adts as usize); g.tys.set_len(b.ty as usize); g.variants.set_len(b.variants as usize); g.aliases.set_len(b.aliases as usize); g.traits.set_len(b.traits as usize); g.atys.set_len(b.atys as usize);
     g.titems.set_len(b.titems as usize); g.impls.set_len(b.impls as usize); g.timpls.set_len(b.timpls as usize); g.assoc.set_len(b.assoc as usize); g.imports.set_len(b.imports as usize); g.steps.set_len(b.steps as usize);
     if b.ty >= LOCAL - 1 { fail(0, "too many types"); }
-    crate::subt("  number");
     let r = par::map(threads.min(names / 256 + 1), list.len(), |_| (), |_, i| guard(|| put(g, &list[i].1, &bases[i], &mods[list[i].0])));
     let bad: Vec<(u32, u32)> = r.into_iter().flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)))).collect();
     if !bad.is_empty() { twice(g, list, &bases, mods, &bad); }

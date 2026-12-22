@@ -374,7 +374,7 @@ fn traits(g: &'static G) {
     }
     for i in 0..state.len() { visit(g, i, &mut state); }
 }
-/// Resolves the header of a trait impl, matches its items with the trait's and enters it in the index.
+/// Resolves the header of a trait impl and matches its items with the trait's. `link_impl` does the rest.
 fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     use lex::{k, kw, s};
     fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.for_tok + 1, im.module, NONE);
@@ -393,6 +393,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.p = q;
     let mut l = vec![];
     fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l);
+    if fx.deferred { return; }
     if !g.settled(args, np, &l) { fail(im.gt, "an impl's type parameter must appear in its trait or type"); }
     let t = g.traits[tr as usize];
     let id = im.id;
@@ -413,12 +414,18 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     for i in 0..t.nc { let c = &g.consts[(t.c0 + i) as usize]; if items[(t.nf + i) as usize] == 0 && !has_init(g, c.tok) { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(c.name))); } }
     for i in 0..t.nt { if items[(t.nf + t.nc + i) as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(g.atys[(t.t0 + i) as usize].name))); } }
     for i in 0..t.nf { let f = &g.fns[(t.f0 + i) as usize]; if f.body == 0 && items[i as usize] == 0 { fail(im.ty_tok, format!("not all trait items implemented, missing: `{}`", g.name(f.name))); } }
-    if tr == DROP { drop_impl(g, ty, id, np, im); }
-    let h = HEAD | g.head(g.trargs(tr, &args)[0]);
     // Associated types keep their token until `impl_types`.
     for x in &mut items[(t.nf + t.nc) as usize..] { *x = 0; }
-    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: g.names.get(TROWN | tr, h).val, tok: im.ty_tok });
-    g.names.set(TROWN | tr, h, 1, id + 1);
+    let head = HEAD | g.head(g.trargs(tr, &args)[0]);
+    g.timpls.set(id as usize, TImpl { tr, args, np, b0, nb: l.len() as u32, items: g.iitems.extend(&items), next: head, tok: im.ty_tok });
+}
+/// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has left in `next`.
+fn link_impl(g: &'static G, im: &Impl) {
+    let x = g.timpls.at(im.id as usize);
+    if x.tr == DROP { drop_impl(g, x.args, im.id, x.np, im); }
+    let head = x.next;
+    x.next = g.names.get(TROWN | x.tr, head).val;
+    g.names.set(TROWN | x.tr, head, 1, im.id + 1);
 }
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
@@ -510,42 +517,82 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx) {
     }
 }
 
+/// Resolves the header of an inherent impl and enters its items. Those whose name is taken go to `clash`: owner, name, item.
+fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
+    fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
+    let np = if im.gt != 0 { fx.enter_impl(im, NONE, 0); fx.generics(im.gt, 0, false).1 } else { 0 };
+    let ty = fx.ty();
+    if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
+    let mut l = vec![];
+    if im.gt != 0 { fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l); }
+    if fx.deferred { return; }
+    let (b0, nb) = if l.is_empty() { (0, 0) } else { (g.bounds.extend(&l), l.len() as u16) };
+    if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) { fail(im.ty_tok, "impl target must be a struct or enum"); }
+    let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else { ty };
+    for &(n, x) in g.items(im) {
+        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
+        let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
+        if !g.names.define(TYOWN | owner, n, 1, y, 0) { clash.push((owner, n, x)); }
+    }
+}
+/// Items of one name on one type are fine if they are for different arguments. Which of them got into the table first depends on
+/// the threads, so nothing may depend on the order of the lists made here.
+fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) {
+    let mut bad = (u32::MAX, String::new());
+    for &(owner, n, x) in clash {
+        let old = g.names.get(TYOWN | owner, n).val;
+        let mut c = if dk(old) == d::CANDS { di(old) as u32 } else { let c = g.cands.push(Cand { def: old, next: 0 }); g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c)); c };
+        let of = |x: Def| match dk(x) { d::FN => { let f = &g.fns[di(x)]; (f.self_ty, f.sig) } d::CONST => { let c = &g.consts[di(x)]; (c.self_ty, c.tok) } _ => (owner, 1) };
+        let at = |tok: u32| g.srcpos(tok - 1); // the name, if it is not generic
+        let (ty, tok) = of(x);
+        loop {
+            let Cand { def, next } = g.cands[c as usize];
+            let o = of(def);
+            // Another definition of the same type itself, as a variant is, always overlaps.
+            if dk(def) == d::VARIANT || fx.overlap(o.0, ty) { bad = bad.min((at(o.1).max(at(tok)), format!("duplicate definitions with name `{}`", g.name(n)))); }
+            if next == 0 { break; }
+            c = next - 1;
+        }
+        g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
+    }
+    if bad.0 != u32::MAX { fail(bad.0, bad.1); }
+}
+/// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an
+/// alias resolved (`Fx::deferred`: `f` must then write nothing) is done afterwards by one thread, because that memoises into shared tables.
+fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>) + Sync) -> Vec<R> {
+    const N: usize = 128;
+    let l = par::map(threads.min(n / (4 * N) + 1), n.div_ceil(N), |_| fx::Fx::new(g), |fx, b| {
+        let (mut out, mut late) = (vec![], vec![]);
+        for i in b * N..n.min((b + 1) * N) {
+            (fx.nolazy, fx.deferred) = (true, false);
+            let r = guard(|| f(fx, i, &mut out));
+            match r { Ok(()) if !fx.deferred => {} Err(e) if !fx.deferred => { *fx = fx::Fx::new(g); return Err(e); } r => { late.push(i); if r.is_err() { *fx = fx::Fx::new(g); } } }
+        }
+        Ok((out, late))
+    });
+    let (mut out, mut late) = (vec![], vec![]);
+    for r in l { match r { Ok((o, l)) => { out.extend(o); late.extend(l); } Err(e) => std::panic::resume_unwind(Box::new(e)) } }
+    fx.nolazy = false;
+    for i in late { fx.deferred = false; f(fx, i, &mut out); }
+    out
+}
+
 /// Resolves impl headers, field types, discriminants, signatures and constants.
 fn signatures(g: &'static G, threads: usize) {
     let mut fx = fx::Fx::new(g);
     let tr = g.traits.len() as u32 > NBT;
     if tr { traits(g); }
-    for im in g.impls.slice(0, g.impls.len()) {
-        if im.for_tok != 0 { trait_impl(g, &mut fx, im); continue; }
-        fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
-        let np = if im.gt != 0 { fx.enter_impl(im, NONE, 0); fx.generics(im.gt, 0, false).1 } else { 0 };
-        let ty = fx.ty();
-        if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
-        let (mut b0, mut nb) = (0, 0);
-        if im.gt != 0 { let mut l = vec![]; fx.self_ty = ty; fx.where_bounds(&mut l); fx.param_bounds(im.gt, &mut l); if !l.is_empty() { (b0, nb) = (g.bounds.extend(&l), l.len() as u16); } }
-        if mods(ty) != 0 || !matches!(g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..)) { fail(im.ty_tok, "impl target must be a struct or enum"); }
-        let owner = if let Tk::App(a, ..) = g.tys[ty as usize] { g.adts[a as usize].ty } else { ty };
-        for &(n, x) in g.items(im) {
-            if dk(x) == d::FN { let f = g.fns.at(di(x)); f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
-            let old = g.names.get(TYOWN | owner, n).val;
-            if old == 0 { g.names.set(TYOWN | owner, n, 1, if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.push(Cand { def: x, next: 0 })) } else { x }); continue; }
-            // Another impl has the name too: fine if it is for different arguments.
-            let old = if dk(old) == d::CANDS { di(old) as u32 } else { let c = g.cands.push(Cand { def: old, next: 0 }); g.names.set(TYOWN | owner, n, 1, mkdef(d::CANDS, c)); c };
-            let mut c = old;
-            loop {
-                let Cand { def, next } = g.cands[c as usize];
-                let st = match dk(def) { d::FN => g.fns[di(def)].self_ty, d::CONST => g.consts[di(def)].self_ty, _ => ty };
-                if fx.overlap(st, ty) { fail(im.ty_tok, format!("duplicate definitions with name `{}`", g.name(n))); }
-                if next == 0 { break; }
-                c = next - 1;
-            }
-            g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
-        }
-    }
+    let impls = g.impls.slice(0, g.impls.len());
+    let clash = each(g, &mut fx, threads, impls.len(), |fx, i, clash| if impls[i].for_tok != 0 { trait_impl(g, fx, &impls[i]) } else { inherent_impl(g, fx, &impls[i], clash) });
+    subt(" heads");
+    cands(g, &mut fx, &clash);
+    for im in impls { if im.for_tok != 0 { link_impl(g, im); } }
+    subt(" link");
     if *g.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, FDROP), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr;
     *g.ready.get_mut() = 1;
-    if tr { for (id, im) in g.impls.slice(0, g.impls.len()).iter().filter(|im| im.for_tok != 0).enumerate() { impl_types(g, &mut fx, im, id); } }
+    if tr { for im in impls { if im.for_tok != 0 { impl_types(g, &mut fx, im, im.id as usize); } } }
+    subt(" types");
     *g.ready.get_mut() = 2;
     for i in 0..g.adts.len() {
         let a = *g.adts.at(i);

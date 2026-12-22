@@ -310,8 +310,8 @@ impl Names {
     pub fn reserve(&mut self, more: usize) {
         self.n += more;
         let old = (self.slots, self.mask);
-        if self.n * 3 <= (self.mask + 1) * 2 { return; }
-        let c = (self.n * 3 / 2).next_power_of_two();
+        if self.n * 4 <= (self.mask + 1) * 3 { return; }
+        let c = (self.n * 4).div_ceil(3).next_power_of_two();
         (self.slots, self.mask) = (reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, c - 1);
         for i in 0..=old.1 { let e = unsafe { *old.0.add(i) }; if e.key != 0 { unsafe { *self.slots.add(self.find((e.key >> 32) as u32, e.key as u32 - 1)) = e; } } }
     }

@@ -110,7 +110,6 @@ impl Imports {
             let w = threads.min(more.len() / N + 1);
             let part = |i: usize| &more[i * N..more.len().min((i + 1) * N)];
             let found = par::map(w, more.len().div_ceil(N), |_| ((NONE, 0), 0), |last, i| part(i).iter().map(|o| find(g, &g.imports[o.i as usize], strict, last)).collect::<Vec<_>>());
-            crate::subt(&format!("  find {}", more.len()));
             // Globs go in one after the other, for the order of their lists.
             let mut last = ((NONE, 0), 0);
             let targets: Vec<Def> = self.globs.iter().map(|i| find(g, &g.imports[*i as usize], strict, &mut last)[0]).collect();
@@ -125,7 +124,6 @@ impl Imports {
                 }
                 (left, none, bad, any)
             });
-            crate::subt("  settle");
             let mut any = false;
             let mut left = vec![];
             let mut twice = vec![];
