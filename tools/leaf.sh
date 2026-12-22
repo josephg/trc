@@ -50,7 +50,7 @@ for s in "${shas[@]}"; do for k in $kinds; do
   x=$(binary $k $s); [ -x "$x" ] || { l=$W/${s:0:12}-$recipe.log; [ $k = pgo ] || l=$W/${s:0:12}-plain.log; grep -E '^error' -A9 "$l" >&2 || tail -5 "$l" >&2; echo "$k build of $s failed" >&2; exit 1; }
   echo "$k build $x$([ $k = plain ] || grep seconds: "$W/${s:0:12}-$recipe.log" | sed 's/^/   /')"; cc=$cc${cc:+,}$x
 done; done
-[ "$kinds" = plain ] || echo "training set for all commits: $("$T/pgo.sh" --list ${skip:+--skip "$skip"})${skip:+; without: $skip}"
+[ "$kinds" = plain ] || echo "training set for all commits: $("$T/pgo.sh" --list ${skip:+--skip "$skip"} | cut -d: -f1) of recipe $recipe (tools/pgo.sh --list)${skip:+, without $skip}"
 for f in "${files[@]}"; do under bench python3 "$T/bench.py" "$@" "$cc" "target/bench/$f.rs"; sleep 0.3; done # others get their turn in between
 sec() { echo "$(($1 / 1000000)).$(($1 % 1000000 / 100000)) s"; }
 echo "time: builds $(sec $t_build), timing $(sec $t_bench); waiting for build.lock $(sec $w_build), for bench.lock $(sec $w_bench)"
