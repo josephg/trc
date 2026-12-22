@@ -739,6 +739,39 @@ for images made at `-j` 1 and 8, though the images differ (numbers of symbols).
 **What went wrong on the way**
 - On leaf 35 of 600 compiles with an image crashed or reported false type errors, at `-j 1` as well; on macOS none. Not a race: a section was mapped at an address rounded up to 16 KB, and its rounded length then reached up to 12 KB beyond the reservation, over whatever came next. macOS reserves at multiples of 16 KB, so it could not happen there. After the fix none of 600.
 
+## 32. Privacy, and several files
+
+**What was built.** Privacy as in rustc (SPEC 4.5) and `mod x;` (SPEC 4.7, docs/design/crates.md "As built"). A program cut into files gives the same bytes as in one file, for every `-j` and every size of chunks.
+
+**Cost for one file.** PGO against PGO, leaf, pinned, 30 runs, fastest total in ms, main 63aac12 against b6adcd4 (both steps):
+| | `-j 1` | | | `-j 8` | | |
+|---|---|---|---|---|---|---|
+| r100 | 29.10 | 29.71 | +2.1% | 7.44 | 7.64 | +2.7% |
+| r1m | 334.1 | 340.7 | +2.0% | 69.5 | 70.7 | +1.8% |
+| k100 | 22.76 | 23.25 | +2.2% | 5.50 | 5.66 | +2.9% |
+| m1 | 234.5 | 240.3 | +2.5% | 44.0 | 45.3 | +3.0% |
+| r100m | 57.92 | 58.60 | +1.2% | 14.08 | 14.41 | +2.3% |
+
+User instructions at `-j 1`: r100 254.8M, 260.1M (+2.1%), r1m 2,581M, 2,640M (+2.3%).
+Privacy alone (measured before the files): +1.6, +1.6, +1.4, +2.0, +1.1% at `-j 1`; +1.7, +0.5, +1.8, +1.1, +1.9% at `-j 8`. This is over the 1% that was planned and was accepted.
+Why: a check at each field, method and path, each only a compare and a branch not taken, but at the most frequent places there are, and a word more in the tables of names and fields. `collect` is 5 to 10% slower, bodies about 1%.
+No single place stands out in a profile. What helped was to keep the visibility in the word that is read anyway, to decide "visible everywhere" by one compare, and to look for ambiguous globs only when an answer is not in the cache of names.
+
+**Many files.** The same programs cut with `tools/cutfile.py`, same build:
+| | files | `-j 1` one file | tree | `-j 8` one file | tree |
+|---|---|---|---|---|---|
+| r100 | 335 | 29.97 | 35.60 (+19%) | 7.56 | 8.77 (+16%) |
+| r1m | 4,050 | 342.1 | 402.6 (+18%) | 71.3 | 86.0 (+21%) |
+
+About 15 us per file, nearly all in the kernel: r1m needs 2% more user instructions and 129M to 271M in the kernel (`open`, `read`, copying, page faults). Before the table of symbols grew in steps and the text region got whole
+pieces and huge pages, r1m took 433 ms.
+
+**Bugs found on the way.** `#[cfg(off)] mod m {` cut by a chunk was skipped only up to its `{`. One module too many was closed, and the walk to the root ran past it for ever, with memory growing: the lock-up of the Mac. All walks to the root now end at module 0.
+A `\` at the end of a line in a string was not known, and the rest of the string was silently lost.
+
+**Checks.** `tools/check.sh --leaf`: all passed, same hashes on both hosts. All 353 independent cases (`spec_files*`, `spec_privacy*`, `spec_cfg*`) agree. `filefuzz` normal, `--vis`, `--flat` clean on several seeds.
+Against main, 1,574 files on three targets at `-j` 1 and 8 differ only where main was wrong about privacy.
+
 ## 33. The targets finished: C ABI, glibc's names, wasm heap
 Branch `targets` at 716cf60 against main. PGO builds, leaf, pinned, `-j 1`, median ms.
 

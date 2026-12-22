@@ -8,7 +8,7 @@ impl<'g> Fx<'g> {
     fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]
-    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
+    pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
@@ -184,7 +184,9 @@ impl<'g> Fx<'g> {
         let ty = self.sh(it.ty);
         if !self.learn(ty) && self.is_var(ty) { fail(tk, "type annotations needed"); }
         let ty = self.sh(ty);
-        let it = match it.v { M(p, 0) => p, _ => { let d = self.memlocal(ty); self.put(d, E { ty, v: it.v }); d.p } };
+        // The iterator is dropped after the loop, also by what leaves it.
+        let m0 = self.due();
+        let it = if self.nd(ty) { let e = self.own_temp(E { ty, v: it.v }, false); self.place(e).0 } else { match it.v { M(p, 0) => p, _ => { let d = self.memlocal(ty); self.put(d, E { ty, v: it.v }); d.p } } };
         let head = self.enter_loop(label, t::UNIT, ND, false);
         let mark = self.undo.len();
         let cont = self.cx.last().unwrap().cont;
@@ -213,6 +215,7 @@ impl<'g> Fx<'g> {
         self.exit_loop();
         self.dead = true;
         self.bind(brk);
+        self.leave(m0);
         self.div = div;
         Self::unit()
     }

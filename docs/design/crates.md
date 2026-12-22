@@ -23,10 +23,21 @@ Design for step 2 of the order of work. Numbers: EXPERIMENTS 31. **[M]** measure
 - Textual scopes of macros go through files in source order: `scopes` runs over the files after `join`.
 - `open` costs 14 us on macOS and 2 us on Linux. Not worth it: `openat`, relative paths, `mmap` per file, `fstat` for the size, fewer threads for opening [M].
 
+
+**As built** (`load.rs`, `collect.rs`), where it differs:
+- `mod x;` is `mod x {`, the file, `}`. The walk ends its chunk there and goes on in a new one; `in_order` puts the chunks of all files in the order of the source. From then on nothing knows of files: numbers and output are exactly those of the same program in one file.
+- Positions: the text of all files lies in one region below 2^27, tokens have positions of their own, `Cut` maps a token to its text. 128 MB of text is the limit, as before.
+- Large files (over 256 KB) are read one after the other by all threads together, small ones by one thread each. With many small files the table of symbols has to grow, because their number is not known before they are read.
+- A chunk that ends within a module that is off makes the file be read again in one piece.
+- Files that macros name are loaded one after the other. Rare enough.
+- The runtime of wasm is a file more, `<runtime>`, in a module without a name, which no path can reach.
+- Every file is checked to be UTF-8, in the thread that lexes it.
+- Which of several errors is shown does not depend on the schedule: it is chosen by the order of the source.
+
 ## cfg
 **Supported now:** `#[cfg]` and `#[cfg_attr]` on items, modules, `use`, impl, trait and extern items, fields, variants, statements and arms; `all`, `any`, `not`, `true`, `false`; `cfg!`; `--cfg name`, `--cfg name="value"`.
 What is off must consist of valid tokens with matching brackets and need not parse. Names are compared as symbols.
-**Waits:** cfg on elements of lists (arguments, array and struct literals, patterns), on parameters and generics, `#![cfg]`; a block whose last expression is followed only by statements that are off; `cfg_select!`.
+**Waits:** cfg on elements of lists (arguments, array and struct literals, patterns), on parameters and generics, `#![cfg]` in blocks and impls (on modules and files it works); a block whose last expression is followed only by statements that are off; `cfg_select!`.
 In core, alloc and std outside `core::arch` there are about 2,120 `#[cfg]`: fns 711, impls 312, `use` 299, modules 259, fields, variants, arms, parameters and the like 183, blocks 79, macro calls 78, `let` 49 [M].
 **In macros:** text of a macro is not looked at; attributes in an expansion are decided where the expansion is read, with the cfgs of the crate being compiled. For a macro of a dependency that is what rustc does too.
 **Rejected:** *in the lexer*: it cannot tell an attribute from the arguments of a macro. *Overwriting tokens that are off*: writes to pages that others read, and an image could not be shared.
@@ -123,8 +134,8 @@ Each step merges alone, with `tools/check.sh`, equal bytes for every `-j`, and a
 |---|---|---|---|
 | 1 | cfg, symbol table in levels (**on this branch**) | done: `run_cfg`, all tests, 818 rejections equal to main | +0.2 to 1.0% |
 | 2 | Target's cfgs from the target description; cfg on list elements and parameters | `run_cfg` against `rustc --target` | 0 |
-| 3 | Module 0 above the root; `pub` and `pub(crate)` apart; privacy of fields and items (not checked today, even in one file) | tests against rustc's verdict | 0 |
-| 4 | Files: loader from the lab, chunks with separate places of source and tokens | trees of files against rustc; core, alloc, std load and list the same files | 0 to 0.5% [I] |
+| 3 | Module 0 above the root; `pub` and `pub(crate)` apart; privacy of fields and items (**done**) | `spec_privacy*`, `run_privacy`, `reject_privacy` | 1.1 to 2.0% at `-j 1`, EXPERIMENTS 32 |
+| 4 | Files: loader from the lab, chunks with separate places of source and tokens (**done**, but for loading core, alloc and std, which use syntax we do not lex yet) | `spec_files*`, `run_files`, `reject_files`, `tools/filefuzz.py` | 0 to 1% |
 | 5 | Image of one library, loading, bodies on demand, linking by lists; `--crate-type`, `--extern` | `split.sh`: every test as library and driver, same output | up to 0.06 ms at `-j 8` (k100 +0.9%; with step 1 +1.6%, to be won back) |
 | 6 | Macros, statics and closures of images; orphan rule; `extern crate`, `::name`; errors that name places in dependencies | `split.sh` without exceptions; `reject` for crates | 0 |
 | 7 | Sets of dependencies, cache, hash; images on top of std's | diamond of crates; stale and damaged files | 0 |

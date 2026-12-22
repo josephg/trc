@@ -10,7 +10,7 @@ impl<'g> Fx<'g> {
 
     /// The symbol to bind for the identifier `sym` at `q`.
     #[inline(always)]
-    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if q < self.x0 { sym } else { self.own_sym(q) } }
+    pub(super) fn bsym(&mut self, q: u32, sym: u32) -> u32 { if q < crate::load::X0 { sym } else { self.own_sym(q) } }
     #[inline(never)]
     fn own_sym(&mut self, q: u32) -> u32 {
         let (sym, w) = (self.g.tok(q) >> 6, self.g.ctx(q));
@@ -22,7 +22,7 @@ impl<'g> Fx<'g> {
     }
     /// The variable (+ 1) that the identifier `sym` at `q` stands for, or 0.
     #[inline(always)]
-    pub(super) fn var_at(&self, q: u32, sym: u32) -> u32 { if q < self.x0 { self.scope[sym as usize] } else { self.scope_x(q) } }
+    pub(super) fn var_at(&self, q: u32, sym: u32) -> u32 { if q < crate::load::X0 { self.scope[sym as usize] } else { self.scope_x(q) } }
     /// The same if it is in an expansion. If its macro was defined in this fn, it sees
     /// the variables that were in scope there.
     #[inline(never)]
@@ -45,7 +45,7 @@ impl<'g> Fx<'g> {
     pub(super) fn label_at(&self, q: u32) -> Option<usize> {
         let g = self.g;
         let sym = g.tok(q) >> 6;
-        if q < self.x0 { return self.cx.iter().rposition(|c| c.label == sym); }
+        if q < crate::load::X0 { return self.cx.iter().rposition(|c| c.label == sym); }
         let mut w = g.ctx(q);
         let mut n = self.cx.len();
         loop {
@@ -151,7 +151,7 @@ impl<'g> Fx<'g> {
         self.p = after;
     }
     /// Is the path at the cursor one to a macro?
-    fn at_mac_path(&self) -> bool { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
+    pub(super) fn at_mac_path(&self) -> bool { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
     /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
     /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]

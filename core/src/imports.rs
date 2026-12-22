@@ -4,38 +4,46 @@ use crate::{glob::*, lex::*, mac::MACSYM, par};
 
 /// Not known yet: something that is not resolved could still turn up under the name, or hide what is there.
 const WAIT: Def = NONE;
-/// An import that is not done: its index, and what it found so far, per namespace. `NO`: nothing, for good.
+/// An import that is not done: its index, and what it found so far, per namespace. `NO`: nothing, for good. `ok`: some of it may be seen wherever the import may.
 #[derive(Clone, Copy)]
-struct Open { i: u32, found: [Def; 2] }
+struct Open { i: u32, found: [Def; 2], ok: bool }
 const NO: Def = NONE - 1;
 
-/// What is left to do, globs apart from the others; imports that name nothing; how many have been seen.
+/// What is left to do, globs apart from the others; imports that name nothing, and that say `pub` of something private; how many have been seen.
 #[derive(Default)]
-pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, n: usize }
+pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec<u32>, n: usize }
 
-/// What `sym` is in module `m`. `strict`: `WAIT` if that may change; otherwise whatever is found now.
-fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Def {
-    if !strict { return g.lookup(m, sym, ns); }
+/// A definition, and where it is visible under the name that was looked up.
+type Seen = (Def, u32);
+/// What `sym` is in module `m` for module `from`: 0 if it is private there. `strict`: `WAIT` if that may change; otherwise whatever is found now.
+fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     let e = g.names.get(m, sym);
-    let r = if ns == 0 { e.ty } else { e.val };
-    if r != 0 { return if dk(r) == d::IMPORT { WAIT } else { r }; }
+    let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
     let x = &g.modules[m as usize];
-    if x.globs != 0 { g.lookup_globs::<true>(m, sym, ns) } else if x.open != 0 { WAIT } else { 0 }
+    let r = if r.0 != 0 && dk(r.0) != d::IMPORT { r } else if strict && r.0 != 0 { return (WAIT, 0) }
+        else if x.globs != 0 { if strict { g.lookup_globs::<true, true>(m, sym, ns, from) } else { g.lookup_globs::<false, true>(m, sym, ns, from) } } else if strict && x.open != 0 { (WAIT, 0) } else { (0, 0) };
+    if g.sees(r.1, from) { r } else { (0, 0) }
 }
-fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Def {
+fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
     match sym {
-        s::CRATE | s::SELF | s::SUPER => g.first(m, sym, ns),
-        _ => match look(g, m, sym, ns, strict) { 0 if ns == 0 && *g.core != 0 && matches!(g.name(sym), "core" | "std" | "alloc") => mkdef(d::MOD, *g.core), 0 if ns == 0 => prim(sym), r => r },
+        s::CRATE | s::SELF | s::SUPER => (g.first(m, sym, ns), 0),
+        // `::`
+        s::UNDERSCORE => (mkdef(d::MOD, 0), 0),
+        _ => match look(g, m, sym, ns, strict, m) { (0, _) if ns == 0 => (g.global(sym), 0), r => r },
     }
 }
-fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool) -> Def { if dk(x) == d::MOD { look(g, di(x) as u32, sym, ns, strict) } else { g.member(x, sym, ns) } }
+fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
+    if dk(x) == d::MOD { return look(g, di(x) as u32, sym, ns, strict, from); }
+    // Variants are as visible as their enum.
+    match g.member(x, sym, ns, from) { r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt as usize].vis), r => (r, 0) }
+}
 /// What the path in module `m` that ends with step `i` (+ 1) names: 0 if nothing.
 pub fn path(g: &G, m: u32, i: u32, strict: bool) -> Def {
     let st = g.steps[i as usize - 1];
-    let r = if st.up == 0 { first(g, m, st.sym, 0, strict) } else {
+    let r = if st.up == 0 { first(g, m, st.sym, 0, strict).0 } else {
         let x = path(g, m, st.up, strict);
         if x == 0 || x == WAIT { return x; }
-        if st.sym == s::SUPER { if !matches!(g.steps[st.up as usize - 1].sym, s::SUPER | s::SELF) { return 0; } mkdef(d::MOD, g.modules[di(x)].parent) } else { member(g, x, st.sym, 0, strict) }
+        if st.sym == s::SUPER { if !matches!(g.steps[st.up as usize - 1].sym, s::SUPER | s::SELF) { return 0; } g.up(x) } else { member(g, x, st.sym, 0, strict, m).0 }
     };
     if dk(r) != d::ALIAS { return r; }
     match alias_target(g, r) { 0 if strict => WAIT, r => r }
@@ -47,49 +55,51 @@ fn alias_target(g: &G, a: Def) -> Def {
     for hop in 0.. {
         let t = g.tok(p);
         if !matches!(t & 63, k::IDENT | k::KW) || hop > 64 { return 0; }
-        cur = if hop == 0 { g.first(al.module, t >> 6, 0) } else { g.member(cur, t >> 6, 0) };
+        cur = if hop == 0 { g.first(al.module, t >> 6, 0) } else { g.member(cur, t >> 6, 0, al.module) };
         if g.tok(p + 1) != k::PATH { break; }
         p += 2;
     }
     if dk(cur) == d::ALIAS && di(cur) != di(a) { alias_target(g, cur) } else { cur }
 }
 /// What import `im` finds in both namespaces. `last`: the path before the last name, which imports of one `use` share, and what it is.
-fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Def; 2] {
+fn find(g: &G, im: &Import, strict: bool, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let whole = im.flags & GLOB != 0 || matches!(im.sym, s::CRATE | s::SELF | s::SUPER);
     if im.up == 0 {
-        if !whole { return [first(g, im.module, im.sym, 0, strict), look(g, im.module, im.sym, 1, strict)]; }
-        let r = first(g, im.module, im.sym, 0, strict);
-        return [if dk(r) == d::ALIAS { alias_target(g, r) } else { r }, 0];
+        if !whole { return [first(g, im.module, im.sym, 0, strict), look(g, im.module, im.sym, 1, strict, im.module)]; }
+        let r = first(g, im.module, im.sym, 0, strict).0;
+        return [(if dk(r) == d::ALIAS { alias_target(g, r) } else { r }, 0), (0, 0)];
     }
     if last.0 != (im.module, im.up) { *last = ((im.module, im.up), path(g, im.module, im.up, strict)); }
     let x = last.1;
-    if x == 0 || x == WAIT { return [x; 2]; }
-    if im.sym == s::SUPER { return [if matches!(g.steps[im.up as usize - 1].sym, s::SUPER | s::SELF) { mkdef(d::MOD, g.modules[di(x)].parent) } else { 0 }, 0]; }
-    let a = if dk(x) == d::TYPE { 0 } else { member(g, x, im.sym, 0, strict) };
-    if whole { return [if dk(a) == d::ALIAS { alias_target(g, a) } else { a }, 0]; }
-    [a, member(g, x, im.sym, 1, strict)]
+    if x == 0 || x == WAIT { return [(x, 0); 2]; }
+    if im.sym == s::SUPER { return [(if matches!(g.steps[im.up as usize - 1].sym, s::SUPER | s::SELF) { g.up(x) } else { 0 }, 0), (0, 0)]; }
+    let a = if dk(x) == d::TYPE { (0, 0) } else { member(g, x, im.sym, 0, strict, im.module) };
+    if whole { return [(if dk(a.0) == d::ALIAS { alias_target(g, a.0) } else { a.0 }, a.1), (0, 0)]; }
+    [a, member(g, x, im.sym, 1, strict, im.module)]
 }
 impl Open {
     /// Enters what was found just now. `fin`: nothing else will ever be defined. Returns false if the name is taken.
-    fn settle(&mut self, g: &G, new: [Def; 2], fin: bool, any: &mut bool) -> bool {
+    fn settle(&mut self, g: &G, new: [Seen; 2], fin: bool, any: &mut bool) -> bool {
         let im = &g.imports[self.i as usize];
         let mut ok = true;
         let e = g.names.at(im.module, im.name);
         for ns in 0..2 {
-            let x = new[ns];
+            let (x, v) = new[ns];
             if self.found[ns] != 0 || x == WAIT || x == 0 && !fin { continue; }
             let slot = im.name != s::UNDERSCORE && !(ns == 1 && im.flags & TYPE_ONLY != 0);
             *any = true;
             if x == 0 { self.found[ns] = NO; if slot { e.release(ns); } continue; }
             self.found[ns] = x;
+            // Not visible in more places than what it names.
+            let v = if im.vis == im.module || g.is_visible(v, im.vis) { self.ok = true; im.vis } else { v };
+            if ns == 0 && dk(x) == d::TRAIT { g.names.at(im.module, SCOPE | di(x) as u32).widen(g, 0, x, v); }
             if !slot { continue; }
-            if !e.define(ns, x, im.vis) {
+            if !e.define(ns, x, v) {
                 // The same thing twice does no harm, but a name cannot import itself.
-                if e.get(ns) != x || im.up == 0 && im.sym == im.name { ok = false; } else { e.widen(g, ns, x, im.vis); }
+                if e.get(ns) != x || im.up == 0 && im.sym == im.name { ok = false; } else { e.widen(g, ns, x, v); }
             }
             if ns == 1 && matches!(dk(x), d::CONST | d::CTOR | d::VARIANT) { g.mark(im.name); }
         }
-        if dk(self.found[0]) == d::TRAIT && new[0] == self.found[0] { g.names.at(im.module, SCOPE | di(new[0]) as u32).widen(g, 0, new[0], im.vis); }
         ok
     }
     fn nothing(&self) -> bool { self.found.iter().all(|x| matches!(*x, 0 | NO)) }
@@ -100,7 +110,7 @@ impl Imports {
     pub fn resolve(&mut self, g: &G, fin: bool, threads: usize) {
         for i in self.n..g.imports.len() {
             let im = &g.imports[i];
-            if im.flags & GLOB == 0 { self.more.push(Open { i: i as u32, found: [0; 2] }); } else { g.modules.at(im.module as usize).open += 1; self.globs.push(i as u32); }
+            if im.flags & GLOB == 0 { self.more.push(Open { i: i as u32, found: [0; 2], ok: false }); } else { g.modules.at(im.module as usize).open += 1; self.globs.push(i as u32); }
         }
         self.n = g.imports.len();
         let mut strict = true;
@@ -112,22 +122,22 @@ impl Imports {
             let found = par::map(w, more.len().div_ceil(N), |_| ((NONE, 0), 0), |last, i| part(i).iter().map(|o| find(g, &g.imports[o.i as usize], strict, last)).collect::<Vec<_>>());
             // Globs go in one after the other, for the order of their lists.
             let mut last = ((NONE, 0), 0);
-            let targets: Vec<Def> = self.globs.iter().map(|i| find(g, &g.imports[*i as usize], strict, &mut last)[0]).collect();
-            let traits = found.iter().flatten().filter(|x| dk(x[0]) == d::TRAIT).count();
+            let targets: Vec<Def> = self.globs.iter().map(|i| find(g, &g.imports[*i as usize], strict, &mut last)[0].0).collect();
+            let traits = found.iter().flatten().filter(|x| dk(x[0].0) == d::TRAIT).count();
             g.names.get_mut().reserve(traits);
             let r = par::map(w, found.len(), |_| (), |_, i| {
-                let (mut left, mut none, mut bad, mut any) = (vec![], vec![], vec![], false);
+                let (mut left, mut none, mut wide, mut bad, mut any) = (vec![], vec![], vec![], vec![], false);
                 for (o, new) in part(i).iter().zip(&found[i]) {
                     let mut o = *o;
                     if !o.settle(g, *new, fin && strict, &mut any) { bad.push(o.i); }
-                    if !o.done(g) { left.push(o); } else if o.nothing() { none.push(o.i); }
+                    if !o.done(g) { left.push(o); } else if o.nothing() { none.push(o.i); } else if !o.ok { wide.push(o.i); }
                 }
-                (left, none, bad, any)
+                (left, none, wide, bad, any)
             });
             let mut any = false;
             let mut left = vec![];
             let mut twice = vec![];
-            for (l, n, b, a) in r { left.extend(l); self.none.extend(n); twice.extend(b); any |= a; }
+            for (l, n, w, b, a) in r { left.extend(l); self.none.extend(n); self.wide.extend(w); twice.extend(b); any |= a; }
             if !twice.is_empty() { self.twice(g, &twice); }
             self.more = left;
             let mut targets = targets.into_iter();
@@ -149,7 +159,15 @@ impl Imports {
         let left = self.more.iter().filter(|o| o.nothing()).map(|o| o.i);
         if let Some(i) = left.chain(self.none.iter().copied()).filter(|i| { let im = &g.imports[*i as usize]; im.name == s::UNDERSCORE || g.names.get(im.module, MACSYM | im.name).ty == 0 }).chain(self.globs.iter().copied()).min() {
             let im = &g.imports[i as usize];
+            let x = if im.up == 0 { 0 } else { path(g, im.module, im.up, false) };
+            if dk(x) == d::MOD && (0..2).any(|ns| g.lookup_vis(di(x) as u32, im.sym, ns, im.module).0 != 0) { fail(im.tok, format!("`{}` is private", g.name(im.sym))); }
             fail(im.tok, format!("unresolved import `{}`", g.name(im.sym)));
+        }
+        // A macro of the name may be as public as that.
+        let left = self.more.iter().filter(|o| !o.ok).map(|o| o.i);
+        if let Some(i) = left.chain(self.wide.iter().chain(&self.none).copied()).filter(|i| { let im = &g.imports[*i as usize]; let e = g.names.get(im.module, MACSYM | im.name); im.name == s::UNDERSCORE || e.ty == 0 || !g.is_visible(e.tvis, im.vis) }).min() {
+            let im = &g.imports[i as usize];
+            fail(im.tok, format!("`{}` is not visible in all places where this import is, and cannot be re-exported", g.name(im.sym)));
         }
     }
     /// Reports the first name that an import in `bad` defines once more: at the last import of that name, as the order in a round is not known.

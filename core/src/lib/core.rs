@@ -1,7 +1,5 @@
 // Our own small core: a stand-in for Rust's until that can be compiled (docs/design/core.md). Names, signatures and `lang` names are those of the
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
-#[allow(dead_code)]
-mod __core {
 pub mod ops {
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
         #[lang = $l] pub trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
@@ -358,5 +356,4 @@ pub mod prelude {
     pub use super::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
     pub use super::option::Option::{self, None, Some};
     pub use super::result::Result::{self, Err, Ok};
-}
 }

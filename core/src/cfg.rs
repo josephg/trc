@@ -20,7 +20,7 @@ impl G {
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.
     fn cfgs(&self) -> &[(u32, u32)] {
         self.cfg.set.get_or_init(|| {
-            let mut at = crate::mac::text0(self.src.len()) + crate::mac::PRELUDE.len() + 128;
+            let mut at = crate::load::X0 as usize + crate::mac::PRELUDE.len() + 128;
             let end = at + TEXT;
             let mut add = |t: &str, lit: bool| {
                 if at + t.len() + 16 > end { fail(0, "too much text in `--cfg`"); }
@@ -70,7 +70,7 @@ impl G {
         end
     }
     /// Fails if there is nothing at `q` that the attributes before it could belong to.
-    fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
+    pub fn attributed(&self, q: u32, end: u32) { if q >= end || matches!(self.tok(q) & 63, k::EOF | k::RC | k::RP) { fail(q - 1, "expected something after this attribute"); } }
     /// The end of the item at `q`, after its attributes.
     pub fn skip_item(&self, mut q: u32) -> u32 {
         self.attributed(q, NONE);
