@@ -246,7 +246,7 @@ impl Fx<'_> {
                         if r != 0 { i = self.skip_rest(r, i, n, end, &mut rest); continue; }
                         if i >= n { self.err("too many elements in tuple pattern"); }
                         let et = self.telem(e.ty(), s0, i);
-                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let x = self.sub(p, o, e.ty(), i, et); self.part_of(i); self.pattern(x, mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let x = self.sub(p, o, e.ty(), i, et); self.part_of(i); self.pattern(x, mode, fl); }
                         i += 1;
                         if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
                     }
@@ -293,7 +293,7 @@ impl Fx<'_> {
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.p);
-                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); self.pattern(E::new(fty, L(p, o)), mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); self.pattern(E::new(fty, L(p, o)), mode, fl); }
                     } else {
                         let short = self.peek(1) != k::COLON;
                         let q = self.p;
@@ -482,7 +482,7 @@ impl Fx<'_> {
                 self.p = x.1;
             } else {
                 self.p = x.0;
-                if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else {
+                if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR { self.p += 1; } else {
                     let j = if after { l.len() - i } else { i } as u32;
                     let (q, off) = at(self, j, after);
                     if own { let i = if after { len.unwrap() - j } else { j }; self.note_field((p, o), ty, i, el, (q, off)); }
@@ -585,6 +585,13 @@ impl Fx<'_> {
         let num = |c: Cv, k: u8| match c { Cv::Num(v) => v as i64, Cv::At(o, off) => { let mut x = [0; 8]; let n = 1 << (k & 3); x[..n].copy_from_slice(&obj(o).bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), k) } };
         if mods(ty) != 0 {
             let (kd, to) = g.deref(ty);
+            // Made from a number.
+            if kd > MUTREF && !g.is_fat(ty) && match c { Cv::At(o, off) => obj(o).relocs.iter().all(|r| r.0 != off), _ => true } {
+                let v = num(c, g.pk);
+                self.num_node(t::USIZE, v as i128);
+                let r = E::new(t::USIZE, S(self.held(e)));
+                return self.is_num(r, t::USIZE, v as i128, fl);
+            }
             let Cv::At(o, off) = c else { fail(tk, "function pointers and raw pointers not derived from integers in patterns") };
             let Some(r) = obj(o).relocs.iter().find(|r| r.0 == off) else { fail(tk, "unsupported: this pointer in a pattern") };
             if kd > MUTREF { fail(tk, "function pointers and raw pointers not derived from integers in patterns"); }

@@ -96,8 +96,10 @@ pub trait Emit: Sized {
     fn fence(&mut self, loads: bool);
     fn enter(&mut self);
     fn leave(&mut self);
-    /// Offset from the frame of parameter `i`, which is on the stack.
-    fn stack_param(&self, i: usize) -> i32;
+    /// Parameter `i`, which is on the stack: a register and an offset.
+    fn stack_param(&self, i: usize) -> (u32, i32);
+    /// The registers that point to the caller's side of the frame if that is aligned to more than the stack is.
+    const KEEPSP: u64;
     fn give(&mut self, b: &Ir, ins: Inst);
     fn value(&mut self, g: &G, b: &Ir, i: usize);
     fn fill(&mut self, g: &G, b: &Ir, i: usize);
@@ -384,6 +386,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn fin(&mut self, b: &Ir, i: usize, r: u32) { if b.insts[i].x & CROSS != 0 { let l = cross(b, i); let h = self.home[l]; if h < 0 { self.mem(true, KPTR, r, Self::SP, !h); } } }
     pub fn label(b: &Ir, mut l: u32) -> u32 { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l }
+    /// Is something in the frame aligned to more than the stack is?
+    pub fn over(&self) -> bool { self.aligns > 31 }
     pub fn homes(&mut self, g: &G, b: &Ir) -> u32 {
         let leaf = b.ncalls == 0; self.leaf = leaf; self.aligns = 0;
         let n = b.locals.len();
@@ -409,11 +413,12 @@ impl<I> Cg<I> where Cg<I>: Emit {
             self.keys.push((l.start, i as u32));
         }
         mem = (mem + 7) & !7;
+        let (leaf, held) = if self.over() { self.leaf = false; (false, Self::KEEPSP) } else { (leaf, 0) };
         // Extend ranges over loops, then linear scan with eviction by weight.
         if b.unsorted { self.keys.sort_unstable(); }
         let mut avail = if leaf { Self::ARGS & Self::LEAF | Self::LOCALS } else { Self::LOCALS };
         let mut act: [(u32, u32); 64] = [(0, 0); 64]; // (end, local + 1) per register
-        self.saved = 0; self.busy = 0;
+        self.saved = Self::CALLEE & held; self.busy = held;
         if b.cabi { avail &= !Self::ARGS; } else { for (i, &p) in b.params.iter().enumerate() {
             if leaf && i < Self::NARG { avail &= !(1 << Self::arg(i)); if p >> 30 == PM_REG && self.kinds[p as usize] & FL == 0 && self.home[p as usize] == i32::MAX && b.locals[p as usize].end != 0 { self.home[p as usize] = Self::arg(i) as i32; self.busy |= 1 << Self::arg(i); } }
         } }
@@ -425,7 +430,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if lp.end > l.end { l.end = lp.end; l.call_e = lp.calls; }
             let crosses = l.call_s != l.call_e && !quiet;
             let mut got = 64;
-            let (avail, callee) = if self.kinds[i as usize] & FL == 0 { (avail, Self::CALLEE) } else { (Self::FLOCALS, Self::FCALLEE) };
+            let (avail, callee) = if self.kinds[i as usize] & FL == 0 { (avail, Self::CALLEE & !held) } else { (Self::FLOCALS, Self::FCALLEE) };
             if !crosses { let mut m = avail; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
             if got == 64 { let mut m = callee; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
             if got == 64 {
@@ -576,7 +581,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if b.sret != NOREF { let h = self.home[ri(b.sret)]; if h < 0 { self.mem(true, KPTR, Self::SRET, Self::SP, !h); } else if h != i32::MAX { self.mov(h as u32, Self::SRET); } }
         // Register parameters first: homes never alias another incoming argument register.
         for (i, &p) in b.params.iter().enumerate().take(Self::NARG) { let r = Self::arg(i); if p >> 30 != 0 { self.param_mem(g, b, p, r); continue; } let h = self.home[p as usize]; if h < 0 { self.mem(true, self.kinds[p as usize], r, Self::SP, !h); } else if h != i32::MAX { self.mov(h as u32, r); } }
-        for (i, &p) in b.params.iter().enumerate().skip(Self::NARG) { let off = self.stack_param(i); if p >> 30 != 0 { self.mem(false, KPTR, Self::B, Self::SP, off); self.param_mem(g, b, p, Self::B); continue; } let h = self.home[p as usize]; if h == i32::MAX { continue; } let r = if h < 0 { Self::A } else { h as u32 }; self.mem(false, KPTR, r, Self::SP, off); if h < 0 { self.mem(true, self.kinds[p as usize], r, Self::SP, !h); } }
+        for (i, &p) in b.params.iter().enumerate().skip(Self::NARG) { let (up, off) = self.stack_param(i); if p >> 30 != 0 { self.mem(false, KPTR, Self::B, up, off); self.param_mem(g, b, p, Self::B); continue; } let h = self.home[p as usize]; if h == i32::MAX { continue; } let r = if h < 0 { Self::A } else { h as u32 }; self.mem(false, KPTR, r, up, off); if h < 0 { self.mem(true, self.kinds[p as usize], r, Self::SP, !h); } }
     }
     #[inline]
     pub fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return KPTR; } if t & LOCAL != 0 { return g.layout(b.ltres[(t & (LOCAL - 1)) as usize]).kind; } Layout::unpack(g.lay.read(t)).kind }

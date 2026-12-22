@@ -77,7 +77,7 @@ class Gen:
         r = s.r; n = f'T{s.n}'; s.n += 1
         if r.random() < .45:
             fs = [s.ty() for _ in range(r.choice([0, 1, 1, 2, 3, 3, 4, 5, 6]))]; cp = all(t.cp for t in fs)
-            rep = r.choice([''] * 8 + ['C', 'C', 'align(4)', 'align(16)'])
+            rep = r.choice([''] * 8 + ['C', 'C', 'align(4)', 'align(16)', 'align(32)', 'align(128)'])
             if len(fs) == 1 and r.random() < .3: rep = 'transparent'
             g = ''; tys = [t.rs for t in fs]
             if fs and rep in ('', 'C') and r.random() < .3: g = '<T>'; k = r.randrange(len(fs)); targ = fs[k].rs; tys[k] = 'T'
@@ -86,7 +86,7 @@ class Gen:
             t = T(n + (f'<{targ}>' if g else ''), val, lambda q: ' '.join(t.h(f'{q}.f{i}') for i, t in enumerate(fs)), cp, any(t.un for t in fs), all(t.st for t in fs)); t.off = len(fs)
         else:
             vs = [[s.ty() for _ in range(r.choice([0, 0, 1, 1, 1, 2, 3]))] for _ in range(r.choice([1, 2, 2, 3, 3, 4, 5, 9]))]; cp = all(t.cp for v in vs for t in v)
-            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)'])
+            rep = r.choice([''] * 9 + ['C', 'u8', 'i16', 'C, u8', 'align(8)', 'align(64)'])
             unit = not any(vs)
             if unit and rep == 'C, u8': rep = 'u8'
             ds = [None] * len(vs)

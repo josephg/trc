@@ -64,7 +64,8 @@ pub struct Wasm {
     home: Vec<i32>, // per local: wasm local, or !frame offset; i32::MAX if unused
     kinds: Vec<u8>,
     groups: Vec<(u32, u8)>, nloc: u32, idle: [Vec<u32>; 4], dying: Vec<(u32, u8)>,
-    fp: u32, frame: u32, leaf: bool, cold: bool,
+    fp: u32, frame: u32, osp: u32, // where the stack was before a frame that is aligned to `al`
+    al: u32, leaf: bool, cold: bool,
     ctrl: Vec<u32>, // what is open: label, or NONE
     start: Vec<(u32, u32, u32)>, // (position, !end, label) of blocks and loops
     first: Vec<u32>, last: Vec<u32>, pos: Vec<u32>, evs: Vec<(u32, u32)>, top: Vec<(u32, u32, u32)>, ends: Vec<u32>,
@@ -81,7 +82,7 @@ fn result(g: &G, t: Ty) -> u64 { if t == t::NEVER || g.is_unit(t) { 0 } else if 
 
 impl Gen for Wasm {
     fn new(cap: usize, sure: usize) -> Self {
-        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, frame: 0, leaf: false, cold: false,
+        Wasm { code: Code::new(cap, sure), relocs: vec![], stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
     fn code(&self) -> &Code { &self.code }
@@ -428,6 +429,7 @@ impl Wasm {
         self.cpar = c;
         self.nloc = np as u32;
         // The others: those of i32, the frame's address, those of i64.
+        self.al = 0;
         let (mut mem, mut framed, mut pair, mut long, mut short, mut fls) = (0u32, 0, false, 0, 0, vec![]);
         for (i, l) in b.locals.iter().enumerate() {
             if l.end == 0 && l.weight == 0 && !pair { self.home[i] = i32::MAX; continue; }
@@ -438,6 +440,7 @@ impl Wasm {
                 let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
                 let al = lay.align as u32;
                 mem = (mem + al - 1) & !(al - 1);
+                if al > 16 { self.al = self.al.max(al); }
                 self.home[i] = !(mem as i32); mem += lay.size; framed = 1;
                 pair = l.flags & PAIR != 0;
                 continue;
@@ -447,6 +450,7 @@ impl Wasm {
         }
         self.frame = (mem.max(framed) + 15) & !15; // what has no size needs an address too
         if self.frame != 0 { self.fp = (np + short) as u32; short += 1; }
+        if self.al != 0 { self.osp = (np + short) as u32; short += 1; }
         if short != 0 { self.groups.push((short as u32, I32)); }
         if long != 0 { self.groups.push((long as u32, I64)); let d = (np + short) as i32 - P; for h in &mut self.home { if *h & P != 0 && *h > 0 && *h != i32::MAX { *h += d; } } }
         self.nloc += short as u32 + long as u32;
@@ -454,7 +458,7 @@ impl Wasm {
         sig(s)
     }
     fn enter(&mut self, g: &G, b: &Ir) {
-        if self.frame != 0 { self.op2(GGET, 0); self.i32(self.frame as i32); self.op(SUB); if self.leaf { self.opl(SETL, self.fp); } else { self.tee(self.fp); self.op2(GSET, 0); } }
+        if self.frame != 0 { self.op2(GGET, 0); if self.al != 0 { self.tee(self.osp); } self.i32(self.frame as i32); self.op(SUB); if self.al != 0 { self.i32(-(self.al as i32)); self.op(AND); } if self.leaf { self.opl(SETL, self.fp); } else { self.tee(self.fp); self.op2(GSET, 0); } }
         if let Some(c) = self.cpar.take() {
             for (a, &l) in c.args.iter().zip(b.params) {
                 let h = self.home[l as usize];
@@ -476,7 +480,7 @@ impl Wasm {
         if b.ndrops != 0 { for (i, l) in b.locals.iter().enumerate() { if l.flags & DFLAG != 0 && l.depth == 2 && self.home[i] != i32::MAX { self.i32(1); self.set(self.home[i] as u32); } } }
     }
     /// Gives the frame back; leaves alone what is on the stack.
-    fn leave(&mut self) { if self.frame != 0 && !self.leaf { self.get(self.fp); self.i32(self.frame as i32); self.op(ADD); self.op2(GSET, 0); } }
+    fn leave(&mut self) { if self.al != 0 && self.frame != 0 { if !self.leaf { self.get(self.osp); self.op2(GSET, 0); } } else if self.frame != 0 && !self.leaf { self.get(self.fp); self.i32(self.frame as i32); self.op(ADD); self.op2(GSET, 0); } }
     // ---- operands
     fn k(&self, g: &G, b: &Ir, t: Ty) -> u8 { if mods(t) != 0 { return g.pk; } self.kt(g, res(g, b.ltres, t)) }
     fn kt(&self, g: &G, t: Ty) -> u8 { if mods(t) != 0 { g.pk } else { g.layout(t).kind } }

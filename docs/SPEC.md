@@ -276,7 +276,7 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: `bin`, `lib`, `rlib`;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
-- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
+- `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).

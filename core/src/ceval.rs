@@ -179,7 +179,8 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64,
 pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); if one { fx.const_one(ty) } else { fx.const_init(ty) } });
+    let mut p1 = p;
+    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
@@ -190,9 +191,8 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
         x[..n].copy_from_slice(&o.bytes[..n]);
         wrap(i64::from_le_bytes(x), kd) as i128
     });
-    let p = fx.p;
     POOL.with(|p| p.borrow_mut().push(fx));
-    (v, p)
+    (v, p1)
 }
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]

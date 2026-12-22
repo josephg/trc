@@ -643,6 +643,7 @@ impl<'g> Fx<'g> {
         let t = self.t();
         if !matches!(t & 63, k::IDENT | k::KW | k::PATH) { self.err("expected trait"); }
         self.p += 1;
+        if t & 63 == k::IDENT && self.t() != k::PATH && self.psc.iter().any(|x| x.0 == t >> 6) { fail(start, format!("expected trait, found type parameter `{}`", self.g.name(t >> 6))); }
         let cur = self.tpath(t);
         if dk(cur) != d::TRAIT { fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))); }
         let tr = di(cur) as u32;
@@ -2229,13 +2230,11 @@ impl<'g> Fx<'g> {
                     self.must(l.ty(), r.ty());
                     let ty = self.sh(l.ty());
                     if is_wide(ty) { self.hzv(l.v(), t0); l = E::new(t::BOOL, S(self.wcmp((t - k::EQEQ) as u8 + op::EQ, l, r))); if PREC[(self.t() & 63) as usize] == 3 { self.err("comparison operators cannot be chained"); } continue; }
-                    if mods(ty) != 0 && self.der(ty).0 > MUTREF && matches!(t, k::EQEQ | k::NE) && self.cls(ty) != Cls::Scalar {
+                    if mods(ty) != 0 && self.der(ty).0 > MUTREF && self.cls(ty) != Cls::Scalar {
                         self.hzv(l.v(), t0);
-                        let r = self.rv(r);
-                        let (F(a, m), F(b, n)) = (self.unpack(l).v(), self.unpack(r).v()) else { unreachable!() };
+                        if self.kctx && !self.g.in_core(self.module) { self.err("pointers cannot be compared in constants"); }
                         let o = (t - k::EQEQ) as u8 + op::EQ;
-                        let (x, y) = (self.e2(o, t::USIZE, a, b), self.e2(o, t::USIZE, m, n));
-                        l = E::new(t::BOOL, S(self.e2(if o == op::EQ { op::AND } else { op::OR }, t::BOOL, x, y)));
+                        l = self.fat_cmp(o, l, r);
                         if PREC[(self.t() & 63) as usize] == 3 { self.err("comparison operators cannot be chained"); }
                         continue;
                     }
@@ -4321,7 +4320,8 @@ impl<'g> Fx<'g> {
                     k::LP | k::LB | k::NTO => { q += (t >> 6) + 1; due = false; }
                     k::EOF | k::RC => return q,
                     k::KW => match t >> 6 {
-                        s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE | s::CONST => { q = self.stmt_end(q); due = false; }
+                        // Not in `as *const T`, `&raw const` and `as unsafe fn()`.
+                        x if matches!(x, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP) || matches!(x, s::UNSAFE | s::CONST) && self.g.tok(q + 1) & 63 == k::LC => { q = self.stmt_end(q); due = false; }
                         s::LET => q = self.pat_end(q, k::EQ),
                         x => { q += 1; due = !matches!(x, s::TRUE | s::FALSE | s::SELF | s::SELFTY); }
                     },
@@ -4560,7 +4560,7 @@ impl<'g> Fx<'g> {
             k::KW if matches!(t >> 6, s::FN | s::FOR | s::UNSAFE | s::EXTERN) => {
                 self.for_lifetimes();
                 let u = self.eat(kw(s::UNSAFE));
-                let c = self.eat(kw(s::EXTERN)); if c { self.p = self.g.abi(self.p); }
+                let mut c = self.eat(kw(s::EXTERN)); if c { (self.p, c) = self.g.abi(self.p); }
                 self.want(kw(s::FN), "`fn`");
                 if self.t() & 63 != k::LP { self.err("expected `(`"); }
                 if self.inbody { self.g.lifes.lock().unwrap().push(self.p); }

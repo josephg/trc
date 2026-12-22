@@ -112,6 +112,23 @@ impl<'g> Fx<'g> {
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };
         self.call_tr(self.lang(tr), k, &[a, b], base, ND, NONE)
     }
+    /// Raw pointers with something besides the address: that counts where the address is the same.
+    #[cold]
+    pub(super) fn fat_cmp(&mut self, o: u8, l: E, r: E) -> E {
+        let r = self.rv(r);
+        let (F(a, m), F(b, n)) = (self.unpack(l).v(), self.unpack(r).v()) else { unreachable!() };
+        let u = t::USIZE;
+        let x = match o {
+            op::EQ | op::NE => { let x = self.bin(o, u, a, b); let y = self.bin(o, u, m, n); self.bin(if o == op::EQ { op::AND } else { op::OR }, t::BOOL, x, y) }
+            _ => {
+                let less = if o == op::LE { op::LT } else if o == op::GE { op::GT } else { o };
+                let (x, e, y) = (self.bin(less, u, a, b), self.bin(op::EQ, u, a, b), self.bin(o, u, m, n));
+                let z = self.bin(op::AND, t::BOOL, e, y);
+                self.bin(op::OR, t::BOOL, x, z)
+            }
+        };
+        E::new(t::BOOL, S(x))
+    }
     /// Does `t` implement the lang trait by an impl or a bound on it?
     fn has_lang(&mut self, l: La, t: Ty) -> bool {
         let tr = self.lang(l);

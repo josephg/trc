@@ -149,7 +149,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 }
                 "align" => match arg {
                     None => fail(at, "invalid `repr(align)` attribute: `align` needs an argument"),
-                    Some(x) if x > 4 => fail(at, "unsupported: alignment above 16"),
+                    Some(x) if x > 29 => fail(at, "invalid `repr(align)` attribute: larger than 2^29"),
+                    Some(x) if x > 7 => fail(at, "unsupported: alignment above 128"),
                     Some(x) => { if r & PACKED == 0 { r = r & !7 | ALIGNED | x.max(r & 7); } else { r |= ALIGNED; } }
                 },
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
