@@ -309,7 +309,7 @@ pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
     pub fn new() -> Self { let c = 1024; Names { slots: reserve(c * std::mem::size_of::<NameSlot>()) as *mut NameSlot, mask: c - 1, n: 0 } }
     /// Makes room for `more` names. A new table is at most half full: bodies look up names all the time, and at 70% that takes four probes more.
-    /// Returns its memory, if it is new and still empty.
+    /// Returns its memory if it is new.
     pub fn reserve(&mut self, more: usize) -> (*mut u8, usize) {
         self.n += more;
         let old = (self.slots, self.mask);
