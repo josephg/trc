@@ -55,7 +55,7 @@ impl Room {
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
         self.s = Room::take(&g.files.text, n); self.e = self.s + n;
-        if n >= PIECE { will_fill(unsafe { g.src.as_ptr().add(self.s) } as *mut u8, n); }
+        if n == BIG { will_fill(unsafe { g.src.as_ptr().add(self.s) } as *mut u8, n); }
     }
     fn toks(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
@@ -296,7 +296,10 @@ pub fn load(g: &G, len: usize, rt: &str, threads: &mut usize, more: bool) -> Res
             w.run(|q| g.syms.crowded() || q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
             if g.syms.crowded() { g.syms.get_mut().grow(); } else { break; }
         }
-        if more && !w.queue.lock().unwrap().is_empty() { *threads = 8; }
+        if !w.queue.lock().unwrap().is_empty() {
+            if more { *threads = 8; }
+            if *threads > 1 && g.syms.small() { g.syms.get_mut().grow(); }
+        }
         loop {
             while w.left.load(SeqCst) != 0 {
                 if g.syms.crowded() { g.syms.get_mut().grow(); }

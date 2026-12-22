@@ -88,6 +88,8 @@ impl Syms {
     }
     /// Are there more names than was thought? The table still works, but gets slow.
     pub fn crowded(&self) -> bool { self.count() as u64 * 4 > self.tabs[0].1 * 3 }
+    /// Is it as small as it gets? With several threads there is little time to notice that it is crowded.
+    pub fn small(&self) -> bool { self.tabs[0].1 < 4096 }
     /// Makes it larger, while nobody else uses it. Numbers stay.
     pub fn grow(&mut self) {
         let new = Self::levels((self.tabs[0].1 as usize + 1) * 8);
