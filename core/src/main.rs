@@ -190,17 +190,20 @@ fn derived_bounds(g: &'static G, from: usize) {
         if let Some(f) = f { (f.b0, f.nb) = (b0, b.len() as u16); }
     }
 }
+/// Is there `Debug` for all that is not a struct or enum in `t`? Fn pointers and others do not have it yet.
+fn shows(g: &G, t: Ty) -> bool {
+    if mods(t) != 0 { return g.deref(t).0 <= MUTREF && shows(g, g.deref(t).1); }
+    match g.tys[t as usize] { Tk::Prim | Tk::Struct(_) | Tk::Enum(_) => true, Tk::App(_, a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| shows(g, *t)), _ => false }
+}
 /// What is derived must hold for every field.
 fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
     for i in from..g.timpls.len() {
         let im = g.timpls[i];
-        // Arrays, fn pointers and others do not have it yet.
-        if im.tr == g.lang[La::DEBUG as usize] { continue; }
         let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
         let a = g.adt(ty).unwrap();
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); if im.tr == g.lang[La::DEBUG as usize] && !shows(g, t) { continue; } fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
     }
 }
 static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DUMP").is_some());
@@ -833,6 +836,39 @@ fn occur(g: &G) {
         g.generics(a.gt, |sym, q| { if seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) { fail(q, format!("type parameter `{}` is never used", g.name(sym))); } n += 1; });
     }
 }
+/// Generic types must not hold themselves; for others that shows when they are laid out.
+fn finite(g: &G) {
+    let b = g.base.adts as usize;
+    if (b..g.adts.len()).all(|i| g.adts[i].np == 0) { return; }
+    // Parameters of which values are held in place.
+    struct S<'a> { g: &'a G, held: Vec<u64>, state: Vec<u8> }
+    impl S<'_> {
+        fn ty(&mut self, t: Ty) -> u64 {
+            if mods(t) != 0 { return 0; }
+            let g = self.g;
+            match g.tys[t as usize] {
+                Tk::Param(i) => 1 << i,
+                Tk::Array(e, _) => self.ty(e),
+                Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | self.ty(*t)),
+                Tk::Struct(a) | Tk::Enum(a) => { self.adt(a); 0 }
+                Tk::App(d, a, n) => { self.adt(d); (0..n).filter(|i| self.held[d as usize] >> i & 1 != 0).collect::<Vec<_>>().into_iter().fold(0, |m, i| m | self.ty(g.tylist[(a + i) as usize])) }
+                _ => 0,
+            }
+        }
+        fn adt(&mut self, d: u32) {
+            let (g, i) = (self.g, d as usize);
+            let a = &g.adts[i];
+            if self.state[i] == 2 { return; }
+            if self.state[i] == 1 { fail(a.tok - 1, format!("recursive type `{}` has infinite size", g.name(a.name))); }
+            self.state[i] = 1;
+            if a.state != 2 { ceval::fields(g, d); }
+            let m = g.fields.slice(a.f0 as usize, a.nf as usize).iter().fold(0, |m, f| m | self.ty(f.ty));
+            (self.held[i], self.state[i]) = (m, 2);
+        }
+    }
+    let mut s = S { g, held: vec![0; g.adts.len()], state: vec![0; g.adts.len()] };
+    for i in b..g.adts.len() { if g.adts[i].np != 0 { s.adt(i as u32); } }
+}
 /// The bounds of an impl of `Drop` must follow from those of the type.
 fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.adts as usize..g.adts.len() {
@@ -1034,7 +1070,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("impls");
     // A constant that one of these needs may need others.
     for i in g.base.adts as usize..g.adts.len() { placed(g.adts[i].tok, || ceval::fields(g, i as u32)); }
-    occur(g);
+    occur(g); finite(g);
     subt("fields");
     if der0 != g.timpls.len() { derived_bounds(g, der0); }
     for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.nvariants != 0 { discs(g, a); } }

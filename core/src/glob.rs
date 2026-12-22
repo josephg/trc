@@ -1299,6 +1299,16 @@ impl G {
             if d <= 0 { return q; }
         }
     }
+    /// The lifetime parameter at `q` of the list at `q0`.
+    fn lifetime(&self, q0: u32, q: u32) {
+        let t = self.tok(q);
+        if t >> 6 == s::STATIC || t >> 6 == s::UNDERSCORE { fail(q, format!("invalid lifetime parameter name: `'{}`", self.name(t >> 6))); }
+        self.life(q);
+        let mut p = q;
+        while p > q0 { p -= 1; if self.tok(p) == t && self.tok(p - 1) & 63 != k::COLON && self.tok(p - 1) != k::PLUS { fail(q, format!("the name `'{}` is already used for a generic parameter in this item's generic parameters", self.name(t >> 6))); } }
+    }
+    /// The lifetime at `q` has a name that one can have.
+    pub fn life(&self, q: u32) { let n = self.tok(q) >> 6; if n < NKW && n != s::STATIC && n != s::UNDERSCORE { fail(q, "lifetimes cannot use keyword names"); } }
     /// Walks a generic parameter list at `<`, reporting type parameter names: (count, token after `>`).
     /// The second argument of `f` is the token of the name; before that of a constant is `const`.
     pub fn generics(&self, q: u32, mut f: impl FnMut(u32, u32)) -> (u32, u32) {
@@ -1309,7 +1319,10 @@ impl G {
         let mut d = 0;
         while q < end {
             let t = self.tok(q);
-            match t & 63 { k::HASH if head => { q = self.generic_attrs(q); continue; } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
+            match t & 63 {
+                k::HASH if head => { q = self.generic_attrs(q); continue; }
+                k::LIFE if head => { if n != 0 { fail(q, "lifetime parameters must be declared prior to type and const parameters"); } self.lifetime(q0, q); }
+                k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { if miss != 0 { break; } if dflt { miss = q; } f(t >> 6, q); n += 1; } _ => {} }
             match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => { if self.tok(q0 - 1) == kw(s::IMPL) || self.tok(q0 - 2) == kw(s::FN) { fail(q, "defaults for generic parameters are not allowed here"); } (dflt, miss) = (true, 0); } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;

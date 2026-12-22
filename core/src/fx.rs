@@ -1378,7 +1378,7 @@ impl<'g> Fx<'g> {
         self.open_lt();
         let mut l = vec![];
         while !matches!(self.t(), k::GT | k::SHR | k::GE | k::SHREQ) {
-            if self.t() & 63 == k::LIFE { self.p += 1; } else if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { let n = self.ident(); self.p += 1; self.used = true; let t = self.ty(); self.binds.push((n, t)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
+            if self.t() & 63 == k::LIFE { if !l.is_empty() { self.err("lifetime arguments come before those for types and constants"); } self.g.life(self.p); self.p += 1; } else if self.t() & 63 == k::IDENT && self.peek(1) == k::EQ { let n = self.ident(); self.p += 1; self.used = true; let t = self.ty(); self.binds.push((n, t)); } else if self.at_carg() { let t = self.carg(of, l.len()); l.push(t); } else { self.argat = self.p; let t = self.ty_unsized(); l.push(t); }
             if !self.eat(k::COMMA) { break; }
         }
         self.close_gt();
@@ -3906,6 +3906,7 @@ impl<'g> Fx<'g> {
         } else {
             let e = if DR && self.nd(e.ty) { let by_ref = (pat..pe).any(|q| self.g.tok(q) == kw(s::REF)); match e.v { Done => self.let_scrut(E { ty: e.ty, v: M(d.p, 0) }, by_ref), M(..) => self.let_scrut(e, by_ref), _ => e } } else { e };
             let (ty, v) = if e.v == Done { (e.ty, L(d.p, 0)) } else { let e = self.scrut(e); (e.ty, e.v) };
+            if self.alts(pat, pe).len() > 2 { fail(pat, "`let` bindings require top-level or-patterns in parentheses"); }
             self.tagc = NOTAG;
             self.p = pat;
             self.bind_base = self.undo.len();
@@ -4033,12 +4034,12 @@ impl<'g> Fx<'g> {
     fn applied_alias(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
         let np = self.g.aliases[a].np;
-        if np == 0 && l.is_empty() { return ty; }
+        if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }
         let (gt, m) = { let x = &self.g.aliases[a]; (x.gt, x.module) };
         self.fit(gt, m, &mut l, tk);
-        let gv = if l.is_empty() { self.fresh(np) } else if l.iter().all(|x| x & LOCAL == 0) { let t = self.g.subst(ty, &l); return if self.inbody { self.nz(t) } else { t }; } else { let s = self.ltl.len() as u32; self.ltl.extend(l); s };
+        let gv = if l.is_empty() { self.fresh(np) } else if l.iter().all(|x| x & LOCAL == 0) { let t = self.g.subst(ty, &l); return if self.inbody { let t = self.nz(t); if *self.g.adtb { self.wf(t, tk); } t } else { t }; } else { let s = self.ltl.len() as u32; self.ltl.extend(l); s };
         self.inst(ty, gv)
     }
     /// Resolves every alias, also those that nothing uses: they may be wrong.
@@ -4057,7 +4058,7 @@ impl<'g> Fx<'g> {
         match t & 63 {
             k::AND | k::ANDAND => {
                 self.p += 1;
-                if self.t() & 63 == k::LIFE { self.p += 1; }
+                if self.t() & 63 == k::LIFE { self.g.life(self.p); self.p += 1; }
                 let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let inner = self.ty_unsized();
                 let r = self.ptr_to(inner, m);
