@@ -114,6 +114,7 @@ fn prelude_of(g: &G, edition: &str) {
     let m = |m: u32, n: &str| g.syms.find(n).map_or(0, |s| di(g.lookup(m, s, 0)) as u32);
     let p = m(g.core.0, "prelude");
     *g.prel.get_mut() = if p == 0 { 0 } else { m(p, match edition { "2015" => "rust_2015", "2018" => "rust_2018", "2021" => "rust_2021", _ => "rust_2024" }) };
+    *g.intrm.get_mut() = if p == 0 { NONE } else { m(g.core.0, "intrinsics") };
 }
 /// Finds what the compiler must know of core.
 fn lang_items(g: &G) {
@@ -151,6 +152,8 @@ fn derives(g: &'static G) {
             for (i, _) in skip.iter().enumerate().filter(|x| *x.1) { b.extend([COPY, CLONE].map(|tr| Bound { tr, args: l[i] })); }
             // It works on copies of the fields.
             if a.repr & attr::PACKED != 0 { b.extend(l.iter().enumerate().filter(|x| skip.get(x.0) != Some(&true)).map(|x| Bound { tr: COPY, args: *x.1 })); }
+            // The value has no fields.
+            if lang == La::DEFAULT && a.kind == 3 { b.clear(); }
             let hash = lang == La::HASH;
             let nb = b.len();
             if hash { b.push(Bound { tr: hasher, args: t::PARAM0 + a.np }); }
@@ -186,6 +189,7 @@ fn derived_bounds(g: &'static G, from: usize) {
         if im.np == 0 { continue; }
         let np = g.traits[im.tr as usize].np;
         let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
         b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
@@ -209,6 +213,7 @@ fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
         if im.tr == g.lang[La::DEBUG as usize] { continue; }
         let (ty, np) = (g.trargs(im.tr, &im.args)[0], g.traits[im.tr as usize].np);
         let a = g.adt(ty).unwrap();
+        if a.kind == 3 && im.tr == g.lang[La::DEFAULT as usize] { continue; }
         let l = if let Tk::App(_, s, n) = g.tys[ty as usize] { g.tylist.slice(s as usize, n as usize) } else { &[] };
         fx.enter_wf(im.b0, im.nb, None);
         for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(g.subst(f.ty, l)); fx.demand(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1); if a.repr & attr::PACKED != 0 && im.tr != g.lang[La::DEFAULT as usize] { fx.demand(COPY, t, a.tok - 1); } }
@@ -373,7 +378,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
     };
@@ -922,8 +927,9 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     if np != 0 && !g.settled(ty, np, &l) { fail(im.gt & !GC, "an impl's type parameter must appear in its type"); }
     let owner = g.owner(ty);
     for &(n, x, vis) in g.items(im) {
-        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
+        if dk(x) == d::FN { let f = g.fns.at(di(x)); f.vis = vis; f.self_ty = ty; f.igt = im.gt; (f.b0, f.nb) = (b0, nb); } else if dk(x) == d::CONST { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis); g.mark(n, 1); } else { fail(di(x) as u32, "associated types are only allowed in impls of traits"); }
         let y = if dk(x) == d::FN && g.tsym.raw_get(n) != 0 { mkdef(d::CANDS, g.cands.extend(&[Cand { def: x, next: 0 }])) } else { x };
+        if own && g.adt(ty).is_none() { g.mark(n, 2); }
         if !g.names.at(TYOWN | owner, n).define(1, y, 0) { clash.push((owner, n, x)); }
     }
 }
