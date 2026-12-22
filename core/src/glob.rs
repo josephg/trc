@@ -85,13 +85,21 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub tag: u8 /* 0: not known yet */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
     pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
+/// What the compiler knows of core by its `#[lang = ".."]`.
+macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
+langs! { ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
+  ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
+  NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
+  FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "Eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" }
+/// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
+pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("PartialOrd", La::PARTIAL_ORD), ("Ord", La::ORD), ("Hash", La::HASH), ("Default", La::DEFAULT), ("Debug", La::DEBUG)];
 pub const IMPLF: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
 pub const BIND: u32 = 1 << 30;
@@ -107,13 +115,15 @@ pub const FDROP: u32 = 3; pub const NBF: u32 = 4;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 impl Func {
+    /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
+    pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }
     /// The trait that declares this fn.
     #[inline]
     pub fn of_trait(&self) -> Option<u32> { if self.tr != 0 && self.tr & IMPLF == 0 { Some(self.tr - 1) } else { None } }
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */ }
+pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32 }
@@ -201,6 +211,13 @@ pub struct G {
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
+    /// Our core, if there is one: its module (or 0) and how many it has; the module of its prelude; what has a `lang` attribute.
+    pub core: Phase<(u32, u32)>,
+    pub prel: Phase<u32>,
+    pub lang: Phase<[u32; LANGS.len()]>,
+    /// The first fn that a `derive` of this crate made, see `Func::derived`.
+    pub dfn0: Phase<u32>,
+
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
     /// Is any struct `repr(packed)`?
@@ -682,7 +699,10 @@ impl G {
         let tr = self.atys[it as usize].tr;
         if DEPTH.get() > 128 { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         if it == OUTPUT { let (f, a) = self.pair(args); let (_, q, r) = self.callable(f)?; if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(r); }
-        let s = self.select(tr, args, 0)?;
+        DEPTH.set(DEPTH.get() + 1);
+        let s = self.select(tr, args, 0);
+        DEPTH.set(DEPTH.get() - 1);
+        let s = s?;
         let v = self.iitems[(self.timpls[s.im as usize - 1].items + self.iitem(mkdef(d::ATYPE, it), tr)) as usize];
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
         DEPTH.set(DEPTH.get() + 1);
@@ -1191,13 +1211,19 @@ impl G {
     pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {
         match dk(x) { d::MOD => { let (r, v) = self.lookup_vis(di(x) as u32, sym, ns, from); if self.sees(v, from) { r } else { 0 } } d::TYPE => self.names.get(TYOWN | di(x) as u32, sym).val, _ => 0 }
     }
+    /// `lookup` of a name that is not qualified: the prelude comes last.
+    #[inline]
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lookup(m, sym, ns); if r == 0 && *self.prel != 0 { self.lookup(*self.prel, sym, ns) } else { r } }
+    /// Is module `m` one of our core?
+    #[inline]
+    pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def { match self.modules[di(x)].parent { 0 => 0, p => mkdef(d::MOD, p) } }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive is a crate.
     pub fn first(&self, m: u32, sym: u32, ns: usize) -> Def {
         match sym {
             s::CRATE => mkdef(d::MOD, self.crate_of(m)), s::SELF => mkdef(d::MOD, m), s::SUPER => self.up(mkdef(d::MOD, m)),
-            _ => { let r = self.lookup(m, sym, ns); if r == 0 && ns == 0 { self.global(m, sym) } else { r } }
+            _ => { let r = self.scoped(m, sym, ns); if r == 0 && ns == 0 { self.global(m, sym) } else { r } }
         }
     }
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
@@ -1209,14 +1235,14 @@ impl G {
     /// The root of the crate that module `m` is in.
     #[inline]
     pub fn crate_of(&self, mut m: u32) -> u32 { let r = *self.root; if m >= r { return r; } while m != 0 && self.modules[m as usize].parent != 0 { m = self.modules[m as usize].parent; } m }
-    /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates are compiled when something refers to them, like instances.
+    /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
     #[inline]
-    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct { self.dep_fn(f) } else { f } }
+    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 { self.dep_fn(f) } else { f } }
     #[cold]
     fn dep_fn(&self, f: u32) -> u32 {
         let x = &self.fns[f as usize];
         let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
-        if f >= self.base.fns || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
+        if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
