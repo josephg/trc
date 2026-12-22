@@ -368,7 +368,12 @@ impl Skim<'_> {
             k::BANG => q + 1,
             k::NTO if matches!(self.nt(q), fr::TY | fr::PATH) => self.group(q),
             k::KW if t == kw(s::UNDERSCORE) => q + 1,
-            k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => if self.bound(q + 1) { self.bounds(q + 1) } else { q + 1 },
+            k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => {
+                // Modifiers of bounds are a part of the type, though they are not stable.
+                let m = self.t(q + 1);
+                if (m == kw(s::ASYNC) || m == kw(s::CONST) || m & 63 == k::LB && self.t(q + 2) == kw(s::CONST)) && self.g.edition_of(q) != "2015" { fail(q + 1, format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" })); }
+                if self.bound(q + 1) { self.bounds(q + 1) } else { q + 1 }
+            },
             k::ODD if t == odd::QUEST => self.bounds(q),
             k::KW if matches!(t >> 6, s::FN | s::UNSAFE | s::EXTERN | s::FOR) => {
                 q = self.binder(q);

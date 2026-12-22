@@ -2247,6 +2247,10 @@ impl<'g> Fx<'g> {
         if self.incl { self.trim(m.n); }
         self.p = m.p;
     }
+    /// The start of a range was made in the place of the range: once more, on its own.
+    #[cold]
+    #[inline(never)]
+    fn start_again(&mut self, m: &Mark) -> E { self.rewind(m); self.binary(1, NONE, ND) }
     /// Full expression, including assignment.
     #[inline]
     pub fn expr(&mut self, want: Ty, dst: Dst) -> E { if self.dr { self.expr1::<true>(want, dst) } else { self.expr1::<false>(want, dst) } }
@@ -2256,7 +2260,7 @@ impl<'g> Fx<'g> {
         let d0 = if DR { (self.due(), self.recs(), self.b.ndrops) } else { (0, 0, 0) };
         let mut e = self.binary1::<DR>(1, want, dst);
         let t = self.t();
-        if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ { if (t == k::DOT2 || t == k::DOT2EQ) && self.on() { self.range_from(&mut e, want); } return e; }
+        if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ { if (t == k::DOT2 || t == k::DOT2EQ) && self.on() { if matches!(e.v(), Done) { let m = Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 }; e = self.start_again(&m); } self.range_from(&mut e, want); } return e; }
         // Assignment. The right side is evaluated before the place, so if parsing the place emitted
         // code, drop that code and parse the place again afterwards.
         if !matches!(e.v(), Var(_) | L(..) | F(..) | Unit) || matches!(e.v(), Unit) && (matches!(self.lk_any(e.ty()), Lt::FnDef(..)) || self.g.tok(self.p - 1) & 63 == k::RP && !matches!(self.g.tok(p0) & 63, k::LP | k::STAR)) { self.err("invalid left-hand side of assignment"); }
