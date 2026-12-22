@@ -89,6 +89,63 @@ pub fn symbol(g: &G, mut p: u32, end: u32, ext: bool) -> Option<u32> {
     while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, ext, &mut r); p = e + 1; }
     r
 }
+/// What `#[repr]` asks for: the type of the discriminants, `C`, the most that fields are aligned to and the least that all of it is; 0 for nothing.
+#[derive(Clone, Copy, Default)]
+pub struct Repr { pub int: u8, pub c: bool, pub pack: u8, pub align: u8, pub thin: bool }
+/// Has a `transparent` type at most one field that is not empty?
+#[cold]
+pub fn thin(g: &G, a: &Adt) {
+    let l = if a.kind == 3 { if a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); } let v = &g.variants[a.variants as usize]; (v.fields, v.nfields) } else { (a.fields, a.nfields) };
+    if g.fields.slice(l.0 as usize, l.1 as usize).iter().filter(|f| !g.plain(f.ty) || g.layout(f.ty).size != 0).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
+}
+/// That of the item with the attributes at `p..end`.
+#[cold]
+pub fn repr(g: &G, mut p: u32, end: u32, en: bool, name: u32) -> Repr {
+    fn one(g: &G, mut p: u32, mut end: u32, en: bool, r: &mut Repr, all: &mut (u32, u32)) {
+        loop { let t = g.tok(p); if t & 63 == k::NTO { (p, end) = (p + 1, p + (t >> 6)); } else if t == kw(s::UNSAFE) { (p, end) = (p + 2, p + 1 + (g.tok(p + 1) >> 6)); } else { break; } }
+        let t = g.tok(p);
+        if t == tok(k::IDENT, s::CFG_ATTR) { return each_cfg_attr(g, p, |a, e| one(g, a, e, en, r, all)); }
+        if t != tok(k::IDENT, s::REPR) { return; }
+        if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `repr` attribute input"); }
+        let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+        while q < e {
+            let (at, t) = (q, g.tok(q));
+            if t & 63 != k::IDENT && t & 63 != k::KW { fail(q, "unrecognized representation hint"); }
+            let n = g.name(t >> 6);
+            q += 1;
+            let arg = (g.tok(q) & 63 == k::LP).then(|| {
+                let v = match g.tok(q + 1) { x if x & 63 == k::INT => Some((x >> 6) as u64), x if x & 63 == k::INTBIG => int_lit(g.lit(x >> 6), 0).filter(|x| x.1 == 0).map(|x| x.0 as u64), _ => None };
+                if g.tok(q) >> 6 != 2 { fail(q, "incorrect `repr` attribute format"); }
+                q += 3;
+                match v { Some(v) if v.is_power_of_two() && v <= 1 << 29 => v, _ => fail(at, format!("invalid `repr({n})` attribute: not a power of two that is at most 2^29")) }
+            });
+            all.0 += 1;
+            match (n, arg) {
+                ("C", None) => r.c = true,
+                ("Rust", None) => {}
+                ("transparent", None) => all.1 += 1,
+                ("packed", v) => { if en { fail(at, "attribute should be applied to a struct"); } let v = v.unwrap_or(1).min(128) as u8; if r.pack != 0 && r.pack != v { fail(at, "type has conflicting packed representation hints"); } r.pack = v; }
+                ("align", Some(v)) => { if v > 16 { fail(at, "unsupported: alignment above 16"); } r.align = r.align.max(v as u8); }
+                ("align", None) => fail(at, "`align` needs an argument"),
+                (_, None) if (s::I8..=s::USIZE).contains(&(t >> 6)) => {
+                    if !en { fail(at, "attribute should be applied to an enum"); }
+                    let v = (t >> 6) - s::I8 + t::I8;
+                    if r.int != 0 && r.int as u32 != v { fail(at, "conflicting representation hints"); }
+                    r.int = v as u8;
+                }
+                ("i128" | "u128", None) => fail(at, "unsupported: 128 bits"),
+                _ => fail(at, "unrecognized representation hint"),
+            }
+            if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
+        }
+    }
+    let (first, mut r, mut all) = (p, Repr::default(), (0, 0));
+    while p < end && g.tok(p) == k::HASH { let e = p + 1 + (g.tok(p + 1) >> 6); one(g, p + 2, e, en, &mut r, &mut all); p = e + 1; }
+    if all.1 != 0 && all.0 != all.1 { fail(first, format!("transparent type `{}` cannot have other repr hints", g.name(name))); }
+    r.thin = all.1 != 0;
+    if r.pack != 0 && r.align != 0 { fail(first, "type has conflicting packed and align representation hints"); }
+    r
+}
 /// In `Func::import` of a fn without a body: it is another one of the program; or, before linking, the symbol of the literal that names it.
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30;
 impl G {

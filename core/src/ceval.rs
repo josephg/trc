@@ -31,7 +31,7 @@ pub fn eval(g: &G, c: usize) {
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
-        if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
+        if !fx.at_eq() { fail(fx.p, "expected `=`"); }
         fx.p += 1;
         fx.cmode = true;
         fx.const_init(kc.ty)
@@ -74,6 +74,7 @@ pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
 pub fn disc(g: &G, v: usize) -> i64 {
     let a = g.adts[g.variants[v].adt as usize];
     let cycle = |v: usize| fail(g.variants[v].tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{}::{}`", g.name(a.name), g.name(g.variants[v].name)));
+    let ty = if a.repr.int != 0 { a.repr.int as Ty } else { t::ISIZE };
     // The last one at or before `v` that is known or written.
     let mut i = v;
     while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
@@ -81,12 +82,13 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, a.ty, t::ISIZE);
+        let (d, p) = anon(g, x.tok, a.module, a.ty, ty);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
         x.disc = d;
     }
     x.state = 2;
-    let (mut d, top) = (x.disc, if g.pw == 8 { i64::MAX } else { i32::MAX as i64 });
+    let kd = g.layout(ty).kind;
+    let (mut d, top) = (x.disc, if kd & 7 == 3 { -1 } else { i64::MAX >> (64 - (8 << (kd & 3)) - (kd >> 2 & 1 ^ 1)) });
     for j in i + 1..=v {
         if d == top { fail(a.tok, format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
         d += 1;
@@ -177,7 +179,7 @@ pub fn build(g: &G, c: usize) {
     twice(&mut fx, |fx| {
         kc.ty = head(g, fx, kc);
         kc.state = 3;
-        has = g.tok(fx.p) == k::EQ;
+        has = fx.at_eq();
         if has { fx.p += 1; fx.cmode = true; fx.const_init(kc.ty); }
     });
     if has {

@@ -437,7 +437,7 @@ fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
     }
 }
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
-fn has_init(g: &G, mut q: u32) -> bool { loop { match g.tok(q) & 63 { lex::k::EQ => return true, lex::k::SEMI => return false, lex::k::LP | lex::k::LB => q += g.tok(q) >> 6, _ => {} } q += 1; } }
+fn has_init(g: &G, mut q: u32) -> bool { loop { match g.tok(q) & 63 { lex::k::EQ | lex::k::GE | lex::k::SHREQ => return true, lex::k::SEMI => return false, lex::k::LP | lex::k::LB => q += g.tok(q) >> 6, _ => {} } q += 1; } }
 /// Reads the associated types of impl `id`, once all impls are entered.
 fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
     if !g.items(im).iter().any(|x| dk(x.1) == d::ATYPE) { return; }
@@ -603,6 +603,7 @@ fn signatures(g: &'static G, threads: usize) {
     for i in 0..g.adts.len() { let a = g.adts[i]; if a.np == 0 { g.layout(a.ty); } else if a.kind == 3 { g.enum_tag(i as u32); } }
     subt("layouts");
     *g.ready.get_mut() = 3;
+    for i in 0..g.adts.len() { if g.adts[i].repr.thin { attr::thin(g, &g.adts[i]); } }
     let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);

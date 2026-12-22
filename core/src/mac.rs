@@ -150,10 +150,10 @@ fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k:
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
-struct Skim<'g> { g: &'g G, half: bool /* the first `>` of the `>>` at the cursor is used up */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */ }
+struct Skim<'g> { g: &'g G, half: bool /* the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up */, eq: bool /* both of the `>>=` are */, halfo: bool /* same for `<<` */, cmp: bool /* was the last expression a comparison? */ }
 impl Skim<'_> {
     #[inline]
-    fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else { t } }
+    fn t(&self, q: u32) -> u32 { let t = self.g.tok(q); if t == k::SHR && self.half { k::GT } else if t == k::SHL && self.halfo { k::LT } else if self.half && matches!(t, k::GE | k::SHREQ) { if t == k::GE || self.eq { k::EQ } else { k::GE } } else { t } }
     fn group(&self, q: u32) -> u32 { q + (self.g.tok(q) >> 6) + 1 }
     /// Kind of the fragment whose `NTO` is at `q`.
     fn nt(&self, q: u32) -> u32 { self.g.tok(q + (self.g.tok(q) >> 6)) >> 6 }
@@ -258,10 +258,12 @@ impl Skim<'_> {
         }
     }
     fn lt(&mut self, q: u32) -> u32 { match self.g.tok(q) { k::LT => q + 1, k::SHL => { self.halfo = !self.halfo; q + !self.halfo as u32 } _ => fail(q, "expected `<`") } }
-    fn gt(&mut self, q: u32) -> u32 { match self.g.tok(q) { k::GT => q + 1, k::SHR => { self.half = !self.half; q + !self.half as u32 } _ => fail(q, "expected `>`") } }
+    fn gt(&mut self, q: u32) -> u32 { match self.g.tok(q) { k::GT => q + 1, k::SHR => { self.half = !self.half; q + !self.half as u32 } k::GE if !self.half => { self.half = true; q } k::SHREQ if !self.eq => { self.eq = self.half; self.half = true; q } _ => fail(q, "expected `>`") } }
+    /// Is there a `=`? Then it is used up.
+    fn eats_eq(&mut self, q: u32) -> bool { let r = self.t(q) == k::EQ; if r { (self.half, self.eq) = (false, false); } r }
     fn args(&mut self, mut q: u32) -> u32 {
         q = self.lt(q);
-        while !matches!(self.t(q), k::GT | k::SHR) {
+        while !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
             let t = self.t(q);
             q = match t & 63 {
                 k::LIFE => q + 1,
@@ -273,7 +275,7 @@ impl Skim<'_> {
                 k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
                 _ => self.ty(q, false),
             };
-            if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR) { fail(q, "expected `,` or `>`"); }
+            if self.t(q) == k::COMMA { q += 1; } else if !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) { fail(q, "expected `,` or `>`"); }
         }
         self.gt(q)
     }
@@ -385,7 +387,7 @@ impl Skim<'_> {
                 // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
                 let semi = matches!(t >> 6, s::USE | s::STATIC | s::TYPE) || t == kw(s::CONST) && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN));
                 loop {
-                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
+                    match self.t(q) & 63 { k::SEMI => return Some(q + 1), k::LC if !semi && d <= 0 => return Some(self.group(q)), k::LT => { d += 1; q += 1 } k::SHL => { d += 2; q += 1 } k::GT => { d -= 1; q += 1 } k::GE if d > 0 => { d -= 1; q += 1 } k::SHREQ if d > 0 => { d -= 2; q += 1 } k::SHR => { d -= 2; q += 1 } k::LP | k::LB | k::LC | k::NTO => q = self.group(q), k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"), _ => q += 1 }
                 }
             }
             _ => None,
@@ -399,7 +401,7 @@ impl Skim<'_> {
         if self.is(q, s::LET) {
             let mut q = self.pat(q + 1, true);
             if self.t(q) == k::COLON { q = self.ty(q + 1, true); }
-            if self.t(q) == k::EQ { q = self.expr(q + 1, false); if self.is(q, s::ELSE) { q = self.body(q + 1); } }
+            if self.eats_eq(q) { q = self.expr(q + 1, false); if self.is(q, s::ELSE) { q = self.body(q + 1); } }
             return q;
         }
         if !matches!(self.t(q) & 63, k::IDENT | k::MACID) && !path_kw(self.t(q)) || self.g.tok(q) == tok(k::MACID, s::MACRO_RULES) { if let Some(q) = self.item(q) { return q; } }
@@ -467,23 +469,23 @@ impl G {
     pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
         // `union U {..}` and the like.
         if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) { return self.skip_item(q); }
-        let e = Skim { g: self, half: false, halfo: false, cmp: false }.stmt(q);
+        let e = Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.stmt(q);
         if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
         if e < end && !matches!(self.tok(e - 1) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
         e
     }
     /// The end of the variant at `q`, which is cut out, with its comma.
     pub fn skip_variant(&self, q: u32) -> u32 {
-        let mut x = Skim { g: self, half: false, halfo: false, cmp: false };
+        let mut x = Skim { g: self, half: false, eq: false, halfo: false, cmp: false };
         let mut q = x.vis(q) + 1;
         if opens(x.t(q)) { q = x.group(q); }
         if x.t(q) == k::EQ { q = x.expr(q + 1, false); }
         q + (self.tok(q) == k::COMMA) as u32
     }
-    pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, halfo: false, cmp: false }.expr(q, false) }
+    pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
-        let mut x = Skim { g: self, half: false, halfo: false, cmp: false };
+        let mut x = Skim { g: self, half: false, eq: false, halfo: false, cmp: false };
         let mut q = x.pat(q, true);
         if x.is(q, s::IF) { q = x.expr(q + 1, false); }
         q = x.attrs(x.want(q, k::FATARROW, "`=>`"));
@@ -898,7 +900,7 @@ impl<'g> X<'g> {
     /// Matches `s..e` against one rule, like rustc: all ways at once, but only one of them may meet a fragment.
     fn run(&mut self, arm: &Arm, s: u32, e: u32, call: u32) -> bool {
         let g = self.g;
-        let mut sk = Skim { g, half: false, halfo: false, cmp: false };
+        let mut sk = Skim { g, half: false, eq: false, halfo: false, cmp: false };
         let mut q = s;
         self.ev.clear(); self.cur.clear();
         self.cur.push(Th { ip: 0, ev: NONE });
@@ -914,6 +916,7 @@ impl<'g> X<'g> {
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
                             q = sk.frag(kind, q);
+                            if sk.eq { fail(q, "unsupported: a fragment that ends within a `>>=`"); }
                             th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
                             if sk.half { th.ip += 1; break; }
                         }
@@ -955,12 +958,13 @@ impl<'g> X<'g> {
             if q == e { if ends > 1 { fail(call, "ambiguity: multiple successful parses"); } if ends == 1 { self.matched(arm, end); } return ends == 1; }
             match (self.nxt.len(), self.bb.len()) {
                 (0, 0) => return false,
-                (_, 0) => { std::mem::swap(&mut self.cur, &mut self.nxt); if sk.half { sk.half = false; } q += 1; }
+                (_, 0) => { std::mem::swap(&mut self.cur, &mut self.nxt); if sk.half { (sk.half, sk.eq) = (false, false); } q += 1; }
                 (0, 1) => {
                     let th = self.bb[0];
                     let Op::Frag(kind, v) = arm.ops[th.ip as usize] else { unreachable!() };
                     let a = q | if sk.half { HALF } else { 0 };
                     if sk.half && matches!(kind, fr::TT) { q += 1; sk.half = false; } else { q = sk.frag(kind, q); }
+                            if sk.eq { fail(q, "unsupported: a fragment that ends within a `>>=`"); }
                     let b = q | if sk.half { HALF } else { 0 };
                     let ev = self.event(th.ev, v, a, b);
                     self.cur.push(Th { ip: th.ip + 1, ev });
@@ -1015,7 +1019,7 @@ impl<'g> X<'g> {
                     if l != x.depth { fail(self.g.tok(self.start), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
                     if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", PRE[(s::FR_BLOCK + x.kind) as usize])); }
-                    if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
+                    if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                 }
                 Out::Rep { end, sep, vars } => {
@@ -1065,7 +1069,7 @@ impl<'g> X<'g> {
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
         let g = self.g;
         let (s, e) = (a & !HALF, b & !HALF);
-        if a & HALF != 0 { let w = if s < X0 { s } else { g.sidew(s) }; return self.push(k::GT, w); }
+        if a & HALF != 0 { let w = if s < X0 { s } else { g.sidew(s) }; return self.push(match g.tok(s) { k::GE => k::EQ, k::SHREQ => k::GE, _ => k::GT }, w); }
         if b & HALF != 0 {
             // It ends in the middle of a `>>`.
             if mode & INARG != 0 { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.own1(k::GT); self.close(at, tok(k::NTC, kind)); }
@@ -1101,7 +1105,7 @@ impl<'g> X<'g> {
                     while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
                     if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC && q + 3 + (g.tok(q + 2) >> 6) != e { return true; }
                 }
-                if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, halfo: false, cmp: false }.block_like(s) != e; }
+                if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, eq: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
             }
             fr::TY | fr::PATH => mode & WRAP != 0,
