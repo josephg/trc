@@ -920,7 +920,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn auto(&self, tr: u32, t: Ty) -> u8 {
         let t = self.norm(t, false);
-        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![])
+        self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![], 0)
     }
     /// `G::builtin` with inference variables and parameters: 0 no, 1 maybe, 2 yes.
     pub fn builtin(&self, tr: u32, t: Ty) -> u8 {

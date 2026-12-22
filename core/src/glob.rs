@@ -861,7 +861,7 @@ impl G {
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
         if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }
-        if self.is_auto(tr) { return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2; }
+        if self.is_auto(tr) { return self.auto(tr, args, env, &|_| None, &mut vec![], 0) == 2; }
         if tr <= CLONE && !self.by_hand(tr, args) {
             let all = |a: u32, n: u32| self.tylist.slice(a as usize, n as usize).iter().all(|x| self.follows(tr, *x, env, depth + 1));
             if mods(args) != 0 { return self.deref(args).0 != MUTREF; }
@@ -887,11 +887,18 @@ impl G {
     #[inline]
     pub fn is_auto(&self, tr: u32) -> bool { tr >= NBT && tr & BIND == 0 && self.traits[tr as usize].auto }
     /// Does auto trait `tr` hold for `t`, given `env`? 0 no, 1 not known yet, 2 yes. An impl for the type constructor decides; without one, it is what
-    /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one. One that comes up again holds.
-    pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
+    /// all that a value holds has. `caps`: captures of a closure in the body being read. `seen`: goals around this one, or found to hold. One that comes up again holds.
+    pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>, depth: u32) -> u8 {
+        let n = seen.len();
+        let r = self.auto1(tr, t, env, caps, seen, depth);
+        // What was taken to hold on the way to a no may not.
+        if r == 0 { seen.truncate(n); }
+        r
+    }
+    fn auto1(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>, depth: u32) -> u8 {
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
-        if seen.len() > 512 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, t))); }
+        if depth > 256 { fail(0, format!("overflow evaluating the trait `{}` for what a type holds", self.name(self.traits[tr as usize].name))); } // the type may be too long to print
         seen.push((tr, t));
         let h = self.head(t);
         for h in [h, ANY] {
@@ -903,7 +910,7 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 if self.matr(im.args, t, &mut b, im.rlx) && !b.contains(&NONE) {
                     let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
-                    let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
+                    let x = if im.neg { 0 } else { l.iter().map(|x| { let a = self.subst(x.args, &b); if self.is_auto(x.tr) { self.auto(x.tr, a, env, caps, seen, depth + 1) } else if a & LOCAL != 0 { 1 } else { self.follows(x.tr, a, env, 0) as u8 * 2 } }).min().unwrap_or(2) };
                     // One that says no is not outdone by another.
                     if im.neg { return 0; }
                     r = r.max(x);
@@ -912,7 +919,7 @@ impl G {
             }
             if any || r != 0 { return r; }
         }
-        let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen)); if r == 0 { break; } } r };
+        let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen, depth + 1)); if r == 0 { break; } } r };
         if mods(t) != 0 { return all(&[self.deref(t).1]); }
         match self.tys[t as usize] {
             Tk::Prim | Tk::FnDef(..) | Tk::FnPtr(_) => 2,
@@ -928,7 +935,7 @@ impl G {
     fn auto_held(&self, tr: u32, t: Ty) -> bool {
         let h = mix((tr as u64) << 32 | t as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| { let x = &self.sels[i as usize]; (x.tr, x.args) == (tr, t) };
-        let i = self.selmap.find(h, eq).unwrap_or_else(|| { let im = (self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2) as u32; self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 })) });
+        let i = self.selmap.find(h, eq).unwrap_or_else(|| { let im = (self.auto(tr, t, &[], &|_| None, &mut vec![], 0) == 2) as u32; self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 })) });
         self.sels[i as usize].im != 0
     }
     /// Is `args: tr` true for concrete types?
