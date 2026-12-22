@@ -58,7 +58,7 @@ impl<'g> Inl<'g> {
     fn imm(&mut self, v: i64) -> Ref { if (-(1 << 28)..1 << 28).contains(&v) { mk(IMM, v as u32 & 0x1fff_ffff) } else { self.bigs.push(v); mk(BIG, self.bigs.len() as u32 - 1) } }
     fn cval(&self, r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 3) as i32 >> 3) as i64), BIG => Some(self.bigs[ri(r)]), _ => None } }
     /// Can `b` be worked on at all?
-    pub fn fit(b: &Ir) -> bool { b.ndrops == 0 && b.paths.is_empty() && b.hops.is_empty() }
+    pub fn fit(b: &Ir) -> bool { !b.cabi && b.ndrops == 0 && b.paths.is_empty() && b.hops.is_empty() }
 
     /// The callee of `gcalls` entry `(f, t)`, as `Cg::callee` finds it but without asking for an instance; `None`: `clone` of the bits.
     fn target(&self, f: u32, t: Ty) -> Option<(u32, Ty)> {
@@ -77,13 +77,13 @@ impl<'g> Inl<'g> {
     }
     fn kept(&self, f: u32) -> Option<&'static Kept> {
         let g = self.g;
-        let p = if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].kept } else { if g.fns[f as usize].body == 0 { return None; } let p = g.gbodies.raw_get(f); if p.is_null() && g.is_lazy(f as usize) { (self.lazy)(f); g.gbodies.raw_get(f) } else { p } };
+        let p = if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].kept } else { if g.fns[f as usize].body == 0 || g.fns[f as usize].cabi { return None; } let p = g.gbodies.raw_get(f); if p.is_null() && g.is_lazy(f as usize) { (self.lazy)(f); g.gbodies.raw_get(f) } else { p } };
         if p.is_null() { None } else { Some(unsafe { &*p }) }
     }
     /// The operands of a call one per register, as `Cg::call` passes them.
     fn args(&mut self, b: &Ir, i: &Inst, m: &dyn Fn(&mut Self, Ref) -> Ref) -> Vec<Arg> {
         let (x, g) = (i.b as usize, self.g);
-        let n = (b.extra[x] & !GRET) as usize;
+        let n = (b.extra[x] & NARGS) as usize;
         let mut v = vec![];
         for j in 0..n {
             let a = m(self, b.extra[x + 2 + j]);
@@ -224,7 +224,7 @@ impl<'g> Inl<'g> {
             }
         }
         // As it was.
-        let n = (b.extra[x] & !GRET) as usize;
+        let n = (b.extra[x] & NARGS) as usize;
         let mut e = vec![b.extra[x], sret];
         for j in 0..n { let a = m(self, b.extra[x + 2 + j]); e.push(a); }
         if i.op == op::CALLG { for j in 0..n { let t = b.extra[x + 2 + n + j]; e.push(if t == NONE { t } else { res(g, b.ltres, t) }); } }
@@ -243,7 +243,7 @@ impl<'g> Inl<'g> {
         if m & 4 != 0 { match ins.op {
             op::COPY => { let e = &mut extra[ins.a as usize..]; f(&mut e[0], true); f(&mut e[2], true); }
             op::FILL => { let e = &mut extra[ins.a as usize..]; f(&mut e[0], false); f(&mut e[2], false); }
-            op::CALL | op::CALLG => { let e = &mut extra[ins.b as usize..]; let n = (e[0] & !GRET) as usize; if e[1] != NOREF { f(&mut e[1], false); } for r in &mut e[2..2 + n] { f(r, false); } }
+            op::CALL | op::CALLG => { let e = &mut extra[ins.b as usize..]; let n = (e[0] & NARGS) as usize; if e[1] != NOREF { f(&mut e[1], false); } for r in &mut e[2..2 + n] { f(r, false); } }
             _ => {}
         } }
     }
@@ -571,7 +571,7 @@ if *STAT { eprintln!("STAT {} {} {} {} {} {}", b.insts.len(), n0, self.ins.len()
             // Hints are for values that nothing has used yet.
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) + 1 == k && o.insts[k - 1].uses == 0 && i.a < (HINT - HLOC) as u32 && o.insts[k - 1].x == 0 && o.insts[k - 1].op != op::RET2 { o.insts[k - 1].x = HLOC + i.a as u16; }
             if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) + 1 == k && (op::EQ..=op::GE).contains(&o.insts[k - 1].op) && o.insts[k - 1].uses == 0 { o.insts[k - 1].x = FUSED; }
-            if i.op == op::CALL { let e = &self.extra[i.b as usize..]; for j in 0..(e[0] as usize).min(8) { let a = e[2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if x.uses == 0 && x.x == 0 { x.x = HARG + j as u16; } } } }
+            if i.op == op::CALL { let e = &self.extra[i.b as usize..]; for j in 0..((e[0] & NARGS) as usize).min(8) { let a = e[2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if x.uses == 0 && x.x == 0 { x.x = HARG + j as u16; } } } }
             Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| match rk(*r) {
                 TMP => {
                     let t = ri(*r);
@@ -594,7 +594,7 @@ if *STAT { eprintln!("STAT {} {} {} {} {} {}", b.insts.len(), n0, self.ins.len()
                 op::LABEL => block = p + 1,
                 op::JMP => o.labels[i.a as usize].refs += 1,
                 op::BRT | op::BRF => o.labels[i.b as usize].refs += 1,
-                op::CALL | op::CALLG => { let c = (self.extra[i.b as usize] & !GRET) as u32; o.max_args = o.max_args.max(if i.op == op::CALLG { 2 * c } else { c }); o.ncalls += 1; call = p; }
+                op::CALL | op::CALLG => { let c = (self.extra[i.b as usize] & NARGS) as u32; o.max_args = o.max_args.max(if i.op == op::CALLG { 2 * c } else { c }); o.ncalls += 1; call = p; }
                 _ => {}
             }
         }

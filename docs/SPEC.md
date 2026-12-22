@@ -21,8 +21,8 @@ derust must produce programs for all of these. A program accepted for one target
 | Target | Output | Pointer width | Compiler runs there | State |
 |---|---|---|---|---|
 | `aarch64-apple-darwin` | signed Mach-O executable | 64 | yes | works |
-| `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | works for Mini; C ABI for aggregates and glibc version table to do (docs/design/targets.md) |
-| `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | works for Mini; prototype runtime and generator to be finished |
+| `x86_64-unknown-linux-gnu` | ELF executable | 64 | yes | works for Mini; needs glibc 2.17 or later (docs/design/targets.md) |
+| `wasm32` (WASI preview 1 first, for testing; also plain `wasm32-unknown-unknown`) | wasm module | **32** | not asked for | works for Mini, with a small libc of ours for WASI |
 
 - **One compiler binary contains all targets** and writes working programs for each of them, chosen at run time (`--target`), as Zig does.
   It needs nothing else on the host: no linker, assembler, SDK, sysroot, target libc or separately installed library per target.
@@ -37,6 +37,7 @@ derust must produce programs for all of these. A program accepted for one target
 
 A program is one UTF-8 file: the crate root module. It must contain `fn main()` with no parameters and no return type.
 There is no standard library and no prelude; macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
+`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures, ABIs other than C's, and variadic fns are errors.
 
 ```rust
 extern "C" {
@@ -94,7 +95,7 @@ UseTree     = SimplePath ( "as" ( IDENT | "_"[T1] ) )?
             | ( SimplePath "::" )? ( "*" | "{" UseTree,* "}" )
 SimplePath  = PathSeg ( "::" PathSeg )*
 PathSeg     = IDENT | "crate" | "self" | "super"
-Fn          = "unsafe"? "fn" IDENT Generics? "(" Params ")" ( "->" ( Type | "!" ) )? Where?[T1] Block
+Fn          = "unsafe"? ( "extern" STRING? )? "fn" IDENT Generics? "(" Params ")" ( "->" ( Type | "!" ) )? Where?[T1] Block
 Params      = ( SelfParam ( "," Param )* ","? )? | Param,*
 SelfParam   = "mut"? "self" | "&" LIFETIME? "mut"? "self"
 Param       = PatNoAlt ":" Type
@@ -106,7 +107,7 @@ Impl        = "impl" Generics? Type "{" ( OuterAttr* Vis? ( Fn | Const ) )* "}"
 Const       = "const" IDENT ":" Type "=" Expr ";"
 Static      = "static" "mut"? IDENT ":" Type "=" Expr ";"
 TypeAlias   = "type" IDENT Generics? "=" Type ";"
-ExternBlock = "unsafe"? "extern" STRING "{" ExternFn* "}"
+ExternBlock = "unsafe"? "extern" STRING? "{" ExternFn* "}"
 ExternFn    = OuterAttr* Vis? "fn" IDENT "(" ( ( IDENT | "_" ) ":" Type ),* ")" ( "->" ( Type | "!" ) )? ";"
 Generics    = "<" LIFETIME,* ">"                (* Tier 0: lifetimes only; extended in 11.1 *)
 ```
@@ -515,7 +516,7 @@ Bound       = TypePath | FnBound
 FnBound     = ( "Fn" | "FnMut" | "FnOnce" ) "(" Type,* ")" ( "->" Type )?
 Where       = "where" ( Type ":" Bounds ),*                         (* on fn, struct, enum, impl, trait *)
 GenericArgs = "<" ( LIFETIME | Type ),* ">"
-Type        = … | "<" Type "as" TypePath ">" "::" IDENT | "fn" "(" Type,* ")" ( "->" Type )?
+Type        = … | "<" Type "as" TypePath ">" "::" IDENT | "unsafe"? ( "extern" STRING? )? "fn" "(" Type,* ")" ( "->" Type )?
 PathExpr    = … each segment may carry "::" GenericArgs; prefix "<" Type ( "as" TypePath )? ">" "::"
 Trait       = "unsafe"? "trait" IDENT Generics? ( ":" Bounds )? Where? "{" TraitItem* "}"
 TraitItem   = "type" IDENT ( ":" Bounds )? ";" | "const" IDENT ":" Type ( "=" Expr )? ";"

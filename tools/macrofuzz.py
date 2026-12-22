@@ -3,7 +3,7 @@
 Random programs about `macro_rules!`: hygiene (few names, used for everything), fragments of all kinds and what they are passed on as,
 precedence, repetitions, macros in macros and in fns, items made by macros, values that print when dropped. rustc's output is compared
 with that of COMPILER; programs that rustc rejects are only counted."""
-import argparse, os, random, subprocess, sys
+import argparse, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -262,8 +262,14 @@ class Gen:
         out.append('fn main() { ' + ' '.join(f't({f}({s.r.randrange(9)}, {s.r.randrange(9)}{", " + s.pick(["true", "77"]) if g else ""})); ch(10);' for f, g in fs) + ' ' + ' '.join(l) + ' }')
         return '\n'.join(out) + '\n'
 
+def limited(cmd, timeout=None):
+    """Output and CPU time are limited: some programs never end."""
+    with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
+        r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout)
+        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: raise subprocess.TimeoutExpired(cmd, 20)
+        o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def run(cmd, t=20):
-    try: r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=t); return r.returncode, r.stdout, r.stderr
+    try: r = limited(cmd, t); return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired: return 'timeout', b'', b''
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on

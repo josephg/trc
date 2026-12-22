@@ -18,6 +18,8 @@ struct Name { m: u32, sym: u32, ty: Def, val: Def, vis: u32, tok: u32 }
 /// What the walk knows of a fn and of a const: a third of `Func` and `Konst`, as writing to fresh memory is most of the work here.
 #[derive(Clone, Copy)]
 struct Fun { name: u32, module: u32, sig: u32, body: u32, gt: u32, tr: u32 }
+/// `Fun::tr` of an `extern "C" fn` with a body.
+const CDEF: u32 = u32::MAX;
 #[derive(Clone, Copy)]
 struct Con { name: u32, module: u32, tok: u32, tr: u32, kind: u8 }
 /// The items in a stretch of tokens, in the order of the source. All numbers in it count from its start, those of modules from that of the
@@ -162,8 +164,8 @@ impl<'g> Collect<'g> {
             }
             s::USE => { self.use_tree(0, vis); self.want(k::SEMI, "`;`"); }
             s::UNSAFE | s::FN | s::EXTERN if t == kw(s::EXTERN) || self.t() == kw(s::EXTERN) => {
-                self.eat(kw(s::EXTERN)); if self.t() & 63 != k::STR { fail(self.p, "expected ABI string"); } self.p += 1;
-                self.block(first, |c, e| c.extern_items(e));
+                self.eat(kw(s::EXTERN)); self.p = g.abi(self.p);
+                if self.eat(kw(s::FN)) { let at = self.p; let (n, f) = self.func(0); self.o.fns[di(f)].tr = CDEF; self.define(n, 0, f, vis, at); } else { self.block(first, |c, e| c.extern_items(e)); }
             }
             s::UNSAFE | s::FN => { if t == kw(s::UNSAFE) { self.want(kw(s::FN), "`fn`"); } let at = self.p; let (n, f) = self.func(0); self.define(n, 0, f, vis, at); }
             s::STRUCT | s::ENUM => {
@@ -560,8 +562,9 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     // Items of a trait have its parameters, `Self` first.
     let of = |tr: u32| if tr == 0 { (0, NONE, 0, 0) } else { let t = &p.traits[tr as usize - 1]; (tr + b.traits, t::PARAM0, t.gt, t.np) };
     for (i, x) in p.fns.iter().enumerate() {
-        let (tr, self_ty, igt, _) = of(x.tr);
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0 });
+        let c = x.tr == CDEF;
+        let (tr, self_ty, igt, _) = of(if c { 0 } else { x.tr });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0 });
     }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
