@@ -1271,7 +1271,7 @@ impl<'g> Fx<'g> {
         while q < end {
             let t = g.tok(q);
             match t & 63 { k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push(t >> 6); vals.push(0); } _ => {} }
-            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => *vals.last_mut().unwrap() = q + 1, _ => {} }
+            match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => if let Some(v) = vals.last_mut() { *v = q + 1; } _ => {} }
             if q + 1 < end && t != k::LT { head = false; }
             q += 1;
         }
@@ -3447,7 +3447,7 @@ impl<'g> Fx<'g> {
             return if l.len() == 1 && !comma { l[0] } else { self.tuple(&l) };
         }
         let n = if t == kw(s::MUT) { self.p += 1; self.g.tok(self.p - 1) } else { t };
-        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) != 0 || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("unsupported: such a pattern without initialiser"); }
+        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) != 0 || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
         let ty = self.newvar(false);
         let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0);
         let n = self.bsym(self.p - 1, n >> 6);

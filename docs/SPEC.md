@@ -562,7 +562,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 ```
 
 ### 11.2 Generics
-- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics and no defaults. Impls may
+- Type parameters on fns, methods, structs, enums, impls and aliases. No const generics; types and traits may have defaults. Impls may
   target one instantiation (`impl Pair<u8, u8>`), and methods are selected by unification.
 - Bodies are type-checked **once**, generically: a value of parameter type `T` supports only what its bounds provide.
   Moving, taking references and `size_of::<T>()` need no bound. Operators do not work on `T`.
