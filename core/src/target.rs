@@ -18,11 +18,12 @@ pub const TARGETS: [Target; 4] = [
     Target { name: "wasm32-unknown-unknown", arch: Arch::Wasm32, id: 4, lg: 2, arch_name: "wasm32", os: "unknown", family: "wasm", vendor: "unknown", env: "" },
 ];
 impl Target {
-    /// What is set for `cfg`, as rustc prints it. Not yet: `target_feature`, `target_has_atomic`.
+    /// What is set for `cfg`, as rustc prints it. Not yet: `target_feature`.
     pub fn cfgs(&self) -> Vec<String> {
         let mut l = vec!["debug_assertions".to_string(), "panic=\"abort\"".into(), "target_endian=\"little\"".into(), "target_abi=\"\"".into()];
         if self.family == "unix" { l.push("unix".into()); }
         for (n, v) in [("arch", self.arch_name), ("os", self.os), ("family", self.family), ("vendor", self.vendor), ("env", self.env), ("pointer_width", if self.lg == 3 { "64" } else { "32" })] { l.push(format!("target_{n}=\"{v}\"")); }
+        for n in ["8", "16", "32", "64", "128", "ptr"] { if n != "128" || self.arch == Arch::Arm64 { l.push(format!("target_has_atomic=\"{n}\"")); l.push(format!("target_has_atomic_primitive_alignment=\"{n}\"")); } }
         l
     }
 }

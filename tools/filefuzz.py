@@ -209,8 +209,9 @@ ON = ['fz_on', 'all()', 'not(fz_off)', 'fz = "v"', 'any(fz_off, fz_on)', 'true',
 FLAGS = ['--cfg', 'fz_on', '--cfg', 'fz="v"']
 def off(R): p = R.choice(OFF); return f'#[cfg({p})] ' if R.random() < .7 else f'#[cfg_attr({R.choice(ON)}, cfg({p}))] ' if R.random() < .6 else f'#[cfg({R.choice(ON)})] #[allow(unused)] #[cfg({p})] '
 def on(R): p = R.choice(ON); return f'#[cfg({p})] ' if R.random() < .7 else R.choice([f'#[cfg_attr({R.choice(OFF)}, cfg({R.choice(OFF)}), nope(1))] ', f'#[cfg_attr({R.choice(ON)}, cfg({p}))] '])
-# Two known faults stay out: `macro_rules!` that is off in a body, and a closure with two parameters in an arm that is off (spec_cfg 15 and 11).
-STMTS = ['let x: Missing<u8, u8> = nope(1, |a, b| a);', '{ return nope; }', 'loop { break 5; }', 'nope! { } }', 'if a { b } else if c { d } else { e }', 'match x { A { b, .. } | C(b) => { } _ => 1 }', 'nope();', 'let Some(x) = y else { return };', 'for i in 0..3 { nope(i) }']
+STMTS = ['let x: Missing<u8, u8> = nope(1, |a, b| a);', '{ return nope; }', 'loop { break 5; }', 'nope! { } }', 'if a { b } else if c { d } else { e }', 'match x { A { b, .. } | C(b) => { } _ => 1 }', 'nope();', 'let Some(x) = y else { return };', 'for i in 0..3 { nope(i) }',
+    'macro_rules! p { ($($t:tt)*) => { 7 } }', 'macro_rules! nope ( () => { } );', 'x = |a, b| a as Map<u8, u8>;', 'match x { _ => 1 }?;', 'nope! { a }.b(|c, d| c);', '&raw const x;', 'union U { a: u8 }', 'fn f(a: B<{ 1 }>) -> C { }', 'use a::{b, c};', 'const X: A<{ 1 }> = { 2 };']
+ARMS = ['1 => |a, b| a + b,', '1 if a < b => |a: M<B, C>, d| -> M<B, C> { d },', '1 => match x { _ => |a, b| a }.c,', 'A { a, .. } | B(a, _) => { a }', '1 => x as M<B, C>,', '1 => { a } ']
 def cfgs(text, R, new, rate):
     T, eds = Toks(text), []
     for a, e, l, _ in levels(T):
@@ -220,7 +221,8 @@ def cfgs(text, R, new, rate):
             elif x.kw != 'call' and R.random() < rate: eds.append((p, p, on(R)))
             if x.kw == 'fn' and x.body and T.t[x.body + 1:x.body + 3] != ['#', '!'] and R.random() < rate:
                 s = R.choice(STMTS); s = f'nope! {{ {junk(R)} }}' if s.startswith('nope!') else s
-                eds.append((T.end(x.body), T.end(x.body), f' #[cfg({R.choice(OFF)})] {s} '))
+                s = f' #[cfg({R.choice(OFF)})] {s} ' if R.random() < .7 else f' match 0 {{ #[cfg({R.choice(OFF)})] {R.choice(ARMS)} {R.choice(["", on(R)])}_ => {{}} #[cfg({R.choice(OFF)})] {R.choice(ARMS)} }} '
+                eds.append((T.end(x.body), T.end(x.body), s))
         if l and R.random() < rate: p = T.end(l[-1].e - 1); eds.append((p, p, '\n' + off(R) + gone(R, new)))
     return edit(text, eds)
 

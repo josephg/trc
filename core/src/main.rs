@@ -723,7 +723,7 @@ fn signatures(g: &'static G, threads: usize) {
         p += 1;
         let mut n = 0;
         while p < end {
-            p = g.present(p, end, |q| g.skip_elem(q, end, true));
+            p = g.present(p, end, |q| g.skip_field(q, end));
             if p >= end { break; }
             if g.tok(p) == lex::kw(lex::s::PUB) { p += 1; if g.tok(p) & 63 == lex::k::LP && matches!(g.tok(p + 1), x if x == lex::kw(lex::s::CRATE) || x == lex::kw(lex::s::SUPER) || x == lex::kw(lex::s::SELF) || x == lex::kw(lex::s::IN)) { p += (g.tok(p) >> 6) + 1; } }
             let name = if kind == 0 { if g.tok(p) & 63 != lex::k::IDENT || g.tok(p + 1) != lex::k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { n };
@@ -743,7 +743,7 @@ fn signatures(g: &'static G, threads: usize) {
         if a.kind != 3 { let (f, n) = fields(a.tok, g.adts.at(i), a.kind); let x = g.adts.at(i); x.fields = f; x.nfields = n; } else {
             let mut p = a.tok + 1;
             for v in a.variants..a.variants + a.nvariants {
-                p = g.present(p, NONE, |q| g.skip_elem(q, NONE, false)) + 1;
+                p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
                 let kd = g.variants[v as usize].kind;
                 let (f, n) = fields(p, g.adts.at(i), kd);
                 let x = g.variants.at(v as usize); x.fields = f; x.nfields = n;
@@ -761,7 +761,7 @@ fn signatures(g: &'static G, threads: usize) {
         let mut p = a.tok + 1;
         let mut next = 0i64;
         for v in a.variants..a.variants + a.nvariants {
-            p = g.present(p, NONE, |q| g.skip_elem(q, NONE, false)) + 1;
+            p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
             if g.variants[v as usize].kind != 2 { p += (g.tok(p) >> 6) + 1; }
             if g.tok(p) == lex::k::EQ { fx.reset(); (fx.p, fx.module, fx.self_ty) = (p + 1, a.module, a.ty); next = fx.const_disc(); p = fx.p; }
             g.variants.at(v as usize).disc = next; next += 1;
