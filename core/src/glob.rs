@@ -571,6 +571,14 @@ impl G {
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`, type).
     pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |t| self.nd(t) != 0) }
+    /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the runs between them, last first.
+    pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
+        let Tk::Array(e, n) = self.tys[t as usize] else { return self.drop_fields(t) };
+        let (mut l, mut a) = (vec![], 0);
+        for i in 0..=n { if i == n || kid(i) { if i > a { l.push((NONE, a, self.intern(Tk::Array(e, i - a)))); } if i < n { l.push((NONE, i, e)); } a = i + 1; } }
+        l.reverse();
+        l
+    }
     fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
         let (a, args): (u32, &[Ty]) = match self.tys[t as usize] {
             Tk::Tuple(a, n) => return self.tylist.slice(a as usize, n as usize).iter().enumerate().filter(|x| which(*x.1)).map(|(i, t)| (NONE, i as u32, *t)).collect(),
@@ -970,6 +978,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::Tuple(a, _) => { let mut o = 0; for j in 0..=i { let l = self.layout(self.tylist[(a + j) as usize]); o = up(o, l.align); if j < i { o += l.size as u64; } } o }
             Tk::App(a, ..) => { self.layout(t); self.offs[(self.appoff.read(t) + i - self.adts[a as usize].f0) as usize] as u64 }
+            Tk::Array(e, _) => i as u64 * self.layout(e).size as u64,
             Tk::Closure(..) => { self.layout(t); self.offs[(self.appoff.read(t) + i) as usize] as u64 }
             Tk::Struct(_) | Tk::Enum(_) => { self.layout(t); self.fields[i as usize].off as u64 }
             _ => 0,

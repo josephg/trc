@@ -821,8 +821,8 @@ impl Wasm {
         let (path, own) = st[q];
         if !g.needs_drop(t) { return; }
         if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at); } return; }
-        for f in g.drop_fields(t).chunk_by(|x, y| x.0 == y.0) {
-            let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
+        for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             self.if_variant(g, t, f[0].0, at);
             for &(_, i, ty) in f {
