@@ -536,8 +536,8 @@ impl Fx<'_> {
                     let ty = if mods(ins.ty) != 0 { ins.ty } else { self.sh(ins.ty) };
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
-                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + 8 == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; continue; } }
-                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); if ins.uses == 0 && !taken[i] { used!(im[i], NONE, READ); } }
+                    if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + 8 == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
+                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
                 op::PADD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (m.0, m.1.wrapping_add(ins.b), m.2); } }
@@ -552,12 +552,12 @@ impl Fx<'_> {
                 op::COPY | op::FILL => {
                     let x = [0, 1, 2, 3].map(|j| b.extra[ins.a as usize + j]);
                     let m = at!(x[0]);
-                    if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { NONE }, WRITE); }
+                    if m.0 != 0 { used!((m.0, m.1 + x[1], m.2), if ins.op == op::COPY { ins.ty } else { let e = self.norm(ins.ty, true); if e & LOCAL != 0 { NONE } else { self.g.intern(Tk::Array(e, x[3])) } }, WRITE); }
                     let m = at!(x[2]);
                     if m.0 == 0 { continue; }
                     if ins.op == op::COPY { used!((m.0, m.1 + x[3], m.2), ins.ty, if peek[i] { READ } else { MOVE_ }); } else if ins.x == 1 { used!(m, ins.ty, READ); } else { val!(x[2]); }
                 }
-                op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & !GRET) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, NONE, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
+                op::CALL | op::CALLG => { let x = ins.b as usize; let c = (b.extra[x] & !GRET) as usize; if b.extra[x + 1] != NOREF { let m = at!(b.extra[x + 1]); if m.0 != 0 { used!(m, ins.ty, WRITE); } } for j in 0..c { val!(b.extra[x + 2 + j]); } }
                 // Locals that hold an address for good, as patterns make them, stand for it.
                 op::SET => { let m = at!(ins.b); if m.0 != 0 && nset[ins.a as usize] == 1 { lm[ins.a as usize] = m; } else { val!(ins.b); } }
                 op::RET | op::RETG => { if ins.a != NOREF { val!(ins.a); } if ins.b != NOREF { val!(ins.b); } }
@@ -626,7 +626,8 @@ impl Fx<'_> {
         let mode = if mode == MOVE_ && self.builtin(COPY, ty) != 0 { READ } else { mode };
         let kind = 3 - mode;
         let val = mv || mode == MOVE_;
-        let mut at = Place { node, off, size: self.size_of(ty), ty };
+        // A slice is part of an array that is noted too, or all that a reference points to.
+        let mut at = if ty != NONE && self.unsized_(ty) { Place { node, off, size: 1, ty: NONE } } else { Place { node, off, size: self.size_of(ty), ty } };
         // Arrays are captured whole, which a use of its own says.
         if let Some(&n) = path.iter().rev().find(|n| nodes[**n as usize].step == Step::Elem) { let x = nodes[n as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; path.drain(..=path.iter().position(|p| *p == n).unwrap()); }
         let mut derefs = path.iter().filter(|n| matches!(nodes[**n as usize].step, Step::Deref(_)));

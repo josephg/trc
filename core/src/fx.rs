@@ -1543,7 +1543,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         let (el, len) = match if mods(ty) == 0 { self.lk(ty) } else { Lt::Var } { Lt::Array(el, n) => (el, Some(n)), Lt::Slice(el) => (el, None), _ => { let m = format!("cannot index into a value of type `{}`", self.tn(ty)); self.err(m) } };
-        if len.is_some() { let (p, o) = self.place(e); e.v = L(p, o); if self.incl { self.note_all(p, o, ty); } }
+        if len.is_some() { let (p, o) = self.place(e); e.v = L(p, o); if self.incl { self.note_all(p, o, ty); e.v = L(self.addr(p, o), 0); } }
         let t0 = self.pos();
         let parts = |s: &mut Self, v: V| match (v, len) { (L(p, o), Some(n)) => { let l = s.imm(n as i64); (p, o, l) } (F(p, l), _) => (p, 0, l), _ => { let z = s.imm(0); (z, 0, z) } };
         // Range index?
