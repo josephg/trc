@@ -353,6 +353,12 @@ impl Cg {
                     continue;
                 }
                 op::SIZEOF => if ins.uses != 0 { let d = self.dst(b, i); self.movi(d, g.layout(res(g, b, ins.ty)).size as i64); self.fin(b, i, d); },
+                op::ACONST | op::ACADDR => if ins.uses != 0 {
+                    let v = crate::ceval::inst(g, ins.a, res(g, b, ins.b));
+                    let d = self.dst(b, i);
+                    if ins.op == op::ACONST { self.movi(d, g.kinsts[v as usize].val); } else { let o = crate::ceval::obj(g, v); self.objaddr(d, o); }
+                    self.fin(b, i, d);
+                },
                 op::RET => {
                     if ins.a != NOREF { if ins.b != NOREF { let y = self.reg(b, ins.b, B); let x = self.reg(b, ins.a, A); if y == 0 { self.mov(B, 0); self.mov(0, x); self.mov(1, B); } else if x == 1 { self.mov(A, 1); self.mov(1, y); self.mov(0, A); } else { self.mov(1, y); self.mov(0, x); } } else { let x = self.reg(b, ins.a, 0); self.mov(0, x); } }
                     returns = true;

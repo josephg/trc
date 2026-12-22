@@ -51,7 +51,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
             let b = all[i];
             i += 1;
             for r in &cgs[b.worker as usize].relocs[b.r0 as usize..b.r1 as usize] {
-                if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit && !seen[o] { seen[o] = true; lits.push(o); } }
+                if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { reach(g, o, lit, &mut seen, &mut lits); } }
                 else if r.target >> 29 == RINST >> 29 { let id = (r.target & !RINST) as usize; if ipos[id] == u32::MAX { ipos[id] = all.len() as u32; all.push(unsafe { *insts.add(id) }); } }
             }
         }
@@ -73,7 +73,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     for i in 1..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
-    for i in lits { oaddr[i] = at as u64; at += ob(i).bytes.len(); }
+    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, PAGE);
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
     let mut dat = text;
@@ -81,6 +81,8 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     dat += imp_names.len() * 8;
     let mut zeros = vec![];
     for i in 1..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
+    // Values of associated consts, evaluated for instances.
+    for &i in &lits { let o = ob(i); if o.align != 1 || !o.relocs.is_empty() { dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, PAGE);
     let mut vend = dend;
     for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
@@ -95,7 +97,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     for v in [0, 32, imp_off as u32, (imp_off + 4 * noff.len()) as u32, noff.len() as u32, 1, 0, 0, 4, 0, 0, 24, 0, 0] { fx.u32(v); }
     debug_assert_eq!(fx.0.len(), 56);
     let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, 1 << 63 | i as u64)).collect();
-    for i in 0..nobj { for &(o, t, add) in &ob(i).relocs { slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
+    for i in 0..nobj { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs { slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
     slots.sort_unstable();
     let mut starts = vec![0xffffu16; npages];
     for i in 0..slots.len() { let p = (slots[i].0 - text) / PAGE; if starts[p] == 0xffff { starts[p] = (slots[i].0 % PAGE) as u16; } if i + 1 < slots.len() && (slots[i + 1].0 - text) / PAGE == p { slots[i].1 |= ((slots[i + 1].0 - slots[i].0) as u64 / 4) << 51; } }
@@ -197,6 +199,12 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
         put(sig + hoff, &h[0]);
     }
     (img.0, total)
+}
+/// Lists object `o`, made while bodies were compiled, and all it points to.
+fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
+    if o < lit || seen[o] { return; }
+    seen[o] = true; lits.push(o);
+    for r in unsafe { &(*g.objs[o]).relocs } { reach(g, r.1 as usize, lit, seen, lits); }
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 fn g_static(g: &G, i: usize) -> bool { g.consts.len() > 0 && i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
