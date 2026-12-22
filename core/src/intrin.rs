@@ -17,11 +17,20 @@ pub fn fold_un(w: u32, v: i64, k: u8) -> i64 {
 /// `v` rotated right by `n`, both of kind `k` (32 or 64 bits).
 pub fn fold_ror(v: i64, n: i64, k: u8) -> i64 { if k & 3 == 3 { (v as u64).rotate_right(n as u32 & 63) as i64 } else { (v as u32).rotate_right(n as u32 & 31) as i64 } }
 
+/// Orderings as rustc numbers them.
+const RELAXED: u32 = 0; const ACQUIRE: u32 = 2; const SEQ_CST: u32 = 4;
+
 impl Fx<'_> {
     /// `None`: call its body.
     #[cold]
     #[inline(never)]
     pub(super) fn intrinsic(&mut self, fun: &Func, base: usize, gv: u32) -> Option<E> {
+        // A program can declare one wrongly.
+        let (tys, args) = match fun.intr {
+            0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
+            intr::ADD..=intr::ROR => (1, 2), intr::FENCE | intr::CFENCE => (1, 0), intr::ACAS | intr::ACASW => (3, 3), intr::ALOAD => (2, 1), intr::ASTORE.. => (2, 2), _ => (1, 1),
+        };
+        if fun.np < tys || fun.nparams != args { return None; }
         let ty = self.sh(self.ltl[gv as usize]);
         let v = match fun.intr {
             intr::UNINIT => { let d = self.memlocal(ty); let e = self.pre(E { ty, v: L(d.p, 0) }); return Some(e); }
@@ -51,6 +60,14 @@ impl Fx<'_> {
             }
             // What it is may not be known yet.
             what if what <= intr::NEEDS_DROP => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
+            intr::FENCE | intr::CFENCE => {
+                // We do not reorder anything. x86-64 only moves loads before earlier stores.
+                let o = self.order(gv);
+                let arch = self.g.target.arch;
+                if fun.intr == intr::FENCE && (arch == Arch::Arm64 || arch == Arch::X64 && o == SEQ_CST) { self.raw(op::FENCE, 0, 0, (o == ACQUIRE) as u32, 0); self.last_side = self.pos(); }
+                return Some(Self::unit());
+            }
+            what if what >= intr::ALOAD => return self.atomic(what, ty, base, gv + fun.np as u32 - 1),
             what => {
                 if !self.conc(ty) || self.cls(ty) != Cls::Scalar || self.g.layout(ty).kind == 0 { return None; }
                 let to = if what == intr::TRANSMUTE { let to = self.sh(self.ltl[gv as usize + 1]); if !self.conc(to) || self.cls(to) != Cls::Scalar || self.g.layout(to).size != self.g.layout(ty).size { return None; } to } else { fun.ret };
@@ -68,6 +85,41 @@ impl Fx<'_> {
             }
         };
         Some(E { ty: fun.ret, v: S(v) })
+    }
+    /// The ordering that type argument `gv` stands for, one of the types in `core::intrinsics::ord`.
+    fn order(&self, gv: u32) -> u32 {
+        let t = self.sh(self.ltl[gv as usize]);
+        let n = self.adt_of(t).map_or("", |a| self.g.name(self.g.adts[a as usize].name));
+        ["Relaxed", "Release", "Acquire", "AcqRel", "SeqCst"].iter().position(|x| *x == n).map_or(SEQ_CST, |i| i as u32)
+    }
+    /// wasm has no threads: there core says what they do, as also where a loop is needed.
+    fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
+        let arch = self.g.target.arch;
+        if arch == Arch::Wasm32 || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what) || !self.conc(ty) || self.cls(ty) != Cls::Scalar { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let mut a = [NOREF; 3];
+        for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
+        self.args.truncate(base);
+        let v = match what {
+            intr::ALOAD => if arch == Arch::X64 || self.order(ord) == RELAXED { self.load(ty, a[0], 0) } else { self.e1(op::ALOAD, ty, a[0], 0) },
+            intr::ASTORE => {
+                let o = self.order(ord);
+                if o == RELAXED || arch == Arch::X64 && o != SEQ_CST { self.store(ty, a[0], 0, a[1]); } else { self.e2(op::ASTORE, ty, a[0], a[1]); self.last_side = self.pos(); }
+                return Some(Self::unit());
+            }
+            intr::ACAS | intr::ACASW => {
+                let x = self.b.extra.len() as u32;
+                self.b.extra.extend([a[1], a[2]]);
+                for r in a { self.u(r); }
+                let r = self.raw(op::ACAS, 0, ty, a[0], x);
+                self.last_side = self.pos();
+                let c = self.bin(op::EQ, ty, r, a[1]);
+                return Some(self.with_flag(ty, r, c));
+            }
+            _ => { let w = if what >= intr::AUMAX { what - 2 } else { what }; self.e2(w - intr::AXCHG + op::AXCHG, ty, a[0], a[1]) }
+        };
+        self.last_side = self.pos();
+        Some(E { ty, v: S(v) })
     }
     /// The same bits as a value of another type.
     fn retype(&mut self, a: Ref, from: Ty, to: Ty) -> Ref {
@@ -182,6 +234,9 @@ impl Fx<'_> {
                 let s = self.k1(op::SHR, t::I64, r, 63); c = self.bin(op::NE, wide::W, h, s);
             } else { c = self.k1(op::NE, wide::W, h, 0); }
         }
+        self.with_flag(ty, r, c)
+    }
+    fn with_flag(&mut self, ty: Ty, r: Ref, c: Ref) -> E {
         let ret = self.intern_tuple(&[ty, t::BOOL]);
         let d = self.memlocal(ret);
         self.store(ty, d.p, self.g.field_off(ret, 0) as u32, r); self.store(t::BOOL, d.p, self.g.field_off(ret, 1) as u32, c);

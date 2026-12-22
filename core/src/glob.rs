@@ -122,9 +122,11 @@ pub const FRT: u32 = 4; pub const NBF: u32 = FRT + crate::routines::N;
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
 pub const INTRINSICS: &[&str] = &["size_of", "align_of", "needs_drop", "same_size", "uninit", "drop_in_place", "size_of_val", "align_of_val", "slice_from_raw_parts", "slice_from_raw_parts_mut",
-    "transmute", "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "rotate_left", "rotate_right", "ctpop", "ctlz", "cttz", "bswap", "bitreverse", "sqrt", "fabs", "floor", "ceil", "trunc", "round_ties_even", "round"];
+    "transmute", "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "rotate_left", "rotate_right", "ctpop", "ctlz", "cttz", "bswap", "bitreverse", "sqrt", "fabs", "floor", "ceil", "trunc", "round_ties_even", "round",
+    "atomic_load", "atomic_store", "atomic_xchg", "atomic_xadd", "atomic_and", "atomic_or", "atomic_xor", "atomic_max", "atomic_min", "atomic_umax", "atomic_umin", "atomic_cxchg", "atomic_cxchgweak", "atomic_fence", "atomic_singlethreadfence"];
 pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_DROP: u8 = 3; pub const SAME: u8 = 4; pub const UNINIT: u8 = 5; pub const DROP: u8 = 6; pub const SIZE_VAL: u8 = 7; pub const ALIGN_VAL: u8 = 8; pub const SLICE: u8 = 9; pub const SLICE_MUT: u8 = 10;
-    pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17; }
+    pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
+    pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43; }
 impl Func {
     /// Made by a `derive`: it has no text, its struct or enum is that of `self_ty`, which one it is says `name`.
     pub fn derived(&self) -> bool { self.body != 0 && self.import != 0 }

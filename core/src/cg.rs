@@ -88,6 +88,8 @@ pub trait Emit: Sized {
     fn trap(&mut self) -> u32;
     fn patch(&mut self, at: usize, to: u32);
     fn check(&mut self, b: &Ir, ins: Inst);
+    /// `op::FENCE`.
+    fn fence(&mut self, loads: bool);
     fn enter(&mut self);
     fn leave(&mut self);
     /// Offset from the frame of parameter `i`, which is on the stack.
@@ -497,6 +499,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, ins),
                 op::CHKIDX | op::CHKLE => self.check(b, ins),
+                op::FENCE => self.fence(ins.a != 0),
                 _ => {
                     // Pure or trapping value producers.
                     if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }

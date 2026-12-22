@@ -37,6 +37,8 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
 impl Cg<Arm64> {
     #[inline(always)]
     fn w(&mut self, x: u32) { self.code.w(x) }
+    /// The address `x` in a register, for instructions without an offset.
+    fn plain_at(&mut self, b: &Ir, x: Ref) -> u32 { let (n, off) = self.base(b, x, A); if off == 0 { return n; } self.addi(A, n, off as i64); A }
     fn trap_if(&mut self, cc: u32) { self.cold.push(self.code.n as u32); self.w(0x54000000 | cc); }
     fn cmp(&mut self, b: &Ir, k: u8, x: Ref, y: Ref) {
         let n = self.reg(b, x, A);
@@ -169,6 +171,7 @@ impl Emit for Cg<Arm64> {
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
     fn jump_cold(&mut self) { self.cold.push(self.code.n as u32); self.w(0x14000000); }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); at }
+    fn fence(&mut self, loads: bool) { self.w(if loads { 0xd50339bf } else { 0xd5033bbf }); } // dmb ishld, dmb ish
     fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, 15, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
     fn enter(&mut self) {
         let save = self.save();
@@ -280,6 +283,25 @@ impl Emit for Cg<Arm64> {
                         self.trap_if(NE); self.mov(d, X8);
                     }
                 } else { self.w(word | d | s | fl); if chk { self.trap_if(if sg { VS } else if isub { LO } else { HS }); } }
+                self.fin(b, i, d);
+            }
+            op::ALOAD => { let n = self.plain_at(b, x); let d = self.dst(b, i); self.w(0x08dffc00 | ((k & 3) as u32) << 30 | n << 5 | d); if small && sg { self.ext(d, d, k); } self.fin(b, i, d); }
+            op::ASTORE => { let m = self.reg(b, y, B); let n = self.plain_at(b, x); self.w(0x089ffc00 | ((k & 3) as u32) << 30 | n << 5 | m); }
+            op::AXCHG..=op::AMIN => {
+                let mut m = self.reg(b, y, B); let n = self.plain_at(b, x);
+                if ins.op == op::AAND { self.w(0x2a2003e0 | 1 << 31 | X8 | m << 16); m = X8; } // clears the others
+                let d = self.dst(b, i);
+                let o = match ins.op { op::AXCHG => 8, op::AADD => 0, op::AAND => 1, op::AXOR => 2, op::AOR => 3, op::AMAX => 6 - sg as u32 * 2, _ => 7 - sg as u32 * 2 };
+                self.w(0x38e00000 | ((k & 3) as u32) << 30 | o << 12 | m << 16 | n << 5 | d);
+                if small && sg { self.ext(d, d, k); }
+                self.fin(b, i, d);
+            }
+            op::ACAS => {
+                let m = self.reg(b, b.extra[y as usize + 1], B); let n = self.plain_at(b, x);
+                let o = self.reg(b, b.extra[y as usize], X8); self.mov(X8, o);
+                self.w(0x08e0fc00 | ((k & 3) as u32) << 30 | X8 << 16 | n << 5 | m);
+                let d = self.dst(b, i);
+                if small { self.ext(d, X8, k); } else { self.mov(d, X8); }
                 self.fin(b, i, d);
             }
             op::UN => {

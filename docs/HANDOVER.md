@@ -60,7 +60,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
 - `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `load.rs` files and chunks, positions of tokens; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
-  pass, with `wide.rs` `i128` and `u128`, `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
+  pass, with `wide.rs` `i128` and `u128`, `intrin.rs` intrinsics, `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
   `image.rs` libraries and their images, `opts.rs` command line, `lib/core.rs` our core (docs/design/core.md); `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (see "In flight"). `experiments/` one-off measurements.
 - `tests/run*`, `panic`, `spec_*` must behave as with rustc; `reject*`, `spec_*_err` must be rejected (`tests/reject.sh`); `tests/chunks.sh`: the place of the cuts between chunks does not matter.
@@ -150,6 +150,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
+- `fma` is done in software on all targets. Read-modify-write atomics ignore the ordering (always sequentially consistent).
 - Numbers: `%` of floats in a closure whose type is only known later is rejected ("annotate it"). C strings have no type yet. rustc takes some literals with unknown suffixes as arguments of macros; we do not.
   `stringify!` of a doc comment gives `#[doc = ".."]`. `r#foo` and `foo` are the same to the rules of a macro. EXPERIMENTS 35.
 - Two globs with different items of one name (E0659) are found where the name is used in a body or signature, but not when `use a::f;` names it through module `a`, nor for macros: there one of the two is taken.

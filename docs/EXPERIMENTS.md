@@ -886,6 +886,12 @@ At `-j 8` between +0.4% and +1.0%. All of it is in the lexer (+6% there, bodies 
 
 **C ABI against clang.** `tools/abifuzz.py` finds no difference on arm64 and wasm. On x86-64, 14 of 100 programs with 128-bit integers differ from clang 18, and rustc differs from clang in the same calls: we do what rustc does. The cause was not looked into.
 
+**Intrinsics and the methods of numbers.** The IR has one op for all that takes a word and gives a word (`UN`: count, reverse, round, root), a rotation and a move between register files; the rest is bodies in core. x86-64 without extensions has no `popcnt`, `lzcnt` and rounding: shifts and a routine.
+Programs that use none of it pay for a larger image of core only: 75a9367 against c470d8f, PGO, leaf, `-j 1`, median ms: k100 26.44 / 26.40, m1 272.5 / 272.1, r100 33.44 / 33.56, r1m 378.9 / 380.2.
+
+**Atomics.** arm64 has an instruction for each (LSE), x86-64 for exchange, add and compare-and-exchange; the others are loops in core. Orderings are kept for loads, stores and fences, where they cost: a sequentially consistent store is `xchg`, others are plain on x86-64.
+For read-modify-write the weaker forms were left out, on x86-64 they are the same instruction. `tests/run_libc/20_threads.rs` has four threads count, lock, publish and do what Dekker's lock needs.
+
 ## 36. Several crates, images, core as an image
 Branch `crates`. Design and what was built: docs/design/crates.md. PGO, leaf, unless stated.
 

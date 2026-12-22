@@ -463,6 +463,13 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
 - Not checked: `Sync` of statics.
 
+### 7.1 Numbers and atomics in core
+- `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. Missing: what needs a libm (`sin`, `powf`, `exp`, `ln`, ..).
+- All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
+- `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
+  wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
+- `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Atomic ones take the ordering as a type (`core::intrinsics::ord`) until there are const parameters.
+
 ## 8. Evaluation
 
 ### 8.1 Order

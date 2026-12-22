@@ -46,6 +46,11 @@ ops! {
   UN        // `un` b of a, of 32 or 64 bits
   ROR       // a rotated right by b, which is of the same type
   BITS      // the bits of a as a value of ty: from an integer to a float, or back
+  // Atomic, on arm64 and x86-64: load from a; store b (sequentially consistent on x86-64, at least release on arm64). Then those that give the old
+  // value, sequentially consistent: *a changed by b; `AMAX` and `AMIN` by the sign of ty; AAND to AMIN only on arm64.
+  ALOAD ASTORE AXCHG AADD AAND AOR AXOR AMAX AMIN
+  ACAS      // *a = extra[b + 1] if it is extra[b]; gives the old value
+  FENCE     // a = 1: only loads before it
   // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) | is of
   // variant b, or not if b has the top bit
   INITP MOVEP VARP

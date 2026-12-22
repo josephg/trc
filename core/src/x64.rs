@@ -203,6 +203,8 @@ impl Cg<X64> {
         else if m == B { self.rr(W, 0x87, RCX, B); self.rr(wd(k), 0xd3, o, A); self.rr(W, 0x87, RCX, B); }
         else { self.mov(B, RCX); self.mov(RCX, m); self.rr(wd(k), 0xd3, o, A); self.mov(RCX, B); }
     }
+    /// Prefix and step to the opcode for bytes, for register `r` of kind `k`.
+    fn locked(k: u8, r: u32) -> (u32, u32) { match k & 3 { 0 => (if r > 3 { P8 } else { 0 }, 1), 1 => (P16, 0), s => (s as u32 & 1, 0) } }
     fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
     fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
     /// Jump to a label, short if it is known to be near. `cc` 16: always.
@@ -348,6 +350,7 @@ impl Emit for Cg<X64> {
     fn jump_cold(&mut self) { self.trap(); }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
+    fn fence(&mut self, _: bool) { self.e(0xf0ae0f, 3); } // mfence
     fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, KPTR, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
     fn enter(&mut self) {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
@@ -432,6 +435,27 @@ impl Emit for Cg<X64> {
                 if chk { self.trap_if(if sg { O } else { LO }); }
                 if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
                 self.fin(b, i, d);
+            }
+            op::ASTORE | op::AXCHG | op::AADD => {
+                let m = self.reg(b, y, A); self.mov(A, m);
+                let (n, off) = self.base(b, x, B);
+                let (f, byte) = Self::locked(k, A);
+                // `xchg` always locks.
+                if ins.op == op::AADD { self.e(0xf0, 1); self.rm(f, 0xc10f - (byte << 8), A, n, off); } else { self.rm(f, 0x87 - byte, A, n, off); }
+                if ins.op != op::ASTORE { let d = self.dst(b, i); if small { self.ext(d, A, k); } else { self.mov(d, A); } self.fin(b, i, d); }
+            }
+            op::ACAS => {
+                let (n, off) = self.base(b, x, B); self.addi(B, n, off as i64);
+                let mut m = self.reg(b, b.extra[y as usize + 1], A);
+                let lost = m == A;
+                if lost { self.mov(XB, A); }
+                let o = self.reg(b, b.extra[y as usize], A); self.mov(A, o);
+                let save = lost && self.used(RDX);
+                if lost { if save { self.push(RDX); } self.mov(RDX, XB); m = RDX; }
+                let (f, byte) = Self::locked(k, m);
+                self.e(0xf0, 1); self.rm(f, 0xb10f - (byte << 8), m, B, 0);
+                if save { self.pop(RDX); }
+                let d = self.dst(b, i); if small { self.ext(d, A, k); } else { self.mov(d, A); } self.fin(b, i, d);
             }
             op::UN => {
                 let n = self.reg(b, x, A); let f = wd(k);
