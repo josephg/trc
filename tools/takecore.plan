@@ -118,7 +118,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
 ''')),
     ('intrinsics_', ('pub(crate) ', 'use crate::intrinsics as super_;\n' + file('intrinsics/fallback.rs', change=[('super::', 'super_::', None)]))),
     # `T::NonZeroInner` is one struct whose niche the compiler knows. Without 128 bits, for which there are no niches.
-    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}\nuse crate::{intrinsics, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
+    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
         use crate::clone::
         use crate::marker::
         use crate::num::imp
@@ -128,8 +128,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         impl_nonzero_fmt
         impl_nonzero_auto_trait!
         impl<T> UseCloned for
-        impl<T> TrivialClone for
-        impl<T> StructuralPartialEq for''', change=[('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
+        impl<T> TrivialClone for''', change=[('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
             ('    NonZeroU128Inner(u128),\n', '', 1), ('    NonZeroI128Inner(i128),\n', '', 1), ('    u128,\n', '', 1), ('    i128,\n', '', 1),
             (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroU128', '#[cfg('), '', 1), (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroI128', '#[cfg('), '', 1),
             ('ub_checks::assert_unsafe', 'assert_unsafe', None), ('n.try_map(NonZero::new)', '{ let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }', 1),

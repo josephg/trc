@@ -9,7 +9,7 @@ macro_rules! each { ($($t:ident $n:ident)*) => { $( { let x: $n = NonZero::new(5
     let o: Option<$n> = id(None); assert!(o.is_none() && unsafe { std::mem::transmute::<Option<$n>, $t>(o) == 0 && std::mem::transmute::<$t, Option<$n>>(9).unwrap().get() == 9 && $n::new_unchecked(3).get() == 3 }); let a = [Some(x), None, Some($n::MAX)]; assert!(size_of_val(&a) == 3 * size_of::<$t>() && a.iter().flatten2() == 2); } )* } }
 trait Count { fn flatten2(self) -> usize; } impl<'a, T: 'a, I: Iterator<Item = &'a Option<T>>> Count for I { fn flatten2(self) -> usize { self.filter(|x| x.is_some()).count() } }
 const N: NonZeroU32 = NonZeroU32::new(7).unwrap(); static S: [Option<NonZero<u8>>; 3] = [NonZero::new(1), None, NonZero::new(0)]; const M: u32 = match NonZeroU32::new(0) { Some(_) => 1, None => 2 };
-fn main() {
+fn main() { let (o, m) = (NonZeroU32::MIN, NonZeroI8::MIN); assert!([kind(o, None), kind(o, Some(m)), kind(NonZeroU32::MAX, None), kind(NonZeroU32::new(7).unwrap(), Some(m)), kind(o, NonZeroI8::new(1))] == [1, 2, 3, 4, 5]);
     each! { u8 NonZeroU8 u16 NonZeroU16 u32 NonZeroU32 u64 NonZeroU64 usize NonZeroUsize i8 NonZeroI8 i16 NonZeroI16 i32 NonZeroI32 i64 NonZeroI64 isize NonZeroIsize }
     assert!(size::<NonZero<char>>() == (4, 4) && size::<Option<Option<NonZero<char>>>>() == (4, 4) && NonZero::new('\0').is_none() && NonZero::new('x').unwrap().get() == 'x' && size::<Id>() == (4, 4) && size::<Two>().1 == size_of::<Two>() && size_of::<E>() == 3 && size_of::<F>() == 8);
     let e = [E::A(NonZeroU8::MAX, 0), E::B, E::C]; for (i, x) in e.iter().enumerate() { assert!(i == match x { E::A(a, 0) if a.get() == 255 => 0, E::B => 1, E::C => 2, _ => 3 }); }
@@ -21,3 +21,5 @@ fn main() {
     let mut v = [NonZeroU8::new(3).unwrap(), NonZeroU8::MIN, NonZeroU8::MAX]; v.swap(0, 1); assert!(v[0].get() == 1 && v[0] < v[1] && v.iter().max().unwrap().get() == 255 && N.clamp(NonZero::new(1).unwrap(), NonZero::new(3).unwrap()).get() == 3 && 5.clamp(7, 9) == 7 && "b".clamp("c", "d") == "c");
     let r: Option<&NonZeroU8> = v.get(1); assert!(r.unwrap().get() == 3); fn q(x: Option<NonZeroUsize>) -> usize { x.map_or(0, |x| x.get()) } assert!(q(None) == 0 && q(NonZero::new(4)) == 4); let k = Id(N); assert!(k < Id(NonZero::new(8).unwrap()) && k == k);
 }
+// Constants of it are patterns.
+fn kind(x: NonZeroU32, y: Option<NonZeroI8>) -> u8 { const ONE: NonZeroU32 = NonZeroU32::new(1).unwrap(); const M: NonZeroI8 = NonZeroI8::MIN; match (x, y) { (ONE, None) => 1, (ONE, Some(M)) => 2, (NonZeroU32::MAX, _) => 3, (_, Some(M)) => 4, _ => 5 } }

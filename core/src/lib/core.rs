@@ -442,6 +442,10 @@ pub mod marker {
     /// In rustc a derive macro; the trait it is for is `ConstParamTy_`. What it asks of a type is not checked.
     pub trait ConstParamTy {}
     pub trait ConstParamTy_: Eq {}
+    /// Of types with a `PartialEq` by hand whose constants may be patterns all the same: they are compared by their fields.
+    #[lang = "structural_peq"] pub(crate) trait StructuralPartialEq {}
+    macro_rules! by_fields { ($($t:ty)*) => { $(impl StructuralPartialEq for $t {})* } }
+    by_fields! { u8 u16 u32 u64 usize i8 i16 i32 i64 isize }
     #[lang = "sized"] pub trait Sized {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "send"] pub unsafe auto trait Send {}

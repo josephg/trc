@@ -436,7 +436,7 @@ Builtin methods and constants:
 | On | Members |
 |---|---|
 | `[T]` (hence arrays) | `len(&self) -> usize` |
-| `str` | `len(&self) -> usize`, `as_bytes(&self) -> &[u8]` |
+| `str`, `char`, `u8` | those of core, see 7.2 |
 | integers | `wrapping_add`, `wrapping_sub`, `wrapping_mul` `(self, Self) -> Self`; `wrapping_neg(self)`; `MIN`, `MAX` |
 | `*const T`, `*mut T` | `is_null(self) -> bool`; `add(self, usize) -> Self` (scaled, unchecked, `unsafe`) |
 
@@ -481,9 +481,15 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 ### 7.1 Numbers and atomics in core
 - `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. `sin exp ln powf cbrt ..` are those of the target's libm, as with rustc; `cbrt` on Linux and FreeBSD, and all of them on wasm, are those of rust-lang/libm (`core/src/lib/libm.rs`, written by `tools/libm.py`, with its license). On wasm the last digit can differ from rustc's, which takes wasi-libc's. Missing: `gamma`, `ln_gamma`, `erf`, `erfc` (unstable), `f16`, `f128`.
 - All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
+- `NonZero<T>` and its names are from the real core (7.2), with `Option<NonZero<T>>` as large as `T`. Not for `u128` and `i128`: niches of 16 bytes are missing.
 - `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
   wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
 - `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Without a body (`fn name(..);`) the name means the fn of `core::intrinsics` or, in core itself, the one in `crate::intrinsics_`; only the compiler's own can be called if there is none. In a program it must be one that rustc knows, with the same safety and numbers of generics, parameters and results (`intrinsics.txt`, made from the real core); types are not compared, and the bounds are those of our fn. Atomic ones take the ordering as a const parameter, `AtomicOrdering`, as in the real core; if it is not known where the body is read, the strongest is used.
+
+### 7.2 Taken from the real core
+`core::str`, `slice`, `char`, `ascii`, `unicode`, `num` (`NonZero`, errors, `FromStr` of integers and what our own integer methods lack), `mem::SizedTypeProperties` and `ops::range` are, for the most part, the files of rust-lang/rust, `library/core`, at the commit named at the top
+of `core/src/lib/real.rs`, so they do what they do there. Missing: `Display`, `Error` and the escapes' `Display` (they need `dyn`), `FromStr` of floats, `u128` and `i128` in `NonZero`, `advance_by` and `TrustedLen`, sorting. Where the real core has one path for constants and one for running programs, ours takes that for constants.
+Messages of panics are the short ones, those for constants.
 
 ## 8. Evaluation
 

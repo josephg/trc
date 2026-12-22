@@ -6611,7 +6611,8 @@ impl_carryless_mul! {
 pub(crate) mod nonzero {
 #[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);
 impl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}
-use crate::{intrinsics, ptr, slice};
+impl<T> StructuralPartialEq for NonZeroInner<T> {}
+use crate::{intrinsics, marker::StructuralPartialEq, ptr, slice};
 macro_rules! impl_nonzero_int_from_nonzero_int {
     ($Small:ty => $Large:ty) => {
         impl From<NonZero<$Small>> for NonZero<$Large> {
@@ -6759,6 +6760,9 @@ where
     fn ne(&self, other: &Self) -> bool {
         self.get() != other.get()
     }
+}
+impl<T> StructuralPartialEq for NonZero<T> where T: ZeroablePrimitive + StructuralPartialEq {
+
 }
 impl<T> Eq for NonZero<T> where T: ZeroablePrimitive + Eq {
 
