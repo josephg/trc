@@ -8,6 +8,7 @@ pub mod emit;
 pub mod fuzz;
 pub mod generics;
 pub mod kinds;
+pub mod macros;
 pub mod names;
 pub mod real;
 pub mod rng;

@@ -333,7 +333,7 @@ impl<'w> Gen<'w> {
     }
     /// Guards must not modify anything: rustc rejects it.
     fn guard(&mut self, mode: &Mode) -> E {
-        if self.w.cfg.closures || self.w.cfg.drops {
+        if self.w.cfg.extras() {
             // The guard of an or-pattern counts as run several times, so it must not end a borrow. As above, this fix
             // would change the frozen inputs.
             return self.quiet(|g| g.guard_expr(mode));
@@ -478,7 +478,7 @@ impl<'w> Gen<'w> {
         if let Ty::P(_) = t {
             if !m {
                 l.iv = x.iv;
-            } else if self.w.cfg.closures || self.w.cfg.drops {
+            } else if self.w.cfg.extras() {
                 // The initial value may be outside, e.g. `i64::MAX`. Without the options the fix would change the frozen inputs.
                 l.iv = l.iv.join(x.iv);
             }
@@ -523,7 +523,7 @@ impl<'w> Gen<'w> {
         }
         self.first = false;
         self.hoist = true;
-        if (self.w.cfg.closures || self.w.cfg.drops) && self.extra_stmt(budget, out) {
+        if self.w.cfg.extras() && self.extra_stmt(budget, out) {
             return true;
         }
         // Weights are statements wanted per line, corrected by the feedback.
@@ -1426,6 +1426,10 @@ impl<'w> Gen<'w> {
         };
         each(self, &run, Some("acc"), &mut v, &mut out, 4);
         self.flush(&mut v, &mut out, 4);
+        for f in std::mem::take(&mut self.x.macros.runs) {
+            out.push_str(&format!("\n    acc = crate::mix(acc, {f}(acc));"));
+            self.code_lines += 1;
+        }
         out.push_str("\n    crate::print_hex(acc);\n");
         for &c in &md.children {
             out.push_str(&format!("    self::{}::run_all(acc);\n", self.w.mods[c as usize].name));
