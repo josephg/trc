@@ -22,36 +22,20 @@ impl Fx<'_> {
     pub(super) fn promoted2(&mut self, want: Ty) -> E { let want = if want != NONE && !self.is_var(want) && mods(self.sh(want)) != 0 { want } else { NONE }; let e = self.apart(want, true); if let L(..) = e.v() { self.pre(e) } else { e } }
     /// Is there a `ref`, and no `ref mut`, in the pattern `a..b`?
     pub(super) fn refs(&self, a: u32, b: u32) -> bool { let g = self.g; let mut r = false; for q in a..b { if g.tok(q) == kw(s::REF) { if g.tok(q + 1) == kw(s::MUT) { return false; } r = true; } } r }
-    /// Is a method called on, or something taken by `[..]` out of, the primary at the cursor, which looks constant? What borrows it then may live on, as in `[1, 2].iter()`.
+    /// The primary at the cursor, the last bracket of which is at `q`, if it is constant and a method is called on it, or something taken by `[..]` out of it:
+    /// what borrows it then may live on, as in `[1, 2].iter()`.
     #[inline]
-    pub(super) fn may_hold(&self) -> bool {
+    pub(super) fn borrowed(&mut self, q: u32) -> Option<E> {
         let g = self.g;
-        let mut q = self.p;
-        if self.t() & 63 == k::MACID { q += 2; } else if self.t() == kw(s::UNSAFE) { q += 1; }
-        if self.t() & 63 == k::IDENT || self.t() == kw(s::SELFTY) {
-            if self.t() & 63 == k::IDENT && self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH { return false; }
-            let mut last = g.tok(q);
-            q += 1;
-            while g.tok(q) == k::PATH { if matches!(g.tok(q + 1), k::LT | k::SHL) { q = g.skip_angles(q + 1); } else { last = g.tok(q + 1); q += 2; } }
-            match g.tok(q) & 63 {
-                k::DOT => return !self.cmode,
-                // Nearly all calls are of fns.
-                k::LP if last & 63 == k::IDENT && g.patsym.raw_get(last >> 6) & 1 == 0 => return false,
-                k::LP => {}
-                k::LC if !self.nostruct => {}
-                _ => return false,
-            }
-        }
         // Most have a variable in them. What is behind them is far away.
         let t = g.tok(q + 1);
-        if t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return false; }
+        if t & 63 == k::IDENT && self.scope[(t >> 6) as usize] != 0 && g.tok(q + 2) != k::PATH || t == kw(s::SELF) || self.cmode { return None; }
         let e = q + (g.tok(q) >> 6) + 1;
-        matches!(g.tok(e) & 63, k::DOT | k::LB) && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT)) && self.mutp != self.p
+        if matches!(g.tok(e) & 63, k::DOT | k::LB) && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT)) && self.mutp != self.p { self.held_prim() } else { None }
     }
-    /// That primary, if it is constant.
     #[cold]
     #[inline(never)]
-    pub(super) fn held_prim(&mut self) -> Option<E> {
+    fn held_prim(&mut self) -> Option<E> {
         let p = self.p;
         self.unsure = false;
         let end = self.prom_primary(p, false);
@@ -59,6 +43,24 @@ impl Fx<'_> {
         let end = end?;
         // A const does all this itself, and what has no fields is in no memory.
         self.hold(end)
+    }
+    /// The same for one that begins at `tk` with the path `d`, which has been read.
+    #[inline(never)]
+    fn held_path1(&mut self, tk: u32, d: &mut (Def, Def), call: bool) -> Option<E> {
+        let q = std::mem::replace(&mut self.p, tk);
+        let (n, m, own) = (self.targs.len(), self.tq.len(), self.pty);
+        let r = if call { self.borrowed(q) } else if self.cmode || self.mutp == tk { None } else { self.held_prim() };
+        if r.is_none() { if self.targs.len() != n || self.tq.len() != m { self.targs.clear(); self.tq.clear(); if let P::Def(a, b) = self.path() { *d = (a, b); } } else { self.pty = own; } self.p = q; }
+        r
+    }
+    #[inline]
+    pub(super) fn held_path(&mut self, tk: u32, d: &mut (Def, Def)) -> Option<E> {
+        match self.t() & 63 {
+            k::DOT if dk(d.1) == d::CONST => self.held_path1(tk, d, false),
+            k::LP if matches!(dk(d.1), d::CTOR | d::VARIANT) => self.held_path1(tk, d, true),
+            k::LC if !self.nostruct => self.held_path1(tk, d, true),
+            _ => None,
+        }
     }
     /// A scrutinee that is constant and ends at the token `t`, if the patterns have a `ref`.
     pub(super) fn held_all(&mut self, t: u32) -> Option<E> {

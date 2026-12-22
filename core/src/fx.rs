@@ -2363,7 +2363,6 @@ impl<'g> Fx<'g> {
                 self.postfix::<DR>(e)
             }
             _ => {
-                if matches!(t & 63, k::LP | k::LB | k::LC | k::IDENT | k::MACID) | (t == kw(s::UNSAFE)) | (t == kw(s::SELFTY)) && self.may_hold() { if let Some(e) = self.held_prim() { return self.postfix::<DR>(e); } }
                 // No destination for a number or a pointer: this may be the left side of an operator that makes one of a struct.
                 let (want, dst) = if dst.p != NOREF || want != NONE { if self.reshaped(want) { (NONE, ND) } else if dst.p != NOREF && want != NONE && self.prim(want) { (want, ND) } else { (want, dst) } } else { (want, dst) };
                 if !DR { let e = self.primary(want, dst); return self.postfix::<DR>(e); }
@@ -3207,9 +3206,7 @@ impl<'g> Fx<'g> {
             k::BSTR => { self.p += 1; let (o, n) = self.g.str_obj(t >> 6); E::new(self.intern(Tk::Array(t::U8, n)) | REF << 24, S(mk(OBJ, o))) }
             k::IDENT | k::LT | k::SHL => self.path_expr(want, dst),
             k::PATH if !self.at_mac_path() => self.path_expr(want, dst),
-            k::LP => self.paren(want, dst),
-            k::LB => self.array(want, dst),
-            k::LC => self.block(want, dst),
+            k::LP | k::LB | k::LC => { if let Some(e) = self.borrowed(tk) { return e; } match t & 63 { k::LP => self.paren(want, dst), k::LB => self.array(want, dst), _ => self.block(want, dst) } }
             k::OR | k::OROR => self.closure(want, dst),
             k::LIFE => { if t >> 6 <= s::UNDERSCORE && !self.raw_life() { self.err("labels cannot use keyword names"); } self.p += 1; self.want(k::COLON, "`:`"); let l = self.bsym(tk, t >> 6); if self.t() & 63 == k::LC { self.labelled(l, want, dst) } else { self.looplike(l, want, dst) } }
             k::KW => match t >> 6 {
@@ -3219,7 +3216,7 @@ impl<'g> Fx<'g> {
                 s::MATCH => self.match_(want, dst),
                 s::MOVE => self.closure(want, dst),
                 s::CONST if self.peek(1) & 63 == k::LC => self.inline_const(want),
-                s::UNSAFE => { self.p += 1; let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
+                s::UNSAFE => { if let Some(e) = self.borrowed(tk + 1) { return e; } self.p += 1; let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
                 s::LOOP | s::WHILE | s::FOR => self.looplike(0, want, dst),
                 s::RETURN => {
                     if self.cmode { self.err("return statement outside of function body"); }
@@ -3279,7 +3276,7 @@ impl<'g> Fx<'g> {
         let tk = self.p;
         let ext = self.d.ext;
         if ext { self.d.ext = false; }
-        let (td, vd) = match self.path() {
+        let mut def = match self.path() {
             P::Var(i) => { if self.fast == 0 { return self.slow_var(i); } return self.vars[i as usize]; }
             P::Mac => { self.d.ext = ext; return self.mac_path(want, dst); }
             P::SizeOf(ty) => { if self.t() & 63 != k::LP || self.peek(1) != k::RP { self.err("expected `()`"); } self.p += 2; let v = if self.conc(ty) { let n = self.g.layout(ty).size; self.imm(n as i64) } else { self.raw(op::SIZEOF, 0, ty, 0, 0) }; return E::new(t::USIZE, S(v)); }
@@ -3290,6 +3287,8 @@ impl<'g> Fx<'g> {
             P::Par(x, ty) => return E::new(ty, S(self.raw(op::ACONST, 0, ty, crate::ceval::CPAR, x))),
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
+        if let Some(e) = self.held_path(tk, &mut def) { return e; }
+        let (td, vd) = def;
         let own = self.pty;
         let nx = self.t() & 63;
         if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = self.unalias(td); let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }

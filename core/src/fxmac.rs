@@ -124,6 +124,7 @@ impl<'g> Fx<'g> {
         }
         if t == odd::TRAP { return self.trap(); }
         if t & 63 != k::MACID && !(t == k::PATH && self.at_mac_path()) { self.err("expected expression"); }
+        if t & 63 == k::MACID { if let Some(e) = self.borrowed(self.p + 2) { return e; } }
         self.within("expression", |s| s.expr(want, dst))
     }
     /// The same for a path to a macro at the cursor.
