@@ -3,10 +3,11 @@
 use crate::{fx::*, glob::*, ir::*, lex::*};
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
-thread_local! { static POOL: RefCell<Vec<Fx<'static>>> = const { RefCell::new(Vec::new()) }; }
+// Boxed: they are large, and move for each constant.
+thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
 
 /// An evaluator; not one that belongs to an earlier compilation.
-fn evaluator(g: &'static G) -> Fx<'static> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Fx::new(g)) }
+fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().pop()).filter(|f| std::ptr::eq(f.g, g)).unwrap_or_else(|| Box::new(Fx::new(g))) }
 
 #[derive(Clone, Copy, Default)]
 struct Cv { v: i64, obj: u32 } // obj: 0 none, else local object + 1; objects >= GLOB are global
@@ -14,6 +15,13 @@ const GLOB: u32 = 1 << 30;
 #[derive(Default)]
 struct Mem { bytes: Vec<u8>, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
 
+/// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
+fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
+    let r = f(fx);
+    if !fx.need_safe { return r; }
+    fx.safe = true; let r = f(fx); fx.safe = false;
+    r
+}
 pub fn eval(g: &G, c: usize) {
     let kc = g.consts.at(c);
     if kc.state == 1 { fail(kc.tok, format!("cycle while evaluating constant `{}`", g.name(kc.name))); }
@@ -21,12 +29,14 @@ pub fn eval(g: &G, c: usize) {
     kc.state = 1;
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    let ty = head(g, &mut fx, kc);
-    kc.ty = ty;
-    if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
-    fx.p += 1;
-    fx.cmode = true;
-    let v = fx.const_init(ty);
+    let v = twice(&mut fx, |fx| {
+        kc.ty = head(g, fx, kc);
+        if g.tok(fx.p) != k::EQ { fail(fx.p, "expected `=`"); }
+        fx.p += 1;
+        fx.cmode = true;
+        fx.const_init(kc.ty)
+    });
+    let ty = kc.ty;
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
     let kd = g.layout(ty).kind;
@@ -39,6 +49,113 @@ pub fn eval(g: &G, c: usize) {
         kc.obj = run(g, &fx.b.ir(), kc.tok, kc.kind == 0);
     }
     kc.state = 2;
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
+pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty) -> (i64, u32) {
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode) = (p, module, self_ty, true); fx.const_init(ty) });
+    let v = v.unwrap_or_else(|| {
+        fx.finish();
+        fx.store_init(ty);
+        let o = unsafe { &*g.objs[run(g, &fx.b.ir(), p, false) as usize] };
+        let (mut x, kd) = ([0u8; 8], g.layout(ty).kind);
+        let n = 1 << (kd & 3);
+        x[..n].copy_from_slice(&o.bytes[..n]);
+        wrap(i64::from_le_bytes(x), kd)
+    });
+    let p = fx.p;
+    POOL.with(|p| p.borrow_mut().push(fx));
+    (v, p)
+}
+/// See `G::disc`. Serial, like `fields`: later on all are known.
+#[cold]
+pub fn disc(g: &G, v: usize) -> i64 {
+    let a = g.adts[g.variants[v].adt as usize];
+    let cycle = |v: usize| fail(g.variants[v].tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{}::{}`", g.name(a.name), g.name(g.variants[v].name)));
+    // The last one at or before `v` that is known or written.
+    let mut i = v;
+    while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
+    let x = g.variants.at(i);
+    if x.state == 1 { cycle(i); }
+    if x.state == 0 && x.tok != 0 {
+        x.state = 1;
+        let (d, p) = anon(g, x.tok, a.module, a.ty, t::ISIZE);
+        if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
+        x.disc = d;
+    }
+    x.state = 2;
+    let (mut d, top) = (x.disc, if g.pw == 8 { i64::MAX } else { i32::MAX as i64 });
+    for j in i + 1..=v {
+        if d == top { fail(a.tok, format!("enum discriminant overflowed: `{}::{}`", g.name(a.name), g.name(g.variants[j].name))); }
+        d += 1;
+        let x = g.variants.at(j);
+        (x.disc, x.state) = (d, 2);
+    }
+    d
+}
+/// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same result.
+#[cold]
+pub fn early_sig(g: &G, f: usize) {
+    if f < NBF as usize { return; }
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    crate::sig_batch(g, &mut fx, f..f + 1, false);
+    POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// Reads the fields of `adt`, unless that is done. Serial until all are read.
+#[inline]
+pub fn fields(g: &G, adt: u32) { if g.adts[adt as usize].state != 2 { read_fields(g, adt); } }
+#[inline(never)]
+fn read_fields(g: &G, adt: u32) {
+    let x = g.adts.at(adt as usize);
+    let a = *x;
+    if a.state == 1 { fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name))); }
+    x.state = 1;
+    let g: &'static G = unsafe { &*(g as *const G) };
+    let mut fx = evaluator(g);
+    // Those of all variants, in one range of `G::fields`. Others may be read in between.
+    let mut l: Vec<Field> = vec![];
+    if a.gt != 0 { fx.enter_adt(&a); }
+    let mut list = |mut p: u32, kind: u8| -> (u32, u32) {
+        let first = l.len();
+        if kind == 2 { return (first as u32, 0); }
+        let end = p + (g.tok(p) >> 6);
+        p += 1;
+        while p < end {
+            p = g.present(p, end, |q| g.skip_field(q, end));
+            if p >= end { break; }
+// Fields of variants are as visible as the enum.
+            let vis = if a.kind != 3 { crate::collect::vis_at(g, a.module, &mut p) } else if g.tok(p) == kw(s::PUB) { fail(p, "visibility qualifiers are not permitted here") } else { 0 };
+            let name = if kind == 0 { if g.tok(p) & 63 != k::IDENT || g.tok(p + 1) != k::COLON { fail(p, "expected field"); } p += 2; g.tok(p - 2) >> 6 } else { (l.len() - first) as u32 };
+            if a.gt == 0 { fx.reset_sig(); }
+            (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { NONE });
+            let ty = fx.ty();
+            if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
+            let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
+            l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
+            p = fx.p;
+            if p < end { if g.tok(p) != k::COMMA { fail(p, "expected `,`"); } p += 1; }
+        }
+        (first as u32, (l.len() - first) as u32)
+    };
+    if a.kind != 3 { (x.fields, x.nfields) = list(a.tok, a.kind); } else {
+        let mut p = a.tok + 1;
+        for v in a.variants..a.variants + a.nvariants {
+            p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
+            let v = g.variants.at(v as usize);
+            (v.fields, v.nfields) = list(p, v.kind);
+            if v.kind != 2 { p += (g.tok(p) >> 6) + 1; }
+            if v.tok != 0 { p = g.skip_expr(p + 1); }
+            p += 1;
+        }
+    }
+    let f0 = g.fields.extend(&l);
+    (x.f0, x.nf) = (f0, l.len() as u32);
+    x.fields += f0;
+    if a.kind == 3 { for v in a.variants..a.variants + a.nvariants { g.variants.at(v as usize).fields += f0; } }
+    x.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
 }
 /// Enters the scope of a const and reads its type.
@@ -54,12 +171,14 @@ pub fn build(g: &G, c: usize) {
     if kc.state != 0 { return; }
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
-    kc.ty = head(g, &mut fx, kc);
-    kc.state = 2;
-    if g.tok(fx.p) == k::EQ {
-        fx.p += 1;
-        fx.cmode = true;
-        fx.const_init(kc.ty);
+    let mut has = false;
+    twice(&mut fx, |fx| {
+        kc.ty = head(g, fx, kc);
+        kc.state = 2;
+        has = g.tok(fx.p) == k::EQ;
+        if has { fx.p += 1; fx.cmode = true; fx.const_init(kc.ty); }
+    });
+    if has {
         if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
         fx.finish();
         fx.store_init(kc.ty);
@@ -119,9 +238,14 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
     let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { let r = b.ltres[(t & (LOCAL - 1)) as usize]; let mut r = r; if mods(t) & 7 != 0 { r = g.ptr_to(r, mods(t) & 7); } if mods(t) >> 3 != 0 { r = g.ptr_to(r, mods(t) >> 3); } r } else { t };
     let mut mem: Vec<Mem> = b.locals.iter().map(|l| { if l.flags & MEM == 0 { return Mem::default(); } let y = g.layout(rt(l.ty)); Mem { bytes: vec![0; y.size as usize], relocs: vec![], align: y.align as u32, id: 0 } }).collect();
     let mut loc = vec![Cv::default(); b.locals.len()];
+    // Scalars whose address is taken live in memory: object, offset, size, signed. The second half of a fat pointer is behind the first.
+    let home: Vec<(u32, usize, usize, bool)> = b.locals.iter().enumerate().map(|(i, l)| {
+        if l.flags & MEM == 0 || l.flags & DFLAG != 0 { return (0, 0, 0, false); }
+        if i != 0 && b.locals[i - 1].flags & PAIR != 0 { return (i as u32, g.pw as usize, g.pw as usize, false); }
+        match g.layout(rt(l.ty)).kind { 0 if l.flags & PAIR == 0 => (0, 0, 0, false), 0 => (i as u32 + 1, 0, g.pw as usize, false), k => (i as u32 + 1, 0, 1 << (k & 3), k & 4 != 0) }
+    }).collect();
     let mut tmp = vec![Cv::default(); b.insts.len()];
     let lab = |mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } b.insts.iter().position(|i| i.op == op::LABEL && i.a == l).unwrap() };
-    macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => loc[ri(r)], ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     let get = |mem: &[Mem], p: Cv, off: usize, n: usize, signed: bool| -> Cv {
         let at = p.v as usize + off;
         let (bytes, rel) = if p.obj >= GLOB { let o = unsafe { &*g.objs[(p.obj - GLOB) as usize] }; (&o.bytes, o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64 })) }
@@ -131,6 +255,7 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         for i in 0..n { x[i] = *bytes.get(at + i).unwrap_or(&0); }
         Cv { v: wrap(i64::from_le_bytes(x), n.trailing_zeros() as u8 | (signed as u8) << 2), obj: 0 }
     };
+    macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) { TMP => tmp[ri(r)], LOC => { let (o, at, n, s) = home[ri(r)]; if o == 0 { loc[ri(r)] } else { get(&mem, Cv { v: 0, obj: o }, at, n, s) } } ADDR => Cv { v: 0, obj: ri(r) as u32 + 1 }, OBJ => Cv { v: 0, obj: GLOB + ri(r) as u32 }, _ => Cv { v: b.cval(r).unwrap(), obj: 0 } } }}; }
     fn putv(mem: &mut [Mem], p: Cv, off: usize, n: usize, v: Cv) {
         let at = p.v as usize + off;
         let m = &mut mem[p.obj as usize - 1];
@@ -149,13 +274,17 @@ fn run(g: &G, b: &Ir, tk: u32, cst: bool) -> u32 {
         steps += 1;
         if steps > 50_000_000 { fail(tk, "constant evaluation takes too long"); }
         match i.op {
-            op::MUL..=op::GE => { let (x, y) = (val!(i.a), val!(i.b)); tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows or panics")), obj: 0 } }
+            op::MUL..=op::GE => {
+                let (x, y) = (val!(i.a), val!(i.b));
+                // `x | 0` and `x + 0` copy a local, see `Fx::safe`.
+                if x.obj | y.obj != 0 { if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { fail(tk, "pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
+                tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows or panics")), obj: 0 } }
             op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: val!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0 },
             op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
             op::NEG => tmp[pc] = Cv { v: fold(op::SUB, 0, val!(i.a).v, kd(ty)).unwrap_or_else(|| fail(tk, "constant evaluation overflows")), obj: 0 },
             op::NOT => tmp[pc] = Cv { v: wrap(!val!(i.a).v, kd(ty)), obj: 0 },
             op::CAST => tmp[pc] = Cv { v: fcast(val!(i.a).v, kd(rt(i.b)), kd(ty)), obj: 0 },
-            op::SET => loc[i.a as usize] = val!(i.b),
+            op::SET => { let v = val!(i.b); let (o, at, n, _) = home[i.a as usize]; if o == 0 { loc[i.a as usize] = v; } else { putv(&mut mem, Cv { v: 0, obj: o }, at, n, v); } }
             op::LOAD => { let k = kd(ty); tmp[pc] = get(&mem, val!(i.a), i.b as usize, 1 << (k & 3), k & 4 != 0); }
             op::STORE => { let (p, v) = (val!(i.a), val!(i.b)); putv(&mut mem, p, i.x as usize, 1 << (kd(ty) & 3), v); }
             op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }

@@ -20,9 +20,9 @@ need() { [ $(($# - 2)) -ge $2 ] || { echo "$1: only $(($# - 2)) tests, there wer
 all=(tests/run*/*.rs tests/run_files/* tests/panic/*.rs target/bench/{k10,k100}.rs); wasm=(); for f in "${all[@]}"; do case $f in tests/run_libc/*|tests/run_linux/*|tests/panic/08_mul_usize.rs) ;; # libc; rejected with 32-bit usize
   *) wasm+=("$f");; esac; done
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*) ;; *) here+=("$f");; esac; done
-big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_{privacy,lex}/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
+big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject_{privacy,lex,surface}/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs)
 for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-need rejects 220 "${bad[@]}"; need tests 233 "${here[@]}"; need wasm 230 "${wasm[@]}"; need cuts 411 "${cuts[@]}"
+need rejects 245 "${bad[@]}"; need tests 246 "${here[@]}"; need wasm 243 "${wasm[@]}"; need cuts 414 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
