@@ -441,7 +441,7 @@ impl Fx<'_> {
                 let q = if g.tok(q) == kw(s::MUT) { q + 1 } else { q };
                 let nt = g.tok(q);
                 if nt & 63 == k::IDENT && matches!(g.tok(q + 1), k::COLON | k::COMMA | k::OR) && g.patsym.raw_get(nt >> 6) == 0 { let n = s.bsym(q, nt >> 6); s.push_var(n, ptys[i], vals[i]); }
-                else { s.bind_base = s.undo.len(); s.p = pats[i]; let b0 = s.pends(); s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
+                else { s.bind_base = s.undo.len(); s.p = pats[i]; let (b0, k0) = (s.pends(), s.pn.len()); s.pat1(E { ty: ptys[i], v: vals[i] }, 0, 0); s.irrefutable(ptys[i], k0, pats[i], exh::PARAM); s.matched(b0); if !matches!(s.t() & 63, k::COLON | k::COMMA | k::OR) { s.err("expected `|`"); } }
             }
             for i in first + 1..s.undo.len() { if s.undo[first..i].iter().any(|x| x.0 == s.undo[i].0) { s.err("two parameters have the same name"); } }
             s.p = body;

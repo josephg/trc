@@ -867,6 +867,7 @@ Order and what each unlocks: docs/research/upstream-tests.md. Tests: `tests/run_
 | before | 261.4 | 2,653 | 207.9 | 2,047 | 4,640 |
 | attributes | +0.2% | +0.2% | +0.2% | +0.2% | 4,963 |
 | `repr` (main before it: 5,017) | +0.2% | +0.2% | +0.2% | +0.2% | 5,035 |
+| patterns, exhaustiveness | +0.1% | +0.1% | +0.3% | +0.3% | 5,152 |
 
 **Attributes.** Those that occur in most files are found by symbol number, all others by text in a cold fn, so the table of predefined symbols does not grow. Positions in bodies cost one compare per element of a list. `feature` accepts nearly every name: a list of what is known would be 600 names of the
 compiler and as many of the library, and what a feature allows is an error of its own where it is used. The exceptions are those that change meaning silently (`never_type_fallback`, `no_core`, two of the patterns of 2024).
@@ -874,3 +875,8 @@ Most of what tests/ui still wants here is `define_opaque` (360 tests, with `type
 
 **`repr`.** Unaligned loads and stores need nothing on any of the three machines: arm64 `ldur` or an address computed first, x86-64 `movups`, wasm's alignment is a hint. Only the reference to a packed field must be found: places inside packed structs are
 listed per fn, with their type and what alignment they still have, only if the crate has a packed struct. Alignment above 16 would need frames that align themselves.
+
+**Patterns.** Each pattern leaves a list of nodes behind while it is read (what kind, how long with its parts, part of what). At the end of a `match` one pass over these settles nearly all: an arm that takes everything, or a bit per variant whose parts take everything.
+The rest waits for the end of the body, when types are known, and goes through the algorithm of rustc (a matrix taken apart by columns), without its search for unreachable arms, which is only a lint. So the check costs nothing measurable in the benchmarks. `tools/patfuzz.py`
+found no difference to rustc in 200 programs with 30,000 matches, neither in which are exhaustive nor in which arm is taken.
+Text is compared in words of 8, 4, 2 and 1 bytes with immediates after its length: no call, and constants can be evaluated through it. A decision tree would test less often than arm after arm, but has not been needed.

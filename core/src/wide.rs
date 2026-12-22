@@ -51,7 +51,7 @@ pub fn shape(r: u32) -> (u32, bool) { match r { FMOD | UMULH => (0, false), MULU
 impl Fx<'_> {
     #[inline]
     pub(super) fn wide(&self, t: Ty) -> bool { is_wide(self.sh(t)) }
-    fn wval(&self, x: (Ref, Ref)) -> Option<u128> { Some(self.b.cval(x.0)? as u64 as u128 | (self.b.cval(x.1)? as u64 as u128) << 64) }
+    pub(super) fn wval(&self, x: (Ref, Ref)) -> Option<u128> { Some(self.b.cval(x.0)? as u64 as u128 | (self.b.cval(x.1)? as u64 as u128) << 64) }
     /// A value from its halves. They are found again without a load if nothing comes in between.
     fn wjoin(&mut self, ty: Ty, a: Ref, b: Ref) -> E {
         let d = self.memlocal(ty);
@@ -189,8 +189,8 @@ impl Fx<'_> {
     }
     /// `-e`; `lit`: of a literal, which may be one more than there is without the sign.
     pub(super) fn wneg(&mut self, e: E, lit: bool) -> E {
-        let (z, r) = (self.wlit(e.ty, 0), self.wread(e));
-        let z = E { ty: e.ty, v: { let (a, b) = self.halves(z); F(a, b) } };
+        let (r, z) = (self.wread(e), self.imm(0));
+        let z = E { ty: e.ty, v: F(z, z) };
         self.warith(if lit { op::WSUB } else { op::SUB }, z, r)
     }
     pub(super) fn wnot(&mut self, e: E) -> E { let (a, b) = self.halves(e); let m = self.imm(-1); let (a, b) = (self.bin(op::XOR, W, a, m), self.bin(op::XOR, W, b, m)); self.wjoin(e.ty, a, b) }
@@ -245,14 +245,6 @@ impl Fx<'_> {
         if name == s::WNEG { self.p += 1; return self.wneg(a, true); }
         let b = self.arg1(ty); let b = self.rv(b);
         self.warith(match name { s::WADD => op::WADD, s::WSUB => op::WSUB, _ => op::WMUL }, a, b)
-    }
-    #[cold]
-    pub(super) fn wide_pat(&mut self, e: E, fl: u32) {
-        let e = self.pre0(e);
-        let x = self.patval(e.ty);
-        let range = self.eat(k::DOT2EQ);
-        let c = self.wcmp(if range { op::GE } else { op::EQ }, e, x); if fl != 0 { self.br(false, c, fl); }
-        if range { let x = self.patval(e.ty); let c = self.wcmp(op::LE, e, x); if fl != 0 { self.br(false, c, fl); } }
     }
     /// For a loop over a wide range: compares local `i` with what is at `end`; adds 1.
     pub(super) fn wide_end(&mut self, o: u8, ty: Ty, i: u32, end: Ref) -> Ref { self.wcmp(o, E { ty, v: M(mk(ADDR, i), 0) }, E { ty, v: M(end, 0) }) }

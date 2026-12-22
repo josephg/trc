@@ -88,7 +88,7 @@ impl<'g> Fx<'g> {
         r
     }
     /// Reads what is in the invisible brackets at the cursor.
-    fn inside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn inside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let e = self.p + (self.t() >> 6);
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p += 1;
