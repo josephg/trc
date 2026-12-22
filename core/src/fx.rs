@@ -3226,7 +3226,8 @@ impl<'g> Fx<'g> {
                 if self.p == end { if up != 0 && self.stmt_value::<DR>(e) { continue; } r = e; tail = true; tk = at; break; }
                 self.want(k::SEMI, "`;`"); self.discard::<DR>(e); continue;
             }
-            if self.macs {
+            // A call, or a path to one: core has macros, so there always are some.
+            if self.macs && (t & 63 == k::MACID || t == k::PATH || self.peek(1) == k::PATH) {
                 match self.mac_stmt(end, up, want, dst) {
                     0 => {}
                     1 => continue,
