@@ -650,7 +650,10 @@ impl G {
         let tr = self.atys[it as usize].tr;
         if DEPTH.get() > 128 { DEPTH.set(0); fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         if it == OUTPUT { let (f, a) = self.pair(args); let (_, q, r) = self.callable(f)?; if q != a { return None; } self.appoff.publish(p as usize, r + 1); return Some(r); }
-        let s = self.select(tr, args, 0)?;
+        DEPTH.set(DEPTH.get() + 1);
+        let s = self.select(tr, args, 0);
+        DEPTH.set(DEPTH.get() - 1);
+        let s = s?;
         let v = self.iitems[(self.timpls[s.im as usize - 1].items + self.iitem(mkdef(d::ATYPE, it), tr)) as usize];
         if v == 0 { fail(self.timpls[s.im as usize - 1].tok, "unsupported: a constant used in an associated type depends on that type"); }
         DEPTH.set(DEPTH.get() + 1);

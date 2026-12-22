@@ -146,6 +146,8 @@ pub struct Fx<'g> {
     coh: bool, // comparing impls: see `knowable`
     missed: u8, // 1: note failures to prove an associated type's trait as 2 instead of reporting them
     projd: u32,
+    /// How many times `*` went through a trait, at the token with this position.
+    derefs: (u32, u32),
     goals: Vec<(u32, Ty)>, // with variables, being selected
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
     binds: Vec<(u32, Ty)>, // set by `trait_ref`: `Item = Type`
@@ -181,7 +183,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            own: NONE, owna: 0, inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false, coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], seenp: vec![], binds: vec![], sized: false, gener: false, used: false, halfo: false, block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false, need_safe: false, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX, again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(), scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![], pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -337,6 +339,8 @@ impl<'g> Fx<'g> {
         if mods(a) != 0 && mods(b) != 0 { let (ka, ia) = self.g.deref(a); let (kb, ib) = self.g.deref(b); return ka == kb && self.unify(ia, ib); }
         let var = |s: &Self, x: Ty| if x & LOCAL != 0 && mods(x) == 0 { match s.lt[(x & (LOCAL - 1)) as usize] { Lt::IntVar => 1, Lt::Var => 2, _ => 0 } } else { 0 };
         let (va, vb) = (var(self, a), var(self, b));
+        // Nothing is of a type that contains itself.
+        if (va == 2 && vb == 0 && b & LOCAL != 0 && self.occurs(a, b)) || (vb == 2 && va == 0 && a & LOCAL != 0 && self.occurs(b, a)) { return false; }
         if va == 2 || (va == 1 && (vb == 1 || is_int(b))) { self.lt[(a & (LOCAL - 1)) as usize] = Lt::Link(b); return true; }
         if vb == 2 || (vb == 1 && is_int(a)) { self.lt[(b & (LOCAL - 1)) as usize] = Lt::Link(a); return true; }
         if va | vb != 0 || mods(a) != 0 || mods(b) != 0 { return false; }
@@ -646,6 +650,15 @@ impl<'g> Fx<'g> {
         match self.try_proj(tr & !BIND, a, self.p) { Some(x) => self.same(x, t) != 0, None => true }
     }
     fn pair(&self, args: Ty) -> (Ty, Ty) { let args = self.sh(args); let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() }; (self.telem(args, s, 0), self.telem(args, s, 1)) }
+    /// Does the variable `v` occur in `t`?
+    #[cold]
+    #[inline(never)]
+    fn occurs(&self, v: Ty, t: Ty) -> bool {
+        let t = self.sh(t);
+        if t & LOCAL == 0 { return false; }
+        if mods(t) != 0 { return self.occurs(v, t & BASE); }
+        t == v || match self.lk(t) { Lt::Array(e, _) | Lt::Slice(e) | Lt::FnDef(_, e) | Lt::FnPtr(e) => self.occurs(v, e), Lt::Tuple(s, n) | Lt::App(_, s, n) => (0..n).any(|i| self.occurs(v, self.telem(t, s, i))), _ => false }
+    }
     /// Does a type contain itself? Nothing is of such a type.
     fn endless(&self, t: Ty, depth: u32) -> bool {
         if depth > 40 { return true; }
@@ -839,7 +852,11 @@ impl<'g> Fx<'g> {
                 let im = g.timpls[i as usize];
                 let t = self.inst(im.args, gv);
                 if !self.unify(t, a) { self.unproved(tr, a, tk); }
+                // Bounds may lead back to this one.
+                if self.projd > 128 { fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, self.norm(a, false)))); }
+                self.projd += 1;
                 for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let a = self.inst(b.args, gv); self.oblige(b.tr, a, tk); }
+                self.projd -= 1;
             }
         }
         true

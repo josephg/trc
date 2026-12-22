@@ -11,11 +11,11 @@ impl<'g> Fx<'g> {
     pub(super) fn prim(&self, t: Ty) -> bool { t < t::NPRIM && t != t::STR || { let t = self.sh(t); mods(t) == 0 && (t < t::NPRIM && t != t::STR && t != t::UNIT || t & LOCAL != 0 && matches!(self.lt[(t & (LOCAL - 1)) as usize], Lt::Var | Lt::IntVar)) || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_)) || mods(t) != 0 && self.g.deref(t).0 > MUTREF } }
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of the trait.
     pub(super) fn call_tr(&mut self, tr: u32, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
+        if self.cmode { self.err("calls are not allowed in constants"); }
         let f = (self.g.traits[tr as usize].f0 + k) as usize;
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
         self.fresh_more(self.g.fns[f].np as u32 - tys.len() as u32);
-        if self.cmode { self.err("calls are not allowed in constants"); }
         if tys.len() == 1 && self.g.traits[tr as usize].np == 1 && tr != self.lang(La::DEREF) { if let Some(f) = self.direct(f, tys[0]) { return self.call_end(f, base, dst, 0, want); } }
         self.call_end(f, base, dst, gv, want)
     }
@@ -96,6 +96,9 @@ impl<'g> Fx<'g> {
         if !self.on() { return None; }
         let t = self.sh(e.ty);
         if !self.has_lang(La::DEREF, t) { return None; }
+        // `deref` may lead to ever new types.
+        self.derefs = if self.derefs.0 == self.p { (self.p, self.derefs.1 + 1) } else { (self.p, 0) };
+        if self.derefs.1 > 128 { self.err("reached the recursion limit while auto-dereferencing"); }
         let base = self.args.len();
         self.push_ref(e);
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
