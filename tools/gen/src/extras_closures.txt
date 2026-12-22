@@ -1,0 +1,193 @@
+
+impl<T: Copy> Opt<T> {
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Opt<U> {
+        match self {
+            Opt::Some(x) => Opt::Some(f(x)),
+            Opt::None => Opt::None,
+        }
+    }
+
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, other: U, f: F) -> U {
+        match self {
+            Opt::Some(x) => f(x),
+            Opt::None => other,
+        }
+    }
+
+    pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+        match self {
+            Opt::Some(x) => f(x),
+            Opt::None => false,
+        }
+    }
+
+    pub fn filter<F: FnOnce(&T) -> bool>(self, f: F) -> Opt<T> {
+        if let Opt::Some(x) = self {
+            if f(&x) {
+                return Opt::Some(x);
+            }
+        }
+        Opt::None
+    }
+
+    pub fn or_else<F: FnOnce() -> Opt<T>>(self, f: F) -> Opt<T> {
+        match self {
+            Opt::Some(_) => self,
+            Opt::None => f(),
+        }
+    }
+
+    pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {
+        match self {
+            Opt::Some(x) => x,
+            Opt::None => f(),
+        }
+    }
+}
+
+impl<T: Copy, E: Copy> Res<T, E> {
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Res<U, E> {
+        match self {
+            Res::Ok(x) => Res::Ok(f(x)),
+            Res::Err(e) => Res::Err(e),
+        }
+    }
+
+    pub fn map_err<G, F: FnOnce(E) -> G>(self, f: F) -> Res<T, G> {
+        match self {
+            Res::Ok(x) => Res::Ok(x),
+            Res::Err(e) => Res::Err(f(e)),
+        }
+    }
+
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, other: U, f: F) -> U {
+        match self {
+            Res::Ok(x) => f(x),
+            Res::Err(_) => other,
+        }
+    }
+
+    pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T {
+        match self {
+            Res::Ok(x) => x,
+            Res::Err(e) => f(e),
+        }
+    }
+}
+
+/// Stands for the iterator of a slice.
+pub struct Walk<'a, T> {
+    items: &'a [T],
+    next: usize,
+}
+
+pub fn items<'a, T: Copy>(items: &'a [T]) -> Walk<'a, T> {
+    Walk { items, next: 0 }
+}
+
+impl<'a, T: Copy> Advance for Walk<'a, T> {
+    type Item = T;
+
+    fn advance(&mut self) -> Opt<T> {
+        if self.next == self.items.len() {
+            return Opt::None;
+        }
+        self.next += 1;
+        Opt::Some(self.items[self.next - 1])
+    }
+
+    fn remaining(&self) -> usize {
+        self.items.len() - self.next
+    }
+}
+
+pub struct Mapped<I, F> {
+    inner: I,
+    f: F,
+}
+
+impl<I: Advance, B: Copy, F: FnMut(I::Item) -> B> Advance for Mapped<I, F> {
+    type Item = B;
+
+    fn advance(&mut self) -> Opt<B> {
+        match self.inner.advance() {
+            Opt::Some(x) => Opt::Some((self.f)(x)),
+            Opt::None => Opt::None,
+        }
+    }
+
+    fn remaining(&self) -> usize {
+        self.inner.remaining()
+    }
+}
+
+pub struct Kept<I, F> {
+    inner: I,
+    f: F,
+}
+
+impl<I: Advance, F: FnMut(&I::Item) -> bool> Advance for Kept<I, F> {
+    type Item = I::Item;
+
+    fn advance(&mut self) -> Opt<I::Item> {
+        while let Opt::Some(x) = self.inner.advance() {
+            if (self.f)(&x) {
+                return Opt::Some(x);
+            }
+        }
+        Opt::None
+    }
+
+    fn remaining(&self) -> usize {
+        self.inner.remaining()
+    }
+}
+
+/// Stands for the methods of `Iterator` that take closures.
+pub(crate) trait Steps: Advance + Sized {
+    fn mapped<B: Copy, F: FnMut(Self::Item) -> B>(self, f: F) -> Mapped<Self, F> {
+        Mapped { inner: self, f }
+    }
+
+    fn kept<F: FnMut(&Self::Item) -> bool>(self, f: F) -> Kept<Self, F> {
+        Kept { inner: self, f }
+    }
+
+    fn folded<B, F: FnMut(B, Self::Item) -> B>(mut self, start: B, mut f: F) -> B {
+        let mut value = start;
+        while let Opt::Some(x) = self.advance() {
+            value = f(value, x);
+        }
+        value
+    }
+
+    fn visit<F: FnMut(Self::Item)>(mut self, mut f: F) {
+        while let Opt::Some(x) = self.advance() {
+            f(x);
+        }
+    }
+
+    fn any_of<F: FnMut(Self::Item) -> bool>(mut self, mut f: F) -> bool {
+        while let Opt::Some(x) = self.advance() {
+            if f(x) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn all_of<F: FnMut(Self::Item) -> bool>(self, mut f: F) -> bool {
+        !self.any_of(|x| !f(x))
+    }
+
+    fn first_or<F: FnMut(Self::Item) -> bool>(mut self, other: Self::Item, mut f: F) -> Self::Item {
+        while let Opt::Some(x) = self.advance() {
+            if f(x) {
+                return x;
+            }
+        }
+        other
+    }
+}
+
+impl<I: Advance> Steps for I {}

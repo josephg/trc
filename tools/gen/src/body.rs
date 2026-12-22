@@ -43,6 +43,8 @@ struct Local {
     /// This local is a valid index into that slice.
     idx_of: Option<u16>,
     param: bool,
+    /// Set for variables of owning types (`--drop`).
+    own: Option<Owned>,
 }
 
 /// An expression with what is known about its value.
@@ -132,6 +134,7 @@ pub struct Gen<'w> {
     pub taken: std::collections::HashSet<S>,
     /// Associated type of the impl, while its result type is printed.
     proj: Option<(S, Ty)>,
+    pub x: Extra,
 }
 
 type R<T> = Option<T>;
@@ -148,7 +151,7 @@ impl<'w> Gen<'w> {
             blanks: 0, paths: HashMap::new(), cur: 0, level: 0, ctor: false, this: None, ret: Ty::Unit, locals: vec![],
             spent: 0, cap: 0, mult: 1, loops: vec![], pre: vec![], hoist: false, allow: None, below: usize::MAX,
             early: false, called: vec![], scratch: String::new(), nest: 0, pat_from: usize::MAX, first: true, debt: 0,
-            avoid: vec![], needs: Default::default(), known: false, uses: vec![], imported: Default::default(), taken: Default::default(), proj: None,
+            avoid: vec![], needs: Default::default(), known: false, uses: vec![], imported: Default::default(), taken: Default::default(), proj: None, x: Default::default(),
         }
     }
     pub fn world(&self) -> &'w World {
@@ -278,7 +281,7 @@ impl<'w> Gen<'w> {
         };
         self.locals.push(Local {
             name, ty, iv, is_mut, dead: false, ro: 0, fz: 0, org: vec![], excl: false, uses: 0, mult: self.mult, head: 0,
-            top: iv, idx_of: None, param: false,
+            top: iv, idx_of: None, param: false, own: None,
         });
         self.locals.len() - 1
     }
@@ -1739,3 +1742,4 @@ impl<'w> Gen<'w> {
 }
 
 include!("stmts.rs");
+include!("extras.rs");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""drops.py FILES.. | --corpus DIR : how much is dropped, per 1000 code lines, counted in rustc's MIR (docs/SPEC.md 13.5).
+"""drops.py FILES.. | --corpus DIR : how much is dropped, per 1000 code lines, counted in rustc's MIR.
 
 FILES are single-file programs; they are compiled here. For --corpus, DIR is a cargo project that depends on the crates
 of CRATES and was built with

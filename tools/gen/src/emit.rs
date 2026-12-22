@@ -269,6 +269,7 @@ fn assemble(s: &mut Slot, w: &World, budget: u64) {
     for &f in free {
         emit_free(g, f, &mut out);
     }
+    out.push_str(&g.x.text);
     out.push_str(&g.drivers(budget));
     if w.real() {
         out.insert_str(uses, &g.trait_uses());
@@ -377,6 +378,12 @@ pub fn program(cfg: Cfg) -> String {
     if w.real() {
         out.push_str(crate::real::PRELUDE);
     }
+    if w.cfg.closures {
+        out.push_str(crate::body::CLOSURE_PRELUDE);
+    }
+    if w.cfg.drops {
+        out.push_str(crate::body::DROP_PRELUDE);
+    }
     let mut rng = crate::rng::Rng::stream(seed, 7);
     for (name, ty, max) in [("BYTES", "u8", 255), ("HALVES", "u16", 65535), ("WORDS", "u32", 65535), ("LONGS", "u64", 1 << 40), ("SIZES", "usize", 4095)] {
         out.push_str(&format!("\npub static {name}: [{ty}; 64] = ["));
@@ -390,6 +397,9 @@ pub fn program(cfg: Cfg) -> String {
     out.push_str("\nfn main() {\n    let seed = hide(1);\n");
     for &c in &w.mods[0].children {
         out.push_str(&format!("    {}::run_all(seed);\n", w.mods[c as usize].name));
+    }
+    if w.cfg.drops {
+        out.push_str("    print_hex(owning::traced());\n    print_hex(owning::live());\n");
     }
     out.push_str("}\n");
     out

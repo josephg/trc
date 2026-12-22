@@ -2,7 +2,7 @@ use minigen::{program, Cfg};
 
 const USAGE: &str = "\
 usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
-       minigen --profile real --lines N [--instances F] [--seed S] [-o FILE]
+       minigen --profile real --lines N [--instances F] [--closures] [--drop] [--seed S] [-o FILE]
        minigen --profile generics --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile traits --lines N [--level L] [--instances K] [--uses U] [--handwritten]
                [--extra-impls N] [--extra-traits N] [--decoys] [--seed S] [-o FILE]
@@ -17,6 +17,9 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
  real only:
   --instances    factor on the number of instances per generic item, whose distribution is that of three
                  applications (default 1; 0 gives every item one instance)
+  --closures     mix in closures at the rate of real code (14 per 1000 lines)
+  --drop         mix in owning types with Drop impls (31 variables of such types and 0.24 impls per 1000 lines)
+                 Without the two, the output is that of older versions, byte by byte
  closures only (--lines counts the generated modules, without drivers and helpers; --instances and --uses are about
  the generic items, which have closures in their bodies; the hand-written form has capture structs with methods in
  place of closures, and neither traits nor type parameters; fn pointers stay):
@@ -51,6 +54,7 @@ fn main() {
     let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let (mut level, mut extra_impls, mut extra_traits, mut decoys) = (None, 0, 0, false);
     let mut mix = false;
+    let (mut with_closures, mut with_drop) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| die(&format!("{a} needs a value")));
@@ -73,6 +77,8 @@ fn main() {
             "--extra-impls" => extra_impls = val().parse().unwrap_or_else(|_| die("bad --extra-impls")),
             "--extra-traits" => extra_traits = val().parse().unwrap_or_else(|_| die("bad --extra-traits")),
             "--decoys" => decoys = true,
+            "--closures" => with_closures = true,
+            "--drop" => with_drop = true,
             "--mix" => mix = true,
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
@@ -91,6 +97,9 @@ fn main() {
     }
     let closures = profile == "closures" && !fuzz;
     let drops = profile == "drop" && !fuzz;
+    if (with_closures || with_drop) && !real {
+        die("--closures and --drop need --profile real");
+    }
     if mix && !closures {
         die("--mix needs --profile closures");
     }
@@ -147,7 +156,7 @@ fn main() {
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::drop::program(&minigen::drop::Cfg { seed, lines, instances, uses, handwritten })
     } else {
-        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), profile: Box::leak(profile.into_boxed_str()) })
+        program(Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), instances: instances.map_or(1.0, |n| n as f64), closures: with_closures, drops: with_drop, profile: Box::leak(profile.into_boxed_str()) })
     };
     match out {
         Some(f) => std::fs::write(&f, text).unwrap_or_else(|e| die(&format!("{f}: {e}"))),
