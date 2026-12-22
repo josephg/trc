@@ -378,7 +378,7 @@ impl<'g> Fx<'g> {
         self.p = fun.sig + 1;
         let tr = g.timpls[(fun.tr & !IMPLF) as usize].tr;
         let l = LANGS.iter().enumerate().position(|(i, _)| self.g.lang[i] == tr && i >= La::EQ as usize).unwrap() as u32;
-        let one = |s: &mut Self, i: usize| { let e = s.deref(E { ty: ptys[i], v: pls[i] }); s.place(e) };
+        let one = |s: &mut Self, i: usize| { let e = s.deref(E { ty: ptys[i], v: pls[i] }); s.base(e) };
         let is = |x: La| l == x as u32;
         if is(La::DEFAULT) {
             let d = self.rdst;
@@ -393,25 +393,25 @@ impl<'g> Fx<'g> {
             return self.ret_(E { ty, v: Done });
         }
         if is(La::HASH) {
-            let a = one(self, 0);
+            let (a, am) = one(self, 0);
             let st = self.rv(E { ty: ptys[1], v: pls[1] });
             let h = g.deref(ptys[1]).1;
-            let hash = |s: &mut Self, t: Ty, r: Ref| { let base = s.args.len(); s.push_arg(E { ty: s.ptr_to(t, REF), v: S(r) }); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
+            let hash = |s: &mut Self, t: Ty, v: V| { let base = s.args.len(); s.push_arg(E { ty: s.ptr_to(t, REF), v }); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
             self.variants(&ad, ty, a, a, &mut |s, fi| {
-                if fi == NONE { let tt = s.tagty(ai); let x = s.load(tt, a.0, a.1); let dt = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, dt, x, tt); let e = s.temp(E { ty: dt, v: S(c) }); let L(p, _) = e.v else { unreachable!() }; hash(s, dt, p); return; }
-                let (ft, p, o) = s.part_at(ty, a.0, a.1, fi);
-                match s.addr_of(E { ty: ft, v: L(p, o) }) { S(p) => hash(s, s.sh(ft), p), _ => {} }
+                if fi == NONE { let tt = s.tagty(ai); let x = s.load(tt, a.0, a.1); let dt = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, dt, x, tt); let e = s.temp(E { ty: dt, v: S(c) }); let L(p, _) = e.v else { unreachable!() }; hash(s, dt, S(p)); return; }
+                let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
+                let v = s.addr_of(E { ty: ft, v }); hash(s, s.sh(ft), v);
             });
             return self.ret_(Self::unit());
         }
-        let (a, b) = (one(self, 0), one(self, 1));
+        let ((a, am), (b, bm)) = (one(self, 0), one(self, 1));
         if is(La::EQ) {
             let no = self.label();
             self.variants(&ad, ty, a, b, &mut |s, fi| {
                 if fi == NONE { let tt = s.tagty(ai); let (x, y) = (s.load(tt, a.0, a.1), s.load(tt, b.0, b.1)); let c = s.bin(op::EQ, tt, x, y); s.br(false, c, no); return; }
-                let (ft, p, o) = s.part_at(ty, a.0, a.1, fi);
-                let (_, q, r) = s.part_at(ty, b.0, b.1, fi);
-                let c = s.cmp_places(op::EQ, E { ty: ft, v: L(p, o) }, E { ty: ft, v: L(q, r) });
+                let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
+                let (_, w) = s.part_at(ty, b.0, b.1, fi, bm);
+                let c = s.cmp_places(op::EQ, E { ty: ft, v }, E { ty: ft, v: w });
                 let c = s.s(c); s.br(false, c, no);
             });
             for (l, v) in [(0, 1), (no, 0)] { if l != 0 { self.bind(l); } if !self.dead { let v = S(self.imm(v)); self.ret_(E { ty: t::BOOL, v }); } }
@@ -439,10 +439,10 @@ impl<'g> Fx<'g> {
                 s.bind(more); let v = s.imm(1); give(s, v);
                 s.bind(same); return;
             }
-            let (ft, p, o) = s.part_at(ty, a.0, a.1, fi);
-            let (_, q, r) = s.part_at(ty, b.0, b.1, fi);
+            let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
+            let (_, w) = s.part_at(ty, b.0, b.1, fi, bm);
             let base = s.args.len();
-            s.push_ref(E { ty: ft, v: L(p, o) }); s.push_ref(E { ty: ft, v: L(q, r) });
+            s.push_ref(E { ty: ft, v }); s.push_ref(E { ty: ft, v: w });
             let next = s.label();
             if part {
                 let e = s.call_tr(tr, 0, &[ft, ft], base, s.rdst, NONE);
@@ -466,12 +466,12 @@ impl<'g> Fx<'g> {
         if !self.dead { give(self, z); }
     }
     /// The place of a field for what is derived: of a copy, if the type is packed.
-    fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
+    fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
         let (ft, q, o) = self.fplace(ty, p, off, fi);
-        if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, q, o); }
+        if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, self.part_v(ft, q, o, m)); }
         let d = self.memlocal(ft);
         self.put(d, E { ty: ft, v: L(q, o) });
-        (ft, d.p, d.off)
+        (ft, L(d.p, d.off))
     }
     /// Calls `each` for the fields of a struct; for an enum first for its tag (`NONE`), then for the fields of the variant it is.
     fn variants(&mut self, ad: &Adt, _ty: Ty, a: (Ref, u32), _b: (Ref, u32), each: &mut dyn FnMut(&mut Self, u32)) {

@@ -260,8 +260,8 @@ impl Fx<'_> {
                 self.must(e.ty, ty);
                 let ty = self.sh(e.ty);
                 let scalar = self.is_cenum(ty);
-                let mut pl = (0, 0);
-                if !scalar { pl = self.place(e); }
+                let (mut pl, mut pm) = ((0, 0), NOREF);
+                if !scalar { (pl, pm) = self.base(e); }
                 let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i128, 0) } else { self.pnote(pn::REC, ty, n as i128, 0) };
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
                     let v = self.g.variants[di(x)];
@@ -281,7 +281,7 @@ impl Fx<'_> {
                     if nx == k::LP {
                         if cnt >= n { self.err("too many fields in pattern"); }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.p);
-                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); self.pattern(E { ty: fty, v: L(p, o) }, mode, fl); }
+                        if self.t() == kw(s::UNDERSCORE) { self.p += 1; } else { let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt); self.part_of(cnt); let v = self.part_v(fty, p, o, pm); self.pattern(E { ty: fty, v }, mode, fl); }
                     } else {
                         let short = self.peek(1) != k::COLON;
                         let q = self.p;
@@ -293,7 +293,7 @@ impl Fx<'_> {
                         seen |= 1u128.checked_shl(i).unwrap_or(0);
                         self.see_field(&self.g.fields[(fields + i) as usize], self.p);
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
-                        let fe = E { ty: fty, v: L(p, o) };
+                        let fe = E { ty: fty, v: self.part_v(fty, p, o, pm) };
                         if short { let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { self.p += 2; self.part_of(i); self.pattern(fe, mode, fl); }
                     }
                     cnt += 1;
