@@ -1,0 +1,1 @@
+use std::ops::Deref; struct B<T>(T); impl<T> Deref for B<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } fn main() { let (a, c) = (&B(B(1u8)), &2u8); let x = match 1 { 0 => a, 1 => &**a, _ => c, }; let y = match 1 { 0 => a, 1 => &B(2u8), _ => c }; }

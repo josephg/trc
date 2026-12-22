@@ -170,7 +170,7 @@ pub const XCRATE: u8 = 4;
 pub struct Impl { pub module: u32, pub gt: u32, pub ty_tok: u32, pub for_tok: u32 /* of a trait: token of `for`, else 0 */, pub items: u32, pub n: u32, pub id: u32 }
 
 /// Static data object (string, static, promoted constant).
-pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */ }
+pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
 
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
@@ -236,6 +236,8 @@ pub struct G {
     pub kinsts: VArr<KInst>,
     pub kmap: Ids,
     pub klock: Mutex<()>,
+    /// Statics that have an object but no value yet, see `ceval::settle`.
+    pub declared: Mutex<Vec<u32>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -615,7 +617,7 @@ impl G {
     pub fn fn_obj(&self, target: u32) -> u32 {
         let mut m = self.fnobjs.lock().unwrap();
         if let Some(x) = m.iter().find(|x| x.1 == target) { return x.0; }
-        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, var: false });
+        let o = self.obj(Obj { bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
         m.push((o, target));
         o
     }
@@ -668,6 +670,7 @@ impl G {
         if ad.kind != 3 { add(NONE, ad.fields, ad.nfields); } else { for v in ad.variants..ad.variants + ad.nvariants { let x = &self.variants[v as usize]; add(v, x.fields, x.nfields); } }
         l
     }
+    pub fn all_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> { self.parts(t, |_| true) }
     /// Does `clone` just copy the bits of concrete type `t`?
     pub fn flat(&self, t: Ty) -> bool {
         if mods(t) != 0 || t < t::NPRIM { return true; }
@@ -1280,7 +1283,7 @@ impl G {
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, var: false }) });
+        let o = *m.entry((sym, true)).or_insert_with(|| { let b = str_bytes(self.lit(sym), 0); self.obj(Obj { bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
         (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
     }
 }

@@ -64,7 +64,7 @@ impl Fx<'_> {
     pub(super) fn callable(&mut self, t: Ty) -> Option<(u8, Ty, Ty)> {
         let t = self.sh(t);
         if mods(t) != 0 {
-            let (k, i) = self.g.deref(t);
+            let (k, i) = self.der(t);
             let (c, p, r) = self.callable(i)?;
             return match k { REF if c == 3 => Some((3, p, r)), MUTREF if c >= 2 => Some((2, p, r)), _ => None };
         }
@@ -134,7 +134,7 @@ impl Fx<'_> {
         let l: Vec<Ty> = (gv..gv + fun.np as u32).map(|i| self.norm(self.ltl[i as usize], false)).collect();
         if f as u32 == FCLONE {
             // It has no code: `|x| x.clone()`.
-            let (t, u) = (l[0], self.g.ptr_to(l[0], REF));
+            let (t, u) = (l[0], self.ptr_to(l[0], REF));
             return self.closure_with(tk, false, &[u], t, ND, |s, v| { let e = s.pre(E { ty: u, v: v[0] }); let a = s.args.len(); s.push_arg(e); s.clone_(a, t, ND) });
         }
         let a = self.tuple(&l);
@@ -146,7 +146,7 @@ impl Fx<'_> {
         let ty = self.sh(ty);
         let (ps, ret) = match name {
             s::WNEG => (vec![ty], ty),
-            s::LEN => (vec![self.g.ptr_to(ty, REF)], t::USIZE),
+            s::LEN => (vec![self.ptr_to(ty, REF)], t::USIZE),
             s::AS_BYTES => (vec![t::STR | REF << 24], self.intern(Tk::Slice(t::U8)) | REF << 24),
             s::IS_NULL => (vec![ty], t::BOOL),
             _ => (vec![ty, ty], ty),
@@ -227,7 +227,7 @@ impl Fx<'_> {
         if !fits { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(x), self.tn(y))); }
         let x = self.sh(x);
         let cmp = (op::EQ..=op::GE).contains(&o);
-        let ptr = mods(x) != 0 && self.g.deref(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
+        let ptr = mods(x) != 0 && self.der(x).0 > MUTREF && self.cls(x) == Cls::Scalar || matches!(self.lk_any(x), Lt::FnPtr(_));
         if !(is_int(x) || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR)) || cmp && (x == t::CHAR || x == t::NEVER || ptr)) { fail(tk, format!("no such operation on type `{}`", self.tn(x))); }
         if !cmp && !self.unify(x, l[2]) { fail(tk, format!("mismatched types: expected `{}`, found `{}`", self.tn(l[2]), self.tn(x))); }
         true
@@ -243,7 +243,7 @@ impl Fx<'_> {
             if x.kind == 3 && x.drop == 0 && self.g.variants.slice(x.variants as usize, x.nvariants as usize).iter().all(|v| v.nfields == 0) { let (p, o) = self.place(e); let ty = self.tagty(a); let v = self.load(ty, p, o); return self.cast(E { ty, v: S(v) }, to); }
         }
         let e = self.decay(e);
-        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.cmode { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.g.deref(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
+        if let (Lt::FnPtr(_), S(r)) = (self.lk_any(e.ty), e.v) { if is_int(to) { if self.cmode { self.err("pointers cannot be cast to integers in constants"); } return E { ty: to, v: S(self.e1(op::CAST, to, r, t::USIZE)) }; } if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar { return E { ty: to, v: S(r) }; } }
         self.bad_cast(from, to)
     }
     /// Do arguments or the result of a C fn go where only its whole signature tells?
@@ -608,7 +608,7 @@ impl Fx<'_> {
             let ins = b.insts[i];
             macro_rules! known { ($r:expr) => { match rk($r) { TMP => taken[ri($r)], LOC => ltaken[ri($r)], _ => false } }; }
             // A reference used as a value: borrows its target again.
-            macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !known!(r) { let md = if let Step::Deref(t) = nodes[m.0 as usize - 1].step { if self.g.deref(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
+            macro_rules! val { ($r:expr) => { { let r = $r; let m = at!(r); if m.0 != 0 && !known!(r) { let md = if let Step::Deref(t) = nodes[m.0 as usize - 1].step { if self.der(t).0 == MUTREF { WRITE } else { READ } } else { READ }; used!(m, NONE, md); } } }; }
             match ins.op {
                 op::LOAD => {
                     let m = at!(ins.a);
@@ -617,7 +617,7 @@ impl Fx<'_> {
                     let m = (m.0, m.1.wrapping_add(ins.b), m.2);
                     // The length that belongs to the address just loaded.
                     if ty == t::USIZE && i != 0 { let q = b.insts[i - 1]; if q.op == op::LOAD && q.a == ins.a && q.b + self.g.pw == ins.b && mods(q.ty) != 0 && self.is_fat(q.ty) { im[i].2 = m.2; if ins.uses != 0 { used!(im[i - 1], NONE, READ); } continue; } }
-                    if mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); }
+                    if mods(ty) != 0 && self.der(ty).0 <= MUTREF { im[i] = (add(&mut nodes, Node { par: m.0 - 1, off: m.1, step: Step::Deref(ty) }), 0, m.2); }
                     else { im[i].2 = m.2; used!(m, ty, if peek[i] { READ } else { MOVE_ }); }
                 }
                 op::PADD => { let m = at!(ins.a); if m.0 != 0 { im[i] = (m.0, m.1.wrapping_add(ins.b), m.2); } }
@@ -760,7 +760,7 @@ impl Fx<'_> {
         } else if inner != NONE {
             let n = inner;
             let Step::Deref(t) = nodes[n as usize].step else { unreachable!() };
-            let (k, inner) = self.g.deref(t);
+            let (k, inner) = self.der(t);
             if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
         }
         (kind, Item { var, at, val, mode, reborrow: false })
@@ -834,12 +834,12 @@ impl Fx<'_> {
         let ty = self.sh(if it.at.ty == NONE { e.ty } else { it.at.ty });
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
         let r = self.rv(E { ty, v });
-        if self.incl && mods(ty) != 0 && self.g.deref(ty).0 <= MUTREF {
-            if let S(q) | F(q, _) = r.v { if it.reborrow { let i = self.g.deref(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
+        if self.incl && mods(ty) != 0 && self.der(ty).0 <= MUTREF {
+            if let S(q) | F(q, _) = r.v { if it.reborrow { let i = self.der(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
         }
         let f = field(self);
         self.put(Dst { p: f, off: 0 }, r);
-        if it.reborrow { let i = self.g.deref(ty).1; return self.g.ptr_to(i, m); }
+        if it.reborrow { let i = self.der(ty).1; return self.ptr_to(i, m); }
         ty
     }
 
@@ -852,7 +852,7 @@ impl Fx<'_> {
             if self.is_var(t) { fail(tk, "type annotations needed"); }
             if t == t::NEVER { continue; }
             let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
-            let thin = mods(t) != 0 && self.g.deref(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
+            let thin = mods(t) != 0 && self.der(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
             let ok = is_int(t) || t == t::BOOL || t == t::CHAR || ptr || en;
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
