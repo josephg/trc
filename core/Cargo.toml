@@ -5,6 +5,9 @@ edition = "2021"
 
 [workspace]
 
+[features]
+check = [] # generates code for every instance even if it is copied, and compares
+
 [profile.release]
 opt-level = 3
 lto = "fat"

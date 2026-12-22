@@ -298,7 +298,7 @@ impl Cg {
                 self.relocs.push(r);
             }
             self.stats.words += n;
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "check")]
             self.check_copy(g, k, ins, own, n);
             return;
         }
@@ -306,8 +306,8 @@ impl Cg {
         self.sigs.extend(&own.sig);
         self.seen[c] = Seen { g: [g0, self.sigs.len() as u32], ..self.fresh(g, k, ins, own) };
     }
-    /// Debug builds: the last `n` words, a copy, must be what codegen makes of the instance.
-    #[cfg(debug_assertions)]
+    /// `cargo build --features check`: the last `n` words, a copy, must be what codegen makes of the instance.
+    #[cfg(feature = "check")]
     fn check_copy(&mut self, g: &G, k: &Kept, ins: &Instance, own: &mut Own, n: usize) {
         let (c0, r0, s0) = (self.code.n, self.relocs.len(), self.sites.len());
         let x = self.fresh(g, k, ins, own);
