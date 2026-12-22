@@ -83,6 +83,8 @@ pub struct Fx<'g> {
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
     env: Vec<Bound>,
+    /// The trait whose impl the body is in: in scope there even if not imported.
+    own: u32,
     pending: Vec<Ob>,
     fuel: u32,
     plain: bool, // the next method lookup ignores traits
@@ -104,7 +106,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, p: 0, module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: vec![], ltl: vec![], vars: vec![], scope: vec![0; g.syms.count() + 1], undo: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            block_start: 0, last_call: 0, last_side: 0, dead: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
+            own: NONE, block_start: 0, last_call: 0, last_side: 0, dead: false, nostruct: false, safe: false, need_safe: false, cmode: false, nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512], ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: (NOREF, 0, NOREF), bind_base: 0, negs: vec![], late: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE, targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![], fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
     #[inline]
     fn cached(&self, owner: u32, sym: u32, ns: usize, f: impl FnOnce() -> Def) -> Def {
@@ -146,7 +148,7 @@ impl<'g> Fx<'g> {
     pub fn reset_sig(&mut self) { if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 { self.psc.clear(); self.half = false; } else { self.reset(); } }
     pub fn reset(&mut self) {
         self.b.clear(); self.lt.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear();
-        self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.env.clear(); self.pending.clear(); self.tq.clear(); self.plain = false;
+        self.pop_scope(0); self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.env.clear(); self.own = NONE; self.pending.clear(); self.tq.clear(); self.plain = false;
         self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.nostruct = false; self.need_safe = false; self.cmode = false; self.tagc = (NOREF, 0, NOREF); self.bind_base = 0;
     }
 
@@ -1409,7 +1411,7 @@ impl<'g> Fx<'g> {
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env { return self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2); }
-        if tr > CLONE && self.lookup(self.module, SCOPE | tr, 0) == 0 { return false; }
+        if tr > CLONE && tr != self.own && self.lookup(self.module, SCOPE | tr, 0) == 0 { return false; }
         let (l, m) = (self.ltl.len(), self.lt.len());
         let a = self.fresh(self.g.traits[tr as usize].np);
         self.ltl[a as usize] = x;
@@ -2524,7 +2526,7 @@ impl<'g> Fx<'g> {
         let fun = g.fns[f];
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fun.ret);
         if fun.np != 0 { self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); }
-        if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(&fun); } self.assume_fn(&fun); }
+        if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.own = g.timpls[(fun.tr & !IMPLF) as usize].tr; self.check_impl_fn(&fun); } self.assume_fn(&fun); }
         if self.cls(fun.ret) == Cls::Agg {
             let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); self.rdst = Dst { p: self.b.sret, off: 0 };
             if self.is_param(fun.ret) { self.gret = self.b.sret; self.rdst = self.memlocal(fun.ret); }
