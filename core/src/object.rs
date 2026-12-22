@@ -5,7 +5,7 @@ use super::*;
 
 /// What a slot of a vtable behind the first three holds.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Slot { /** A fn of the trait, for these arguments of it. */ Fn(u32, Ty), /** The vtable of a supertrait. */ Up(Bound) }
+pub enum Slot { /** A fn of the trait, for these arguments of it. */ Fn(u32, Ty), /** The vtable of a supertrait. */ Up(Bound), /** What a call does: for these arguments of `FnOnce`, or of `FnMut` and `Fn`. */ Call(u32, Ty) }
 
 impl G {
     /// Does the program have such types?
@@ -100,6 +100,7 @@ impl G {
                 go(g, s, on, out);
                 if !std::mem::take(&mut first) && !out.contains(&Slot::Up(s)) { out.push(Slot::Up(s)); }
             }
+            if b.tr == FNONCE || b.tr == FNMUT { out.push(Slot::Call(b.tr, b.args)); }
             for f in x.f0..x.f0 + x.nf { if g.has_slot(f) { out.push(Slot::Fn(f, b.args)); } }
         }
         let mut out = vec![];
@@ -113,6 +114,25 @@ impl G {
         let tr = self.fns[f as usize].tr - 1;
         let args = self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]);
         match self.slots(b).iter().position(|s| *s == Slot::Fn(f, args)) { Some(i) => i as u32 + 3, None => fail(self.fns[f as usize].sig, format!("the method `{}` cannot be invoked on a trait object", self.name(self.fns[f as usize].name))) }
+    }
+    /// How `dyn` type `t` can be called: as `callable`.
+    #[cold]
+    pub fn dyn_call(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
+        let l = self.dyn_bounds(t);
+        for tr in [FN, FNMUT, FNONCE] {
+            let Some(b) = l.iter().find(|b| b.tr == tr) else { continue };
+            let r = l.iter().find_map(|x| if x.tr == BIND | OUTPUT { let (a, r) = self.pair(x.args); (a == b.args).then_some(r) } else { None })?;
+            return Some(((tr - FNONCE) as u8 + 1, self.pair(b.args).1, r));
+        }
+        None
+    }
+    /// The slot for calls of `dyn` type `t`, by reference.
+    pub fn call_slot(&self, t: Ty) -> u32 { self.slots(self.dyn_ref(t, t).unwrap()).iter().position(|s| matches!(s, Slot::Call(FNMUT, _))).unwrap() as u32 + 3 }
+    /// The code to call a value of type `t` by its address, and if `once` to drop it.
+    fn shared(&self, t: Ty, once: bool, depth: u32) -> u32 {
+        let direct = mods(t) == 0 && matches!(self.tys[t as usize], Tk::Closure(c, _) if { let c = &self.clos[c as usize]; c.ncaps != 0 && (!once || c.kind == 1 || !self.needs_drop(t)) });
+        if direct { return self.code_of(t, depth); }
+        RINST | self.instance(if once { FONCE } else { FSHIM }, self.intern_tuple(&[t]), depth)
     }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
@@ -136,6 +156,7 @@ impl G {
             let o = match *s {
                 Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }
                 Slot::Up(b) => self.vtable_for(t, Some(b), depth + 1),
+                Slot::Call(tr, _) => self.fn_obj(self.shared(t, tr == FNONCE, depth + 1)),
             };
             relocs.push((((3 + i) * pw) as u32, o, 0));
         }
@@ -262,11 +283,42 @@ impl Fx<'_> {
     pub(super) fn pass_on(&mut self, f: usize, ptys: &[Ty], pls: Vec<V>) {
         self.uns = true;
         let base = self.args.len();
-        for (t, v) in ptys.iter().zip(&pls) { if self.cls(*t) == Cls::Agg { let L(p, _) = *v else { unreachable!() }; self.push_mem(p, *t); } else { let e = self.rv(E::new(*t, *v)); self.push_arg(e); } }
+        self.pass_args(ptys, &pls);
         let gv = self.ltl.len() as u32;
         self.ltl.extend((0..self.g.fns[f].np as u32).map(|i| t::PARAM0 + i));
         let d = self.rdst;
         let e = self.call_end(f, base, d, gv, NONE);
+        if !self.dead { self.ret_(e); }
+        self.pls = pls;
+        self.finish()
+    }
+    fn pass_args(&mut self, ptys: &[Ty], pls: &[V]) {
+        for (t, v) in ptys.iter().zip(pls) { if self.cls(*t) == Cls::Agg { let L(p, _) = *v else { unreachable!() }; self.push_mem(p, *t); } else { let e = self.rv(E::new(*t, *v)); self.push_arg(e); } }
+    }
+    /// The body of `FSHIM` or, if `once`, of `FONCE` for the callable type `t`.
+    #[cold]
+    pub fn shim(&mut self, once: bool, t: Ty) { self.retry(|s| s.shim_body(once, t)) }
+    fn shim_body(&mut self, once: bool, t: Ty) {
+        let g = self.g;
+        self.reset();
+        self.late.clear(); self.fast = crate::load::X0;
+        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
+        let Some((_, ps, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        let l = [&[t::USIZE], g.tuple_of(ps)].concat();
+        (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
+        let pls = self.params(&l, ret, false);
+        let base = self.args.len();
+        let Var(me) = pls[0] else { unreachable!() };
+        let me = mk(LOC, me);
+        // Through references as far as they go; the last step finds the object, if it is one.
+        let (mut at, mut u) = (E::new(t, L(me, 0)), t);
+        while mods(u) != 0 { at = self.deref(at); u = g.deref(u).1; }
+        let f = match at.v() { F(p, m) => { let t0 = self.pos(); self.args.push((p, t0)); self.args.push((m, t0)); FCALLM } _ => { let S(p) = self.addr_of(at) else { unreachable!() }; let t0 = self.pos(); self.args.push((p, t0)); FCALL } };
+        self.pass_args(&l[1..], &pls[1..]);
+        self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
+        let d = self.rdst;
+        let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()

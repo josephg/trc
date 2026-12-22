@@ -126,17 +126,19 @@ pub const BIND: u32 = 1 << 30;
 pub const COPY: u32 = 0; pub const CLONE: u32 = 1; pub const FCLONE: u32 = 0; pub const HAND: u32 = 2;
 /// `FnOnce<Args>`, `FnMut<Args>` and `Fn<Args>`, with `FnOnce::Output`; the number of such traits.
 pub const FNONCE: u32 = 2; pub const FNMUT: u32 = 3; pub const FN: u32 = 4; pub const DROP: u32 = 5; pub const NBT: u32 = 6; pub const OUTPUT: u32 = 0;
-/// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or a fn pointer (`FPTR`), and
+/// Calls of values, see `Fx::call_val`: the first argument is the address of the callee (`FCALL`), or this and its metadata (`FCALLM`), or a fn pointer (`FPTR`), and
 /// the only type argument its type. Number of fns that are not in the source.
-pub const FCALL: u32 = 1; pub const FPTR: u32 = 2;
+pub const FCALL: u32 = 1; pub const FCALLM: u32 = 2; pub const FPTR: u32 = 3;
 /// `Drop::drop`. As an instance, for a type instead of arguments: what drops a value of that type.
-pub const FDROP: u32 = 3;
+pub const FDROP: u32 = 4;
 /// The same for a value at an address that is not aligned for it, in or as a field of something packed: moves it to one that is.
-pub const FMOVED: u32 = 4;
+pub const FMOVED: u32 = 5;
 /// Of a value with metadata: its size and its alignment, given the metadata, and what drops it, given its address too. See `Fx::with_meta`.
-pub const FSIZE: u32 = 5; pub const FALIGN: u32 = 6; pub const FDROPM: u32 = 7;
+pub const FSIZE: u32 = 6; pub const FALIGN: u32 = 7; pub const FDROPM: u32 = 8;
+/// A callable type's code for those who know nothing of it: called with the address of the value and the arguments. `FONCE` drops the value too. See `Fx::shim`.
+pub const FSHIM: u32 = 9; pub const FONCE: u32 = 10;
 /// The first of the routines of the runtime, which are as generic fns that do not use their parameter.
-pub const FRT: u32 = 8; pub const NBF: u32 = FRT + crate::routines::N;
+pub const FRT: u32 = 11; pub const NBF: u32 = FRT + crate::routines::N;
 /// In `Instance::f`: a closure. In `Reloc::target`: a generic instance.
 pub const CLOF: u32 = 1 << 31; pub const RINST: u32 = 1 << 29;
 /// Those that the compiler knows. Others with `#[rustc_intrinsic]` are what their bodies say.
@@ -691,6 +693,7 @@ impl G {
             Tk::FnPtr(l) => { let (p, r, _) = self.ptr_sig(l); if marks(self.tuple_of(l)).1 != 0 { return None; } Some((3, self.intern_tuple(p), r)) }
             Tk::FnDef(f, a) => { let f = &self.fns[f as usize]; if f.cabi || f.unsaf { return None; } let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(f.params as usize, f.nparams as usize).iter().map(|t| self.subst(*t, a)).collect(); Some((3, self.intern_tuple(&l), self.subst(f.ret, a))) }
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); Some((c.kind, self.subst(c.params, a), self.subst(c.ret, a))) }
+            Tk::Dyn(..) => self.dyn_call(t),
             _ => None,
         }
     }
