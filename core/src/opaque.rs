@@ -34,12 +34,12 @@ impl Fx<'_> {
         let g = self.g;
         let (me, it) = if ret {
             let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect();
-            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }]);
+            let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: start, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }]);
             self.chain.1 = it + 1;
             (g.intern(Tk::Proj(it, g.intern_tuple(&l))), it)
         } else { self.psc.push((NONAME, t::PARAM0 + n, 0)); (t::PARAM0 + n, 0) };
         self.p = start + 1;
-        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
+        if !matches!(self.t() & 63, k::IDENT | k::KW | k::PATH | k::LP | k::LB | k::ODD | k::LIFE | k::NTO) { self.err("at least one trait must be specified"); }
         let binds = std::mem::take(&mut self.binds);
         self.impls = at | NEST;
         let mut l = vec![];
@@ -195,7 +195,7 @@ impl Fx<'_> {
         let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        for s in g.bounds.slice(t.b0 as usize, t.ns as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
+        for s in g.bounds.slice(t.b0 as usize, t.na as usize) { let args = self.inst(s.args, gv); self.assume(Bound { tr: s.tr, args }); }
     }
     /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their bounds.
     #[cold]

@@ -159,7 +159,7 @@ impl Fx<'_> {
                         seen.push(i);
                         if self.g.tok(a + 1) == k::COLON { a += 2; } else if a + 1 != b { self.err("expected `,`"); }
                     }
-                    self.see_field(&self.g.fields[(fields + i) as usize], a);
+                    self.see_field(&self.g.fields[(fields + i) as usize], if self.g.tok(a - 1) == k::COLON { a - 2 } else { a });
                     let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
                     self.p = a;
                     self.take_apart(E::new(ft, L(fp, fo)), b, out);

@@ -13,7 +13,12 @@ fn evaluator(g: &'static G) -> Box<Fx<'static>> { POOL.with(|p| p.borrow_mut().p
 struct Cv { v: i64, obj: u32, un: u8 /* a bit for each byte that is not set */ } // obj: 0 none, else local object + 1; objects >= GLOB are global
 const GLOB: u32 = 1 << 30;
 #[derive(Default)]
-struct Mem { bytes: Vec<u8>, unset: Vec<bool> /* of each byte */, relocs: Vec<(u32, Cv)>, align: u32, id: u32 }
+struct Mem { bytes: Vec<u8>, unset: Vec<bool> /* of each byte */, relocs: Vec<(u32, Cv)> /* in the order of places */, align: u32, id: u32 }
+impl Mem { fn reloc(&self, at: usize) -> Result<usize, usize> { if self.relocs.last().is_none_or(|r| (r.0 as usize) < at) { Err(self.relocs.len()) } else { self.relocs.binary_search_by_key(&at, |r| r.0 as usize) } }
+    /** Which addresses have a byte in the `n` from `at` on. */ fn relocs_in(&self, at: usize, n: usize, pw: usize) -> std::ops::Range<usize> {
+        if self.relocs.last().is_none_or(|r| r.0 as usize + pw <= at) { let e = self.relocs.len(); return e..e; }
+        self.relocs.partition_point(|r| r.0 as usize + pw <= at)..self.relocs.partition_point(|r| (r.0 as usize) < at + n)
+    } }
 
 thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 struct Held<'g>(#[allow(dead_code)] std::sync::MutexGuard<'g, ()>);
@@ -76,7 +81,7 @@ pub fn eval(g: &G, c: usize) {
     let ty = kc.ty;
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
-        if mods(ty) == 0 && (ty == t::STR || matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
+        if g.no_size(ty) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
         kc.obj = g.obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true });
         g.cells.lock().unwrap().push((kc.obj, c as u32));
     }
@@ -112,7 +117,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
         if lent && holds(g, t, o, off) & 1 != 0 { fail(tk, "interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
         if mods(t) != 0 {
             let (k, to) = g.deref(t);
-            let Some(r) = ob.relocs.iter().find(|r| r.0 == off) else { continue };
+            let Some(r) = ob.reloc(off as usize) else { continue };
             let x = unsafe { &*g.objs[r.1 as usize] };
             if x.own != NONE { continue; }
             if kind != 2 && (k == MUTREF || k == MPTR) { fail(tk, "mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed"); }
@@ -140,49 +145,47 @@ fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) { if ty >= t::NPRIM || ty == t::BOO
 fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
     // What is behind an address without anything there: of size 0.
     let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
-    let (mut todo, mut seen) = (vec![(ty, o, 0u32, false)], std::collections::HashSet::new());
-    // `loose`: in a `ManuallyDrop`, where a reference may be to what is gone.
-    while let Some((t, ob, off, loose)) = todo.pop() {
+    let (mut todo, mut seen) = (vec![(ty, o, 0u32, false, 0u64)], std::collections::HashSet::new());
+    // `loose`: in a `ManuallyDrop`, where a reference may be to what is gone. `n`: the length of what has no size of its own.
+    while let Some((t, ob, off, loose, n)) = todo.pop() {
         let bad = |m: &str| -> ! { fail(tk, format!("constructing invalid value of type `{}`: encountered {m}", g.tyname(t))) };
-        let unset = |n: u32, what: &str| if !ob.unset.is_empty() && ob.unset.iter().any(|r| r.0 < off + n && off < r.1) { bad(&format!("uninitialized memory, but expected {what}")) };
+        let unset = |n: u32, what: &str| if ob.is_unset(off, n) { bad(&format!("uninitialized memory, but expected {what}")) };
         let word = |off: u32, n: u32| { let mut x = [0; 8]; x[..n as usize].copy_from_slice(&ob.bytes[off as usize..(off + n) as usize]); u64::from_le_bytes(x) };
-        let rel = |off: u32| ob.relocs.iter().find(|r| r.0 == off);
+        let rel = |off: u32| ob.reloc(off as usize);
         if mods(t) != 0 {
             let ((k, to), pw) = (g.deref(t), g.pw);
             let fat = g.is_fat(t);
             unset(if fat { 2 * pw } else { pw }, "a pointer");
             if fat && rel(off + pw).is_some() { bad("a pointer, but expected a length"); }
             if k != REF && k != MUTREF { continue; }
-            let slice = if let (0, Tk::Slice(el)) = (mods(to), g.tys[(to & BASE) as usize]) { Some(el) } else if to == t::STR { Some(t::U8) } else { None };
-            let n = if fat { word(off + pw, pw) } else { 1 };
-            let l = g.layout(slice.unwrap_or(to));
-            let size = n as u128 * l.size as u128;
+            let (n, open) = if fat { (word(off + pw, pw), g.no_size(to)) } else { (0, false) };
+            // As in `about`: a length has a meaning only for what has no size.
+            let align = g.about(intr::ALIGN as u32, to) as u32;
+            let size = if open { (g.about(intr::PER as u32, to) as u128 * n as u128 + g.about(intr::FIXED as u32, to) as u128).next_multiple_of(align.max(1) as u128) } else { g.layout(to).size as u128 };
             if size >= 1 << (8 * pw - 1) { bad("invalid reference metadata: slice is bigger than largest supported object"); }
             let Some(&(_, x, at)) = rel(off) else {
-                match word(off, pw) { 0 => bad("a null reference"), v if size != 0 && !loose => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % l.align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if n != 0 && size == 0 { todo.push((slice.unwrap_or(to), &none, 0, false)); } continue } }
+                match word(off, pw) { 0 => bad("a null reference"), v if size != 0 && !loose => bad(&format!("a dangling reference ({v:#x} has no provenance)")), v if v % align.max(1) as u64 != 0 => bad("an unaligned reference"), _ => { if size == 0 { todo.push((to, &none, 0, false, n)); } continue } }
             };
             let to_ob = unsafe { &*g.objs[x as usize] };
             // A static may not have its value yet, and is checked for itself.
             if to_ob.own != NONE || loose { continue; }
             if at as u128 + size > to_ob.bytes.len() as u128 { bad("a dangling reference (going beyond the bounds of its allocation)"); }
-            if at % l.align.max(1) as u32 != 0 { bad("an unaligned reference"); }
-            if size == 0 { if n != 0 && to != t::STR { todo.push((slice.unwrap_or(to), &none, 0, false)); } continue; }
-            if !seen.insert((x, at, to, n)) { continue; }
-            if to == t::STR {
-                if to_ob.unset.iter().any(|r| r.0 < at + n as u32 && at < r.1) { bad("uninitialized data in str"); }
-            } else if let Some(el) = slice { if !numbers(g, el, to_ob) { for i in 0..n as u32 { todo.push((el, to_ob, at + i * l.size, false)); } } } else { todo.push((to, to_ob, at, false)); }
+            if at % align.max(1) != 0 { bad("an unaligned reference"); }
+            if size == 0 { todo.push((to, &none, 0, false, n)); } else if seen.insert((x, at, to, n)) { todo.push((to, to_ob, at, false, n)); }
             continue;
         }
         match t {
-            t::UNIT | t::STR => continue,
+            t::UNIT => continue,
+            t::STR => { if ob.is_unset(off, n as u32) { bad("uninitialized data in str"); } continue; }
             t::NEVER => bad("a value of the never type `!`"),
             t::BOOL => { unset(1, "a boolean"); let v = word(off, 1); if v > 1 { bad(&format!("{v:#04x}, but expected a boolean")); } continue; }
             t::CHAR => { unset(4, "a unicode scalar value"); let v = word(off, 4); if char::from_u32(v as u32).is_none() { bad(&format!("{v:#010x}, but expected a valid unicode scalar value (in `0..=0x10FFFF` but not in `0xD800..=0xDFFF`)")); } continue; }
-            _ if t < t::NPRIM => { let n = g.layout(t).size; unset(n, "a number"); if ob.relocs.iter().any(|r| r.0 < off + n && off < r.0 + g.pw) { fail(tk, "unable to turn pointer into integer"); } continue; }
+            _ if t < t::NPRIM => { let n = g.layout(t).size; unset(n, "a number"); if ob.relocs.get(ob.relocs.partition_point(|r| r.0 + g.pw <= off)).is_some_and(|r| r.0 < off + n) { fail(tk, "unable to turn pointer into integer"); } continue; }
             _ => {}
         }
         match g.tys[t as usize] {
-            Tk::Array(el, n) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n } { todo.push((el, ob, off + i * z, loose)); } } }
+            Tk::Array(el, n) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n } { todo.push((el, ob, off + i * z, loose, 0)); } } }
+            Tk::Slice(el) => { let z = g.layout(el).size; if n != 0 && !numbers(g, el, ob) { for i in 0..if z == 0 { 1 } else { n as u32 } { todo.push((el, ob, off + i * z, loose, 0)); } } }
             Tk::FnPtr(_) => { unset(g.pw, "a function pointer"); if rel(off).is_none() { let v = word(off, g.pw); bad(&if v == 0 { "a null function pointer".into() } else { format!("{v:#x}, but expected a function pointer") }); } }
             _ if g.is_union(t) => {}
             Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => {}
@@ -193,14 +196,14 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                         // The tag may be in a field, where an address says one of them as well.
                         let is = g.variant_of(t, |at, k| {
                             let (at, n) = (off + at, 1 << (k & 3));
-                            if ob.unset.iter().any(|r| r.0 < at + n && at < r.1) { bad("uninitialized memory, but expected a valid enum tag"); }
+                            if ob.is_unset(at, n) { bad("uninitialized memory, but expected a valid enum tag"); }
                             if rel(at).is_some() { None } else { Some(wrap(word(at, n) as i64, k)) }
                         });
                         if is.is_none() { bad("no valid enum tag"); }
                     }
                 }
                 let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize]);
-                for (ft, at) in live(g, t, ob, off) { todo.push((ft, ob, at, loose)); }
+                for (ft, at) in live(g, t, ob, off) { todo.push((ft, ob, at, loose, n)); }
             }
         }
     }
@@ -209,27 +212,24 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
 fn numbers(g: &G, t: Ty, ob: &Obj) -> bool { ob.unset.is_empty() && ob.relocs.is_empty() && mods(t) == 0 && match t { t::NEVER | t::BOOL | t::CHAR | t::STR => false, _ => t < t::NPRIM || matches!(g.tys[t as usize], Tk::Array(e, _) if numbers(g, e, ob)) } }
 /// The types and places of the fields that the value of type `t` at `off` in `ob` has, of an enum those of its variant.
 fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
-    let is = if g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants > 1) { g.variant_of(t, |at, k| { let at = off + at; if ob.relocs.iter().any(|r| r.0 == at) { return None; } let n = 1usize << (k & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[at as usize..at as usize + n]); Some(wrap(i64::from_le_bytes(x), k)) }) } else { None };
+    let is = if g.adt(t).is_some_and(|a| a.kind == 3 && a.nvariants > 1) { g.variant_of(t, |at, k| { let at = off + at; if ob.reloc(at as usize).is_some() { return None; } let n = 1usize << (k & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[at as usize..at as usize + n]); Some(wrap(i64::from_le_bytes(x), k)) }) } else { None };
     g.all_fields(t).into_iter().filter(|f| f.0 == NONE || is.is_none_or(|x| x == f.0)).map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32)).collect()
 }
 /// What is in the value of type `ty` at `off` in `o`, not what its type allows: 1 an `UnsafeCell`, 2 something that needs drop. If neither, all uses can share it: `&NONE` is `'static`,
 /// also of an `Option<Cell<_>>`. rustc looks at the expressions instead and knows less, but where it differs nobody can tell.
-fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 {
-    let may = |t| g.cells(t) as u8 | (g.has_glue(t) as u8) << 1;
-    let ob = unsafe { &*g.objs[o as usize] };
-    let (mut r, mut todo) = (0, vec![(ty, off)]);
-    while let Some((t, off)) = todo.pop() {
-        let m = may(t);
-        if m & !r == 0 { continue; }
-        match g.tys[t as usize] {
-            Tk::Array(el, n) => { let z = g.layout(el).size; todo.extend((0..n as u32).map(|i| (el, off + i * z))); }
-            Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => r |= m,
-            _ if g.is_union(t) => r |= m,
-            Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => { r |= 1; todo.extend(live(g, t, ob, off)); }
-            _ => { if g.adt(t).is_some_and(|a| a.drop != 0) { r |= 2; } todo.extend(live(g, t, ob, off)); }
-        }
+fn holds(g: &G, ty: Ty, o: u32, off: u32) -> u8 { let mut r = 0; seek(g, ty, unsafe { &*g.objs[o as usize] }, off, &mut r); r }
+fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
+    let m = g.cells(t) as u8 | (g.has_glue(t) as u8) << 1;
+    if m & !*r == 0 { return; }
+    match g.tys[t as usize] {
+        // What an element holds is decided by its bytes and addresses (a niche may be in one), so one like that before it, without any, is not looked at.
+        Tk::Array(el, n) => { let z = g.layout(el).size as usize; let at = |i: usize| off as usize + i * z; for i in 0..(if z == 0 { n.min(1) } else { n }) as usize { if i == 0 || ob.bytes[at(i)..at(i + 1)] != ob.bytes[at(i - 1)..at(i)] || ob.relocs.get(ob.relocs.partition_point(|x| (x.0 as usize) < at(i - 1))).is_some_and(|x| (x.0 as usize) < at(i + 1)) { seek(g, el, ob, at(i) as u32, r); if m & !*r == 0 { return; } } } return; }
+        Tk::App(a, ..) if a == g.lang[La::MAYBE_UNINIT as usize] => { *r |= m; return; }
+        _ if g.is_union(t) => { *r |= m; return; }
+        Tk::App(a, ..) if a == g.lang[La::UNSAFE_CELL as usize] => *r |= 1,
+        _ => if g.adt(t).is_some_and(|a| a.drop != 0) { *r |= 2; }
     }
-    r
+    for (ft, at) in live(g, t, ob, off) { seek(g, ft, ob, at, r); }
 }
 /// The object of a static, for its address: it need not have a value yet.
 fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
@@ -343,7 +343,10 @@ fn read_fields(g: &G, adt: u32) {
             if a.gt == 0 { fx.reset_sig(); }
             (fx.p, fx.module, fx.self_ty) = (p, a.module, if a.gt == 0 { a.ty } else { fx.self_ty });
             let ty = fx.ty_unsized();
-            if fx.unsized_(ty) { if a.kind != 3 && fx.p + 1 >= end { fail(p, "unsupported: field of an unsized type"); } fx.no_size(ty, p); }
+            // What a struct of another type ends in is known with its fields.
+            let last = a.kind != 3 && (fx.p >= end || fx.p + 1 >= end);
+            if let (true, 0, Tk::App(d, ..) | Tk::Struct(d)) = (ty >= t::NPRIM && ty & LOCAL == 0, mods(ty), if mods(ty) == 0 && ty & LOCAL == 0 { g.tys[ty as usize] } else { Tk::Prim }) { if g.adts[d as usize].state == 0 && g.adts[d as usize].kind != 3 { self::fields(g, d); } }
+            if !last && fx.unsized_(ty) { fx.no_size(ty, p); }
             if ty.wrapping_sub(t::PARAM0) < t::NPARAM && (a.kind == 3 || fx.p + 1 < end) && fx.relaxed(adt, ty - t::PARAM0) && !g.asks_size(ty, g.bounds.slice(a.b0 as usize, a.nb as usize)) { fx.no_size(ty, p); }
             if kind == 0 && l[first..].iter().any(|f| f.name == name) { fail(p - 2, "field is already declared"); }
             let leak = g.hidden(ty, if a.kind == 3 { a.vis } else { vis }).is_some();
@@ -368,9 +371,23 @@ fn read_fields(g: &G, adt: u32) {
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
+    if let (true, Some(f)) = (a.kind != 3, l.last()) { x.tail = tail(g, &a, adt, f.ty, &fx); }
     if a.kind == 3 { for v in a.variants..a.variants + a.nvariants { g.variants.at(v as usize).fields += f0; } }
     x.state = 2;
     POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// What a struct ends in whose last field has type `t`: see `Adt::tail`.
+fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
+    loop {
+        if mods(t) != 0 || t < t::STR || t & LOCAL != 0 { return t::UNIT; }
+        match g.tys[t as usize] {
+            _ if t == t::STR => return t,
+            Tk::Slice(_) => return t,
+            Tk::Param(i) => return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
+            Tk::Proj(..) => return if g.open_proj(t) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
+            _ => t = g.tail_type(t),
+        }
+    }
 }
 /// Enters the scope of a const and reads its type.
 fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
@@ -534,15 +551,15 @@ impl Vm<'_> {
             let o = object(self.g, p.obj - GLOB, || self.tok(), self.stat);
             un = 0;
             for &(a, e) in &o.unset[o.unset.partition_point(|r| r.1 as usize <= at)..] { if a as usize >= at + n { break; } for i in (a as usize).max(at)..(e as usize).min(at + n) { un |= 1 << (i - at); } }
-            rel = o.relocs.iter().find(|r| r.0 as usize == at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64, un: 0 });
-            part = !o.relocs.is_empty() && o.relocs.iter().any(|r| (r.0 as usize) < at + n && at < r.0 as usize + pw);
+            rel = o.reloc(at).map(|r| Cv { obj: GLOB + r.1, v: r.2 as i64, un: 0 });
+            part = { let i = o.relocs.partition_point(|r| r.0 as usize + pw <= at); o.relocs.get(i).is_some_and(|r| (r.0 as usize) < at + n) };
             &o.bytes
         } else if p.obj != 0 {
             let Some(m) = self.mem.get(p.obj as usize - 1) else { self.bad("a dangling pointer is used in a constant") };
             un = 0;
             for (i, u) in m.unset.iter().skip(at).take(n).enumerate() { un |= (*u as u8) << i; }
-            rel = m.relocs.iter().rev().find(|r| r.0 as usize == at).map(|r| r.1);
-            part = !m.relocs.is_empty() && m.relocs.iter().any(|r| (r.0 as usize) < at + n && at < r.0 as usize + pw);
+            rel = m.reloc(at).ok().map(|i| m.relocs[i].1);
+            part = { let r = m.relocs_in(at, n, pw); r.start != r.end };
             &m.bytes
         } else { self.bad("invalid constant expression") };
         if n == pw { if let Some(r) = rel { return r; } }
@@ -565,20 +582,22 @@ impl Vm<'_> {
         let pw = self.g.pw as usize;
         let m = &mut self.mem[p.obj as usize - 1];
         // What is left of a pointer is worth nothing.
-        if !m.relocs.is_empty() { let unset = &mut m.unset; m.relocs.retain(|r| { let r = r.0 as usize; let hit = r < at + n && at < r + pw; if hit { unset[r..r + pw].fill(true); } !hit }); }
+        let l = m.relocs_in(at, n, pw);
+        if l.start != l.end { for r in m.relocs.drain(l) { let r = r.0 as usize; m.unset[r..r + pw].fill(true); } }
         (m, at)
     }
     fn put(&mut self, p: Cv, off: usize, n: usize, v: Cv) {
         let (m, at) = self.room(p, off, n);
         m.bytes[at..at + n].copy_from_slice(&v.v.to_le_bytes()[..n]);
         for i in 0..n { m.unset[at + i] = v.un >> i & 1 != 0; }
-        if v.obj != 0 { m.relocs.push((at as u32, v)); }
+        // `room` has taken away what was there.
+        if v.obj != 0 { let i = m.relocs_in(at, 0, 0).start; m.relocs.insert(i, (at as u32, v)); }
     }
     fn zero(&mut self, p: Cv, n: usize) { let (m, at) = self.room(p, 0, n); m.bytes[at..at + n].fill(0); m.unset[at..at + n].fill(false); }
     #[cold]
     fn unset(&self) -> ! { self.bad("using uninitialized data, but this operation requires initialized memory") }
     /// Is there an address at `off`? Of a type with less alignment than that.
-    fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).relocs.iter().any(|r| r.0 as usize == at) } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.relocs.iter().any(|r| r.0 as usize == at)) } }
+    fn relocated(&self, p: Cv, off: usize) -> bool { let at = p.v as usize + off; if p.obj >= GLOB { object(self.g, p.obj - GLOB, || self.tok(), self.stat).reloc(at).is_some() } else { p.obj != 0 && self.mem.get(p.obj as usize - 1).is_some_and(|m| m.reloc(at).is_ok()) } }
     /// Copies a value of type `ty` to `n` places, one after the other.
     fn copy(&mut self, mut d: Cv, src: Cv, ty: Ty, n: u32) {
         let l = self.g.layout(ty);

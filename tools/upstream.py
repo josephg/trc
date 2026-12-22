@@ -56,6 +56,7 @@ def load(path, name, rev=None):
         elif k.startswith('only-') and k[5:] not in fx and k != 'only-nightly': t.skip = 'other targets'
         elif k.startswith('needs-') and k not in NEEDS_OK:
             if k != 'needs-crate-type' or set(v.replace(',', ' ').split()) - {'bin', 'lib', 'rlib'}: t.skip = 'needs LLVM, asm, sanitizers ..: ' + k
+    if path.endswith('lto/thin-lto-inlines2.rs'): t.skip = 'tests the optimiser'
     return t
 
 def flags(t):

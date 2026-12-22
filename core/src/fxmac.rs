@@ -33,7 +33,7 @@ impl<'g> Fx<'g> {
         loop {
             let id = if w == 0 { Some(sym) } else { self.hy.get(&(sym, w)).copied() };
             if let Some(id) = id { let v = match self.undo[at..].iter().find(|u| u.0 == id) { Some(u) => u.1, None => self.scope[id as usize] }; if v != 0 { return v; } }
-            if w == 0 { return 0; }
+            if w == 0 || sym as usize >= *g.nsym && g.sidew(w & !CTX) & CTX == 0 { return 0; }
             let l = self.x.def_of(w & !CTX);
             if l == GLOBAL { return 0; }
             at = at.min(self.x.locals[l as usize].undo as usize);
@@ -299,7 +299,7 @@ impl<'g> Fx<'g> {
         }
         if used.contains(&false) { fail(tk, "argument never used by the format string"); }
     }
-    fn scope_named(&self, sym: u32, q: u32) -> u32 { if self.g.ctx(q) == 0 { self.scope[sym as usize] } else { self.hy.get(&(sym, self.g.ctx(q))).map_or(0, |id| self.scope[*id as usize]) } }
+    fn scope_named(&self, sym: u32, q: u32) -> u32 { if self.g.ctx(q) == 0 { if sym as usize >= *self.g.nsym { 0 } else { self.scope[sym as usize] } } else { self.hy.get(&(sym, self.g.ctx(q))).map_or(0, |id| self.scope[*id as usize]) } }
     fn printable(&mut self, ty: Ty, debug: bool, kind: Option<char>, tk: u32) {
         let mut t = self.sh(ty);
         while mods(t) != 0 {

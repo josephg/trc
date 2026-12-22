@@ -2,8 +2,8 @@
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
 pub mod ops {
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
-        #[lang = $l] pub trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
-        #[lang = $L] pub trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
+        #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
+        #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
         $(
             impl $T for $t { type Output = $t; #[inline] fn $f(self, rhs: $t) -> $t { self $o rhs } }
             impl $T<&$t> for $t { type Output = $t; #[inline] fn $f(self, rhs: &$t) -> $t { self $o *rhs } }
@@ -25,28 +25,31 @@ pub mod ops {
         "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
     // Their methods are not there yet: calls are made by the compiler.
-    #[lang = "fn_once"] pub trait FnOnce<Args> { type Output; }
-    #[lang = "fn_mut"] pub trait FnMut<Args>: FnOnce<Args> {}
-    #[lang = "fn"] pub trait Fn<Args>: FnMut<Args> {}
+    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
+    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
+    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
-    #[lang = "drop"] pub trait Drop { fn drop(&mut self); }
-    #[lang = "neg"] pub trait Neg { type Output; fn neg(self) -> Self::Output; }
-    #[lang = "not"] pub trait Not { type Output; fn not(self) -> Self::Output; }
+    #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
+    #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
+    #[lang = "not"] pub const trait Not { type Output; fn not(self) -> Self::Output; }
     macro_rules! unary { ($($T:ident $f:ident $o:tt [$($t:ty)*])*) => { $($(
         impl $T for $t { type Output = $t; #[inline] fn $f(self) -> $t { $o self } }
         impl $T for &$t { type Output = $t; #[inline] fn $f(self) -> $t { $o *self } } )*)* } }
     unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
-    #[lang = "index"] pub trait Index<Idx> { type Output; fn index(&self, index: Idx) -> &Self::Output; }
-    #[lang = "index_mut"] pub trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
+    #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
+    #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
     // The compiler knows `a[i]` and `a[i..j]`. These are for ranges that are values.
     macro_rules! index { ($($t:ty, $r:ident => $i:expr;)*) => { $(
         impl<T> Index<$t> for [T] { type Output = [T]; #[inline] fn index(&self, $r: $t) -> &[T] { &self[$i] } }
         impl<T> IndexMut<$t> for [T] { #[inline] fn index_mut(&mut self, $r: $t) -> &mut [T] { &mut self[$i] } }
     )* } }
     index! { Range<usize>, r => r.start..r.end; RangeTo<usize>, r => ..r.end; RangeFrom<usize>, r => r.start..; RangeInclusive<usize>, r => r.start + r.exhausted as usize..=r.end; RangeToInclusive<usize>, r => ..=r.end; RangeFull, _r => ..; }
-    #[lang = "deref"] pub trait Deref { type Target; fn deref(&self) -> &Self::Target; }
-    #[lang = "deref_mut"] pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
+    #[lang = "deref"] pub const trait Deref { type Target: ?Sized; fn deref(&self) -> &Self::Target; }
+    #[lang = "deref_mut"] pub const trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
+    impl<T: ?Sized> Deref for &T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
+    impl<T: ?Sized> Deref for &mut T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
+    impl<T: ?Sized> DerefMut for &mut T { #[inline] fn deref_mut(&mut self) -> &mut T { *self } }
 
     #[lang = "RangeFull"] #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeFull;
     #[lang = "Range"] #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
@@ -63,8 +66,8 @@ pub mod ops {
 }
 pub mod cmp {
     use self::Ordering::*;
-    #[lang = "partial_eq"] pub trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
-    #[lang = "eq"] pub trait Eq: PartialEq {}
+    #[lang = "partial_eq"] pub const trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
+    #[lang = "eq"] pub const trait Eq: PartialEq {}
     #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
         #[inline] pub fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
@@ -79,14 +82,14 @@ pub mod cmp {
     impl<F: FnPtr> Eq for F {}
     impl<F: FnPtr> PartialOrd for F { #[inline] fn partial_cmp(&self, other: &F) -> Option<Ordering> { self.addr().partial_cmp(&other.addr()) } }
     impl<F: FnPtr> Ord for F { #[inline] fn cmp(&self, other: &F) -> Ordering { self.addr().cmp(&other.addr()) } }
-    #[lang = "partial_ord"] pub trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
+    #[lang = "partial_ord"] pub const trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
         #[inline] fn lt(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Less) => true, _ => false } }
         #[inline] fn le(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Less | Equal) => true, _ => false } }
         #[inline] fn gt(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Greater) => true, _ => false } }
         #[inline] fn ge(&self, other: &Rhs) -> bool { match self.partial_cmp(other) { Some(Greater | Equal) => true, _ => false } }
     }
-    #[lang = "Ord"] pub trait Ord: Eq + PartialOrd {
+    #[lang = "Ord"] pub const trait Ord: Eq + PartialOrd {
         fn cmp(&self, other: &Self) -> Ordering;
         #[inline] fn max(self, other: Self) -> Self where Self: Sized { match self.cmp(&other) { Greater => self, _ => other } }
         #[inline] fn min(self, other: Self) -> Self where Self: Sized { match self.cmp(&other) { Greater => other, _ => self } }
@@ -147,10 +150,10 @@ pub mod cmp {
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
 }
 pub mod convert {
-    #[lang = "From"] pub trait From<T> { fn from(value: T) -> Self; }
-    pub trait Into<T> { fn into(self) -> T; }
-    pub trait AsRef<T: ?Sized> { fn as_ref(&self) -> &T; }
-    pub trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
+    #[lang = "From"] pub const trait From<T> { fn from(value: T) -> Self; }
+    pub const trait Into<T> { fn into(self) -> T; }
+    pub const trait AsRef<T: ?Sized> { fn as_ref(&self) -> &T; }
+    pub const trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
     impl<T: ?Sized + AsRef<U>, U: ?Sized> AsRef<U> for &T { #[inline] fn as_ref(&self) -> &U { <T as AsRef<U>>::as_ref(*self) } }
     impl<T: ?Sized + AsRef<U>, U: ?Sized> AsRef<U> for &mut T { #[inline] fn as_ref(&self) -> &U { <T as AsRef<U>>::as_ref(*self) } }
     impl<T: ?Sized + AsMut<U>, U: ?Sized> AsMut<U> for &mut T { #[inline] fn as_mut(&mut self) -> &mut U { (*self).as_mut() } }
@@ -163,8 +166,8 @@ pub mod convert {
     impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
     impl<T, U: From<T>> Into<U> for T { #[inline] fn into(self) -> U { U::from(self) } }
-    pub trait TryFrom<T>: Sized { type Error; fn try_from(value: T) -> Result<Self, Self::Error>; }
-    pub trait TryInto<T>: Sized { type Error; fn try_into(self) -> Result<T, Self::Error>; }
+    pub const trait TryFrom<T>: Sized { type Error; fn try_from(value: T) -> Result<Self, Self::Error>; }
+    pub const trait TryInto<T>: Sized { type Error; fn try_into(self) -> Result<T, Self::Error>; }
     impl<T, U: TryFrom<T>> TryInto<U> for T { type Error = U::Error; #[inline] fn try_into(self) -> Result<U, U::Error> { U::try_from(self) } }
     impl<T, U: Into<T>> TryFrom<U> for T { type Error = Infallible; #[inline] fn try_from(value: U) -> Result<T, Infallible> { Ok(U::into(value)) } }
     #[derive(Copy, Debug)] pub enum Infallible {}
@@ -187,7 +190,7 @@ pub mod fmt {
     impl<T: ?Sized + Debug> Debug for &T {} impl<T: ?Sized + Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: ?Sized> Debug for *const T {} impl<T: ?Sized> Debug for *mut T {}
 }
 pub mod default {
-    #[lang = "Default"] pub trait Default: Sized { fn default() -> Self; }
+    #[lang = "Default"] pub const trait Default: Sized { fn default() -> Self; }
     macro_rules! zero { ($($t:ty)*) => { $( impl Default for $t { #[inline] fn default() -> $t { 0 } } )* } }
     impl Default for f32 { #[inline] fn default() -> f32 { 0.0 } } impl Default for f64 { #[inline] fn default() -> f64 { 0.0 } }
     zero! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
@@ -373,7 +376,6 @@ pub mod intrinsics {
         m = if x >= 2046 { 2047 << 52 } else { m + ((x as u64) << 52) };
         f64::from_bits(if neg { m | 1 << 63 } else { m })
     }
-    /// The orderings of atomic operations, as last type argument. rustc has const parameters for them.
     /// Those that need a libm.
     pub trait Libm: Copy { fn sin(self) -> Self; fn cos(self) -> Self; fn exp(self) -> Self; fn exp2(self) -> Self; fn log(self) -> Self; fn log2(self) -> Self; fn log10(self) -> Self; fn powf(self, y: Self) -> Self; }
     macro_rules! libm { ($t:ident $($n:ident $f:ident)*) => { impl Libm for $t { $( #[inline] fn $n(self) -> $t { unsafe { super::cmath::$f(self) } } )* #[inline] fn powf(self, y: $t) -> $t { libm!(@ $t self, y) } } };
@@ -381,9 +383,11 @@ pub mod intrinsics {
     libm! { f32 sin sinf cos cosf exp expf exp2 exp2f log logf log2 log2f log10 log10f } libm! { f64 sin sin cos cos exp exp exp2 exp2 log log log2 log2 log10 log10 }
     #[inline] pub fn sin<T: Libm>(x: T) -> T { x.sin() } #[inline] pub fn cos<T: Libm>(x: T) -> T { x.cos() } #[inline] pub fn exp<T: Libm>(x: T) -> T { x.exp() } #[inline] pub fn exp2<T: Libm>(x: T) -> T { x.exp2() } #[inline] pub fn log<T: Libm>(x: T) -> T { x.log() } #[inline] pub fn log2<T: Libm>(x: T) -> T { x.log2() } #[inline] pub fn log10<T: Libm>(x: T) -> T { x.log10() }
     #[inline] pub fn powf<T: Libm>(a: T, x: T) -> T { a.powf(x) }
-    pub mod ord { pub struct Relaxed; pub struct Release; pub struct Acquire; pub struct AcqRel; pub struct SeqCst; }
+    /// The orderings of atomic operations.
+    #[derive(Debug, ConstParamTy, PartialEq, Eq)] pub enum AtomicOrdering { Relaxed = 0, Release = 1, Acquire = 2, AcqRel = 3, SeqCst = 4 }
+    use self::AtomicOrdering as AO;
     /// Integers in memory that others change too. What a machine has no instruction for is tried until nobody interferes; without threads nobody does.
-    pub trait Atom: Copy { unsafe fn load(p: *const Self) -> Self; unsafe fn store(p: *mut Self, v: Self); unsafe fn xchg(p: *mut Self, v: Self) -> Self; unsafe fn cxchg(p: *mut Self, old: Self, v: Self) -> (Self, bool); unsafe fn xadd(p: *mut Self, v: Self) -> Self;
+    pub trait Atom: Copy { unsafe fn load(p: *const Self) -> Self; unsafe fn store(p: *mut Self, v: Self); unsafe fn xchg(p: *mut Self, v: Self) -> Self; unsafe fn cxchg(p: *mut Self, old: Self, v: Self) -> (Self, bool); unsafe fn xadd(p: *mut Self, v: Self) -> Self; unsafe fn xsub(p: *mut Self, v: Self) -> Self;
         unsafe fn and(p: *mut Self, v: Self) -> Self; unsafe fn nand(p: *mut Self, v: Self) -> Self; unsafe fn or(p: *mut Self, v: Self) -> Self; unsafe fn xor(p: *mut Self, v: Self) -> Self; unsafe fn max(p: *mut Self, v: Self) -> Self; unsafe fn min(p: *mut Self, v: Self) -> Self; }
     macro_rules! retry { ($p:ident $old:ident $new:expr) => { { let mut $old = Atom::load($p as *const Self); loop { let (x, ok) = Atom::cxchg($p, $old, $new); if ok { return x; } $old = x; } } } }
     macro_rules! atoms { ($($t:ident)*) => { $( impl Atom for $t {
@@ -392,40 +396,46 @@ pub mod intrinsics {
         #[cfg(target_arch = "wasm32")] #[inline] unsafe fn xchg(p: *mut $t, v: $t) -> $t { let old = *p; *p = v; old }
         #[cfg(target_arch = "wasm32")] #[inline] unsafe fn cxchg(p: *mut $t, old: $t, v: $t) -> ($t, bool) { let x = *p; if x == old { *p = v; } (x, x == old) }
         #[cfg(target_arch = "wasm32")] #[inline] unsafe fn xadd(p: *mut $t, v: $t) -> $t { let old = *p; *p = old.wrapping_add(v); old }
-        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn load(p: *const $t) -> $t { atomic_load::<$t, ord::SeqCst>(p) }
-        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn store(p: *mut $t, v: $t) { atomic_store::<$t, ord::SeqCst>(p, v) }
-        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn xchg(p: *mut $t, v: $t) -> $t { atomic_xchg::<$t, ord::SeqCst>(p, v) }
-        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn cxchg(p: *mut $t, old: $t, v: $t) -> ($t, bool) { atomic_cxchg::<$t, ord::SeqCst, ord::SeqCst>(p, old, v) }
-        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn xadd(p: *mut $t, v: $t) -> $t { atomic_xadd::<$t, $t, ord::SeqCst>(p, v) }
-        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn and(p: *mut $t, v: $t) -> $t { atomic_and::<$t, $t, ord::SeqCst>(p, v) }
-        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn or(p: *mut $t, v: $t) -> $t { atomic_or::<$t, $t, ord::SeqCst>(p, v) }
-        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn xor(p: *mut $t, v: $t) -> $t { atomic_xor::<$t, $t, ord::SeqCst>(p, v) }
-        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn max(p: *mut $t, v: $t) -> $t { atomic_max::<$t, ord::SeqCst>(p, v) }
-        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn min(p: *mut $t, v: $t) -> $t { atomic_min::<$t, ord::SeqCst>(p, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn load(p: *const $t) -> $t { atomic_load::<$t, { AO::SeqCst }, false>(p) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn store(p: *mut $t, v: $t) { atomic_store::<$t, { AO::SeqCst }, false>(p, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn xchg(p: *mut $t, v: $t) -> $t { atomic_xchg::<$t, { AO::SeqCst }>(p, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn cxchg(p: *mut $t, old: $t, v: $t) -> ($t, bool) { atomic_cxchg::<$t, { AO::SeqCst }, { AO::SeqCst }>(p, old, v) }
+        #[cfg(not(target_arch = "wasm32"))] #[inline] unsafe fn xadd(p: *mut $t, v: $t) -> $t { atomic_xadd::<$t, $t, { AO::SeqCst }>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn and(p: *mut $t, v: $t) -> $t { atomic_and::<$t, $t, { AO::SeqCst }>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn or(p: *mut $t, v: $t) -> $t { atomic_or::<$t, $t, { AO::SeqCst }>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn xor(p: *mut $t, v: $t) -> $t { atomic_xor::<$t, $t, { AO::SeqCst }>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn max(p: *mut $t, v: $t) -> $t { atomic_max::<$t, { AO::SeqCst }>(p, v) }
+        #[cfg(target_arch = "aarch64")] #[inline] unsafe fn min(p: *mut $t, v: $t) -> $t { atomic_min::<$t, { AO::SeqCst }>(p, v) }
         #[cfg(not(target_arch = "aarch64"))] unsafe fn and(p: *mut $t, v: $t) -> $t { retry!(p old old & v) }
         #[cfg(not(target_arch = "aarch64"))] unsafe fn or(p: *mut $t, v: $t) -> $t { retry!(p old old | v) }
         #[cfg(not(target_arch = "aarch64"))] unsafe fn xor(p: *mut $t, v: $t) -> $t { retry!(p old old ^ v) }
         #[cfg(not(target_arch = "aarch64"))] unsafe fn max(p: *mut $t, v: $t) -> $t { retry!(p old if old > v { old } else { v }) }
         #[cfg(not(target_arch = "aarch64"))] unsafe fn min(p: *mut $t, v: $t) -> $t { retry!(p old if old < v { old } else { v }) }
+        #[inline] unsafe fn xsub(p: *mut $t, v: $t) -> $t { Self::xadd(p, v.wrapping_neg()) }
         unsafe fn nand(p: *mut $t, v: $t) -> $t { retry!(p old !(old & v)) }
     } )* } }
     atoms! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_load<T: Atom, O>(src: *const T) -> T { T::load(src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_store<T: Atom, O>(dst: *mut T, val: T) { T::store(dst, val) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_xchg<T: Atom, O>(dst: *mut T, src: T) -> T { T::xchg(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_cxchg<T: Atom, S, F>(dst: *mut T, old: T, src: T) -> (T, bool) { T::cxchg(dst, old, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_cxchgweak<T: Atom, S, F>(dst: *mut T, old: T, src: T) -> (T, bool) { T::cxchg(dst, old, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_xadd<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::xadd(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_and<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::and(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_or<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::or(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_xor<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::xor(dst, src) }
-    #[inline] pub unsafe fn atomic_nand<T: Atom, U, O>(dst: *mut T, src: T) -> T { T::nand(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_max<T: Atom, O>(dst: *mut T, src: T) -> T { T::max(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_min<T: Atom, O>(dst: *mut T, src: T) -> T { T::min(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_umax<T: Atom, O>(dst: *mut T, src: T) -> T { T::max(dst, src) }
-    #[rustc_intrinsic] #[inline] pub unsafe fn atomic_umin<T: Atom, O>(dst: *mut T, src: T) -> T { T::min(dst, src) }
-    #[rustc_intrinsic] pub unsafe fn atomic_fence<O>() { atomic_fence::<O>() }
-    #[rustc_intrinsic] pub unsafe fn atomic_singlethreadfence<O>() { atomic_singlethreadfence::<O>() }
+    // The value of a type of 1, 2, 4 or 8 bytes as an integer; only the greater and the smaller of two ask for its sign.
+    macro_rules! sized { ($t:ident $r:ident $a:ident $b:ident $c:ident $d:ident $($call:tt)*) => { match super::mem::size_of::<$t>() { 1 => sized!(@ $r $a $($call)*), 2 => sized!(@ $r $b $($call)*), 4 => sized!(@ $r $c $($call)*), 8 => sized!(@ $r $d $($call)*), _ => panic!("no atomic operation for a type of this size") } };
+        (@ value $i:ident $f:ident $p:ident $($v:ident)*) => { super::mem::transmute_copy(&<$i as Atom>::$f($p as *mut $i, $(super::mem::transmute_copy(&$v)),*)) };
+        (@ pair $i:ident $f:ident $p:ident $($v:ident)*) => { { let (x, ok) = <$i as Atom>::$f($p as *mut $i, $(super::mem::transmute_copy(&$v)),*); (super::mem::transmute_copy(&x), ok) } } }
+    #[rustc_intrinsic] pub unsafe fn atomic_load<T: Copy, const ORD: AtomicOrdering, const VOLATILE: bool>(src: *const T) -> T { sized!(T value u8 u16 u32 u64 load src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_store<T: Copy, const ORD: AtomicOrdering, const VOLATILE: bool>(dst: *mut T, val: T) { sized!(T value u8 u16 u32 u64 store dst val) }
+    #[rustc_intrinsic] pub unsafe fn atomic_xchg<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T { sized!(T value u8 u16 u32 u64 xchg dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_cxchg<T: Copy, const ORD_SUCC: AtomicOrdering, const ORD_FAIL: AtomicOrdering>(dst: *mut T, old: T, src: T) -> (T, bool) { sized!(T pair u8 u16 u32 u64 cxchg dst old src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_cxchgweak<T: Copy, const ORD_SUCC: AtomicOrdering, const ORD_FAIL: AtomicOrdering>(dst: *mut T, old: T, src: T) -> (T, bool) { sized!(T pair u8 u16 u32 u64 cxchg dst old src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_xadd<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T { sized!(T value u8 u16 u32 u64 xadd dst src) }
+    pub unsafe fn atomic_xsub<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T { sized!(T value u8 u16 u32 u64 xsub dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_and<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T { sized!(T value u8 u16 u32 u64 and dst src) }
+    pub unsafe fn atomic_nand<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T { sized!(T value u8 u16 u32 u64 nand dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_or<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T { sized!(T value u8 u16 u32 u64 or dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_xor<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T { sized!(T value u8 u16 u32 u64 xor dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_max<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T { sized!(T value i8 i16 i32 i64 max dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_min<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T { sized!(T value i8 i16 i32 i64 min dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_umax<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T { sized!(T value u8 u16 u32 u64 max dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_umin<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T { sized!(T value u8 u16 u32 u64 min dst src) }
+    #[rustc_intrinsic] pub unsafe fn atomic_fence<const ORD: AtomicOrdering>() { atomic_fence::<ORD>() }
+    #[rustc_intrinsic] pub unsafe fn atomic_singlethreadfence<const ORD: AtomicOrdering>() { atomic_singlethreadfence::<ORD>() }
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
@@ -435,6 +445,9 @@ pub mod intrinsics {
     #[rustc_intrinsic] pub unsafe fn drop_in_place<T: ?Sized>(p: *mut T) { drop_in_place(p) }
 }
 pub mod marker {
+    /// In rustc a derive macro; the trait it is for is `ConstParamTy_`. What it asks of a type is not checked.
+    pub trait ConstParamTy {}
+    pub trait ConstParamTy_: Eq {}
     #[lang = "sized"] pub trait Sized {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "send"] pub unsafe auto trait Send {}
@@ -457,7 +470,7 @@ pub mod marker {
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
     impl<T: ?Sized> super::fmt::Debug for PhantomData<T> {}
 }
-pub mod clone { #[lang = "clone"] pub trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
+pub mod clone { #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
 pub mod hint {
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
@@ -478,12 +491,13 @@ pub mod mem {
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
-    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T> { value: T }
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T: ?Sized> { value: T }
     impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value }
         #[inline] pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T { (&slot.value as *const T).read() }
-        #[inline] pub unsafe fn drop(slot: &mut ManuallyDrop<T>) { super::ptr::drop_in_place(&mut slot.value) } }
-    impl<T> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
-    impl<T> super::ops::DerefMut for ManuallyDrop<T> { #[inline] fn deref_mut(&mut self) -> &mut T { &mut self.value } }
+    }
+    impl<T: ?Sized> ManuallyDrop<T> { #[inline] pub unsafe fn drop(slot: &mut ManuallyDrop<T>) { super::ptr::drop_in_place(&mut slot.value) } }
+    impl<T: ?Sized> super::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.value } }
+    impl<T: ?Sized> super::ops::DerefMut for ManuallyDrop<T> { #[inline] fn deref_mut(&mut self) -> &mut T { &mut self.value } }
     #[inline] pub fn take<T: Default>(dest: &mut T) -> T { replace(dest, T::default()) }
     #[inline] pub fn drop<T>(_x: T) {}
     #[inline] pub const fn forget<T>(t: T) { let _x = MaybeUninit::new(t); }
@@ -773,7 +787,7 @@ pub mod slice {
     impl<'a, T> IntoIterator for &'a mut [T] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
 }
 pub mod iter {
-    #[lang = "iterator"] pub trait Iterator {
+    #[lang = "iterator"] pub const trait Iterator {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
@@ -805,10 +819,10 @@ pub mod iter {
         #[inline] fn sum<S: Sum<Self::Item>>(self) -> S where Self: Sized { S::sum(self) }
         #[inline] fn collect<B: FromIterator<Self::Item>>(self) -> B where Self: Sized { B::from_iter(self) }
     }
-    #[lang = "into_iterator"] pub trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
+    #[lang = "into_iterator"] pub const trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
     impl<I: Iterator> IntoIterator for I { type Item = I::Item; type IntoIter = I; #[inline] fn into_iter(self) -> I { self } }
     impl<I: Iterator> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } }
-    pub trait DoubleEndedIterator: Iterator { fn next_back(&mut self) -> Option<Self::Item>; }
+    pub const trait DoubleEndedIterator: Iterator { fn next_back(&mut self) -> Option<Self::Item>; }
     pub trait ExactSizeIterator: Iterator { fn len(&self) -> usize; }
     pub trait FromIterator<A> { fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self; }
     /// Hands on what is in `Ok` or `Some`; at the first that is not, it stops and keeps that.
@@ -1165,15 +1179,15 @@ pub mod num {
     #[cfg(target_pointer_width = "32")] ints! { isize usize isize 4 s usize usize isize 4 u }
 }
 pub mod sync { pub mod atomic {
-    use super::super::{cell::UnsafeCell, marker::{Send, Sync}, intrinsics::{self, ord, Atom}};
+    use super::super::{cell::UnsafeCell, marker::{Send, Sync}, intrinsics::{self, AtomicOrdering as AO}};
     #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)] pub enum Ordering { Relaxed, Release, Acquire, AcqRel, SeqCst }
-    pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<ord::Release>(), Ordering::Acquire => intrinsics::atomic_fence::<ord::Acquire>(), Ordering::AcqRel => intrinsics::atomic_fence::<ord::AcqRel>(), Ordering::SeqCst => intrinsics::atomic_fence::<ord::SeqCst>() } } }
-    pub fn compiler_fence(order: Ordering) { if let Ordering::Relaxed = order { panic!("there is no such thing as a relaxed compiler fence"); } unsafe { intrinsics::atomic_singlethreadfence::<ord::SeqCst>() } }
+    pub fn fence(order: Ordering) { unsafe { match order { Ordering::Relaxed => panic!("there is no such thing as a relaxed fence"), Ordering::Release => intrinsics::atomic_fence::<{ AO::Release }>(), Ordering::Acquire => intrinsics::atomic_fence::<{ AO::Acquire }>(), Ordering::AcqRel => intrinsics::atomic_fence::<{ AO::AcqRel }>(), Ordering::SeqCst => intrinsics::atomic_fence::<{ AO::SeqCst }>() } } }
+    pub fn compiler_fence(order: Ordering) { if let Ordering::Relaxed = order { panic!("there is no such thing as a relaxed compiler fence"); } unsafe { intrinsics::atomic_singlethreadfence::<{ AO::SeqCst }>() } }
     fn check(success: Ordering, failure: Ordering) { match failure { Ordering::Release => panic!("there is no such thing as a release failure ordering"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release failure ordering"), _ => {} } }
     fn strongest(order: Ordering) -> Ordering { match order { Ordering::Release | Ordering::Relaxed => Ordering::Relaxed, Ordering::SeqCst => Ordering::SeqCst, _ => Ordering::Acquire } }
     macro_rules! access { ($t:ident) => {
-        unsafe fn load(p: *const $t, order: Ordering) -> $t { match order { Ordering::Relaxed => intrinsics::atomic_load::<$t, ord::Relaxed>(p), Ordering::Acquire => intrinsics::atomic_load::<$t, ord::Acquire>(p), Ordering::SeqCst => intrinsics::atomic_load::<$t, ord::SeqCst>(p), Ordering::Release => panic!("there is no such thing as a release load"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release load") } }
-        unsafe fn store(p: *mut $t, v: $t, order: Ordering) { match order { Ordering::Relaxed => intrinsics::atomic_store::<$t, ord::Relaxed>(p, v), Ordering::Release => intrinsics::atomic_store::<$t, ord::Release>(p, v), Ordering::SeqCst => intrinsics::atomic_store::<$t, ord::SeqCst>(p, v), Ordering::Acquire => panic!("there is no such thing as an acquire store"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release store") } }
+        unsafe fn load(p: *const $t, order: Ordering) -> $t { match order { Ordering::Relaxed => intrinsics::atomic_load::<$t, { AO::Relaxed }, false>(p), Ordering::Acquire => intrinsics::atomic_load::<$t, { AO::Acquire }, false>(p), Ordering::SeqCst => intrinsics::atomic_load::<$t, { AO::SeqCst }, false>(p), Ordering::Release => panic!("there is no such thing as a release load"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release load") } }
+        unsafe fn store(p: *mut $t, v: $t, order: Ordering) { match order { Ordering::Relaxed => intrinsics::atomic_store::<$t, { AO::Relaxed }, false>(p, v), Ordering::Release => intrinsics::atomic_store::<$t, { AO::Release }, false>(p, v), Ordering::SeqCst => intrinsics::atomic_store::<$t, { AO::SeqCst }, false>(p, v), Ordering::Acquire => panic!("there is no such thing as an acquire store"), Ordering::AcqRel => panic!("there is no such thing as an acquire-release store") } }
     } }
     // `$v`: the type of the value, `$t` of the integer that stands for it. Changes are always sequentially consistent.
     macro_rules! common { ($v:ty, $t:ident) => {
@@ -1195,16 +1209,16 @@ pub mod sync { pub mod atomic {
             common! { $t, $t }
             #[inline] pub fn load(&self, order: Ordering) -> $t { unsafe { $i::get(self.v.get(), order) } }
             #[inline] pub fn store(&self, val: $t, order: Ordering) { unsafe { $i::put(self.v.get(), val, order) } }
-            #[inline] pub fn swap(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xchg::<$t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn compare_exchange(&self, current: $t, new: $t, success: Ordering, failure: Ordering) -> Result<$t, $t> { check(success, failure); let (x, ok) = unsafe { intrinsics::atomic_cxchg::<$t, ord::SeqCst, ord::SeqCst>(self.v.get(), current, new) }; if ok { Ok(x) } else { Err(x) } }
-            #[inline] pub fn fetch_add(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn fetch_sub(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, ord::SeqCst>(self.v.get(), val.wrapping_neg()) } }
-            #[inline] pub fn fetch_and(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_and::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn fetch_nand(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_nand::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn fetch_or(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_or::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn fetch_xor(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xor::<$t, $t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn fetch_max(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$max::<$t, ord::SeqCst>(self.v.get(), val) } }
-            #[inline] pub fn fetch_min(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$min::<$t, ord::SeqCst>(self.v.get(), val) } }
+            #[inline] pub fn swap(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xchg::<$t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn compare_exchange(&self, current: $t, new: $t, success: Ordering, failure: Ordering) -> Result<$t, $t> { check(success, failure); let (x, ok) = unsafe { intrinsics::atomic_cxchg::<$t, { AO::SeqCst }, { AO::SeqCst }>(self.v.get(), current, new) }; if ok { Ok(x) } else { Err(x) } }
+            #[inline] pub fn fetch_add(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn fetch_sub(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xadd::<$t, $t, { AO::SeqCst }>(self.v.get(), val.wrapping_neg()) } }
+            #[inline] pub fn fetch_and(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_and::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn fetch_nand(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_nand::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn fetch_or(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_or::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn fetch_xor(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::atomic_xor::<$t, $t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn fetch_max(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$max::<$t, { AO::SeqCst }>(self.v.get(), val) } }
+            #[inline] pub fn fetch_min(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$min::<$t, { AO::SeqCst }>(self.v.get(), val) } }
         }
         unsafe impl Sync for $A {}
         impl Default for $A { fn default() -> $A { $A::new(0) } } impl From<$t> for $A { fn from(v: $t) -> $A { $A::new(v) } } impl super::super::fmt::Debug for $A {}

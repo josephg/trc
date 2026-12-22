@@ -88,7 +88,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
         match self.t() & 63 {
-            k::IDENT | k::KW if self.scope[(self.t() >> 6) as usize] != 0 && self.peek(1) != k::PATH => false,
+            k::IDENT | k::KW if self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH => false,
             k::INT..=k::BSTR | k::LP | k::LB | k::MINUS | k::BANG | k::AND | k::ANDAND | k::IDENT | k::KW | k::LT | k::NTO => { let p = self.p; let r = self.prom_unary(p, false).is_some(); self.p = p; r }
             _ => false,
         }

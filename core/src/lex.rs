@@ -24,16 +24,16 @@ macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel
 syms! { NPRE:
   AS "as" ASYNC "async" AWAIT "await" BREAK "break" CONTINUE "continue" CRATE "crate" DYN "dyn" ELSE "else" FALSE "false" FOR "for" IF "if"
   IN "in" LET "let" LOOP "loop" MATCH "match" MOVE "move" MUT "mut" PUB "pub" REF "ref" RETURN "return" SELFTY "Self" SELF "self"
-  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" MACRO "macro" OVERRIDE "override" PRIV "priv" TRY "try"
+  SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract" OVERRIDE "override" PRIV "priv" TRY "try"
   TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
-  UNDERSCORE "_" ABSTRACT "abstract" BECOME "become" BOX "box" DO "do" FINAL "final"
+  UNDERSCORE "_" BECOME "become" BOX "box" DO "do" FINAL "final"
   // What items begin with; see `itemlike`. The last one is no keyword.
-  CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use"
+  CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
   UNION "union"
   BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
-  SIZED "Sized" FCLONE "clone" DERIVE "derive" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
+  SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
   READ "read" WRITE "write" COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc"
   FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
   MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
@@ -46,7 +46,7 @@ syms! { NPRE:
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// What items begin with, as bits.
-pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
+pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
 /// Is `t` among the last 15 keywords, as all in `ITEMS` are, or `union`? For many tokens at once, so in one step: identifiers and keywords differ in
 /// the lowest bit after the subtraction.
 #[inline]
@@ -468,6 +468,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                         let w = &src[q..st];
                         let e = if w == b"r" && named(src, st + 1) { let (sym, e) = raw_name(src, st + 1, syms)?; pop!(); push!(tok(k::IDENT, sym), q); e }
                             else if matches!(w, b"r" | b"br") || w == b"cr" && syms.strict { let e = skip_raw(src, q, st, end)?; pop!(); push!(tok(if w == b"r" { k::STR } else { k::BSTR }, syms.intern(key_of(src, q, e - q) | 1 << 63, q as u32)), q); suffix!(e) }
+                            else if w == b"k" && syms.strict && named(src, st + 1) { let (t, e) = forced(src, st + 1, syms)?; pop!(); push!(t, q); e }
                             else if syms.strict { return Err(LexErr(q, PREFIX)) }
                             else { push!(k::HASH, st); st + 1 };
                         tail = e; seek!(e);
@@ -661,6 +662,14 @@ fn wide(src: &[u8], begin: usize, st: usize, syms: &Syms) -> Result<(u32, u32, u
     if syms.strict && (src[e] == b'#' || !life && matches!(src[e], b'"' | b'\'')) { return Err(LexErr(s, PREFIX)); }
     if life && src[e] == b'\'' { return Err(LexErr(s, ONE)); }
     Ok((if life { k::LIFE } else { k::IDENT }, sym, s, e))
+}
+/// The token for `k#name`, whose name is at `p`. One that is no keyword is a word that nothing begins with; the real core has such in macros. Contextual keywords stay identifiers.
+#[cold]
+fn forced(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
+    if !src.windows(15).any(|w| w == b"forced_keywords") { return Err(LexErr(p - 2, "forced keywords are experimental")); }
+    let (sym, e) = wide_name(src, p, syms);
+    let weak = matches!(&src[p..e], b"auto" | b"default" | b"macro_rules" | b"raw" | b"safe" | b"union");
+    Ok((if sym < NKW { kw(sym) } else if weak { tok(k::IDENT, sym) } else { kw(s::ABSTRACT) }, e))
 }
 /// The raw identifier whose name is at `p`.
 #[cold]
