@@ -906,7 +906,12 @@ impl<'g> X<'g> {
         if m.is_null() { self.missing(q); }
         if self.depth >= self.g.mac.limit.load(Relaxed) { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
         // Those that made items are read as they are.
-        if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) { let x = self.g.mac.made[i]; return (x.1, x.2, open + (self.g.tok(open) >> 6) + 1); } }
+        if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {
+            let x = self.g.mac.made[i];
+            // It was made before the fns were read, where macros in them have no number.
+            let m = unsafe { &*m };
+            for i in 0..m.ctxs.len() as u32 { let q = x.1 - 2 * i - 1; if self.g.tok(q) != tok(63, m.at) { unsafe { *(self.g.toks as *mut u32).add(q as usize) = tok(63, m.at); } } }
+            return (x.1, x.2, open + (self.g.tok(open) >> 6) + 1); } }
         // Neither the list of macros nor their boxes change while one is expanded.
         let (a, b) = self.expand(unsafe { &*m }, q, open);
         (a, b, open + (self.g.tok(open) >> 6) + 1)

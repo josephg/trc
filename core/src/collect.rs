@@ -554,14 +554,15 @@ impl<'g> Collect<'g> {
         if x.find(p).0.is_null() { return; }
         let (s, e, after) = x.call(p);
         x.depth += 1;
+        let n = self.made.len();
         self.made.push((p, s, e));
         self.sc.log(s);
-        self.stretch(s, e, 0, true);
+        if !self.stretch(s, e, 0, true) { self.made.truncate(n); }
         self.x.as_mut().unwrap().depth -= 1;
         self.sc.log(after);
     }
-    /// The body, of fn `f` - 1 if not 0, or the expansion in one, at `b..end`.
-    fn stretch(&mut self, b: u32, end: u32, f: u32, exp: bool) {
+    /// The body, of fn `f` - 1 if not 0, or the expansion in one, at `b..end`. Are there items in it?
+    fn stretch(&mut self, b: u32, end: u32, f: u32, exp: bool) -> bool {
         let g = self.g;
         // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around it.
         let (mut l, mut open, mut q) = (vec![], vec![], b);
@@ -582,7 +583,8 @@ impl<'g> Collect<'g> {
             if t & 63 == k::LC { open.push(q); }
             q += 1;
         }
-        if !l.iter().any(|x| x.2 != 1) { return; }
+        if !l.iter().any(|x| x.2 != 1) { return false; }
+        let (n, items) = (self.made.len(), l.iter().any(|x| x.2 == 0));
         if f != 0 { self.o.fns[f as usize - 1].tr |= INNER; }
         // The blocks that this opens: where it ends, the module around it.
         let mut open: Vec<(u32, u32)> = vec![];
@@ -597,7 +599,7 @@ impl<'g> Collect<'g> {
                 self.m = o.1;
                 if self.x.is_none() { self.marks.push(Mark::Close(o.0 + 1)); } else { self.sc.leave(o.0 + 1); }
             }
-            if at == NONE { break; }
+            if at == NONE { return items || self.made.len() > n; }
             if blocks.peek() == Some(&at) {
                 blocks.next();
                 let new = Module { block: true, parent: self.m, ..Default::default() };
@@ -835,7 +837,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         late = enter(g, &list, &mods, threads);
         if !any && late.iter().map(|h| h.p).eq(old) { break; }
     }
-    if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; loop { while g.tok(q) & 63 != k::MACID { q += 1; } if at_mac(g, h.p) || hot(g, q) && x.find(call_start(g, q)).0.is_null() || g.tok(q) & 63 == k::EOF { x.missing(q); } q += 1; } }
+    if let Some(h) = late.first() { let mut x = X::new(g); (x.module, x.scope) = (h.m, Some(h.scope)); let mut q = h.p; loop { while g.tok(q) & 63 != k::MACID { q += 1; } if at_mac(g, h.p) || g.tok(q) & 63 == k::EOF || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null() { x.missing(q); } q += 1; } }
     im.check(g);
     let f = g.names.get(root, s::MAIN).val;
     if dk(f) == d::FN && g.fns[di(f)].module == root && g.fns[di(f)].body != 0 { *g.main.get_mut() = di(f) as u32; }
