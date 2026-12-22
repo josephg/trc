@@ -163,7 +163,7 @@ impl Syms {
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
-                if let Some((keys, tab)) = self.old { if let Some(id) = crate::image::symbol(keys, tab, key) { s.id.store(id + 1, Release); return Some(id); } }
+                if self.old.is_some() { if let Some(id) = self.older(key) { s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);
@@ -179,8 +179,11 @@ impl Syms {
         b[..n.len()].copy_from_slice(n.as_bytes());
         let key = key_of(&b, 0, n.len());
         self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| s.id.load(Acquire) - 1) }) })
-            .or_else(|| self.old.and_then(|(keys, tab)| crate::image::symbol(keys, tab, key)))
+            .or_else(|| self.older(key))
     }
+    #[cold]
+    #[inline(never)]
+    fn older(&self, key: u64) -> Option<u32> { let (keys, tab) = self.old?; crate::image::symbol(keys, tab, key) }
     #[cold]
     #[inline(never)]
     fn higher(&self, key: u64, off: u32) -> u32 { self.tabs[1..].iter().find_map(|(t, mask)| self.probe(*t, home(key) & mask, key, off)).expect("symbol table full") }

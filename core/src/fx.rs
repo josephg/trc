@@ -1201,7 +1201,7 @@ impl<'g> Fx<'g> {
         if np == 0 { return ty; }
         let a = self.adt_of(ty).unwrap();
         let r = if l.iter().all(|x| x & LOCAL == 0) { self.g.intern_app(a, l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l); self.newlt(Lt::App(a, s, np)) };
-        if *self.g.adtb && self.inbody { self.wf_app(a, r, tk); }
+        if *self.g.adtb { if self.inbody { self.wf_app(a, r, tk); } else if self.g.adts[a as usize].nb != 0 { self.g.wfs.store(true, std::sync::atomic::Ordering::Relaxed); } }
         r
     }
     /// Adds the default values of the type parameters in the list at `gt` that `l` leaves out.

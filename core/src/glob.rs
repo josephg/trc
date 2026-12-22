@@ -230,6 +230,8 @@ pub struct G {
     pub dtarget: VArr<u64>,
     /// Do any structs or enums have bounds?
     pub adtb: Phase<bool>,
+    /// Does a type outside of bodies apply one that has such, and is of a crate before this one?
+    pub wfs: AtomicBool,
     pub kinsts: VArr<KInst>,
     pub kmap: Ids,
     pub klock: Mutex<()>,
