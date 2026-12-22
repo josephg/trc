@@ -246,7 +246,18 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                 }
                                 dep_body(g, ins.f, fx)
                             };
-                            let b = if ins.f & CLOF == 0 && ins.args != t::UNIT && g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) { wide_body(g, ins.f, fx.get_or_insert_with(|| fx::Fx::new(g))) } else { b };
+                            let fun = if ins.f & CLOF == 0 { ins.f } else { g.clos[(ins.f & !CLOF) as usize].own };
+                            let b = if fun != NOWN && ins.args != t::UNIT && (g.tuple_of(ins.args).iter().any(|t| g.no_size(*t)) || is_open(g, unsafe { &*b }, ins.args)) {
+                                let w = wide_body(g, fun, ins.args, fx.get_or_insert_with(|| fx::Fx::new(g)));
+                                if ins.f & CLOF == 0 { w } else {
+                                    let x = g.clos[(ins.f & !CLOF) as usize];
+                                    let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];
+                                    // Callers know the first closure: the second must have the same captures.
+                                    let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.align) }).collect::<Vec<_>>() };
+                                    if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
+                                    y.kept
+                                }
+                            } else { b };
                             // `()`: a fn of another crate without parameters, see `plain_fn`.
                             let b = unsafe { &*b }.instance(g, if ins.args == t::UNIT { g.intern_tuple(&[]) } else { ins.args }, &mut own);
                             if b.deadb { b.required(g); }
@@ -272,10 +283,15 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
     cgs.lock().unwrap().extend(done.into_inner().unwrap());
     left.into_inner()
 }
+/// Is one of the associated types that this first body has thin pointers to, unsized with these arguments?
+#[inline]
+fn is_open(g: &G, b: &ir::Kept, args: Ty) -> bool { !b.open.is_empty() && { let l = g.tuple_of(args); b.open.iter().any(|t| g.no_size(g.subst(*t, l))) } }
 /// The IR of generic fn `f` for instances with arguments that have no size, see `Fx::wide`.
 #[cold]
 #[inline(never)]
-fn wide_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+fn wide_body<'g>(g: &'g G, f: u32, args: Ty, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
+    // Where a generic body passes on an associated type, the argument is only known now.
+    for (i, t) in g.tuple_of(args).iter().enumerate() { if g.no_size(*t) && (i > 63 || fx.relaxed_of(f as usize) >> i & 1 == 0) { fail(0, format!("the size for values of type `{}` cannot be known, as a type argument of `{}` needs one", g.tyname(*t), g.name(g.fns[f as usize].name))); } }
     let slot = g.wbodies.lock().unwrap().entry(f).or_default().clone();
     *slot.get_or_init(|| {
         fx.wide = true;
@@ -317,7 +333,7 @@ fn builtin(g: &G) {
     g.syms.known();
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
-    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (u32::MAX, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
+    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
     for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
@@ -329,7 +345,7 @@ fn builtin(g: &G) {
     for (name, up) in [(lex::s::FNMUT, FNONCE), (lex::s::TFN, FNMUT)] { g.traits.push(Trait { name, np: 2, b0: g.bounds.push(Bound { tr: up, args: fa }), ..own }); }
     // `trait Drop { fn drop(&mut self); }`
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
-    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0 }));
+    let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
     let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
@@ -376,9 +392,9 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), exports: Default::default(), ctors: Default::default(),
-        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
+        tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), tails: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
     };
@@ -842,7 +858,7 @@ fn impl_types(g: &'static G, fx: &mut fx::Fx, im: &Impl, id: usize) {
         if plain { fx.p += 1; } else { fx.gat_value(im, id as u32, it); }
         let ty = fx.ty_unsized();
         g.check_area(ti.tr, ti.args, ty, fx.p - 1);
-        if !g.in_core(g.traits[ti.tr as usize].module) && (ty == t::STR || mods(ty) == 0 && ty & LOCAL == 0 && matches!(g.tys[ty as usize], Tk::Slice(_))) { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
+        if ty & LOCAL == 0 && g.no_size(ty) && !g.atys[it as usize].rlx { fail(fx.p - 1, format!("the size of `{}` is not known, as an associated type must be", g.tyname(ty))); }
         if g.tok(fx.p) != lex::k::SEMI && plain { fail(fx.p, "expected `;`"); }
         if g.atys[it as usize].np != 0 { fx.generics(im.gt, 0, false); }
         g.iitems.set((ti.items + g.iitem(g.names.get(TROWN | ti.tr, n).ty, ti.tr)) as usize, ty + 1);

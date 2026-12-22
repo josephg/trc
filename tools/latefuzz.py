@@ -25,9 +25,13 @@ impl<T: Len + ?Sized> Len for &T { fn n(&self) -> usize { (**self).n() + 10 } }
 fn n1<T: Len + ?Sized>(t: &T) -> usize { t.n() } fn two<T: Len + ?Sized>(t: &T, o: &T) -> usize { t.two(o) } fn opt<T: ?Sized + Len>(t: &T) -> Option<(&T, u8)> { t.opt() }
 fn go<T: ?Sized + Len>(h: &H<T>) -> usize { h.go() }
 struct H<'a, T: ?Sized> { a: u8, r: &'a T, o: Option<&'a T> }
+#[repr(C)] struct W<T: ?Sized> { a: u8, b: u32, t: T } #[repr(transparent)] struct N<T: ?Sized>(T);
+impl<T: ?Sized + Len> Len for W<T> { fn n(&self) -> usize { self.t.n() + self.a as usize } } impl<T: ?Sized> N<T> { fn new(t: &T) -> &N<T> { unsafe { &*(t as *const T as *const N<T>) } } fn t(&self) -> &T { let N(t) = self; t } }
+trait Q { type O: ?Sized; fn o(&self) -> &Self::O; fn oo(&self) -> (u8, &Self::O) { (1, self.o()) } } impl<T: ?Sized> Q for T { type O = N<T>; fn o(&self) -> &N<T> { N::new(self) } }
+fn vq<X: Q + ?Sized>(x: &X) -> usize { let o = x.o(); let c = || size_of_val(o); let (_, p) = x.oo(); c() * 10 + align_of_val(p) }
 impl<'a, T: ?Sized + Len> H<'a, T> { fn go(&self) -> usize { let H { a, r, .. } = self; *a as usize + r.n() + self.o.map_or(5, |x| x.two(r)) } }
 '''
-GPAIRS=['"abc", "de"','&[1u16, 2, 3][..], &[4][..]','&7u64, &9','&(1u8, 2u16), &(3, 4)','&"pq", &"r"','&[(1u8, 2u32); 3][..], &[][..]','"", "x"']
+GPAIRS=['"abc", "de"','&[1u16, 2, 3][..], &[4][..]','&7u64, &9','&(1u8, 2u16), &(3, 4)','&"pq", &"r"','&[(1u8, 2u32); 3][..], &[][..]','"", "x"','&W { a: 1, b: 2, t: [1u8, 2, 3] } as &W<[u8]>, &W { a: 2, b: 2, t: [5] }','&W { a: 1, b: 2, t: W { a: 3, b: 4, t: [1u64, 2] } } as &W<W<[u64]>>, &W { a: 1, b: 2, t: W { a: 3, b: 4, t: [] } }','&W { a: 1, b: 2, t: 9u64 }, &W { a: 1, b: 2, t: 8 }']
 def prog(r, gen=False):
     ptrs=['t','u','&*t','&*u','id(t)','t.me()','sel(t, u, true)','h.r'] if gen else PTR
     cnt=[0]
@@ -35,7 +39,7 @@ def prog(r, gen=False):
         cnt[0]+=1; return 'v%d'%cnt[0]
     # use: statements that look at reference expression e (of type &_)
     def use(e,d=0):
-        k=r.randrange(18 if gen else 15)
+        k=r.randrange(22 if gen else 15)
         if d>2: k=0
         x=v()
         if k==0: return f'show(size_of_val({e})); show(align_of_val({e}));'
@@ -53,6 +57,10 @@ def prog(r, gen=False):
         if k==15: return f'show(n1({e})); show(two({e}, {e})); '
         if k==16: return f'if let Some(({x}, {x}k)) = opt({e}) {{ show({x}k as usize); {use(x,d+1)} }}'
         if k==17: return f'let {x} = H {{ a: 1, r: {e}, o: {r.choice(["None",f"Some({e})"])} }}; show(go(&{x})); let {x}c = |q: &T| q.n() + n1({x}.r); show({x}c({e}));'
+        if k==18: return f'let {x} = N::new({e}); show(size_of_val({x})); '+use(r.choice([f'(&{x}.0)',f'{x}.t()']),d+1)
+        if k==19: return f'let N({x}) = N::new({e}); '+use(x,d+1)
+        if k==20: return f'show(vq({e})); let {x} = {e}.oo().1; show({x}.t().n());'
+        if k==21: return f'let {x} = {e}.o(); let {x}c = || {{ {use(f"{x}.t()",d+1)} }}; {x}c();'
         if k==12: return f'let {x} = || {e}; let {x} = {x}(); '+use(x,d+1)
         if k==13: return f'let mut {x} = {e}; let {x}r = &mut {x}; *{x}r = {e}; '+use(x,d+1)
         return f'let {x} = sel({e}, {e}, {r.choice(["true","false"])}); '+use(x,d+1)
