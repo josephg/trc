@@ -28,6 +28,6 @@ with ThreadPoolExecutor(P) as ex:
     for n in ex.map(work,range(P)):
         for k,(x,y) in n.items(): t=tot.setdefault(k,[0,0]); t[0]+=x; t[1]+=y
 bad=0
-for (p,j),(x,y) in sorted(tot.items()): bad+=y; print(f'{os.path.basename(p):28} -j {j}: {y} wrong or hung of {x}')
+for (p,j),(x,y) in sorted(tot.items()): bad+=y; print(f'{p.removesuffix('/main.rs')[-40:]:40} -j {j}: {y} wrong or hung of {x}')
 print('failed at -j 1: '+' '.join(p for p in files if ref[p] in ('failed','hung'))) if {'failed','hung'}&set(ref.values()) else None
 sys.exit(bad>0 or bool({'failed','hung'}&set(ref.values())))
