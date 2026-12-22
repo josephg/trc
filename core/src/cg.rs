@@ -12,7 +12,8 @@ unsafe impl Send for Code {}
 unsafe impl Sync for Code {}
 impl Code {
     /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
-    pub fn new(cap: usize) -> Self { Code { p: unsafe { crate::util::reserve(crate::macho::HDR + cap * 4).add(crate::macho::HDR) } as *mut u32, n: 0, cap, hi: 0 } }
+    /// `sure`: bytes of code to expect at least.
+    pub fn new(cap: usize, sure: usize) -> Self { Code { p: unsafe { crate::util::reserve_sure(crate::macho::HDR + cap * 4, sure).add(crate::macho::HDR) } as *mut u32, n: 0, cap, hi: 0 } }
     pub fn bytes(&self) -> usize { self.cap * 4 }
     /// Erases what abandoned attempts left after the end.
     pub fn clear_tail(&self) { if self.hi > self.n { unsafe { std::ptr::write_bytes(self.p.add(self.n), 0, self.hi - self.n) } } }
@@ -100,8 +101,8 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
 }
 
 impl Cg {
-    pub fn new(cap: usize) -> Self {
-        Cg { code: Code::new(cap), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, use_backup: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
+    pub fn new(cap: usize, sure: usize) -> Self {
+        Cg { code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 32], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, use_backup: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 256], depth: 0 }
     }
     #[inline(always)]
     fn w(&mut self, x: u32) { self.code.w(x) }

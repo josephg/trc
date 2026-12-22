@@ -16,6 +16,26 @@ pub fn reserve(bytes: usize) -> *mut u8 {
     p as *mut u8
 }
 
+/// Like `reserve`, for memory of which about the first `sure` bytes will certainly be written. Linux backs that
+/// part with huge pages: one fault per 2 MB instead of 512. (Advising more than gets used costs more than it saves.)
+pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
+        const HUGE: usize = 2 << 20;
+        if sure >= HUGE {
+            let p = reserve(bytes + HUGE);
+            unsafe {
+                let p = p.add(p.align_offset(HUGE));
+                madvise(p as *mut c_void, sure & !(HUGE - 1), 14); // MADV_HUGEPAGE; only a hint, so failure is fine
+                return p;
+            }
+        }
+    }
+    let _ = sure;
+    reserve(bytes)
+}
+
 /// Maps a file read-only, followed by at least `pad` zero bytes. Pages are faulted in by whoever
 /// touches them first, which moves the cost of reading into the parallel lexer. The file must not
 /// be truncated while the compiler runs.

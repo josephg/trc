@@ -109,7 +109,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     mark!("read");
     // Lex. Chunks split after a `}` in column 0; a chunk that does not lex cleanly on its own
     // means the guess was wrong, and the file is lexed serially instead.
-    let toks = reserve((len + 1024) * 4) as *mut u32;
+    let toks = reserve_sure((len + 1024) * 4, len / 2) as *mut u32; // typically 0.53 bytes of tokens per byte of source
     let mut chunks = vec![];
     if threads > 1 {
         let want = (len / (threads * 4)).max(64 << 10);
@@ -187,7 +187,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let cgs: Mutex<Vec<(usize, cg::Cg)>> = Mutex::new(vec![]);
     par(threads.min(batches.len()), |w| {
         let mut fx = fx::Fx::new(g);
-        let mut c = cg::Cg::new(cap * 16 + (1 << 20));
+        let mut c = cg::Cg::new(cap * 16 + (1 << 20), len / 5 / threads);
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= batches.len() { break; }
