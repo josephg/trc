@@ -1516,7 +1516,8 @@ impl<'g> Fx<'g> {
         if a == b { return 2; }
         if (a | b) & LOCAL == 0 { return 0; }
         if mods(a) != 0 && mods(b) != 0 { let ((ka, ia), (kb, ib)) = (self.der(a), self.der(b)); return if ka == kb { self.same(ia, ib) } else { 0 }; }
-        if self.is_var(a) || self.is_var(b) { return 1; }
+        // No type contains itself, so other crates can add nothing here.
+        if self.is_var(a) || self.is_var(b) { return !(self.coh && (self.is_var(a) && self.occurs(a, b) || self.is_var(b) && self.occurs(b, a))) as u8; }
         if mods(a) | mods(b) != 0 { return 0; }
         let (s, u, n) = match (self.lk(a), self.lk(b)) {
             (Lt::IntVar, Lt::IntVar) | (Lt::FloatVar, Lt::FloatVar) => return 1,

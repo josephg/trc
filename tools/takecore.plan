@@ -35,6 +35,16 @@ pub(crate) const BytesIsNotEmpty: BytesIsNotEmpty = |s| !s.is_empty();
 type UnsafeBytesToStr = for<'a> fn(&'a [u8]) -> &'a str;
 const UnsafeBytesToStr: UnsafeBytesToStr = |s| unsafe { from_utf8_unchecked(s) };
 '''
+# `NonZero<u128>` does not exist, so not by that.
+old = lambda n: f'            match NonZero::new(self) {{\n                Some(v) => Some(v.{n}_one()),\n                None => None,\n            }}\n'
+new = lambda x: f'            if self == 0 {{ None }} else {{ Some({x}) }}\n'
+def ints(kind, names):
+    """Of the methods in `int_impl!` or `uint_impl!` those with these names, as a macro over type, that of the same width with a fixed size, and that with the other sign."""
+    t = tidy(open(src + f'num/{kind}_macros.rs', encoding='utf8').read()); names = set(names.split())
+    b = t[t.index('    ) => {\n') + 11:t.rindex('    }\n}')]
+    have = {title(b[h:x]) for _, _, h, x in items(b)}; assert names <= have, (kind, names - have)
+    return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
+def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
 PLAN = [
     ('', MACROS),
     ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
@@ -94,6 +104,36 @@ PLAN = [
         impl<Idx
         use crate::hash
         use crate::marker::Destruct?'''))),
+    # Integer methods that ours lacks; most of the others are ours, small and quick to compile.
+    ('num_more', ('', 'use crate::intrinsics;\nmod imp { ' + write('overflow_panic', file('num/imp/overflow_panic.rs', change=[('pub(in crate::num)', 'pub(crate)', None)])) + '}\n'
+        + ints('uint', '''BITS checked_sub_signed overflowing_sub_signed saturating_sub_signed wrapping_sub_signed strict_add strict_add_signed strict_sub strict_sub_signed strict_mul strict_div strict_div_euclid strict_rem
+            strict_rem_euclid strict_neg strict_shl strict_shr strict_pow unbounded_shl unbounded_shr unchecked_shl unchecked_shr wrapping_div_euclid wrapping_rem_euclid overflowing_div_euclid overflowing_rem_euclid
+            carrying_mul carrying_mul_add funnel_shl funnel_shr unchecked_funnel_shl unchecked_funnel_shr isolate_highest_one isolate_lowest_one highest_one lowest_one bit_width''')
+        + ints('int', '''BITS strict_add strict_add_unsigned strict_sub strict_sub_unsigned strict_mul strict_div strict_div_euclid strict_rem strict_rem_euclid strict_neg strict_abs strict_shl strict_shr strict_pow
+            unbounded_shl unbounded_shr unchecked_shl unchecked_shr unchecked_neg wrapping_div_euclid wrapping_rem_euclid overflowing_div_euclid overflowing_rem_euclid isolate_highest_one isolate_lowest_one highest_one lowest_one clamp_magnitude carrying_mul carrying_mul_add''')
+        + '''more_uint! { u8 u8 i8 } more_uint! { u16 u16 i16 } more_uint! { u32 u32 i32 } more_uint! { u64 u64 i64 } more_uint! { u128 u128 i128 }
+#[cfg(target_pointer_width = "32")] more_uint! { usize u32 isize } #[cfg(target_pointer_width = "64")] more_uint! { usize u64 isize }
+more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_int! { i64 i64 u64 } more_int! { i128 i128 u128 }
+#[cfg(target_pointer_width = "32")] more_int! { isize i32 usize } #[cfg(target_pointer_width = "64")] more_int! { isize i64 usize }
+''')),
+    ('intrinsics_', ('pub(crate) ', 'use crate::intrinsics as super_;\n' + file('intrinsics/fallback.rs', change=[('super::', 'super_::', None)]))),
+    # `T::NonZeroInner` is one struct whose niche the compiler knows. Without 128 bits, for which there are no niches.
+    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}\nuse crate::{intrinsics, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
+        use crate::clone::
+        use crate::marker::
+        use crate::num::imp
+        use crate::panic::{RefUnwindSafe
+        use crate::{fmt
+        impl_nonzero_fmt!
+        impl_nonzero_fmt
+        impl_nonzero_auto_trait!
+        impl<T> UseCloned for
+        impl<T> TrivialClone for
+        impl<T> StructuralPartialEq for''', change=[('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
+            ('    NonZeroU128Inner(u128),\n', '', 1), ('    NonZeroI128Inner(i128),\n', '', 1), ('    u128,\n', '', 1), ('    i128,\n', '', 1),
+            (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroU128', '#[cfg('), '', 1), (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroI128', '#[cfg('), '', 1),
+            ('ub_checks::assert_unsafe', 'assert_unsafe', None), ('n.try_map(NonZero::new)', '{ let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }', 1),
+            ('use super::{IntErrorKind', 'use crate::num_::{IntErrorKind', 1), ('imp::int_log10::$Int(self)', 'self.get().ilog10()', 1), ('forward_ref_unop! { impl Neg, neg for NonZero<$Int>,\n         }', "impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }", 1)]))),
     # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
     ('slice',
         'pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};\n' + file('slice/mod.rs', FMT + INTERNAL + '''

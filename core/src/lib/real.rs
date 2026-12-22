@@ -5969,6 +5969,1645 @@ fn bound(self) -> (OneSidedRangeBound, T) {
     }
 }
 }
+mod num_more {
+use crate::intrinsics;
+mod imp { pub mod overflow_panic {
+pub(crate) const fn add() -> ! {
+    panic!("attempt to add with overflow")
+}
+pub(crate) const fn sub() -> ! {
+    panic!("attempt to subtract with overflow")
+}
+pub(crate) const fn mul() -> ! {
+    panic!("attempt to multiply with overflow")
+}
+pub(crate) const fn rem() -> ! {
+    panic!("attempt to calculate the remainder with overflow")
+}
+pub(crate) const fn neg() -> ! {
+    panic!("attempt to negate with overflow")
+}
+pub(crate) const fn shr() -> ! {
+    panic!("attempt to shift right with overflow")
+}
+pub(crate) const fn shl() -> ! {
+    panic!("attempt to shift left with overflow")
+}
+pub(crate) const fn pow() -> ! {
+    panic!("attempt to exponentiate with overflow")
+}
+pub(crate) const fn cast_integer() -> ! {
+    panic!("attempt to cast integer with overflow")
+}
+}
+}
+macro_rules! more_uint { ($SelfT:ident $ActualT:ident $SignedT:ident) => { impl $SelfT {
+pub const BITS: u32 = Self::MAX.count_ones();
+#[inline]
+        pub const fn bit_width(self) -> u32 {
+            Self::BITS - self.leading_zeros()
+        }
+#[inline]
+        pub const fn isolate_highest_one(self) -> Self {
+            self & (((1 as $SelfT) << (<$SelfT>::BITS - 1)).wrapping_shr(self.leading_zeros()))
+        }
+#[inline]
+        pub const fn isolate_lowest_one(self) -> Self {
+            self & self.wrapping_neg()
+        }
+#[inline]
+        pub const fn highest_one(self) -> Option<u32> {
+            if self == 0 { None } else { Some(Self::BITS - 1 - self.leading_zeros()) }
+        }
+#[inline]
+        pub const fn lowest_one(self) -> Option<u32> {
+            if self == 0 { None } else { Some(self.trailing_zeros()) }
+        }
+#[inline]
+        pub const fn funnel_shl(self, right: Self, n: u32) -> Self {
+            if intrinsics::overflow_checks() {
+                assert!(n < Self::BITS, "attempt to funnel shift left with overflow");
+            }
+            unsafe {
+                let n = n & (Self::BITS - 1);
+                self.unchecked_funnel_shl(right, n)
+            }
+        }
+#[inline]
+        pub const fn funnel_shr(self, right: Self, n: u32) -> Self {
+            if intrinsics::overflow_checks() {
+                assert!(n < Self::BITS, "attempt to funnel shift right with overflow");
+            }
+            unsafe {
+                let n = n & (Self::BITS - 1);
+                self.unchecked_funnel_shr(right, n)
+            }
+        }
+#[inline]
+        pub const unsafe fn unchecked_funnel_shl(self, right: Self, n: u32) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_funnel_shl cannot overflow"),
+                (n: u32 = n) => n < <$ActualT>::BITS,
+            );
+            unsafe {
+                intrinsics::unchecked_funnel_shl(self, right, n)
+            }
+        }
+#[inline]
+        pub const unsafe fn unchecked_funnel_shr(self, right: Self, n: u32) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_funnel_shr cannot overflow"),
+                (n: u32 = n) => n < <$ActualT>::BITS,
+            );
+            unsafe {
+                intrinsics::unchecked_funnel_shr(self, right, n)
+            }
+        }
+#[inline]
+        pub const fn strict_add(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_add(rhs);
+            if b { imp::overflow_panic::add() } else { a }
+        }
+#[inline]
+        pub const fn strict_add_signed(self, rhs: $SignedT) -> Self {
+            let (a, b) = self.overflowing_add_signed(rhs);
+            if b { imp::overflow_panic::add() } else { a }
+        }
+#[inline]
+        pub const fn strict_sub(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_sub(rhs);
+            if b { imp::overflow_panic::sub() } else { a }
+        }
+#[inline]
+        pub const fn checked_sub_signed(self, rhs: $SignedT) -> Option<Self> {
+            let (res, overflow) = self.overflowing_sub_signed(rhs);
+            if !overflow {
+                Some(res)
+            } else {
+                None
+            }
+        }
+#[inline]
+        pub const fn strict_sub_signed(self, rhs: $SignedT) -> Self {
+            let (a, b) = self.overflowing_sub_signed(rhs);
+            if b { imp::overflow_panic::sub() } else { a }
+        }
+#[inline]
+        pub const fn strict_mul(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_mul(rhs);
+            if b { imp::overflow_panic::mul() } else { a }
+        }
+#[inline]
+        pub const fn strict_div(self, rhs: Self) -> Self {
+            self / rhs
+        }
+#[inline]
+        pub const fn strict_div_euclid(self, rhs: Self) -> Self {
+            self / rhs
+        }
+#[inline]
+        pub const fn strict_rem(self, rhs: Self) -> Self {
+            self % rhs
+        }
+#[inline]
+        pub const fn strict_rem_euclid(self, rhs: Self) -> Self {
+            self % rhs
+        }
+#[inline]
+        pub const fn strict_neg(self) -> Self {
+            let (a, b) = self.overflowing_neg();
+            if b { imp::overflow_panic::neg() } else { a }
+        }
+#[inline]
+        pub const fn strict_shl(self, rhs: u32) -> Self {
+            let (a, b) = self.overflowing_shl(rhs);
+            if b { imp::overflow_panic::shl() } else { a }
+        }
+#[inline]
+        pub const unsafe fn unchecked_shl(self, rhs: u32) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_shl cannot overflow"),
+                (
+                    rhs: u32 = rhs,
+                ) => rhs < <$ActualT>::BITS,
+            );
+            unsafe {
+                intrinsics::unchecked_shl(self, rhs)
+            }
+        }
+#[inline]
+        pub const fn unbounded_shl(self, rhs: u32) -> $SelfT{
+            if rhs < Self::BITS {
+                unsafe { self.unchecked_shl(rhs) }
+            } else {
+                0
+            }
+        }
+#[inline]
+        pub const fn strict_shr(self, rhs: u32) -> Self {
+            let (a, b) = self.overflowing_shr(rhs);
+            if b { imp::overflow_panic::shr() } else { a }
+        }
+#[inline]
+        pub const unsafe fn unchecked_shr(self, rhs: u32) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_shr cannot overflow"),
+                (
+                    rhs: u32 = rhs,
+                ) => rhs < <$ActualT>::BITS,
+            );
+            unsafe {
+                intrinsics::unchecked_shr(self, rhs)
+            }
+        }
+#[inline]
+        pub const fn unbounded_shr(self, rhs: u32) -> $SelfT{
+            if rhs < Self::BITS {
+                unsafe { self.unchecked_shr(rhs) }
+            } else {
+                0
+            }
+        }
+#[inline]
+        pub const fn strict_pow(self, exp: u32) -> Self {
+            match self.checked_pow(exp) {
+                None => imp::overflow_panic::pow(),
+                Some(a) => a,
+            }
+        }
+#[inline]
+        pub const fn saturating_sub_signed(self, rhs: $SignedT) -> Self {
+            let (res, overflow) = self.overflowing_sub_signed(rhs);
+            if !overflow {
+                res
+            } else if rhs < 0 {
+                Self::MAX
+            } else {
+                0
+            }
+        }
+#[inline]
+        pub const fn wrapping_sub_signed(self, rhs: $SignedT) -> Self {
+            self.wrapping_sub(rhs as Self)
+        }
+#[inline]
+        pub const fn wrapping_div_euclid(self, rhs: Self) -> Self {
+            self / rhs
+        }
+#[inline]
+        pub const fn wrapping_rem_euclid(self, rhs: Self) -> Self {
+            self % rhs
+        }
+#[inline]
+        pub const fn overflowing_sub_signed(self, rhs: $SignedT) -> (Self, bool) {
+            let (res, overflow) = self.overflowing_sub(rhs as Self);
+            (res, overflow ^ (rhs < 0))
+        }
+#[inline]
+        pub const fn carrying_mul(self, rhs: Self, carry: Self) -> (Self, Self) {
+            Self::carrying_mul_add(self, rhs, carry, 0)
+        }
+#[inline]
+        pub const fn carrying_mul_add(self, rhs: Self, carry: Self, add: Self) -> (Self, Self) {
+            intrinsics::carrying_mul_add(self, rhs, carry, add)
+        }
+#[inline]
+        pub const fn overflowing_div_euclid(self, rhs: Self) -> (Self, bool) {
+            (self / rhs, false)
+        }
+#[inline]
+        pub const fn overflowing_rem_euclid(self, rhs: Self) -> (Self, bool) {
+            (self % rhs, false)
+        }
+} }; }
+macro_rules! more_int { ($SelfT:ident $ActualT:ident $UnsignedT:ident) => { impl $SelfT {
+pub const BITS: u32 = <$UnsignedT>::BITS;
+#[inline]
+        pub const fn isolate_highest_one(self) -> Self {
+            self & (((1 as $SelfT) << (<$SelfT>::BITS - 1)).wrapping_shr(self.leading_zeros()))
+        }
+#[inline]
+        pub const fn isolate_lowest_one(self) -> Self {
+            self & self.wrapping_neg()
+        }
+#[inline]
+        pub const fn highest_one(self) -> Option<u32> {
+            (self as $UnsignedT).highest_one()
+        }
+#[inline]
+        pub const fn lowest_one(self) -> Option<u32> {
+            (self as $UnsignedT).lowest_one()
+        }
+#[inline]
+        pub const fn strict_add(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_add(rhs);
+            if b { imp::overflow_panic::add() } else { a }
+        }
+#[inline]
+        pub const fn strict_add_unsigned(self, rhs: $UnsignedT) -> Self {
+            let (a, b) = self.overflowing_add_unsigned(rhs);
+            if b { imp::overflow_panic::add() } else { a }
+        }
+#[inline]
+        pub const fn strict_sub(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_sub(rhs);
+            if b { imp::overflow_panic::sub() } else { a }
+        }
+#[inline]
+        pub const fn strict_sub_unsigned(self, rhs: $UnsignedT) -> Self {
+            let (a, b) = self.overflowing_sub_unsigned(rhs);
+            if b { imp::overflow_panic::sub() } else { a }
+        }
+#[inline]
+        pub const fn strict_mul(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_mul(rhs);
+            if b { imp::overflow_panic::mul() } else { a }
+        }
+#[inline]
+        pub const fn strict_div(self, rhs: Self) -> Self {
+            self / rhs
+        }
+#[inline]
+        pub const fn strict_div_euclid(self, rhs: Self) -> Self {
+            self.div_euclid(rhs)
+        }
+#[inline]
+        pub const fn strict_rem(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_rem(rhs);
+            if b { imp::overflow_panic::rem() } else { a }
+        }
+#[inline]
+        pub const fn strict_rem_euclid(self, rhs: Self) -> Self {
+            let (a, b) = self.overflowing_rem_euclid(rhs);
+            if b { imp::overflow_panic::rem() } else { a }
+        }
+#[inline]
+        pub const unsafe fn unchecked_neg(self) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_neg cannot overflow"),
+                (
+                    lhs: $SelfT = self,
+                ) => !lhs.overflowing_neg().1,
+            );
+            unsafe {
+                intrinsics::unchecked_sub(0, self)
+            }
+        }
+#[inline]
+        pub const fn strict_neg(self) -> Self {
+            let (a, b) = self.overflowing_neg();
+            if b { imp::overflow_panic::neg() } else { a }
+        }
+#[inline]
+        pub const fn strict_shl(self, rhs: u32) -> Self {
+            let (a, b) = self.overflowing_shl(rhs);
+            if b { imp::overflow_panic::shl() } else { a }
+        }
+#[inline]
+        pub const unsafe fn unchecked_shl(self, rhs: u32) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_shl cannot overflow"),
+                (
+                    rhs: u32 = rhs,
+                ) => rhs < <$ActualT>::BITS,
+            );
+            unsafe {
+                intrinsics::unchecked_shl(self, rhs)
+            }
+        }
+#[inline]
+        pub const fn unbounded_shl(self, rhs: u32) -> $SelfT{
+            if rhs < Self::BITS {
+                unsafe { self.unchecked_shl(rhs) }
+            } else {
+                0
+            }
+        }
+#[inline]
+        pub const fn strict_shr(self, rhs: u32) -> Self {
+            let (a, b) = self.overflowing_shr(rhs);
+            if b { imp::overflow_panic::shr() } else { a }
+        }
+#[inline]
+        pub const unsafe fn unchecked_shr(self, rhs: u32) -> Self {
+            assert_unsafe_precondition!(
+                check_language_ub,
+                concat!(stringify!($SelfT), "::unchecked_shr cannot overflow"),
+                (
+                    rhs: u32 = rhs,
+                ) => rhs < <$ActualT>::BITS,
+            );
+            unsafe {
+                intrinsics::unchecked_shr(self, rhs)
+            }
+        }
+#[inline]
+        pub const fn unbounded_shr(self, rhs: u32) -> $SelfT{
+            if rhs < Self::BITS {
+                unsafe { self.unchecked_shr(rhs) }
+            } else {
+                unsafe { self.unchecked_shr(Self::BITS - 1) }
+            }
+        }
+#[inline]
+        pub const fn strict_abs(self) -> Self {
+            if self.is_negative() {
+                self.strict_neg()
+            } else {
+                self
+            }
+        }
+#[inline]
+        pub const fn strict_pow(self, exp: u32) -> Self {
+            match self.checked_pow(exp) {
+                Some(x) => x,
+                None => imp::overflow_panic::pow(),
+            }
+        }
+#[inline]
+        pub const fn wrapping_div_euclid(self, rhs: Self) -> Self {
+            self.overflowing_div_euclid(rhs).0
+        }
+#[inline]
+        pub const fn wrapping_rem_euclid(self, rhs: Self) -> Self {
+            self.overflowing_rem_euclid(rhs).0
+        }
+#[inline]
+        pub const fn carrying_mul(self, rhs: Self, carry: Self) -> ($UnsignedT, Self) {
+            Self::carrying_mul_add(self, rhs, carry, 0)
+        }
+#[inline]
+        pub const fn carrying_mul_add(self, rhs: Self, carry: Self, add: Self) -> ($UnsignedT, Self) {
+            intrinsics::carrying_mul_add(self, rhs, carry, add)
+        }
+#[inline]
+        pub const fn overflowing_div_euclid(self, rhs: Self) -> (Self, bool) {
+            if intrinsics::unlikely((self == Self::MIN) & (rhs == -1)) {
+                (self, true)
+            } else {
+                (self.div_euclid(rhs), false)
+            }
+        }
+#[inline]
+        pub const fn overflowing_rem_euclid(self, rhs: Self) -> (Self, bool) {
+            if intrinsics::unlikely(rhs == -1) {
+                (0, self == Self::MIN)
+            } else {
+                (self.rem_euclid(rhs), false)
+            }
+        }
+#[inline]
+        pub const fn clamp_magnitude(self, limit: $UnsignedT) -> Self {
+            if let Ok(limit) = core::convert::TryInto::<$SelfT>::try_into(limit) {
+                self.clamp(-limit, limit)
+            } else {
+                self
+            }
+        }
+} }; }
+more_uint! { u8 u8 i8 } more_uint! { u16 u16 i16 } more_uint! { u32 u32 i32 } more_uint! { u64 u64 i64 } more_uint! { u128 u128 i128 }
+#[cfg(target_pointer_width = "32")] more_uint! { usize u32 isize } #[cfg(target_pointer_width = "64")] more_uint! { usize u64 isize }
+more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_int! { i64 i64 u64 } more_int! { i128 i128 u128 }
+#[cfg(target_pointer_width = "32")] more_int! { isize i32 usize } #[cfg(target_pointer_width = "64")] more_int! { isize i64 usize }
+}
+pub(crate) mod intrinsics_ {
+use crate::intrinsics as super_;
+pub trait CarryingMulAdd: Copy + 'static {
+    type Unsigned: Copy + 'static;
+    fn carrying_mul_add(
+        self,
+        multiplicand: Self,
+        addend: Self,
+        carry: Self,
+    ) -> (Self::Unsigned, Self);
+}
+macro_rules! impl_carrying_mul_add_by_widening {
+    ($($t:ident $u:ident $w:ident,)+) => {$(
+        impl CarryingMulAdd for $t {
+            type Unsigned = $u;
+            #[inline]
+            fn carrying_mul_add(self, a: Self, b: Self, c: Self) -> ($u, $t) {
+                let wide = (self as $w) * (a as $w) + (b as $w) + (c as $w);
+                (wide as _, (wide >> Self::BITS) as _)
+            }
+        }
+    )+};
+}
+impl_carrying_mul_add_by_widening! {
+    u8 u8 u16,
+    u16 u16 u32,
+    u32 u32 u64,
+    u64 u64 u128,
+    usize usize UDoubleSize,
+    i8 u8 i16,
+    i16 u16 i32,
+    i32 u32 i64,
+    i64 u64 i128,
+    isize usize IDoubleSize,
+}
+#[cfg(target_pointer_width = "16")]
+type UDoubleSize = u32;
+#[cfg(target_pointer_width = "32")]
+type UDoubleSize = u64;
+#[cfg(target_pointer_width = "64")]
+type UDoubleSize = u128;
+#[cfg(target_pointer_width = "16")]
+type IDoubleSize = i32;
+#[cfg(target_pointer_width = "32")]
+type IDoubleSize = i64;
+#[cfg(target_pointer_width = "64")]
+type IDoubleSize = i128;
+#[inline]
+const fn wide_mul_u128(a: u128, b: u128) -> (u128, u128) {
+    #[inline]
+    const fn to_low_high(x: u128) -> [u128; 2] {
+        const MASK: u128 = u64::MAX as _;
+        [x & MASK, x >> 64]
+    }
+    #[inline]
+    const fn from_low_high(x: [u128; 2]) -> u128 {
+        x[0] | (x[1] << 64)
+    }
+    #[inline]
+    const fn scalar_mul(low_high: [u128; 2], k: u128) -> [u128; 3] {
+        let [x, c] = to_low_high(k * low_high[0]);
+        let [y, z] = to_low_high(k * low_high[1] + c);
+        [x, y, z]
+    }
+    let a = to_low_high(a);
+    let b = to_low_high(b);
+    let low = scalar_mul(a, b[0]);
+    let high = scalar_mul(a, b[1]);
+    let r0 = low[0];
+    let [r1, c] = to_low_high(low[1] + high[0]);
+    let [r2, c] = to_low_high(low[2] + high[1] + c);
+    let r3 = high[2] + c;
+    (from_low_high([r0, r1]), from_low_high([r2, r3]))
+}
+impl CarryingMulAdd for u128 {
+type Unsigned = u128;
+#[inline]
+    fn carrying_mul_add(self, b: u128, c: u128, d: u128) -> (u128, u128) {
+        let (low, mut high) = wide_mul_u128(self, b);
+        let (low, carry) = u128::overflowing_add(low, c);
+        high += carry as u128;
+        let (low, carry) = u128::overflowing_add(low, d);
+        high += carry as u128;
+        (low, high)
+    }
+}
+impl CarryingMulAdd for i128 {
+type Unsigned = u128;
+#[inline]
+    fn carrying_mul_add(self, b: i128, c: i128, d: i128) -> (u128, i128) {
+        let (low, high) = wide_mul_u128(self as u128, b as u128);
+        let mut high = high as i128;
+        high = high.wrapping_add(i128::wrapping_mul(self >> 127, b));
+        high = high.wrapping_add(i128::wrapping_mul(self, b >> 127));
+        let (low, carry) = u128::overflowing_add(low, c as u128);
+        high = high.wrapping_add((carry as i128) + (c >> 127));
+        let (low, carry) = u128::overflowing_add(low, d as u128);
+        high = high.wrapping_add((carry as i128) + (d >> 127));
+        (low, high)
+    }
+}
+pub trait DisjointBitOr: Copy + 'static {
+    unsafe fn disjoint_bitor(self, other: Self) -> Self;
+}
+macro_rules! zero {
+    (bool) => {
+        false
+    };
+    ($t:ident) => {
+        0
+    };
+}
+macro_rules! impl_disjoint_bitor {
+    ($($t:ident,)+) => {$(
+        impl DisjointBitOr for $t {
+            #[inline]
+            unsafe fn disjoint_bitor(self, other: Self) -> Self {
+                unsafe { super_::assume((self & other) == zero!($t)) };
+                self | other
+            }
+        }
+    )+};
+}
+impl_disjoint_bitor! {
+    bool,
+    u8, u16, u32, u64, u128, usize,
+    i8, i16, i32, i64, i128, isize,
+}
+pub trait FunnelShift: Copy + 'static {
+    unsafe fn unchecked_funnel_shl(self, right: Self, shift: u32) -> Self;
+    unsafe fn unchecked_funnel_shr(self, right: Self, shift: u32) -> Self;
+}
+macro_rules! impl_funnel_shifts {
+    ($($type:ident),*) => {$(
+        impl FunnelShift for $type {
+            #[inline]
+            unsafe fn unchecked_funnel_shl(self, right: Self, shift: u32) -> Self {
+                if shift == 0 {
+                    self
+                } else {
+                    unsafe {
+                        super_::disjoint_bitor(
+                            super_::unchecked_shl(self, shift),
+                            super_::unchecked_shr(right, $type::BITS - shift),
+                        )
+                    }
+                }
+            }
+            #[inline]
+            unsafe fn unchecked_funnel_shr(self, right: Self, shift: u32) -> Self {
+                if shift == 0 {
+                    right
+                } else {
+                    unsafe {
+                        super_::disjoint_bitor(
+                            super_::unchecked_shl(self, $type::BITS - shift),
+                            super_::unchecked_shr(right, shift),
+                        )
+                    }
+                }
+            }
+        }
+    )*};
+}
+impl_funnel_shifts! {
+    u8, u16, u32, u64, u128, usize
+}
+pub trait CarrylessMul: Copy + 'static {
+    fn carryless_mul(self, rhs: Self) -> Self;
+}
+macro_rules! impl_carryless_mul{
+    ($($type:ident),*) => {$(
+        impl CarrylessMul for $type {
+            #[inline]
+            fn carryless_mul(self, rhs: Self) -> Self {
+                let mut result = 0;
+                let mut i = 0;
+                while i < $type::BITS {
+                    if (rhs >> i) & 1 != 0 {
+                        result ^= self << i;
+                    }
+                    i += 1;
+                }
+                result
+            }
+        }
+    )*};
+}
+impl_carryless_mul! {
+    u8, u16, u32, u64, u128, usize
+}
+}
+pub(crate) mod nonzero {
+#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);
+impl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}
+use crate::{intrinsics, ptr, slice};
+macro_rules! impl_nonzero_int_from_nonzero_int {
+    ($Small:ty => $Large:ty) => {
+        impl From<NonZero<$Small>> for NonZero<$Large> {
+            #[inline]
+            fn from(small: NonZero<$Small>) -> Self {
+                unsafe { Self::new_unchecked(From::from(small.get())) }
+            }
+        }
+    };
+}
+impl_nonzero_int_from_nonzero_int!(u8 => u16);
+impl_nonzero_int_from_nonzero_int!(u8 => u32);
+impl_nonzero_int_from_nonzero_int!(u8 => u64);
+impl_nonzero_int_from_nonzero_int!(u8 => usize);
+impl_nonzero_int_from_nonzero_int!(u16 => u32);
+impl_nonzero_int_from_nonzero_int!(u16 => u64);
+impl_nonzero_int_from_nonzero_int!(u16 => usize);
+impl_nonzero_int_from_nonzero_int!(u32 => u64);
+impl_nonzero_int_from_nonzero_int!(i8 => i16);
+impl_nonzero_int_from_nonzero_int!(i8 => i32);
+impl_nonzero_int_from_nonzero_int!(i8 => i64);
+impl_nonzero_int_from_nonzero_int!(i8 => isize);
+impl_nonzero_int_from_nonzero_int!(i16 => i32);
+impl_nonzero_int_from_nonzero_int!(i16 => i64);
+impl_nonzero_int_from_nonzero_int!(i16 => isize);
+impl_nonzero_int_from_nonzero_int!(i32 => i64);
+impl_nonzero_int_from_nonzero_int!(u8 => i16);
+impl_nonzero_int_from_nonzero_int!(u8 => i32);
+impl_nonzero_int_from_nonzero_int!(u8 => i64);
+impl_nonzero_int_from_nonzero_int!(u8 => isize);
+impl_nonzero_int_from_nonzero_int!(u16 => i32);
+impl_nonzero_int_from_nonzero_int!(u16 => i64);
+impl_nonzero_int_from_nonzero_int!(u32 => i64);
+macro_rules! impl_nonzero_int_try_from_int {
+    ($Int:ty) => {
+        impl TryFrom<$Int> for NonZero<$Int> {
+            type Error = TryFromIntError;
+            #[inline]
+            fn try_from(value: $Int) -> Result<Self, Self::Error> {
+                Self::new(value).ok_or(TryFromIntError(IntErrorKind::Zero))
+            }
+        }
+    };
+}
+impl_nonzero_int_try_from_int!(u8);
+impl_nonzero_int_try_from_int!(u16);
+impl_nonzero_int_try_from_int!(u32);
+impl_nonzero_int_try_from_int!(u64);
+impl_nonzero_int_try_from_int!(usize);
+impl_nonzero_int_try_from_int!(i8);
+impl_nonzero_int_try_from_int!(i16);
+impl_nonzero_int_try_from_int!(i32);
+impl_nonzero_int_try_from_int!(i64);
+impl_nonzero_int_try_from_int!(isize);
+macro_rules! impl_nonzero_int_try_from_nonzero_int {
+    ($source:ty => $($target:ty),+) => {$(
+        impl TryFrom<NonZero<$source>> for NonZero<$target> {
+            type Error = TryFromIntError;
+            #[inline]
+            fn try_from(value: NonZero<$source>) -> Result<Self, Self::Error> {
+                Ok(unsafe { Self::new_unchecked(<$target>::try_from(value.get())?) })
+            }
+        }
+    )*};
+}
+impl_nonzero_int_try_from_nonzero_int!(u16 => u8);
+impl_nonzero_int_try_from_nonzero_int!(u32 => u8, u16, usize);
+impl_nonzero_int_try_from_nonzero_int!(u64 => u8, u16, u32, usize);
+impl_nonzero_int_try_from_nonzero_int!(usize => u8, u16, u32, u64);
+impl_nonzero_int_try_from_nonzero_int!(i16 => i8);
+impl_nonzero_int_try_from_nonzero_int!(i32 => i8, i16, isize);
+impl_nonzero_int_try_from_nonzero_int!(i64 => i8, i16, i32, isize);
+impl_nonzero_int_try_from_nonzero_int!(isize => i8, i16, i32, i64);
+impl_nonzero_int_try_from_nonzero_int!(u8 => i8);
+impl_nonzero_int_try_from_nonzero_int!(u16 => i8, i16, isize);
+impl_nonzero_int_try_from_nonzero_int!(u32 => i8, i16, i32, isize);
+impl_nonzero_int_try_from_nonzero_int!(u64 => i8, i16, i32, i64, isize);
+impl_nonzero_int_try_from_nonzero_int!(usize => i8, i16, i32, i64, isize);
+impl_nonzero_int_try_from_nonzero_int!(i8 => u8, u16, u32, u64, usize);
+impl_nonzero_int_try_from_nonzero_int!(i16 => u8, u16, u32, u64, usize);
+impl_nonzero_int_try_from_nonzero_int!(i32 => u8, u16, u32, u64, usize);
+impl_nonzero_int_try_from_nonzero_int!(i64 => u8, u16, u32, u64, usize);
+impl_nonzero_int_try_from_nonzero_int!(isize => u8, u16, u32, u64, usize);
+use crate::num_::{IntErrorKind, ParseIntError, TryFromIntError};
+use crate::cmp::Ordering;
+use crate::hash::{Hash, Hasher};
+use crate::ops::{BitOr, BitOrAssign, Div, DivAssign, Neg, Rem, RemAssign};
+use crate::str::FromStr;
+pub unsafe trait ZeroablePrimitive: Sized + Copy {
+    type NonZeroInner: Sized + Copy;
+}
+macro_rules! impl_zeroable_primitive {
+    ($($NonZeroInner:ident ( $primitive:ty )),+ $(,)?) => {
+        $(
+            unsafe impl ZeroablePrimitive for $primitive {
+                type NonZeroInner = NonZeroInner<$primitive>;
+            }
+        )+
+    };
+}
+impl_zeroable_primitive!(
+    NonZeroU8Inner(u8),
+    NonZeroU16Inner(u16),
+    NonZeroU32Inner(u32),
+    NonZeroU64Inner(u64),
+    NonZeroUsizeInner(usize),
+    NonZeroI8Inner(i8),
+    NonZeroI16Inner(i16),
+    NonZeroI32Inner(i32),
+    NonZeroI64Inner(i64),
+    NonZeroIsizeInner(isize),
+    NonZeroCharInner(char),
+);
+#[repr(transparent)]
+pub struct NonZero<T: ZeroablePrimitive>(T::NonZeroInner);
+macro_rules! impl_nonzero_auto_trait {
+    (unsafe $Trait:ident) => {
+        unsafe impl<T> $Trait for NonZero<T> where T: ZeroablePrimitive + $Trait {}
+    };
+    ($Trait:ident) => {
+        impl<T> $Trait for NonZero<T> where T: ZeroablePrimitive + $Trait {}
+    };
+}
+impl<T> Clone for NonZero<T>
+where
+    T: ZeroablePrimitive,
+{
+#[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for NonZero<T> where T: ZeroablePrimitive {
+
+}
+impl<T> PartialEq for NonZero<T>
+where
+    T: ZeroablePrimitive + PartialEq,
+{
+#[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+#[inline]
+    fn ne(&self, other: &Self) -> bool {
+        self.get() != other.get()
+    }
+}
+impl<T> Eq for NonZero<T> where T: ZeroablePrimitive + Eq {
+
+}
+impl<T> PartialOrd for NonZero<T>
+where
+    T: ZeroablePrimitive + PartialOrd,
+{
+#[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        self.get().partial_cmp(&other.get())
+    }
+#[inline]
+    fn lt(&self, other: &Self) -> bool {
+        self.get() < other.get()
+    }
+#[inline]
+    fn le(&self, other: &Self) -> bool {
+        self.get() <= other.get()
+    }
+#[inline]
+    fn gt(&self, other: &Self) -> bool {
+        self.get() > other.get()
+    }
+#[inline]
+    fn ge(&self, other: &Self) -> bool {
+        self.get() >= other.get()
+    }
+}
+impl<T> Ord for NonZero<T>
+where
+    T: ZeroablePrimitive + Ord,
+{
+#[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.get().cmp(&other.get())
+    }
+#[inline]
+    fn max(self, other: Self) -> Self {
+        unsafe { Self::new_unchecked(self.get().max(other.get())) }
+    }
+#[inline]
+    fn min(self, other: Self) -> Self {
+        unsafe { Self::new_unchecked(self.get().min(other.get())) }
+    }
+#[inline]
+    fn clamp(self, min: Self, max: Self) -> Self {
+        unsafe { Self::new_unchecked(self.get().clamp(min.get(), max.get())) }
+    }
+}
+impl<T> Hash for NonZero<T>
+where
+    T: ZeroablePrimitive + Hash,
+{
+#[inline]
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
+        self.get().hash(state)
+    }
+}
+impl<T> From<NonZero<T>> for T
+where
+    T: ZeroablePrimitive,
+{
+#[inline]
+    fn from(nonzero: NonZero<T>) -> Self {
+        nonzero.get()
+    }
+}
+impl<'a, T> From<&'a NonZero<T>> for &'a T
+where
+    T: ZeroablePrimitive,
+{
+#[inline]
+    fn from(nonzero: &'a NonZero<T>) -> &'a T {
+        nonzero.as_ref()
+    }
+}
+impl<T, const N: usize> From<[NonZero<T>; N]> for [T; N]
+where
+    T: ZeroablePrimitive,
+{
+#[inline]
+    fn from(nonzero: [NonZero<T>; N]) -> [T; N] {
+        nonzero.into_zeroable()
+    }
+}
+macro_rules! impl_ref_try_from {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl<'a> TryFrom<&'a $t> for &'a NonZero<$t> {
+                type Error = TryFromIntError;
+                #[inline]
+                fn try_from(zeroable: &'a $t) -> Result<&'a NonZero<$t>, TryFromIntError> {
+                    NonZero::from_ref(zeroable).ok_or(TryFromIntError(IntErrorKind::Zero))
+                }
+            }
+        )*
+    }
+}
+impl_ref_try_from! {
+    u8,
+    u16,
+    u32,
+    u64,
+    usize,
+    i8,
+    i16,
+    i32,
+    i64,
+    isize,
+    char,
+}
+impl<'a, T> TryFrom<&'a [T]> for &'a [NonZero<T>]
+where
+    T: ZeroablePrimitive,
+{
+type Error = TryFromIntError;
+#[inline]
+    fn try_from(zeroable: &'a [T]) -> Result<&'a [NonZero<T>], TryFromIntError> {
+        NonZero::from_slice(zeroable).ok_or(TryFromIntError(IntErrorKind::Zero))
+    }
+}
+impl<T, const N: usize> TryFrom<[T; N]> for [NonZero<T>; N]
+where
+    T: ZeroablePrimitive,
+{
+type Error = TryFromIntError;
+#[inline]
+    fn try_from(zeroable: [T; N]) -> Result<[NonZero<T>; N], TryFromIntError> {
+        NonZero::from_array(zeroable).ok_or(TryFromIntError(IntErrorKind::Zero))
+    }
+}
+impl<T> BitOr for NonZero<T>
+where
+    T: ZeroablePrimitive + BitOr<Output = T>,
+{
+type Output = Self;
+#[inline]
+    fn bitor(self, rhs: Self) -> Self::Output {
+        unsafe { Self::new_unchecked(self.get() | rhs.get()) }
+    }
+}
+impl<T> BitOr<T> for NonZero<T>
+where
+    T: ZeroablePrimitive + BitOr<Output = T>,
+{
+type Output = Self;
+#[inline]
+    fn bitor(self, rhs: T) -> Self::Output {
+        unsafe { Self::new_unchecked(self.get() | rhs) }
+    }
+}
+impl<T> BitOr<NonZero<T>> for T
+where
+    T: ZeroablePrimitive + BitOr<Output = T>,
+{
+type Output = NonZero<T>;
+#[inline]
+    fn bitor(self, rhs: NonZero<T>) -> Self::Output {
+        unsafe { NonZero::new_unchecked(self | rhs.get()) }
+    }
+}
+impl<T> BitOrAssign for NonZero<T>
+where
+    T: ZeroablePrimitive,
+    Self: BitOr<Output = Self>,
+{
+#[inline]
+    fn bitor_assign(&mut self, rhs: Self) {
+        *self = *self | rhs;
+    }
+}
+impl<T> BitOrAssign<T> for NonZero<T>
+where
+    T: ZeroablePrimitive,
+    Self: BitOr<T, Output = Self>,
+{
+#[inline]
+    fn bitor_assign(&mut self, rhs: T) {
+        *self = *self | rhs;
+    }
+}
+impl<T> NonZero<T>
+where
+    T: ZeroablePrimitive,
+{
+#[inline]
+    pub const fn new(n: T) -> Option<Self> {
+        unsafe { intrinsics::transmute_unchecked(n) }
+    }
+#[inline]
+    pub const unsafe fn new_unchecked(n: T) -> Self {
+        match Self::new(n) {
+            Some(n) => n,
+            None => {
+                unsafe {
+                    assert_unsafe_precondition!(
+                        check_language_ub,
+                        "NonZero::new_unchecked requires the argument to be non-zero",
+                        () => false,
+                    );
+                    intrinsics::unreachable()
+                }
+            }
+        }
+    }
+#[inline]
+    pub fn from_mut(n: &mut T) -> Option<&mut Self> {
+        let opt_n = unsafe { &mut *(ptr::from_mut(n).cast::<Option<Self>>()) };
+        opt_n.as_mut()
+    }
+#[inline]
+    pub unsafe fn from_mut_unchecked(n: &mut T) -> &mut Self {
+        match Self::from_mut(n) {
+            Some(n) => n,
+            None => {
+                unsafe {
+                    assert_unsafe_precondition!(
+                        check_library_ub,
+                        "NonZero::from_mut_unchecked requires the argument to dereference as non-zero",
+                        () => false,
+                    );
+                    intrinsics::unreachable()
+                }
+            }
+        }
+    }
+#[inline]
+    fn as_ref(&self) -> &T {
+        unsafe { &*(ptr::from_ref(self).cast::<T>()) }
+    }
+#[inline]
+    fn from_ref(n: &T) -> Option<&Self> {
+        let opt_n = unsafe { &*(ptr::from_ref(n).cast::<Option<Self>>()) };
+        opt_n.as_ref()
+    }
+#[inline]
+    fn from_slice(n: &[T]) -> Option<&[Self]> {
+        if n.iter().all(|x| NonZero::new(*x).is_some()) {
+            Some(unsafe { slice::from_raw_parts(n.as_ptr().cast::<NonZero<T>>(), n.len()) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    fn from_array<const N: usize>(n: [T; N]) -> Option<[Self; N]> {
+        { let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }
+    }
+#[inline]
+    pub const fn get(self) -> T {
+        unsafe { intrinsics::transmute_unchecked(self) }
+    }
+}
+impl<T, const N: usize> [NonZero<T>; N]
+where
+    T: ZeroablePrimitive,
+{
+#[inline]
+    fn into_zeroable(self) -> [T; N] {
+        self.map(NonZero::get)
+    }
+}
+macro_rules! nonzero_integer {
+    (
+        Self = $Ty:ident,
+        Primitive = $signedness:ident $Int:ident,
+        SignedPrimitive = $Sint:ty,
+        UnsignedPrimitive = $Uint:ty,
+        rot = $rot:literal,
+        rot_op = $rot_op:literal,
+        rot_result = $rot_result:literal,
+        swap_op = $swap_op:literal,
+        swapped = $swapped:literal,
+        reversed = $reversed:literal,
+        leading_zeros_test = $leading_zeros_test:expr,
+    ) => {
+        pub type $Ty = NonZero<$Int>;
+        impl NonZero<$Int> {
+            pub const BITS: u32 = <$Int>::BITS;
+            #[inline]
+            pub const fn leading_zeros(self) -> u32 {
+                unsafe {
+                    intrinsics::ctlz_nonzero(self.get() as $Uint)
+                }
+            }
+            #[inline]
+            pub const fn trailing_zeros(self) -> u32 {
+                unsafe {
+                    intrinsics::cttz_nonzero(self.get() as $Uint)
+                }
+            }
+            #[inline]
+            pub const fn isolate_highest_one(self) -> Self {
+                unsafe {
+                    let bit = (((1 as $Uint) << (<$Uint>::BITS - 1)).unchecked_shr(self.leading_zeros()));
+                    NonZero::new_unchecked(bit as $Int)
+                }
+            }
+            #[inline]
+            pub const fn isolate_lowest_one(self) -> Self {
+                let n = self.get();
+                let n = n & n.wrapping_neg();
+                unsafe { NonZero::new_unchecked(n) }
+            }
+            #[inline]
+            pub const fn highest_one(self) -> u32 {
+                Self::BITS - 1 - self.leading_zeros()
+            }
+            #[inline]
+            pub const fn lowest_one(self) -> u32 {
+                self.trailing_zeros()
+            }
+            #[inline]
+            pub const fn count_ones(self) -> NonZero<u32> {
+                unsafe { NonZero::new_unchecked(self.get().count_ones()) }
+            }
+            #[inline]
+            pub const fn rotate_left(self, n: u32) -> Self {
+                let result = self.get().rotate_left(n);
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn rotate_right(self, n: u32) -> Self {
+                let result = self.get().rotate_right(n);
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn swap_bytes(self) -> Self {
+                let result = self.get().swap_bytes();
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn reverse_bits(self) -> Self {
+                let result = self.get().reverse_bits();
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn from_be(x: Self) -> Self {
+                let result = $Int::from_be(x.get());
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn from_le(x: Self) -> Self {
+                let result = $Int::from_le(x.get());
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn to_be(self) -> Self {
+                let result = self.get().to_be();
+                unsafe { Self::new_unchecked(result) }
+            }
+            #[inline]
+            pub const fn to_le(self) -> Self {
+                let result = self.get().to_le();
+                unsafe { Self::new_unchecked(result) }
+            }
+            nonzero_integer_signedness_dependent_methods! {
+                Primitive = $signedness $Int,
+                SignedPrimitive = $Sint,
+                UnsignedPrimitive = $Uint,
+            }
+            #[inline]
+            pub const fn checked_mul(self, other: Self) -> Option<Self> {
+                if let Some(result) = self.get().checked_mul(other.get()) {
+                    Some(unsafe { Self::new_unchecked(result) })
+                } else {
+                    None
+                }
+            }
+            #[inline]
+            pub const fn strict_mul(self, other: Self) -> Self {
+                unsafe { Self::new_unchecked(self.get().strict_mul(other.get())) }
+            }
+            #[inline]
+            pub const fn saturating_mul(self, other: Self) -> Self {
+                unsafe { Self::new_unchecked(self.get().saturating_mul(other.get())) }
+            }
+            #[inline]
+            pub const unsafe fn unchecked_mul(self, other: Self) -> Self {
+                unsafe { Self::new_unchecked(self.get().unchecked_mul(other.get())) }
+            }
+            #[inline]
+            pub const fn checked_pow(self, other: u32) -> Option<Self> {
+                if let Some(result) = self.get().checked_pow(other) {
+                    Some(unsafe { Self::new_unchecked(result) })
+                } else {
+                    None
+                }
+            }
+            #[inline]
+            pub const fn strict_pow(self, exp: u32) -> Self {
+                unsafe { Self::new_unchecked(self.get().strict_pow(exp)) }
+            }
+            #[inline]
+            pub const fn saturating_pow(self, other: u32) -> Self {
+                unsafe { Self::new_unchecked(self.get().saturating_pow(other)) }
+            }
+            #[inline]
+            pub fn from_ascii_bytes<T>(src: T) -> Result<Self, ParseIntError>
+            where
+                T: AsRef<[u8]>
+            {
+                Self::from_ascii_bytes_radix_impl(src.as_ref(), 10)
+            }
+            #[inline]
+            pub fn from_ascii_bytes_radix<T>(src: T, radix: u32) -> Result<Self, ParseIntError>
+            where
+                T: AsRef<[u8]>
+            {
+                Self::from_ascii_bytes_radix_impl(src.as_ref(), radix)
+            }
+            #[inline]
+            const fn from_ascii_bytes_radix_impl(src: &[u8], radix: u32) -> Result<Self, ParseIntError> {
+                let n = match <$Int>::from_ascii_bytes_radix_impl(src, radix) {
+                    Ok(n) => n,
+                    Err(err) => return Err(err),
+                };
+                if let Some(n) = Self::new(n) {
+                    Ok(n)
+                } else {
+                    Err(ParseIntError { kind: IntErrorKind::Zero })
+                }
+            }
+            #[inline]
+            pub const fn from_str_radix(src: &str, radix: u32) -> Result<Self, ParseIntError> {
+                Self::from_ascii_bytes_radix_impl(src.as_bytes(), radix)
+            }
+        }
+        impl FromStr for NonZero<$Int> {
+            type Err = ParseIntError;
+            #[inline]
+            fn from_str(src: &str) -> Result<Self, Self::Err> {
+                Self::from_str_radix(src, 10)
+            }
+        }
+        nonzero_integer_signedness_dependent_impls!($signedness $Int);
+    };
+    (
+        Self = $Ty:ident,
+        Primitive = unsigned $Int:ident,
+        SignedPrimitive = $Sint:ident,
+        rot = $rot:literal,
+        rot_op = $rot_op:literal,
+        rot_result = $rot_result:literal,
+        swap_op = $swap_op:literal,
+        swapped = $swapped:literal,
+        reversed = $reversed:literal,
+        $(,)?
+    ) => {
+        nonzero_integer! {
+            Self = $Ty,
+            Primitive = unsigned $Int,
+            SignedPrimitive = $Sint,
+            UnsignedPrimitive = $Int,
+            rot = $rot,
+            rot_op = $rot_op,
+            rot_result = $rot_result,
+            swap_op = $swap_op,
+            swapped = $swapped,
+            reversed = $reversed,
+            leading_zeros_test = concat!(stringify!($Int), "::MAX"),
+        }
+    };
+    (
+        Self = $Ty:ident,
+        Primitive = signed $Int:ident,
+        UnsignedPrimitive = $Uint:ident,
+        rot = $rot:literal,
+        rot_op = $rot_op:literal,
+        rot_result = $rot_result:literal,
+        swap_op = $swap_op:literal,
+        swapped = $swapped:literal,
+        reversed = $reversed:literal,
+    ) => {
+        nonzero_integer! {
+            Self = $Ty,
+            Primitive = signed $Int,
+            SignedPrimitive = $Int,
+            UnsignedPrimitive = $Uint,
+            rot = $rot,
+            rot_op = $rot_op,
+            rot_result = $rot_result,
+            swap_op = $swap_op,
+            swapped = $swapped,
+            reversed = $reversed,
+            leading_zeros_test = concat!("-1", stringify!($Int)),
+        }
+    };
+}
+macro_rules! nonzero_integer_signedness_dependent_impls {
+    (unsigned $Int:ty) => {
+        impl Div<NonZero<$Int>> for $Int {
+            type Output = $Int;
+            #[inline]
+            fn div(self, other: NonZero<$Int>) -> $Int {
+                unsafe { intrinsics::unchecked_div(self, other.get()) }
+            }
+        }
+        impl DivAssign<NonZero<$Int>> for $Int {
+            #[inline]
+            fn div_assign(&mut self, other: NonZero<$Int>) {
+                *self = *self / other;
+            }
+        }
+        impl Rem<NonZero<$Int>> for $Int {
+            type Output = $Int;
+            #[inline]
+            fn rem(self, other: NonZero<$Int>) -> $Int {
+                unsafe { intrinsics::unchecked_rem(self, other.get()) }
+            }
+        }
+        impl RemAssign<NonZero<$Int>> for $Int {
+            #[inline]
+            fn rem_assign(&mut self, other: NonZero<$Int>) {
+                *self = *self % other;
+            }
+        }
+    };
+    (signed $Int:ty) => {
+        impl Neg for NonZero<$Int> {
+            type Output = Self;
+            #[inline]
+            fn neg(self) -> Self {
+                unsafe { Self::new_unchecked(self.get().neg()) }
+            }
+        }
+        impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }
+    };
+}
+macro_rules! nonzero_integer_signedness_dependent_methods {
+    (
+        Primitive = unsigned $Int:ident,
+        SignedPrimitive = $Sint:ty,
+        UnsignedPrimitive = $Uint:ty,
+    ) => {
+        pub const MIN: Self = Self::new(1).unwrap();
+        pub const MAX: Self = Self::new(<$Int>::MAX).unwrap();
+        #[inline]
+        pub const fn checked_add(self, other: $Int) -> Option<Self> {
+            if let Some(result) = self.get().checked_add(other) {
+                Some(unsafe { Self::new_unchecked(result) })
+            } else {
+                None
+            }
+        }
+        #[inline]
+        pub const fn strict_add(self, other: $Int) -> Self {
+            unsafe { Self::new_unchecked(self.get().strict_add(other)) }
+        }
+        #[inline]
+        pub const fn saturating_add(self, other: $Int) -> Self {
+            unsafe { Self::new_unchecked(self.get().saturating_add(other)) }
+        }
+        #[inline]
+        pub const unsafe fn unchecked_add(self, other: $Int) -> Self {
+            unsafe { Self::new_unchecked(self.get().unchecked_add(other)) }
+        }
+        #[inline]
+        pub const fn div_ceil(self, rhs: Self) -> Self {
+            let v = (self.get() - 1) / rhs.get() + 1;
+            unsafe { Self::new_unchecked(v) }
+        }
+        #[inline]
+        pub const fn checked_next_power_of_two(self) -> Option<Self> {
+            if let Some(nz) = self.get().checked_next_power_of_two() {
+                Some(unsafe { Self::new_unchecked(nz) })
+            } else {
+                None
+            }
+        }
+        #[inline]
+        pub const fn ilog2(self) -> u32 {
+            Self::BITS - 1 - self.leading_zeros()
+        }
+        #[inline]
+        pub const fn ilog10(self) -> u32 {
+            self.get().ilog10()
+        }
+        #[inline]
+        pub const fn midpoint(self, rhs: Self) -> Self {
+            unsafe { Self::new_unchecked(self.get().midpoint(rhs.get())) }
+        }
+        #[inline]
+        pub const fn is_power_of_two(self) -> bool {
+            intrinsics::ctpop(self.get()) < 2
+        }
+        #[inline]
+        pub const fn isqrt(self) -> Self {
+            let result = self.get().isqrt();
+            unsafe { Self::new_unchecked(result) }
+        }
+        #[inline]
+        pub const fn cast_signed(self) -> NonZero<$Sint> {
+            unsafe { NonZero::new_unchecked(self.get().cast_signed()) }
+        }
+        #[inline]
+        pub const fn bit_width(self) -> NonZero<u32> {
+            unsafe { NonZero::new_unchecked(Self::BITS - self.leading_zeros()) }
+        }
+    };
+    (
+        Primitive = signed $Int:ident,
+        SignedPrimitive = $Sint:ty,
+        UnsignedPrimitive = $Uint:ty,
+    ) => {
+        pub const MIN: Self = Self::new(<$Int>::MIN).unwrap();
+        pub const MAX: Self = Self::new(<$Int>::MAX).unwrap();
+        #[inline]
+        pub const fn abs(self) -> Self {
+            unsafe { Self::new_unchecked(self.get().abs()) }
+        }
+        #[inline]
+        pub const fn checked_abs(self) -> Option<Self> {
+            if let Some(nz) = self.get().checked_abs() {
+                Some(unsafe { Self::new_unchecked(nz) })
+            } else {
+                None
+            }
+        }
+        #[inline]
+        pub const fn overflowing_abs(self) -> (Self, bool) {
+            let (nz, flag) = self.get().overflowing_abs();
+            (
+                unsafe { Self::new_unchecked(nz) },
+                flag,
+            )
+        }
+        #[inline]
+        pub const fn saturating_abs(self) -> Self {
+            unsafe { Self::new_unchecked(self.get().saturating_abs()) }
+        }
+        #[inline]
+        pub const fn wrapping_abs(self) -> Self {
+            unsafe { Self::new_unchecked(self.get().wrapping_abs()) }
+        }
+        #[inline]
+        pub const fn unsigned_abs(self) -> NonZero<$Uint> {
+            unsafe { NonZero::new_unchecked(self.get().unsigned_abs()) }
+        }
+        #[inline]
+        pub const fn is_positive(self) -> bool {
+            self.get().is_positive()
+        }
+        #[inline]
+        pub const fn is_negative(self) -> bool {
+            self.get().is_negative()
+        }
+        #[inline]
+        pub const fn checked_neg(self) -> Option<Self> {
+            if let Some(result) = self.get().checked_neg() {
+                return Some(unsafe { Self::new_unchecked(result) });
+            }
+            None
+        }
+        #[inline]
+        pub const fn strict_neg(self) -> Self {
+            unsafe { Self::new_unchecked(self.get().strict_neg()) }
+        }
+        #[inline]
+        pub const fn overflowing_neg(self) -> (Self, bool) {
+            let (result, overflow) = self.get().overflowing_neg();
+            ((unsafe { Self::new_unchecked(result) }), overflow)
+        }
+        #[inline]
+        pub const fn saturating_neg(self) -> Self {
+            if let Some(result) = self.checked_neg() {
+                return result;
+            }
+            Self::MAX
+        }
+        #[inline]
+        pub const fn wrapping_neg(self) -> Self {
+            let result = self.get().wrapping_neg();
+            unsafe { Self::new_unchecked(result) }
+        }
+        #[inline]
+        pub const fn cast_unsigned(self) -> NonZero<$Uint> {
+            unsafe { NonZero::new_unchecked(self.get().cast_unsigned()) }
+        }
+        #[inline]
+        pub const fn clamp_magnitude(self, limit: NonZero<$Uint>) -> Self {
+            unsafe { Self::new_unchecked(self.get().clamp_magnitude(limit.get())) }
+        }
+    };
+}
+nonzero_integer! {
+    Self = NonZeroU8,
+    Primitive = unsigned u8,
+    SignedPrimitive = i8,
+    rot = 2,
+    rot_op = "0x82",
+    rot_result = "0xa",
+    swap_op = "0x12",
+    swapped = "0x12",
+    reversed = "0x48",
+}
+nonzero_integer! {
+    Self = NonZeroU16,
+    Primitive = unsigned u16,
+    SignedPrimitive = i16,
+    rot = 4,
+    rot_op = "0xa003",
+    rot_result = "0x3a",
+    swap_op = "0x1234",
+    swapped = "0x3412",
+    reversed = "0x2c48",
+}
+nonzero_integer! {
+    Self = NonZeroU32,
+    Primitive = unsigned u32,
+    SignedPrimitive = i32,
+    rot = 8,
+    rot_op = "0x10000b3",
+    rot_result = "0xb301",
+    swap_op = "0x12345678",
+    swapped = "0x78563412",
+    reversed = "0x1e6a2c48",
+}
+nonzero_integer! {
+    Self = NonZeroU64,
+    Primitive = unsigned u64,
+    SignedPrimitive = i64,
+    rot = 12,
+    rot_op = "0xaa00000000006e1",
+    rot_result = "0x6e10aa",
+    swap_op = "0x1234567890123456",
+    swapped = "0x5634129078563412",
+    reversed = "0x6a2c48091e6a2c48",
+}
+#[cfg(target_pointer_width = "16")]
+nonzero_integer! {
+    Self = NonZeroUsize,
+    Primitive = unsigned usize,
+    SignedPrimitive = isize,
+    rot = 4,
+    rot_op = "0xa003",
+    rot_result = "0x3a",
+    swap_op = "0x1234",
+    swapped = "0x3412",
+    reversed = "0x2c48",
+}
+#[cfg(target_pointer_width = "32")]
+nonzero_integer! {
+    Self = NonZeroUsize,
+    Primitive = unsigned usize,
+    SignedPrimitive = isize,
+    rot = 8,
+    rot_op = "0x10000b3",
+    rot_result = "0xb301",
+    swap_op = "0x12345678",
+    swapped = "0x78563412",
+    reversed = "0x1e6a2c48",
+}
+#[cfg(target_pointer_width = "64")]
+nonzero_integer! {
+    Self = NonZeroUsize,
+    Primitive = unsigned usize,
+    SignedPrimitive = isize,
+    rot = 12,
+    rot_op = "0xaa00000000006e1",
+    rot_result = "0x6e10aa",
+    swap_op = "0x1234567890123456",
+    swapped = "0x5634129078563412",
+    reversed = "0x6a2c48091e6a2c48",
+}
+nonzero_integer! {
+    Self = NonZeroI8,
+    Primitive = signed i8,
+    UnsignedPrimitive = u8,
+    rot = 2,
+    rot_op = "-0x7e",
+    rot_result = "0xa",
+    swap_op = "0x12",
+    swapped = "0x12",
+    reversed = "0x48",
+}
+nonzero_integer! {
+    Self = NonZeroI16,
+    Primitive = signed i16,
+    UnsignedPrimitive = u16,
+    rot = 4,
+    rot_op = "-0x5ffd",
+    rot_result = "0x3a",
+    swap_op = "0x1234",
+    swapped = "0x3412",
+    reversed = "0x2c48",
+}
+nonzero_integer! {
+    Self = NonZeroI32,
+    Primitive = signed i32,
+    UnsignedPrimitive = u32,
+    rot = 8,
+    rot_op = "0x10000b3",
+    rot_result = "0xb301",
+    swap_op = "0x12345678",
+    swapped = "0x78563412",
+    reversed = "0x1e6a2c48",
+}
+nonzero_integer! {
+    Self = NonZeroI64,
+    Primitive = signed i64,
+    UnsignedPrimitive = u64,
+    rot = 12,
+    rot_op = "0xaa00000000006e1",
+    rot_result = "0x6e10aa",
+    swap_op = "0x1234567890123456",
+    swapped = "0x5634129078563412",
+    reversed = "0x6a2c48091e6a2c48",
+}
+#[cfg(target_pointer_width = "16")]
+nonzero_integer! {
+    Self = NonZeroIsize,
+    Primitive = signed isize,
+    UnsignedPrimitive = usize,
+    rot = 4,
+    rot_op = "-0x5ffd",
+    rot_result = "0x3a",
+    swap_op = "0x1234",
+    swapped = "0x3412",
+    reversed = "0x2c48",
+}
+#[cfg(target_pointer_width = "32")]
+nonzero_integer! {
+    Self = NonZeroIsize,
+    Primitive = signed isize,
+    UnsignedPrimitive = usize,
+    rot = 8,
+    rot_op = "0x10000b3",
+    rot_result = "0xb301",
+    swap_op = "0x12345678",
+    swapped = "0x78563412",
+    reversed = "0x1e6a2c48",
+}
+#[cfg(target_pointer_width = "64")]
+nonzero_integer! {
+    Self = NonZeroIsize,
+    Primitive = signed isize,
+    UnsignedPrimitive = usize,
+    rot = 12,
+    rot_op = "0xaa00000000006e1",
+    rot_result = "0x6e10aa",
+    swap_op = "0x1234567890123456",
+    swapped = "0x5634129078563412",
+    reversed = "0x6a2c48091e6a2c48",
+}
+}
 pub mod slice {
 pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};
 use crate::cmp::Ordering::{self, Equal, Greater, Less};

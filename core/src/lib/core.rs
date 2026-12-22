@@ -86,8 +86,9 @@ pub mod cmp {
     }
     #[lang = "Ord"] pub trait Ord: Eq + PartialOrd {
         fn cmp(&self, other: &Self) -> Ordering;
-        #[inline] fn max(self, other: Self) -> Self where Self: Sized { match self.cmp(&other) { Greater => self, _ => other } }
-        #[inline] fn min(self, other: Self) -> Self where Self: Sized { match self.cmp(&other) { Greater => other, _ => self } }
+        #[inline] fn max(self, other: Self) -> Self where Self: Sized { if other < self { self } else { other } }
+        #[inline] fn min(self, other: Self) -> Self where Self: Sized { if other < self { other } else { self } }
+        #[inline] fn clamp(self, min: Self, max: Self) -> Self where Self: Sized { assert!(min <= max); if self < min { min } else if self > max { max } else { self } }
     }
     #[inline] pub fn max<T: Ord>(a: T, b: T) -> T { a.max(b) }
     #[inline] pub fn min<T: Ord>(a: T, b: T) -> T { a.min(b) }
@@ -307,6 +308,13 @@ pub mod intrinsics {
     #[inline] pub const unsafe fn unchecked_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
     #[inline] pub const unsafe fn unchecked_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
     #[inline] pub const unsafe fn unchecked_rem<T: Bits>(x: T, y: T) -> T { x.rem(y) }
+    #[inline] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { super::mem::transmute_copy(&super::mem::MaybeUninit::new(src)) }
+    #[inline] pub const unsafe fn unreachable() -> ! { super::hint::unreachable_unchecked() }
+    #[inline] pub const fn overflow_checks() -> bool { true }
+    use crate::intrinsics_::{CarryingMulAdd, FunnelShift};
+    #[inline] pub const fn carrying_mul_add<T: CarryingMulAdd<Unsigned = U>, U>(a: T, b: T, c: T, carry: T) -> (U, T) { a.carrying_mul_add(b, c, carry) }
+    #[inline] pub const unsafe fn unchecked_funnel_shl<T: FunnelShift>(a: T, b: T, shift: u32) -> T { a.unchecked_funnel_shl(b, shift) }
+    #[inline] pub const unsafe fn unchecked_funnel_shr<T: FunnelShift>(a: T, b: T, shift: u32) -> T { a.unchecked_funnel_shr(b, shift) }
     #[inline] pub const unsafe fn exact_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
     #[inline] pub const unsafe fn disjoint_bitor<T: Bits>(x: T, y: T) -> T { x.or(y) }
     #[inline] pub const unsafe fn unchecked_shl<T: Bits, U: Bits>(x: T, y: U) -> T { x.shl(y.u32()) }
@@ -1021,9 +1029,7 @@ mod cmath {
 #[cfg(target_arch = "wasm32")]
 mod cmath { pub use crate::libm::*; }
 pub mod num {
-    // For `slice::Windows`; not public before the compiler knows ranges of valid values, since the size of `Option<NonZero<u8>>` would be wrong.
-    #[derive(Debug, Clone, Copy)] pub(crate) struct NonZero<T>(T);
-    impl NonZero<usize> { pub(crate) const fn new(n: usize) -> Option<NonZero<usize>> { if n == 0 { None } else { Some(NonZero(n)) } } pub(crate) const fn get(self) -> usize { self.0 } }
+    pub use crate::nonzero::*;
     use super::{cmp::Ordering, intrinsics, mem::transmute};
     pub use crate::num_::{IntErrorKind, ParseIntError, TryFromIntError};
     impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
