@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
     pub cfgs: Vec<String>, pub name: String, pub lib: bool, pub edition: String, pub metadata: String,
-    /// Names of crates and where their images are; the image that every crate stands on, with `core`.
+    /// Names of crates and where their images are; the image that every crate stands on (`--image`, else the compiler's own): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Files to write; none if empty.
     pub bin: String, pub rlib: String, pub rmeta: String, pub dep: String,
@@ -84,7 +84,7 @@ pub fn parse(args: &[String]) -> Opts {
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     let mut o = Opts {
         input: input.to_string(), target, time: has("--time"), map: has("--map"), threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
-        cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, base: last("--image").map(|x| x.into()),
+        cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, base: match last("--image") { Some("none") => None, Some(x) => Some(x.into()), None => crate::image::own(target) },
         externs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }

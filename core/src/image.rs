@@ -337,3 +337,22 @@ pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
     let _back = Back(AWAY.replace(if r == *g.root { 0 } else { r }));
     f()
 }
+
+/// The images that every crate stands on, one per target, within the compiler: `DERUST_IMAGES=DIR cargo build --features embed` takes `DIR/<target>.img`.
+/// They are read like any other, from the file of the compiler, at the place that they have in memory.
+#[cfg(feature = "embed")]
+pub fn own(t: &Target) -> Option<String> {
+    #[repr(C, align(16384))]
+    struct A<T: ?Sized>(T);
+    macro_rules! img { ($t:literal) => {{ static I: &A<[u8]> = &A(*include_bytes!(concat!(env!("DERUST_IMAGES"), "/", $t, ".img"))); &I.0 }}; }
+    let l: [(&str, &[u8]); 4] = [("aarch64-apple-darwin", img!("aarch64-apple-darwin")), ("x86_64-unknown-linux-gnu", img!("x86_64-unknown-linux-gnu")), ("wasm32-wasip1", img!("wasm32-wasip1")), ("wasm32-unknown-unknown", img!("wasm32-unknown-unknown"))];
+    let i = l.iter().find(|x| x.0 == t.name)?.1;
+    extern "C" {
+        #[cfg_attr(target_os = "macos", link_name = "_mh_execute_header")]
+        #[cfg_attr(target_os = "linux", link_name = "__ehdr_start")]
+        static START: u8;
+    }
+    Some(format!("{}@{}", std::env::current_exe().ok()?.to_str()?, i.as_ptr() as usize - &raw const START as usize))
+}
+#[cfg(not(feature = "embed"))]
+pub fn own(_: &Target) -> Option<String> { None }
