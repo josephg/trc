@@ -32,7 +32,7 @@ impl Fx<'_> {
         let e = self.given(e);
         let mut out = Parts { l: vec![], place: matches!(e.v(), L(..)) };
         let e = if dr && self.nd(e.ty()) && matches!(e.v(), M(..)) { self.let_scrut(e, false) } else { self.scrut(e) };
-        self.tagc = (NOREF, 0, NOREF);
+        self.tagc = NOTAG;
         let end = std::mem::replace(&mut self.p, tk);
         let b0 = self.pends();
         self.take_apart(e, eq, &mut out);

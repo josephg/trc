@@ -10,7 +10,7 @@ pub struct Target { pub name: &'static str, pub arch: Arch, /// For files made f
     arch_name: &'static str, pub os: &'static str, family: &'static str, vendor: &'static str, env: &'static str, features: &'static str }
 /// Of the rules in `G::layout`: goes up when they change. Goes into the head of files that hold layouts, with `id`.
 #[allow(dead_code)]
-pub const LAYOUT: u32 = 1;
+pub const LAYOUT: u32 = 2;
 pub const TARGETS: [Target; 5] = [
     Target { name: "aarch64-apple-darwin", arch: Arch::Arm64, id: 1, lg: 3, arch_name: "aarch64", os: "macos", family: "unix", vendor: "apple", env: "", features: "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh" },
     Target { name: "x86_64-unknown-linux-gnu", arch: Arch::X64, id: 2, lg: 3, arch_name: "x86_64", os: "linux", family: "unix", vendor: "unknown", env: "gnu", features: "fxsr sse sse2" },

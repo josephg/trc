@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # tools/latefuzz.py DERUST [-j JOBS] [-s FIRST_SEED] [-n PROGRAMS]: programs in which only a later statement shows what a
 # reference refers to (a `str`, a slice, something thin), compared with rustc. Programs that rustc rejects do not count.
+# With -g: generic fns with a parameter `T: ?Sized`, each called with several sized and unsized types.
 import argparse, collections, concurrent.futures, os, random, resource, subprocess, sys, tempfile
 HEAD='''use std::mem::{size_of_val, align_of_val};
 extern "C" { fn putchar(c: i32) -> i32; }
@@ -17,13 +18,24 @@ impl<T: Copy> G<T> { fn get(&self) -> T { self.t } fn by(self, k: u8) -> (u8, T)
 fn sel<T>(a: T, b: T, c: bool) -> T { if c { a } else { b } }
 '''
 PTR=['&T0[..1 + 2]','&[[1u8; 3], [2; 3]][..]','"abc"','"hello"','&[1u16, 2, 3][..]','&[1u32, 2][..]','&[(1u8, 2u32); 3][..]','&7u64','&(1u8, 2u16)','&[1u16; 5]','&&5u8','&"pq"']
-def prog(r):
+GHEAD='''trait Len { fn n(&self) -> usize; fn me(&self) -> &Self { self } fn two(&self, o: &Self) -> usize { self.me().n() * 3 + o.n() + size_of_val(self) } fn opt(&self) -> Option<(&Self, u8)> { if self.n() > 1 { Some((self, 2)) } else { None } } }
+impl Len for str { fn n(&self) -> usize { self.len() } } impl<T> Len for [T] { fn n(&self) -> usize { self.len() + 1 } }
+impl Len for u64 { fn n(&self) -> usize { *self as usize } } impl Len for (u8, u16) { fn n(&self) -> usize { self.0 as usize } fn me(&self) -> &Self { show(77); self } }
+impl<T: Len + ?Sized> Len for &T { fn n(&self) -> usize { (**self).n() + 10 } }
+fn n1<T: Len + ?Sized>(t: &T) -> usize { t.n() } fn two<T: Len + ?Sized>(t: &T, o: &T) -> usize { t.two(o) } fn opt<T: ?Sized + Len>(t: &T) -> Option<(&T, u8)> { t.opt() }
+fn go<T: ?Sized + Len>(h: &H<T>) -> usize { h.go() }
+struct H<'a, T: ?Sized> { a: u8, r: &'a T, o: Option<&'a T> }
+impl<'a, T: ?Sized + Len> H<'a, T> { fn go(&self) -> usize { let H { a, r, .. } = self; *a as usize + r.n() + self.o.map_or(5, |x| x.two(r)) } }
+'''
+GPAIRS=['"abc", "de"','&[1u16, 2, 3][..], &[4][..]','&7u64, &9','&(1u8, 2u16), &(3, 4)','&"pq", &"r"','&[(1u8, 2u32); 3][..], &[][..]','"", "x"']
+def prog(r, gen=False):
+    ptrs=['t','u','&*t','&*u','id(t)','t.me()','sel(t, u, true)','h.r'] if gen else PTR
     cnt=[0]
     def v():
         cnt[0]+=1; return 'v%d'%cnt[0]
     # use: statements that look at reference expression e (of type &_)
     def use(e,d=0):
-        k=r.randrange(15)
+        k=r.randrange(18 if gen else 15)
         if d>2: k=0
         x=v()
         if k==0: return f'show(size_of_val({e})); show(align_of_val({e}));'
@@ -38,6 +50,9 @@ def prog(r):
         if k==9: return f'let {x} = &{e}; '+use('*'+x if r.random()<.5 else x,d+1).replace('**','**')
         if k==10: return f'let {x} = &raw const *{e}; let {x} = unsafe {{ &*{x} }}; '+use(x,d+1)
         if k==11: return f'let {x} = G {{ a: 1, t: {e}, b: 2 }}; let {x} = {x}.{r.choice(["get()","by(2).1"])}; '+use(x,d+1)
+        if k==15: return f'show(n1({e})); show(two({e}, {e})); '
+        if k==16: return f'if let Some(({x}, {x}k)) = opt({e}) {{ show({x}k as usize); {use(x,d+1)} }}'
+        if k==17: return f'let {x} = H {{ a: 1, r: {e}, o: {r.choice(["None",f"Some({e})"])} }}; show(go(&{x})); let {x}c = |q: &T| q.n() + n1({x}.r); show({x}c({e}));'
         if k==12: return f'let {x} = || {e}; let {x} = {x}(); '+use(x,d+1)
         if k==13: return f'let mut {x} = {e}; let {x}r = &mut {x}; *{x}r = {e}; '+use(x,d+1)
         return f'let {x} = sel({e}, {e}, {r.choice(["true","false"])}); '+use(x,d+1)
@@ -57,7 +72,7 @@ def prog(r):
         if k==7: return (lambda e:f'P(1u32, {f(e)})'),f'P(_, {p})',b
         return (lambda e:f'({f(e)}, {f(e)}, 1u16)'),f'({p}, _, _)',b
     def block():
-        e=r.choice(PTR); f,p,b=shape(); u=' '.join(use(x) for x in b); o=v(); i=v(); k=r.randrange(8)
+        e=r.choice(ptrs); f,p,b=shape(); u=' '.join(use(x) for x in b); o=v(); i=v(); k=r.randrange(8)
         if k==0: return f'let mut {o} = None; let mut {i} = 0; while {i} < 2 {{ if let Some({p}) = {o} {{ {u} }} {o} = Some({f(e)}); {i} += 1; }}'
         if k==1: return f'let mut {o} = None; let mut {i} = 0; while {i} < 3 {{ match {o} {{ None => show(0), Some({p}) => {{ {u} }} }} {o} = Some({f(e)}); {i} += 1; }}'
         if k==2: return f'let {o} = |{o}: &_| {{ {use(o)} }}; {o}({e});'
@@ -68,16 +83,19 @@ def prog(r):
         x=v(); y=v(); return f'let {y} = {i_(i)}; let {o} = |{x}| {{ let {y}: &_ = {x}; {use(y)} show({y}n); }}; {o}({e});'.replace(y+'n','1').replace(f'let {y} = {i_(i)}; ','',1)
     def i_(i): return '0'
     fs=[]
+    if gen:
+        for j in range(3): fs.append(f'fn f{j}<T: ?Sized + Len>(t: &T, u: &T) {{ let h = H {{ a: 3, r: u, o: Some(t) }}; show(h.go()); {block()} {block()} }}')
+        return HEAD+GHEAD+'\n'.join(fs)+'\nfn main() { '+' '.join(f'f{j}({p});' for j in range(3) for p in r.sample(GPAIRS,4))+' }\n'
     for j in range(4): fs.append(f'fn f{j}{r.choice(["","","<T>"])}() {{ {block()} }}')
     return HEAD+'\n'.join(fs)+'\nfn main() { '+' '.join(f'f{j}{"::<u8>" if f"fn f{j}<T>" in fs[j] else ""}();' for j in range(4))+' }\n'
 def run(cmd, t):
     try: p = subprocess.run(cmd, capture_output=True, timeout=t, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (20, 20)))
     except subprocess.TimeoutExpired: return 'timeout', b'', b''
     return p.returncode, p.stdout, p.stderr
-def one(derust, tmp, seed):
+def one(derust, tmp, seed, gen):
     b = os.path.join(tmp, str(seed))
     try:
-        with open(b + '.rs', 'w') as f: f.write(prog(random.Random(seed)))
+        with open(b + '.rs', 'w') as f: f.write(prog(random.Random(seed), gen))
         if run(['rustc', '--edition', '2021', '-A', 'warnings', b + '.rs', '-o', b + '.r'], 60)[0] != 0: return seed, 'invalid', ''
         c, _, e = run([derust, b + '.rs', '-o', b + '.d'], 10)
         if c != 0: return seed, 'rejected', e.decode(errors='replace').split('\n')[0]
@@ -87,12 +105,12 @@ def one(derust, tmp, seed):
         for e in ('.rs', '.r', '.d'):
             if os.path.exists(b + e): os.remove(b + e)
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('derust'); a.add_argument('-j', type=int, default=4); a.add_argument('-s', type=int, default=0); a.add_argument('-n', type=int, default=200); a.add_argument('--show', type=int, help='print the program of a seed')
+    a = argparse.ArgumentParser(); a.add_argument('derust'); a.add_argument('-g', action='store_true'); a.add_argument('-j', type=int, default=4); a.add_argument('-s', type=int, default=0); a.add_argument('-n', type=int, default=200); a.add_argument('--show', type=int, help='print the program of a seed')
     a = a.parse_args()
-    if a.show is not None: print(prog(random.Random(a.show))); return
+    if a.show is not None: print(prog(random.Random(a.show), a.g)); return
     n = collections.Counter(); bad = 0
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(a.j) as ex:
-        for seed, k, m in ex.map(lambda s: one(os.path.abspath(a.derust), tmp, s), range(a.s, a.s + a.n)):
+        for seed, k, m in ex.map(lambda s: one(os.path.abspath(a.derust), tmp, s, a.g), range(a.s, a.s + a.n)):
             n[k] += 1
             if k in ('rejected', 'DIFFERENT'):
                 bad += 1

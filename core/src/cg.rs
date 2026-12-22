@@ -36,6 +36,8 @@ pub trait Gen: Send + Sync + Sized {
     fn glue(&mut self, g: &G, t: Ty);
     /// See `FMOVED`.
     fn moved(&mut self, g: &G, t: Ty);
+    /// See `FADDR`.
+    fn same(&mut self, g: &G, t: Ty);
     fn clone_glue(&mut self, g: &G, t: Ty);
     /// Routine `n` of the runtime.
     fn routine(&mut self, g: &G, n: u32);
@@ -105,9 +107,16 @@ pub trait Emit: Sized {
     fn call_reg(&mut self, r: u32);
     fn result(&mut self, b: &Ir, i: usize);
     fn tail(&mut self, target: u32);
-    /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set, or if tag `r` is not `v`.
+    /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set.
     fn unless_flag(&mut self, off: i32) -> usize;
-    fn unless_tag(&mut self, k: u8, r: u32, v: i64) -> usize;
+    /// Is `r`, of kind `k`, one of the `n` values from `v` on? The condition for that, whose last bit negates it. If `n` is not 1, `A` is then `r` - `v`.
+    fn among(&mut self, k: u8, r: u32, v: i64, n: u32) -> u32;
+    /// Jumps to where the result gets patched to, always or on a condition; to a label on one; its value; the lower 32 bits with their sign.
+    fn skip_always(&mut self) -> usize;
+    fn skip_if(&mut self, cc: u32) -> usize;
+    fn jump_if(&mut self, b: &Ir, l: u32, cc: u32);
+    fn set_if(&mut self, d: u32, cc: u32);
+    fn sext(&mut self, r: u32);
     fn count_down(&mut self, r: u32, top: u32);
     fn glue_enter(&mut self, n: u32);
     fn glue_leave(&mut self, n: u32);
@@ -211,15 +220,18 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             if i + 1 < f.len() { s.bl(g, target); } else { s.glue_leave(2); s.tail(target); }
         };
         if l.is_empty() || l[0].0 != NONE {
-            if !l.is_empty() { let k = g.adt(t).unwrap().tag; self.mem(false, k, x, me, 0); }
+            if !l.is_empty() { let e = g.enc(t); if e.one == NONE { self.mem(false, e.kind, x, me, e.off as i32); } }
             for f in l.chunk_by(|x, y| x.0 == y.0) {
-                let at = self.unless_tag(g.adt(t).unwrap().tag, x, g.variants[f[0].0 as usize].disc);
+                let is = g.is_variant(t, f[0].0);
+                if is == Is::Never { continue; }
+                let at = self.unless(x, is);
                 fields(self, f);
-                let n = self.code.n as u32; self.patch(at, n);
+                if let Some(at) = at { let n = self.code.n as u32; self.patch(at, n); }
             }
             self.glue_leave(2); self.ret();
         } else { fields(self, &l); }
     }
+    fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
     fn routine(&mut self, g: &G, n: u32) { append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
@@ -268,9 +280,10 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             for f in g.clone_fields(t).chunk_by(|x, y| x.0 == y.0) {
                 let mut skip = None;
                 if f[0].0 != NONE {
-                    let k = g.adt(t).unwrap().tag;
-                    self.mem(false, k, Self::A, me, 0);
-                    skip = Some(self.unless_tag(k, Self::A, g.variants[f[0].0 as usize].disc));
+                    let is = g.is_variant(t, f[0].0);
+                    if is == Is::Never { continue; }
+                    if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.mem(false, k, Self::A, me, o as i32); }
+                    skip = self.unless(Self::A, is);
                 }
                 for x in f { one(self, x.2, g.field_off(t, x.1) as i64); }
                 if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
@@ -510,6 +523,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                         match b.cval(ins.b) { Some(v) => self.movi(h, v), _ => { let r = self.reg(b, ins.b, h); self.mov(h, r); } }
                     }
                 }
+                op::SETVAR => self.variant_op(g, b, i),
                 op::STORE => {
                     let k = self.k(g, b, ins.ty);
                     let v = self.reg(b, ins.b, Self::A);
@@ -525,8 +539,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::FENCE => self.fence(ins.a != 0),
                 _ => {
                     // Pure or trapping value producers.
-                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }
-                    else if ins.x != FUSED { self.value(g, b, i); }
+                    if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::UMULH | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG) { self.drop_ops(b, i); }
+                    else if ins.x != FUSED { if ins.op == op::ISVAR || ins.op == op::DISC { self.variant_op(g, b, i); } else { self.value(g, b, i); } }
                 }
             }
             i += 1;
@@ -736,16 +750,65 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if own == ST_DEAD && f.iter().all(|x| kid(x.1).is_none()) { continue; }
             let mut skip = None;
             if f[0].0 != NONE {
-                let k = g.adt(t).unwrap().tag;
-                let n = self.at(at, Self::A);
-                self.mem(false, k, Self::A, n, at.1);
-                skip = Some(self.unless_tag(k, Self::A, g.variants[f[0].0 as usize].disc));
+                let is = g.is_variant(t, f[0].0);
+                if is == Is::Never { continue; }
+                if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let n = self.at(at, Self::A); self.mem(false, k, Self::A, n, at.1 + o as i32); }
+                skip = self.unless(Self::A, is);
             }
             for &(_, i, ty) in f {
                 let at = (at.0, at.1 + g.field_off(t, i) as i32);
                 match kid(i) { Some(k) => self.open(g, b, st, k, ty, at, al), None => self.open(g, b, &[(NONE, own)], 0, ty, at, al) }
             }
             if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
+        }
+    }
+    /// Skips what follows unless `r` says so.
+    fn unless(&mut self, r: u32, is: Is) -> Option<usize> { match is { Is::In(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c ^ 1)) } Is::Out(_, k, v, n) => { let c = self.among(k, r, v, n); Some(self.skip_if(c)) } _ => None } }
+    /// `ISVAR`: known for all values, or the condition.
+    #[inline(never)]
+    pub fn on_variant(&mut self, g: &G, b: &Ir, ins: Inst) -> Result<bool, u32> {
+        let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
+        let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { self.drop1(b, ins.a); return Ok(is == Is::Always) };
+        let (r, off) = self.base(b, ins.a, Self::A);
+        self.mem(false, k, Self::A, r, off + o as i32);
+        let c = self.among(k, Self::A, v, n);
+        Err(if matches!(is, Is::In(..)) { c } else { c ^ 1 })
+    }
+    /// `BRT` or `BRF` on an `ISVAR`.
+    pub fn branch_variant(&mut self, g: &G, b: &Ir, c: Inst, ins: Inst) {
+        let t = ins.op == op::BRT;
+        match self.on_variant(g, b, c) { Ok(x) => if x == t { self.jump(b, ins.b); }, Err(cc) => self.jump_if(b, ins.b, cc ^ !t as u32) }
+    }
+    #[inline(never)]
+    fn variant_op(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let t = res(g, b.ltres, ins.ty);
+        match ins.op {
+            op::ISVAR => { let c = self.on_variant(g, b, ins); let d = self.dst(b, i); match c { Ok(x) => self.movi(d, x as i64), Err(cc) => self.set_if(d, cc) } self.fin(b, i, d); }
+            op::SETVAR => {
+                let Some((o, k, v, wide)) = g.says(t, ins.b) else { return self.drop1(b, ins.a) };
+                let (n, off) = self.base(b, ins.a, Self::B);
+                self.movi(Self::A, v);
+                self.mem(true, k, Self::A, n, off + ins.x as i32 + o as i32);
+                if wide { self.movi(Self::A, v >> 63); self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8); }
+            }
+            _ => {
+                let e = g.enc(t);
+                if e.one != NONE { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); return self.fin(b, i, d); }
+                let (n, off) = self.base(b, ins.a, Self::A);
+                self.mem(false, e.kind, Self::A, n, off + e.off as i32);
+                if e.big == NONE { if e.kind & 4 != 0 && e.kind & 3 < 3 { self.sext(Self::A); } } else {
+                    // Of an enum around a niche, the discriminants are the numbers.
+                    let c = self.among(e.kind, Self::A, e.start, e.n);
+                    let no = self.skip_if(c ^ 1);
+                    if e.n == 1 { self.movi(Self::A, e.from as i64); } else { self.addi(Self::A, Self::A, e.from as i64); }
+                    let end = self.skip_always();
+                    let n = self.code.n as u32; self.patch(no, n);
+                    self.movi(Self::A, e.big as i64);
+                    let n = self.code.n as u32; self.patch(end, n);
+                }
+                let d = self.dst(b, i); self.mov(d, Self::A); self.fin(b, i, d);
+            }
         }
     }
     pub fn at(&mut self, at: (Option<i32>, i32), r: u32) -> u32 { match at.0 { None => Self::SP, Some(s) => { self.mem(false, KPTR, r, Self::SP, s); r } } }
