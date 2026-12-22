@@ -1,7 +1,7 @@
 # Our core, and the language around it
 
 Operators on library types, `for` over iterators, `?`, ranges as values, derives, methods on builtin types, prelude. Step 3 of the order of work, and what step 4 (inlining) must be.
-Numbers: EXPERIMENTS 34. [M] measured, [I] estimated. Prototypes: branch `core-design`; what of it can be merged is at the end.
+Numbers: EXPERIMENTS 34. [M] measured, [I] estimated. Steps 1 to 4 are on branch `core-1`; the inliner is a prototype on `core-design`. What there is, and its gaps: at the end.
 
 ## The problem
 Rust's operators, loops and `?` are calls of library fns. Our library must be written so that the real source of core can take its place later without a change in the compiler. But most operators in real code
@@ -15,7 +15,7 @@ work on integers, and programs that use nothing of this should not pay.
 | Range loops, `a[i..j]` | stay syntactic fast paths; a range is a struct only where it is a value | [M] 9.6 instructions per round against 25.6 for a slice iterator; 17% of `for` loops |
 | Derives | straight to IR, on demand | [M] 2-17 times cheaper than text if not called, 1.3-2 times if called |
 | Bodies of core and of derives | read when something refers to them, as those of an image will be | [M] the median crate uses 168 names of std |
-| Inference | one pass stays. Two changes were needed | [M] 81 of 89 patterns; the other 8 lack a feature, none lacks inference |
+| Inference | one pass stays. Two changes were needed | [M] 82 of 89 patterns; the other 7 lack a feature, none lacks inference |
 | Inlining | on IR, per instance, of kept bodies: fns of core, derived fns, closures, `#[inline]`. **Not** all small fns | [M] below; all small fns costs 4 times the compile time |
 | Where core lives | text inside the compiler until images are merged, then an image | [M] text costs 1.0-1.1 ms per program that uses it |
 
@@ -108,7 +108,7 @@ At about 18 derives per 1000 lines, as in real code: about 2% of r100 against 20
 `Debug` waits for formatting. It is the most frequent (5.2 per 1000 lines) and is made the same way: calls of `debug_struct_field2_finish` and the like, as rustc does.
 
 ## 4. Our core
-`core/src/lib/core.rs`, 362 lines, 38 KB, 1,140 fns after macros. By calls in real crates (23 crates, 45,174 calls of 1,365 names of core and alloc outside of impls that are mostly derived) [M]:
+`core/src/lib/core.rs`, 369 lines, 39 KB, 1,140 fns after macros. By calls in real crates (23 crates, 45,174 calls of 1,365 names of core and alloc outside of impls that are mostly derived) [M]:
 
 | Share | What |
 |---|---|
@@ -127,8 +127,10 @@ slice, integer and `mem`/`ptr` methods; then alloc (`Box`, `Vec`, `String`, `Rc`
 bitreverse rotate_left rotate_right three_way_compare`, `copy copy_nonoverlapping write_bytes read_via_copy write_via_move compare_bytes`, `offset arith_offset ptr_offset_from ptr_offset_from_unsigned`, `transmute discriminant_value`,
 `unreachable assume likely unlikely cold_path type_id`.
 
-**Where it lives.** Text costs 10M instructions and 1.0-1.1 ms per program (18.3M to 28.3M for an empty one): lexing, collecting, signatures. Bearable for the steps below, and only loaded if a name of its prelude or a lang construct occurs. An image costs 0.2-0.45 ms with *all* of std
-(design/crates.md), so the change to images comes before alloc grows the text, i.e. after step 6 below. With the newer main, core is a crate loaded by `load.rs`, not text behind the file.
+**Where it lives.** Now: a crate loaded by `load.rs` as one more file; `core`, `std` and `alloc` all name it. Text costs 10.8M instructions, about 1 ms, per program (18.7M to 29.5M for an empty one): lexing, collecting, signatures.
+So it is only loaded if needed: `core_named` looks for `std::`, or `Option`, `Result`, `Iterator`, `PartialEq` used as a type or trait that the program does not define. If that says no and there is an error, all starts again with core. A wrong guess costs time only.
+The scan costs 0.8-1.1% of instructions in the benchmark programs. **All this is temporary**: with core as an image (design/crates.md) loading is cheap and there is nothing to guess. The image must hold the table of lang items, the module of the prelude and its
+macros, what derives and `lang` add to traits, types and fns, and bodies that are made on demand; derived fns have no tokens.
 
 **`wasmrt.rs`** is not part of it. It is what libc is elsewhere (`malloc`, `memcpy`, `write`): C names, one target. Later it is a crate of its own beside core, like `compiler_builtins`, through the same mechanism: bodies on demand, in the image of the wasm target. Core must not refer to
 it, since on the other targets the same names come from the system.
@@ -158,26 +160,44 @@ Changes that were needed:
 1. *Conversion of errors in `?` waits.* In a closure the error type of the result may be open. Taking it as equal rejected valid programs. Now `From<E1>` for `E2` is a pending obligation; what is emitted is a generic call, resolved when types are final.
 2. *The value of `?` falls back like that of a diverging expression*: `x()?;` with an open type is `()`, or `!` from 1.100 on.
 
-The 8 patterns that fail need features: `impl Trait` as argument (3) and result (1), arrays by value (const generics), `const fn`, items in fns, generic type aliases.
+The 7 patterns that fail need features: `impl Trait` as argument and result (4), arrays by value (const generics), `const fn`, items in fns.
 
-**The largest hole is not inference but `?Sized`.** The IR of generic bodies takes `&T` for a thin pointer. The real core has 529 lines with `?Sized`; `str == str`, `Borrow<str>`, `AsRef<[T]>`, `Box<dyn ..>`, `Hash for str` need it. Proposal: a reference to a parameter that is `?Sized` is treated
-like a value of parameter type, i.e. kept in memory with a size known at instantiation, and a place may be based on such a pointer *in memory*. Only bodies with `?Sized` parameters pay. **Not prototyped.** It is the first thing to try in step 5.
+**The largest hole is not inference but `?Sized`**: next section.
 
-## 6. Order
-Each step ends with `check.sh` on three targets, `core.sh`, new reject tests, fuzzing, and leaf timing. Front end as it is now, all steps together, without use of core: r100 +1.6%, k100 +1.0%, r1m +1.9%, m1 +1.9% (PGO, leaf, `-j 1`) [M].
+## 6. `?Sized` (nothing of this is built or measured)
+The IR of generic bodies takes `&T` for a thin pointer. The real core has 529 lines with `?Sized` [M]; `str == str`, `Borrow<str>`, `AsRef<[T]>`, `Box<dyn ..>`, `Hash for str` need it, and all of `dyn` behind generics.
+
+**Proposal.** A pointer (`&`, `&mut`, `*const`, `*mut`) to a parameter that is `?Sized`, or to a type whose tail is one, has a size that only the instance knows. Generic bodies already have such values: those of parameter type. So it gets their class: kept in memory, passed as
+parameters are, field offsets by `FIELD` in the instance. Then:
+
+| | |
+|---|---|
+| `*r` as a place | based on the first word, which is always the address. The place remembers the reference it came from, for the second word |
+| `&*r`, passing `self` on | copy of the whole reference |
+| `&r.tail` | address plus offset, same second word. Behind `dyn` the offset depends on the alignment in the vtable, so it is an operation of the instance |
+| `r.sized_field` | thin, as today |
+| `size_of_val`, `align_of_val`, drop of `*r` | operations of the instance: constant, length times size, or read from the vtable |
+| `[T; N]` to `[T]`, `X` to `dyn` | where types are known, as today; `CoerceUnsized` for `Box<T>` comes with `Box` |
+
+Only bodies with such parameters pay. `T: Sized` stays the default and as fast as now. **To find out first**, since the design fails on them if it fails: (1) `Cls` must depend on bounds and not only on the type, and a type can be classified before its bounds are read;
+(2) a trait's `Self` is `?Sized` by default, so provided methods take this path: how much slower do they get, as a sized `Self` is by far the common case? If too much, two generic bodies for each, made on demand; (3) inference variables of which it is not known yet if they are sized.
+**Rejected before trying**: *two words for every reference in generic bodies*: all generic code pays; *checking the body again per kind of `T`*: errors and inference would run twice.
+
+## 7. Order
+Each step ends with `check.sh` on three targets, `core.sh`, new reject tests, fuzzing, and leaf timing. Steps 1 to 4 together, for programs that do not use core: r100 +1.5%, k100 +1.3%, r1m +1.5%, m1 +2.1% (PGO, leaf, `-j 1`, medians) [M].
 
 | | Step | Check | Cost for programs without it |
 |---|---|---|---|
-| 1 | Lang items, core as a crate through the loader, prelude, lazy bodies, inherent impls on builtin types | `tests/core`, same bytes for all tests | [I] half of the above: names are looked up in one more place |
-| 2 | Operators, autoderef, `Index`, ranges as values | `pat.py`, reject tests of E0369, E0277, E0600, E0608 | one comparison per operator |
-| 3 | `for`, `?`, **with drops** (iterator, payload, early exit) | `dropfuzz` with both constructs | 0 |
-| 4 | Derives as IR; `#[default]`; bounds with projections | derived against text of rustc's expansion, `minigen` | 0 |
-| 5 | Items and `use` in fns, `const fn` (`ceval` over kept bodies, limit on steps), generic aliases, `impl Trait` in arguments (a hidden parameter), then in results | `pat.py` 89 of 89, upstream `tests/ui` | [I] below 0.5%; fns with items inside need a look ahead in `collect` |
+| 1, done | Lang items, core as a crate through the loader, prelude, lazy bodies, inherent impls on builtin types | `tests/core`, same bytes for all tests | [I] half of the above: names are looked up in one more place |
+| 2, done | Operators, autoderef, `Index`, ranges as values | `pat.py`, reject tests of E0369, E0277, E0600, E0608 | one comparison per operator |
+| 3, done | `for`, `?`, **with drops** (iterator, payload, early exit) | `dropfuzz` with both constructs | 0 |
+| 4, done but for `#[default]` and bounds with projections | Derives as IR | derived against text of rustc's expansion, `minigen` | 0 |
+| 5 | Items and `use` in fns, `const fn` (`ceval` over kept bodies, limit on steps), `impl Trait` in arguments (a hidden parameter), then in results | `pat.py` 89 of 89, upstream `tests/ui` | [I] below 0.5%; fns with items inside need a look ahead in `collect` |
 | 6 | Inliner rewritten: three passes, `#[inline]`, callers and callees with drops, wasm from the start | all tests with and without it give the same output, `runs.py` | 0 if nothing is to be inlined |
-| 7 | Core as an image | `split.sh` | wins about 1 ms where core is used |
+| 7, now next | Core as an image; the guess and the restart go | `split.sh` | wins about 1 ms where core is used, and the 1% of the scan |
 | 8 | `?Sized`, then `Box`, `Vec`, `String` | | bodies with `?Sized` only |
 
-Steps 3 and 5 are independent of each other. 6 may come earlier if benchmarks with core are wanted.
+The order is now 7, 8, and 5 as others get to it; 6 after `Vec`, when drops in inlined fns can be tested.
 
 **A benchmark: `r100i`, `r1mi`.** `minigen --profile real --core`, all rates per 1000 lines as counted, everything else as in r100:
 `?` 28.6 instead of `match` and `return` (2.4% of them with a real `From`); 13.9 calls on iterators, of them `map` 4, `enumerate`/`zip`/`rev`/.. 3, `collect` 0.7, `sum`/`fold` 0.3; closures 9.2; of `for` loops 17% over integer ranges, the rest over slices, adapters and parameters;
@@ -185,17 +205,25 @@ derives 14 (`Clone` 4.2, `PartialEq` 2.2, `Eq` 1.9, `Copy` 1.8, `Hash` 1.1, `Par
 indexing through `Index` 61%. Until `Vec` exists, a local `Buf<T>` with `Deref` and `Index` stands for it. `Option` and `Result` of core instead of local copies. r100 stays, to see what programs without core pay.
 
 ## Risks
-- `?Sized` (above): changes the generic IR; everything after step 7 depends on it.
+- `?Sized` (section 6): changes the generic IR; everything after step 7 depends on it.
 - Drops in inlined fns. Without them the inliner does nothing for code with `Vec`.
-- With core on, m1 costs +3.8% instructions, more than loading core explains (10M of 95M is loading). Not explained. To be found in step 1.
+- With core on, m1 costs +3.7% instructions (96M), of which loading is 11M. The rest is not explained.
 - Real core needs much more than this (lines that use it, of 76,834): const traits 632, const generics 246, specialization 95, `const fn` 2,078, `f16`/`f128` 688, 262 intrinsics, 215 lang items, 88 feature gates.
 - Order of evaluation of `a op= b` for library types: the prototype evaluates `b` first, as for builtin types; rustc evaluates the place first.
 
-## State of the prototypes
-| | | |
-|---|---|---|
-| `Name { .. }` with a variant of that name from a glob (`Fx::path`, test `run/28`) | **mergeable now** | a bug of main: valid code was rejected |
-| `ops.rs`, `core.rs`, lang items, derives, prelude; changes in `fx`, `glob`, `collect` | **basis for steps 1-4, not mergeable as it is** | behind `--core`; made before main had several files and privacy; no drops in `for` and `?`; `assert!` and the like are missing with `--core` |
-| `inline.rs`, `--inline` (branch `core-design`) | **not mergeable** | right on all tests and 341 fuzzed programs, but slow and without drops. Its passes and the list of traps (EXPERIMENTS 34) are the input for step 6 |
-| `wasm.rs`: loops that overlap | mergeable with the inliner | nothing else makes such loops; output for other programs unchanged |
-| `experiments/measure/{mirpaths,mircount,corenames,infer,derivecost}.py`, `experiments/infer/pat.py`, on `core-design` `experiments/inline/runs.py` | tools | |
+## State
+`core-1` at 13da0c6: `check.sh --leaf` passes, same bytes on both hosts. tests/ui with `--shim`: 5,587 of 18,609 against 5,035 of main (792fe88); no valid test got worse. `dropfuzz --core` (new: `for` over iterators, `?` in closures, `From`): 400 programs, 294 as rustc, 103 rejected by rustc,
+3 endless with both. The fuzzer found that the pattern of a `for` did not move its bindings out of the item, and that `?` gave a place inside of its operand, which died too early for `let ref x = f()?`.
+
+Known gaps:
+- **Accepted wrongly**: 76 tests of tests/ui more than main, 523 in all. Most of the 76 were rejected before for another reason; 15 had passed.
+- **`Debug`** is a trait without methods: a bound, needed by `unwrap`, `expect`, `unwrap_err` of `Result`. Their panics and those of `assert_eq!` do not show the value. `assert_eq!` does not ask for it, `derive` does not ask it of the fields (arrays and fn pointers lack it), and without core the derive is
+  ignored. By hand it cannot be implemented.
+- **Rejected wrongly**: arrays wherever a trait of core is asked of them, as in derives and `for` by value (const generics); unsized types as type arguments outside of core; `#[default]`.
+- `?` for `Option` and `Result` only. `a op= b` for library types evaluates `b` first. The other lines under Risks.
+
+| Elsewhere | |
+|---|---|
+| `inline.rs`, `--inline` (branch `core-design`) | **not mergeable**: right on all tests and 341 fuzzed programs, but slow and without drops. Its passes and the list of traps (EXPERIMENTS 34) are the input for step 6 |
+| `wasm.rs`: loops that overlap (`core-design`) | mergeable with the inliner; nothing else makes such loops |
+| `experiments/measure/{mirpaths,mircount,corenames,infer,derivecost}.py`, `experiments/infer/pat.py`, on `core-design` `experiments/inline/runs.py` | tools |
