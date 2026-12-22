@@ -1021,7 +1021,7 @@ impl<'g> Fx<'g> {
         let peel = |mut t: Ty| loop { let (k, i) = self.deref_ty(t); if k == 0 || k > MUTREF { return self.sh(t); } t = i; };
         let own = |t: Ty| self.adt_of(peel(t)).is_some_and(|a| a >= self.g.base.adts);
         if tr <= CLONE { return own(args); }
-        if tr <= FN { return true; } // no other impls can come up: they are `#[fundamental]`
+        if tr <= FN || self.g.fn_ptr_trait(tr) { return true; } // no other impls can come up: they are `#[fundamental]`
         // The crate of the trait may add one unless a type of this crate is there.
         let old = tr < self.g.base.traits;
         if self.g.traits[tr as usize].np == 1 { return if old { own(args) } else { !self.is_var(peel(args)) }; }
@@ -1104,6 +1104,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn auto(&self, tr: u32, t: Ty) -> u8 {
+        // Of other types it is known early that they are none.
+        if self.g.fn_ptr_trait(tr) && t & LOCAL != 0 { let t = self.sh(t); if t & LOCAL != 0 { return if mods(t) != 0 { 0 } else { match self.lk(t) { Lt::Var => 1, Lt::FnPtr(_) => 2, _ => 0 } }; } }
         let t = self.norm(t, false);
         self.g.auto(tr, t, &self.env, &|c| self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| self.pclos[i].real.iter().map(|t| self.norm(*t, false)).collect()), &mut vec![])
     }
