@@ -159,6 +159,7 @@ pub struct Obj { pub bytes: Vec<u8>, pub relocs: Vec<(u32, u32, u32)> /* off, ta
 pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pub vvis: u32 }
 
 pub struct G {
+    pub target: &'static crate::target::Target,
     /// Of the target: size of a pointer, scalar kind of `usize` and thin pointers.
     pub pw: u32,
     pub pk: u8,

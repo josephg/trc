@@ -1,5 +1,5 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
-use crate::{cg::*, glob::*};
+use crate::{cg::*, glob::*, util::*};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
@@ -52,3 +52,46 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { g.consts.len() > 0 && i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
+/// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
+/// code; bytes in front of the data; page size.
+pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
+/// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
+/// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
+pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub oaddr: Vec<u64> }
+/// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &VArr<(u32, u32)>, stubs: usize, stub: usize, t: u32) -> usize {
+    if t & RINST != 0 { return bases[ipos[(t & (RINST - 1)) as usize] as usize]; }
+    let fi = &g.fns[t as usize];
+    if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
+}
+pub fn place<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, s: Shape) -> Place {
+    let fnobjs = g.fnobjs.lock().unwrap();
+    let lit = *g.nstr1 as usize;
+    let Order { all: batches, lits, ipos } = order(g, cgs, batches, insts, &fnobjs);
+    let mut bases = Vec::with_capacity(batches.len());
+    let mut at = s.hdr;
+    for b in &batches { bases.push(at); at += (b.end - b.start) as usize; }
+    let extra = at;
+    at += s.extra;
+    // Objects: pointer-free, immutable byte strings go to text, the rest to data.
+    let mut oaddr = vec![0u64; g.objs.len()];
+    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let cstart = at;
+    for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
+    for i in 1..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    // String literals of function bodies were numbered in whatever order the workers met them. Laying
+    // them out by first use makes the output reproducible and drops those used only by dead code.
+    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    let text = a(at, s.page);
+    let mut dat = text + s.dhead;
+    let mut zeros = vec![];
+    for i in 1..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
+    // Values of associated consts, evaluated for instances.
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty()) { dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
+    let dend = a(dat, s.page);
+    let mut vend = dend;
+    for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
+    Place { bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
+}

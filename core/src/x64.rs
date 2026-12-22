@@ -1,0 +1,460 @@
+//! x86-64 (System V, baseline SSE2): how the walker's steps in `cg.rs` are encoded.
+//!
+//! rax and r11 are operand scratch, as x16 and x17 are on arm64. r8-r10 hold temporaries; r8 and r9 are also arguments 4 and 5, so
+//! arguments are placed with a parallel move. Division and shifts by a variable borrow rdx and rcx. Relocations and
+//! patched jumps point at a 32-bit field that counts from its own end.
+use crate::{cg::*, glob::*, ir::*};
+
+pub struct X64;
+const RAX: u32 = 0; const RCX: u32 = 1; const RDX: u32 = 2; const RSP: u32 = 4; const RSI: u32 = 6; const RDI: u32 = 7;
+const A: u32 = RAX;
+const B: u32 = 11;
+// What an instruction needs in front of its opcode.
+const W: u32 = 1; // 64 bits
+const P16: u32 = 2; // 16 bits
+const P8: u32 = 4; // names byte registers
+const F3: u32 = 8;
+// Conditions; an odd one is the opposite of the even one before.
+const O: u32 = 0; const LO: u32 = 2; const HS: u32 = 3; const EQ: u32 = 4; const NE: u32 = 5; const LS: u32 = 6; const HI: u32 = 7; const LT: u32 = 12; const GE: u32 = 13; const LE: u32 = 14; const GT: u32 = 15;
+// Opcodes; of two bytes, the first is the low one.
+const LEA: u32 = 0x8d; const MOVUPS: u32 = 0x100f; const MOVZX: u32 = 0xb60f; const MOVSX: u32 = 0xbe0f; const IMUL: u32 = 0xaf0f;
+/// Second operand of an ALU instruction.
+#[derive(Clone, Copy)]
+enum Src { R(u32), M(i32), I(i32) }
+
+/// Width flags of kind `k` for instructions that exist for 32 and 64 bits.
+#[inline]
+fn wd(k: u8) -> u32 { (k & 3 == 3) as u32 }
+#[inline]
+fn fits8(v: i32) -> bool { v as i8 as i32 == v }
+
+impl Cg<X64> {
+    /// Appends the low `n` bytes of `x`.
+    #[inline(always)]
+    fn e(&mut self, x: u64, n: usize) { unsafe { (self.code.p.add(self.code.n) as *mut u64).write_unaligned(x); } self.code.n += n; }
+    /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
+    #[inline(always)]
+    fn head(&mut self, f: u32, op: u32, m: u32, r: u32, x: u32, b: u32) {
+        let mut n = 1 + (op & 0xff == 0x0f) as usize;
+        let mut v = op as u64 | ((m | (r & 7) << 3) as u64) << (8 * n);
+        n += 1;
+        let rex = 0x40 | (f & W) << 3 | (r >> 3) << 2 | (x >> 3) << 1 | b >> 3;
+        if rex != 0x40 || f & P8 != 0 { v = v << 8 | rex as u64; n += 1; }
+        if f & (P16 | F3) != 0 { v = v << 8 | if f & F3 != 0 { 0xf3 } else { 0x66 }; n += 1; }
+        self.e(v, n);
+    }
+    #[inline]
+    fn rr(&mut self, f: u32, op: u32, r: u32, m: u32) { self.head(f, op, 0xc0 | m & 7, r, 0, m); }
+    /// Memory operand [b + off], with an index if `x` is not rsp: [b + x << s + off].
+    #[allow(clippy::too_many_arguments)]
+    fn rmx(&mut self, f: u32, op: u32, r: u32, b: u32, x: u32, s: u32, off: i32) {
+        let (md, n) = if off == 0 && b & 7 != 5 { (0, 0) } else if fits8(off) { (0x40, 1) } else { (0x80, 4) };
+        if b & 7 == 4 || x != RSP { self.head(f, op, md | 4, r, if x == RSP { 0 } else { x }, b); self.e(((x & 7) << 3 | b & 7 | s << 6) as u64, 1); } else { self.head(f, op, md | b & 7, r, 0, b); }
+        self.e(off as u32 as u64, n);
+    }
+    #[inline]
+    fn rm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) { self.rmx(f, op, r, b, RSP, 0, off) }
+    /// ALU operation `o` (0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp) on `d`, for kind `k`; in 8 and 16 bits only if `narrow`.
+    fn alu(&mut self, o: u32, k: u8, narrow: bool, d: u32, s: Src) {
+        let (f, byte) = if !narrow || k & 3 > 1 { (wd(k), 0) } else if k & 3 == 1 { (P16, 0) } else { (P8, 1) };
+        match s {
+            Src::R(r) => self.rr(f, (o << 3 | 1) - byte, r, d),
+            Src::M(off) => self.rm(f, (o << 3 | 3) - byte, d, RSP, off),
+            Src::I(v) if byte != 0 => { self.rr(f, 0x80, o, d); self.e(v as u8 as u64, 1); }
+            Src::I(v) => { let v = if f == P16 { v as i16 as i32 } else { v }; if fits8(v) { self.rr(f, 0x83, o, d); self.e(v as u8 as u64, 1); } else { self.rr(f, 0x81, o, d); self.e(v as u32 as u64, if f == P16 { 2 } else { 4 }); } }
+        }
+    }
+    /// Operand `r` as an ALU instruction of kind `k` takes it; scratch `s`.
+    fn src(&mut self, b: &Ir, r: Ref, k: u8, s: u32) -> Src {
+        if let Some(v) = b.cval(r) { if v as i32 as i64 == v || k & 3 == 2 { return Src::I(v as i32); } }
+        // Not a temporary in a slot: that slot is free from here on, and the destination may spill into it.
+        if rk(r) == LOC && k & 3 > 1 { let h = self.home[ri(r)]; if h < 0 && self.kinds[ri(r)] & 3 >= k & 3 { return Src::M(!h); } }
+        Src::R(self.reg(b, r, s))
+    }
+    /// d = n o s, in two-operand form. rax is free unless it is n.
+    fn three(&mut self, o: u32, k: u8, narrow: bool, d: u32, n: u32, s: Src) {
+        if let Src::R(m) = s { if m == d && m != n {
+            if o != 5 { return self.alu(o, k, narrow, d, Src::R(n)); }
+            self.mov(A, n); self.alu(o, k, narrow, A, s);
+            return self.mov(d, A); // leaves the flags alone
+        } }
+        self.mov(d, n);
+        self.alu(o, k, narrow, d, s);
+    }
+    fn cc(op_: u8, k: u8) -> u32 { let s = k & 4 != 0; match op_ { op::EQ => EQ, op::NE => NE, op::LT => if s { LT } else { LO }, op::GT => if s { GT } else { HI }, op::LE => if s { LE } else { LS }, _ => if s { GE } else { HS } } }
+    fn cmp(&mut self, b: &Ir, k: u8, x: Ref, y: Ref) {
+        let n = self.reg(b, x, A);
+        match self.src(b, y, k, B) { Src::I(0) => self.rr(wd(k), 0x85, n, n), s => self.alu(7, k, false, n, s) }
+    }
+    fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
+    fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
+    /// Jump to a label, short if it is known to be near. `cc` 16: always.
+    fn to_label(&mut self, b: &Ir, l: u32, cc: u32) {
+        let l = Self::label(b, l);
+        let t = self.labpos[l as usize];
+        if t != u32::MAX { let d = t as i32 - self.code.n as i32 - 2; if fits8(d) { return self.e((if cc == 16 { 0xeb } else { 0x70 | cc } | (d as u8 as u32) << 8) as u64, 2); } }
+        if cc == 16 { self.e(0xe9, 5); } else { self.jcc(cc); }
+        self.fix.push((self.code.n as u32 - 4, l));
+    }
+    /// Brings the low bits of `n` into the form that registers keep values of kind `k` (8 or 16 bits) in.
+    fn ext(&mut self, d: u32, n: u32, k: u8) { let byte = k & 3 == 0; self.rr(if byte && n > 3 { P8 } else { 0 }, if k & 4 != 0 { MOVSX } else { MOVZX } | (!byte as u32) << 8, d, n); }
+    /// Bytes below the saved registers: keeps the stack aligned for calls.
+    fn adj(&self) -> u32 { if self.leaf { self.frame } else { self.frame + if self.saved.count_ones() & 1 == 0 { 8 } else { 0 } } }
+    /// Does something still need register `r`, though the operands of this instruction are read?
+    fn used(&self, r: u32) -> bool { if self.leaf { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
+    fn push(&mut self, r: u32) { if r > 7 { self.e((0x5041 | (r & 7) << 8) as u64, 2) } else { self.e((0x50 | r) as u64, 1) } }
+    fn pop(&mut self, r: u32) { if r > 7 { self.e((0x5841 | (r & 7) << 8) as u64, 2) } else { self.e((0x58 | r) as u64, 1) } }
+    fn div(&mut self, b: &Ir, i: usize, k: u8) {
+        let ins = b.insts[i];
+        let (x, y, rem, sg, s) = (ins.a, ins.b, ins.op == op::REM, k & 4 != 0, wd(k));
+        let cy = b.cval(y);
+        if let (Some(v), false) = (cy, sg) { if v > 0 && (v as u64).is_power_of_two() {
+            let n = self.reg(b, x, A);
+            if rem && v as u64 > 1 << 31 { self.movi(B, v - 1); let d = self.dst(b, i); self.three(4, k, false, d, n, Src::R(B)); return self.fin(b, i, d); }
+            let d = self.dst(b, i);
+            if rem { self.three(4, k, false, d, n, Src::I((v - 1) as i32)); } else { self.mov(d, n); if v != 1 { self.rr(s, 0xc1, 5, d); self.e(v.trailing_zeros() as u64, 1); } }
+            return self.fin(b, i, d);
+        } }
+        let n = self.reg(b, x, A);
+        let mut m = self.reg(b, y, B);
+        if cy.is_none() || cy == Some(0) { self.rr(s, 0x85, m, m); self.trap_if(EQ); }
+        self.mov(A, n);
+        if sg && (cy.is_none() || cy == Some(-1)) {
+            // Overflow iff m == -1 and n == MIN.
+            self.alu(7, k, false, m, Src::I(-1));
+            self.e(0x75, 2); // jne over the test
+            let at = self.code.n;
+            if s != 0 { self.push(A); self.rr(W, 0xf7, 3, A); self.pop(A); self.trap_if(O); } else { self.alu(7, k, false, A, Src::I(wrap(1 << ((8 << (k & 3)) - 1), k) as i32)); self.trap_if(EQ); }
+            let l = (self.code.n - at) as u8; unsafe { *self.code.p.add(at - 1) = l; }
+        }
+        let save = self.used(RDX);
+        if m == RDX { self.mov(B, RDX); m = B; }
+        if save { self.push(RDX); }
+        if sg { self.e(if s != 0 { 0x9948 } else { 0x99 }, 1 + s as usize); } else { self.rr(0, 0x31, RDX, RDX); }
+        self.rr(s, 0xf7, if sg { 7 } else { 6 }, m);
+        if rem { self.mov(A, RDX); }
+        if save { self.pop(RDX); }
+        let d = self.dst(b, i);
+        self.mov(d, A);
+        self.fin(b, i, d);
+    }
+    /// Copies (or fills with xmm0) all whole blocks of 16 of `bytes`. Leaves `d` and `s` as they are.
+    fn blocks(&mut self, d: u32, doff: i32, s: Option<(u32, i32)>, bytes: u32) {
+        let n = (bytes & !15) as i32;
+        // An index that counts up to zero.
+        let x = [A, B, RCX].into_iter().find(|r| *r != d && s.is_none_or(|s| s.0 != *r)).unwrap();
+        if x == RCX { self.push(RCX); }
+        self.movi(x, -(n as i64));
+        let top = self.code.n;
+        if let Some((s, o)) = s { self.rmx(0, MOVUPS, 0, s, x, 0, o + n); }
+        self.rmx(0, MOVUPS + 0x100, 0, d, x, 0, doff + n);
+        self.alu(0, KPTR, false, x, Src::I(16));
+        self.e((0x75 | ((top as i32 - self.code.n as i32 - 2) as u8 as u32) << 8) as u64, 2);
+        if x == RCX { self.pop(RCX); }
+    }
+}
+impl Emit for Cg<X64> {
+    const TEMPS: u32 = 0b111 << 8;
+    const ARGS: u32 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u32 = 0xff;
+    const LOCALS: u32 = 0;
+    const CALLEE: u32 = 1 << 3 | 1 << 5 | 0xf << 12; // rbx, rbp, r12-r15
+    const HAS_ZR: bool = false; const ZR: u32 = 99; const SP: u32 = RSP;
+    const A: u32 = A; const B: u32 = B; const SRET: u32 = RAX; const R0: u32 = RAX; const R1: u32 = RDX; const KEEP: [u32; 3] = [3, 5, 12];
+    #[inline(always)]
+    fn arg(i: usize) -> u32 { const L: [u8; 8] = [7, 6, 2, 1, 8, 9, 4, 4]; L[i] as u32 } // rsp is never free
+    #[inline(always)]
+    fn temps(&self) -> u32 { if self.leaf { Self::TEMPS & !self.busy } else { Self::TEMPS } }
+    /// Changes the flags if `v` is 0.
+    fn movi(&mut self, r: u32, v: i64) {
+        if v == 0 { return self.rr(0, 0x31, r, r); }
+        if v as u32 as i64 == v { let x = (0xb8 | r as u64 & 7) | (v as u64) << 8; return if r > 7 { self.e(x << 8 | 0x41, 6) } else { self.e(x, 5) }; }
+        if v as i32 as i64 == v { self.rr(W, 0xc7, 0, r); return self.e(v as u32 as u64, 4); }
+        self.e((0xb848 | r >> 3 | (r & 7) << 8) as u64, 2);
+        self.e(v as u64, 8);
+    }
+    #[inline]
+    fn mov(&mut self, d: u32, s: u32) { if d != s { self.rr(W, 0x89, s, d); } }
+    /// Leaves the flags alone.
+    fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
+    fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
+        let (f, op) = match (store, k & 3) { (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88), (true, 1) => (P16, 0x89), (true, l) => (l as u32 & 1, 0x89), (_, 3) => (W, 0x8b), (_, 2) => (0, 0x8b), (_, l) => (0, if k & 4 != 0 { MOVSX } else { MOVZX } | (l as u32) << 8) };
+        self.rm(f, op, r, n, off);
+    }
+    fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32) {
+        let mut go = |c: &mut Self, lg: u32, at: i32| {
+            let (load, store, f, g) = match lg { 4 => (MOVUPS, MOVUPS + 0x100, 0, 0), 3 => (0x7e0f, 0xd60f, F3, P16), _ => (0x6e0f, 0x7e0f, P16, P16) };
+            c.rm(f, load, 0, s, soff + at); c.rm(g, store, 0, d, doff + at);
+        };
+        let n = size as i32;
+        if n >= 16 {
+            if n > 128 { self.blocks(d, doff, Some((s, soff)), size); } else { for i in 0..n / 16 { go(self, 4, i * 16); } }
+            if n & 15 != 0 { go(self, 4, n - 16); }
+        } else if n >= 4 {
+            // Two that may overlap.
+            let lg = if n >= 8 { 3 } else { 2 };
+            go(self, lg, 0); if n != 1 << lg { go(self, lg, n - (1 << lg)); }
+        } else if n > 0 {
+            let t = [A, B, RCX].into_iter().find(|r| *r != d && *r != s).unwrap();
+            if t == RCX { self.push(t); }
+            if n >= 2 { self.mem(false, 9, t, s, soff); self.mem(true, 9, t, d, doff); }
+            if n & 1 != 0 { self.mem(false, 8, t, s, soff + n - 1); self.mem(true, 8, t, d, doff + n - 1); }
+            if t == RCX { self.pop(t); }
+        }
+    }
+    fn objaddr(&mut self, r: u32, o: u32) { self.codeaddr(r, ROBJ | o); }
+    fn codeaddr(&mut self, r: u32, target: u32) { self.head(W, LEA, 5, r, 0, 0); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
+    fn jump(&mut self, b: &Ir, l: u32) { self.to_label(b, l, 16); }
+    fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
+        let f = (ins.op == op::BRF) as u32;
+        if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
+            let c = b.insts[ri(ins.a)];
+            let k = self.k(g, b, c.ty);
+            self.cmp(b, k, c.a, c.b);
+            self.to_label(b, ins.b, Self::cc(c.op, k) ^ f);
+        } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
+    }
+    fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
+    fn jump_cold(&mut self) { self.trap(); }
+    fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
+    fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
+    fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, KPTR, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
+    fn enter(&mut self) {
+        let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
+        let f = self.adj();
+        if f != 0 { self.alu(5, KPTR, false, RSP, Src::I(f as i32)); }
+    }
+    fn leave(&mut self) {
+        let f = self.adj();
+        if f != 0 { self.alu(0, KPTR, false, RSP, Src::I(f as i32)); }
+        let mut m = self.saved; while m != 0 { let r = 31 - m.leading_zeros(); m &= !(1 << r); self.pop(r); }
+        self.e(0xc3, 1);
+    }
+    fn stack_param(&self, i: usize) -> i32 { (self.adj() + self.saved.count_ones() * 8 + 8) as i32 + (i as i32 - 6) * 8 }
+    fn give(&mut self, b: &Ir, ins: Inst) {
+        if ins.b == NOREF { let x = self.reg(b, ins.a, A); return self.mov(A, x); }
+        let y = self.reg(b, ins.b, B); let x = self.reg(b, ins.a, A);
+        if x == RDX { self.mov(A, x); self.mov(RDX, y); } else { self.mov(RDX, y); self.mov(A, x); }
+    }
+    fn value(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let (x, y) = (ins.a, ins.b);
+        let k = match ins.op {
+            op::PADD | op::FIELD => { let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, b.ltres, ins.ty), y) as i32 }; return self.address(b, i, x, off); }
+            op::ELEM => {
+                let sz = g.layout(res(g, b.ltres, ins.ty)).size;
+                if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
+                let mut idx = self.reg(b, y, B);
+                let (n, off) = self.base(b, x, A);
+                let mut s = 0;
+                if matches!(sz, 1 | 2 | 4 | 8) { s = sz.trailing_zeros(); } else { self.rr(W, 0x69, B, idx); self.e(sz as u64, 4); idx = B; }
+                let d = self.dst(b, i);
+                let lazy = off != 0 && b.insts[i].x & CROSS == 0 && self.loc[i].own;
+                self.rmx(W, LEA, d, n, idx, s, if lazy { 0 } else { off });
+                if lazy { self.loc[i] = Loc { k: Lk::Addr, own: true, r: d as u8, off }; }
+                return self.fin(b, i, d);
+            }
+            _ => self.k(g, b, ins.ty),
+        };
+        let small = k & 3 < 2;
+        let sg = k & 4 != 0;
+        match ins.op {
+            op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
+            op::CAST => {
+                let from = self.k(g, b, y);
+                let n = self.reg(b, x, A);
+                let d = self.dst(b, i);
+                let (sf, st) = (from & 3, k & 3);
+                if st < 2 && (st <= sf || from & 4 != 0 && !sg) { self.ext(d, n, k); }
+                else if st == 3 { if from & 4 != 0 { self.rr(W, 0x63, d, n); } else { self.mov(d, n); } }
+                else { self.rr(0, 0x89, n, d); }
+                self.fin(b, i, d);
+            }
+            op::EQ..=op::GE => { self.cmp(b, k, x, y); let d = self.dst(b, i); self.rr(0, 0x900f | Self::cc(ins.op, k) << 8, 0, A); self.rr(0, MOVZX, d, A); self.fin(b, i, d); }
+            op::NEG | op::NOT => {
+                let n = self.reg(b, x, A); let d = self.dst(b, i);
+                self.mov(d, n);
+                if ins.op == op::NOT && (ins.ty == t::BOOL || ins.ty & LOCAL != 0 && res(g, b.ltres, ins.ty) == t::BOOL) { self.alu(6, 10, false, d, Src::I(1)); }
+                else if ins.op == op::NOT { self.rr(wd(k), 0xf7, 2, d); if small && !sg { self.ext(d, d, k); } }
+                else if small { self.rr(if k & 3 == 1 { P16 } else { P8 }, 0xf6 | (k & 3) as u32, 3, d); self.trap_if(O); self.ext(d, d, k); }
+                else { self.rr(wd(k), 0xf7, 3, d); self.trap_if(O); }
+                self.fin(b, i, d);
+            }
+            op::ADD | op::SUB | op::WADD | op::WSUB | op::AND | op::OR | op::XOR => {
+                let (mut x, mut y) = (x, y);
+                let o = match ins.op { op::ADD | op::WADD => 0, op::SUB | op::WSUB => 5, op::AND => 4, op::OR => 1, _ => 6 };
+                if o != 5 && b.cval(x).is_some() { std::mem::swap(&mut x, &mut y); }
+                let chk = matches!(ins.op, op::ADD | op::SUB);
+                let n = self.reg(b, x, A);
+                let s = self.src(b, y, k, B);
+                let d = self.dst(b, i);
+                match s {
+                    // Sums that need no flags, in one instruction.
+                    Src::R(m) if o == 0 && !chk && d != n && d != m => self.rmx(wd(k), LEA, d, n, m, 0, 0),
+                    Src::I(v) if o == 0 && !chk && d != n => self.rm(wd(k), LEA, d, n, v),
+                    _ => self.three(o, k, chk, d, n, s),
+                }
+                if chk { self.trap_if(if sg { O } else { LO }); }
+                if small && matches!(o, 0 | 5) { self.ext(d, d, k); }
+                self.fin(b, i, d);
+            }
+            op::MUL | op::WMUL => {
+                let chk = ins.op == op::MUL;
+                let (mut x, mut y) = (x, y);
+                if b.cval(x).is_some() { std::mem::swap(&mut x, &mut y); }
+                let n = self.reg(b, x, A);
+                if chk && k & 7 == 3 {
+                    // rdx:rax, and the carry flag says if rdx matters.
+                    let m = self.reg(b, y, B);
+                    self.mov(A, n);
+                    let save = self.used(RDX);
+                    if save { self.push(RDX); }
+                    self.rr(W, 0xf7, 4, m);
+                    if save { self.pop(RDX); }
+                    self.trap_if(O);
+                    let d = self.dst(b, i); self.mov(d, A);
+                    return self.fin(b, i, d);
+                }
+                // The product of unsigned values of 32 bits or less is exact in the next larger register.
+                let w = if chk && k & 7 == 2 { W } else { wd(k) };
+                let s = self.src(b, y, if w != wd(k) { KPTR } else { k }, B);
+                let d = self.dst(b, i);
+                match s {
+                    Src::I(v) => { self.rr(w, if fits8(v) { 0x6b } else { 0x69 }, d, n); self.e(v as u32 as u64, if fits8(v) { 1 } else { 4 }); }
+                    Src::R(m) if m == d => self.rr(w, IMUL, d, n),
+                    Src::R(m) => { self.mov(d, n); self.rr(w, IMUL, d, m); }
+                    Src::M(off) => { self.mov(d, n); self.rm(w, IMUL, d, RSP, off); }
+                }
+                if chk {
+                    if small { if sg { self.ext(A, d, k); self.alu(7, 10, false, A, Src::R(d)); self.trap_if(NE); } else { self.alu(7, 10, false, d, Src::I((1 << (8 << (k & 3))) - 1)); self.trap_if(HI); } }
+                    else if sg { self.trap_if(O); }
+                    else { self.mov(A, d); self.rr(W, 0xc1, 5, A); self.e(32, 1); self.trap_if(NE); }
+                }
+                if small { self.ext(d, d, k); }
+                self.fin(b, i, d);
+            }
+            op::DIV | op::REM => self.div(b, i, k),
+            op::SHL | op::SHR => {
+                let bits = 8u32 << (k & 3);
+                let o = if ins.op == op::SHL { 4 } else if sg { 7 } else { 5 };
+                let n = self.reg(b, x, A);
+                match b.cval(y) {
+                    Some(v) if (0..bits as i64).contains(&v) => { let d = self.dst(b, i); self.mov(d, n); if v != 0 { self.rr(wd(k), 0xc1, o, d); self.e(v as u64, 1); } if small && o == 4 { self.ext(d, d, k); } self.fin(b, i, d); }
+                    _ => {
+                        let m = self.reg(b, y, B);
+                        // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
+                        self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS);
+                        self.mov(A, n);
+                        if m == RCX { self.rr(wd(k), 0xd3, o, A); }
+                        else if m == B { self.rr(W, 0x87, RCX, B); self.rr(wd(k), 0xd3, o, A); self.rr(W, 0x87, RCX, B); }
+                        else { self.mov(B, RCX); self.mov(RCX, m); self.rr(wd(k), 0xd3, o, A); self.mov(RCX, B); }
+                        if small && o == 4 { self.ext(A, A, k); }
+                        let d = self.dst(b, i); self.mov(d, A);
+                        self.fin(b, i, d);
+                    }
+                }
+            }
+            _ => unreachable!("op {}", ins.op),
+        }
+    }
+    fn place(&mut self, b: &Ir, at: u32, n: usize, ptr: Ref, sret: Ref) {
+        let get = |s: &Self, j: usize| if at == NONE { s.fl[j] } else { (b.extra[at as usize + j], 0, 0) };
+        // What is needed after the arguments must not be in the way.
+        for r in [ptr, sret] { if r != NOREF && rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 {
+            let l = self.loc[ri(r)];
+            if matches!(l.k, Lk::Reg | Lk::Addr) && Self::ARGS >> l.r & 1 != 0 { self.addi(A, l.r as u32, l.off as i64); let s = self.slot(); self.mem(true, KPTR, A, RSP, s); if l.own { self.release(l.r as u32); } self.loc[ri(r)] = Loc { k: Lk::Slot, own: false, r: 0, off: s }; }
+        } }
+        for j in 6..n { let (a, o, k) = get(self, j); let r = if k != 0 { let (n, off) = self.base(b, a, A); self.mem(false, k, A, n, off + o); A } else { self.reg(b, a, A) }; self.mem(true, KPTR, r, RSP, (j as i32 - 6) * 8); }
+        // Those that come out of registers that other arguments go to: (register, offset, load kind or 0x80 for an address, target).
+        let mut mv = [(0u32, 0i32, 0u8, 0u32); 6];
+        let (mut q, mut moved) = (0, 0u32);
+        for j in 0..n.min(6) {
+            let (a, o, k) = get(self, j);
+            if rk(a) != TMP || b.insts[ri(a)].x & CROSS != 0 { continue; }
+            let l = self.loc[ri(a)];
+            if !matches!(l.k, Lk::Reg | Lk::Addr) || Self::ARGS >> l.r & 1 == 0 { continue; }
+            mv[q] = (l.r as u32, l.off + o, if k != 0 { k } else if l.k == Lk::Addr { 0x80 } else { 0 }, Self::arg(j)); q += 1;
+            moved |= 1 << j;
+        }
+        while q > 0 {
+            // One whose target nobody else reads; if there is none, rax makes room.
+            let i = (0..q).find(|&i| (0..q).all(|j| j == i || mv[j].0 != mv[i].3)).unwrap_or_else(|| { let r = mv[0].0; self.mov(A, r); for m in &mut mv[..q] { if m.0 == r { m.0 = A; } } (0..q).find(|&i| mv[i].3 == r).unwrap() });
+            let (r, o, k, d) = mv[i];
+            match k { 0 => self.mov(d, r), 0x80 => self.addi(d, r, o as i64), _ => self.mem(false, k, d, r, o) }
+            q -= 1; mv[i] = mv[q];
+        }
+        for j in 0..n.min(6) {
+            let (a, o, k) = get(self, j);
+            let d = Self::arg(j);
+            if moved >> j & 1 != 0 { self.done(ri(a)); }
+            else if k != 0 { let (n, off) = self.base(b, a, d); self.mem(false, k, d, n, off + o); }
+            else { let (n, off) = self.base(b, a, d); self.addi(d, n, off as i64); }
+        }
+    }
+    fn call_to(&mut self, g: &G, target: u32) {
+        let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
+        if f.is_some() { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot
+        self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
+        // C leaves the upper bits of small results open.
+        if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(f.ret).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }
+    }
+    fn call_reg(&mut self, r: u32) { self.rr(0, 0xff, 2, r); }
+    fn result(&mut self, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        if ins.x & CROSS != 0 { let h = self.home[cross(b, i)]; if h < 0 { self.mem(true, KPTR, A, RSP, !h); } else if h != i32::MAX { self.mov(h as u32, A); } }
+        else if ins.uses != 0 {
+            // If rdx is still to be read, then no argument register.
+            let d = if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 { let d = self.alloc(i as u32); self.loc[i] = Loc { k: Lk::Reg, own: true, r: d as u8, off: 0 }; d } else { self.dst(b, i) };
+            self.mov(d, A);
+        }
+    }
+    fn tail(&mut self, target: u32) { self.e(0xe9, 1); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
+    fn unless_flag(&mut self, off: i32) -> usize { self.rm(0, 0x80, 7, RSP, off); self.e(0, 1); self.jcc(EQ); self.code.n - 4 }
+    fn unless_tag(&mut self, k: u8, r: u32, v: i64) -> usize { if v as i32 as i64 == v || k & 3 < 3 { self.alu(7, k, false, r, Src::I(v as i32)); } else { self.movi(B, v); self.alu(7, k, false, r, Src::R(B)); } self.jcc(NE); self.code.n - 4 }
+    fn count_down(&mut self, r: u32, top: u32) { self.alu(5, KPTR, false, r, Src::I(1)); self.jcc(NE); let at = self.code.n - 4; self.patch(at, top); }
+    fn glue_enter(&mut self, n: u32) { for r in &Self::KEEP[..n as usize] { self.push(*r); } if n == 2 { self.push(RAX); } }
+    fn glue_leave(&mut self, n: u32) { if n == 2 { self.pop(RCX); } for r in Self::KEEP[..n as usize].iter().rev() { self.pop(*r); } }
+    fn ret(&mut self) { self.e(0xc3, 1); }
+    fn fill(&mut self, g: &G, b: &Ir, i: usize) {
+        let ins = b.insts[i];
+        let e = ins.a as usize;
+        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], b.extra[e + 3]);
+        let l = g.layout(res(g, b.ltres, ins.ty));
+        if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
+        if l.kind != 0 && ins.x == 0 {
+            let bytes = (cnt as u64 * l.size as u64) as u32;
+            if b.cval(val) == Some(0) { self.rr(P16, 0xef0f, 0, 0); } else {
+                let v = self.reg(b, val, A);
+                self.rr(P16 | wd(l.kind), 0x6e0f, 0, v); // movd, movq
+                if l.kind & 3 == 0 { self.rr(P16, 0x600f, 0, 0); } // punpcklbw
+                if l.kind & 3 < 2 { self.e(0x00c0_700f_f2, 5); } // pshuflw 0
+                self.rr(P16, 0x700f, 0, 0); self.e(if l.kind & 3 == 3 { 0x44 } else { 0 }, 1); // pshufd
+            }
+            let (n, off) = self.base(b, dp, B);
+            let off = off + doff;
+            if bytes < 16 {
+                let mut o = 0;
+                if bytes & 8 != 0 { self.rm(P16, 0xd60f, 0, n, off); o += 8; }
+                if bytes & 4 != 0 { self.rm(P16, 0x7e0f, 0, n, off + o); o += 4; }
+                if bytes & 3 != 0 { self.rr(P16, 0x7e0f, 0, A); }
+                if bytes & 2 != 0 { self.mem(true, 9, A, n, off + o); o += 2; }
+                if bytes & 1 != 0 { self.mem(true, 8, A, n, off + o); }
+                return;
+            }
+            if bytes > 128 { self.blocks(n, off, None, bytes); } else { for j in 0..bytes as i32 / 16 { self.rm(0, MOVUPS + 0x100, 0, n, off + j * 16); } }
+            if bytes & 15 != 0 { self.rm(0, MOVUPS + 0x100, 0, n, off + bytes as i32 - 16); }
+            return;
+        }
+        let (s, so) = self.base(b, val, A);
+        let (n, off) = self.base(b, dp, B);
+        let off = off + doff;
+        self.copy(n, off, s, so, l.size);
+        if cnt > 1 {
+            // A forward copy that overlaps itself repeats the first element.
+            self.addi(A, n, off as i64);
+            for r in [RDI, RSI, RCX] { self.push(r); }
+            self.mov(RSI, A); self.addi(RDI, A, l.size as i64); self.movi(RCX, (cnt as i64 - 1) * l.size as i64);
+            self.e(0xa4f3, 2); // rep movsb
+            for r in [RCX, RSI, RDI] { self.pop(r); }
+        }
+    }
+}

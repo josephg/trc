@@ -1170,9 +1170,9 @@ impl X<'_> {
             if v & 63 != k::STR { fail(*q + 1, "expected a string literal"); }
             *q += 2;
             let v = str_bytes(g.lit(v >> 6), 0);
-            return matches!((n, &v[..]), ("target_os", b"macos") | ("target_family", b"unix") | ("target_arch", b"aarch64") | ("target_pointer_width", b"64") | ("target_endian", b"little") | ("target_vendor", b"apple") | ("panic", b"abort") | ("target_env", b""));
+            return g.target.is(n, &v);
         }
-        matches!(n, "debug_assertions" | "unix")
+        n == "debug_assertions" || g.target.is("target_family", n.as_bytes())
     }
 }
 
