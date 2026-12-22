@@ -1,7 +1,7 @@
 //! Constant evaluation: consts and statics go through the ordinary body pass; whatever does not
 //! fold on the way is run by this small IR interpreter.
 use crate::{fx::*, glob::*, ir::*, lex::*};
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 thread_local! { static POOL: RefCell<Vec<Fx<'static>>> = const { RefCell::new(Vec::new()) }; }
 
@@ -103,13 +103,14 @@ pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
 }
 /// The object with the value of `kinsts[i]`.
 pub fn obj(g: &G, i: u32) -> u32 {
-    if g.kinsts[i as usize].obj == 0 {
+    // Made later than the rest of the entry, so other threads may be looking.
+    let o = unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*g.kinsts.raw().add(i as usize)).obj) };
+    if o.load(Acquire) == 0 {
         let _held = ACTIVE.with(|a| a.borrow().is_empty()).then(|| g.klock.lock().unwrap_or_else(|e| e.into_inner()));
-        let x = g.kinsts.at(i as usize);
         // Only a scalar has none.
-        if x.obj == 0 { x.obj = g.obj(Obj { bytes: x.val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true }); }
+        if o.load(Relaxed) == 0 { o.store(g.obj(Obj { bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true }), Release); }
     }
-    g.kinsts[i as usize].obj
+    o.load(Acquire)
 }
 
 /// Interprets the body; local 0 holds the result. Returns the global object.

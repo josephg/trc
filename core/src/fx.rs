@@ -1914,7 +1914,7 @@ impl<'g> Fx<'g> {
         let ty = self.inst(k.ty, gv);
         if self.conc(a) {
             let v = crate::ceval::inst(g, c as u32, a);
-            let x = g.kinsts[v as usize];
+            let x = &g.kinsts[v as usize]; // `obj` may still change if it is a scalar
             if x.scalar { return E { ty, v: S(self.imm(x.val)) }; }
             return self.pre(E { ty, v: L(mk(OBJ, x.obj), 0) });
         }
