@@ -107,8 +107,11 @@ pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32,
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
 langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" PHANTOM "phantom_data" ADD "add" SUB "sub" MUL "mul" DIV "div" REM "rem" BITAND "bitand" BITOR "bitor" BITXOR "bitxor" SHL "shl" SHR "shr"
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
-  NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
-  FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "Eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop" }
+  NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
+  FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" }
+/// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
+pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
 pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("PartialOrd", La::PARTIAL_ORD), ("Ord", La::ORD), ("Hash", La::HASH), ("Default", La::DEFAULT), ("Debug", La::DEBUG)];
 pub const IMPLF: u32 = 1 << 31;
@@ -1116,9 +1119,10 @@ impl G {
         let l = self.tylist.slice(a as usize, n as usize);
         let tr = self.fns[f as usize].tr - 1;
         let t = self.traits[tr as usize];
+        let f = if f == FCLONE { t.f0 } else { f };
         let (own, rest) = l.split_at(t.np as usize);
         let ta = if t.np == 1 { own[0] } else { self.intern_tuple(own) };
-        if f == FCLONE && !self.by_hand(CLONE, ta) { return (f, ta); }
+        if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
         let Some(s) = self.select(tr, ta, 0) else { fail(0, format!("the trait bound `{}` is not satisfied", self.brname(tr, ta))) };
         let m = self.iitems[(self.timpls[s.im as usize - 1].items + f - t.f0) as usize];
         if m == 0 {
@@ -1488,7 +1492,7 @@ impl G {
         }
     }
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
-    pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { 0 => self.outside(m, sym), r => r } }
+    pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r, _ => self.outside(m, sym) } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
     /// Is it the `$crate` of this one?
