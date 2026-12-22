@@ -2637,12 +2637,13 @@ impl<'g> Fx<'g> {
         (a, self.inst(k.ty, gv))
     }
     fn const_place(&mut self, c: usize) -> E {
+        let k = &self.g.consts[c];
+        if k.unsaf && !self.uns && !(self.rawp < self.p && !matches!(self.t() & 63, k::DOT | k::LB) && !(self.rawp..self.p).any(|q| !matches!(self.g.tok(q) & 63, k::IDENT | k::PATH | k::KW))) { self.risky(if k.kind == 2 { "use of mutable static" } else { "use of extern static" }, self.p - 1); }
         if self.g.consts[c].import != 0 { return self.outer_static(c); }
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it. Nothing is read of
         // a value without size, but it may be a cycle.
         if self.cmode && self.g.consts[c].kind != 0 { crate::ceval::declare(self.g, c); if self.cls(self.g.consts[c].ty) == Cls::Unit { crate::ceval::need(self.g, c); } } else { crate::ceval::need(self.g, c); }
         let c = &self.g.consts[c];
-        if c.unsaf && !self.uns && !(self.rawp < self.p && !matches!(self.t() & 63, k::DOT | k::LB) && !(self.rawp..self.p).any(|q| !matches!(self.g.tok(q) & 63, k::IDENT | k::PATH | k::KW))) { self.risky(if c.kind == 2 { "use of mutable static" } else { "use of extern static" }, self.p - 1); }
         if c.scalar && c.kind == 0 { return E { ty: c.ty, v: S(self.imm(c.val)) }; }
         let p = mk(OBJ, c.obj);
         E { ty: c.ty, v: if c.kind == 0 { let e = E { ty: c.ty, v: L(p, 0) }; self.pre(e).v } else { L(p, 0) } }
@@ -2652,7 +2653,7 @@ impl<'g> Fx<'g> {
     fn outer_static(&mut self, c: usize) -> E {
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
-        if k.import & crate::attr::OWN != 0 { let v = self.const_place((k.import & !crate::attr::OWN) as usize).v; if !self.cmode { return E { ty: k.ty, v }; } }
+        if k.import & crate::attr::OWN != 0 { /* What counts is how it is declared here. */ let u = std::mem::replace(&mut self.uns, true); let v = self.const_place((k.import & !crate::attr::OWN) as usize).v; self.uns = u; if !self.cmode { return E { ty: k.ty, v }; } }
         // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the static, not of its slot.
         if self.cmode { return E { ty: k.ty, v: L(mk(OBJ, k.obj), 0) }; }
         let p = self.load(t::USIZE, mk(OBJ, k.obj), 0);
