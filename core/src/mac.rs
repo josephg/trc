@@ -109,6 +109,8 @@ pub struct Shared {
     pub text: Alone<AtomicUsize>,
     /// `#![recursion_limit]`
     pub limit: AtomicU32,
+    /// `#![crate_name]`: symbol of the literal, or 0.
+    pub krate: AtomicU32,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
     pub list: VArr<&'static Macro>,
     /// Textual scopes: (name, index in `list`, what was in scope before: index + 1). Likewise.
@@ -121,7 +123,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), list: VArr::new(n), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), krate: AtomicU32::new(0), list: VArr::new(n), scopes: VArr::new(n), log: Phase::new(vec![]), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m]) }
 }
 
@@ -1284,6 +1286,8 @@ impl G {
     }
     fn module_path(&self, m: u32) -> String {
         if m > ROOT { let x = &self.modules[m as usize]; return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
+        let n = self.mac.krate.load(Relaxed);
+        if n != 0 { return String::from_utf8_lossy(&str_bytes(self.lit(n), 0)).into_owned(); }
         std::path::Path::new(&self.path).file_stem().map_or(String::new(), |s| s.to_string_lossy().replace('-', "_"))
     }
     pub fn tok_text(&self, t: u32) -> String {
