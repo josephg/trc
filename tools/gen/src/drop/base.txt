@@ -1,0 +1,676 @@
+//! Owning types over malloc and free.
+extern "C" {
+    fn malloc(size: usize) -> *mut u8;
+    fn free(ptr: *mut u8);
+}
+
+pub const M: i64 = 1_000_003;
+static mut LIVE: i64 = 0;
+static mut DEPTH: i64 = 0;
+static mut TRACE: i64 = 0;
+
+/// Everything that is cleaned up passes here, so the program's output depends on the order.
+pub fn trace(n: i64) {
+    unsafe {
+        TRACE = (TRACE * 31 + (n & 1023)) % M;
+    }
+}
+
+pub fn traced() -> i64 {
+    unsafe { TRACE }
+}
+
+/// Blocks not freed plus guards not left: 0 at the end.
+pub fn live() -> i64 {
+    unsafe { LIVE + DEPTH }
+}
+
+fn alloc<T>(count: usize) -> *mut T {
+    unsafe {
+        LIVE += 1;
+        malloc(count * core::mem::size_of::<T>() + 8) as *mut T
+    }
+}
+
+fn dealloc<T>(ptr: *mut T, count: usize) {
+    trace(count as i64);
+    unsafe {
+        LIVE -= 1;
+        free(ptr as *mut u8);
+    }
+}
+
+/// What the generated code needs to know about a type.
+D|pub trait Value: Sized {
+H|pub trait Value: Copy {
+    fn make(n: i64) -> Self;
+    fn num(&self) -> i64;
+H|    fn release(self);
+}
+
+impl Value for i64 {
+    fn make(n: i64) -> i64 {
+        n
+    }
+    fn num(&self) -> i64 {
+        *self % M
+    }
+H|    fn release(self) {}
+}
+
+impl Value for u32 {
+    fn make(n: i64) -> u32 {
+        (n & 0xffff) as u32
+    }
+    fn num(&self) -> i64 {
+        *self as i64
+    }
+H|    fn release(self) {}
+}
+
+impl Value for u8 {
+    fn make(n: i64) -> u8 {
+        (n & 255) as u8
+    }
+    fn num(&self) -> i64 {
+        *self as i64
+    }
+H|    fn release(self) {}
+}
+
+impl Value for usize {
+    fn make(n: i64) -> usize {
+        (n & 0xffff) as usize
+    }
+    fn num(&self) -> i64 {
+        *self as i64
+    }
+H|    fn release(self) {}
+}
+
+impl Value for bool {
+    fn make(n: i64) -> bool {
+        n & 1 == 1
+    }
+    fn num(&self) -> i64 {
+        *self as i64
+    }
+H|    fn release(self) {}
+}
+
+/// Stands for `Option`.
+H|#[derive(Clone, Copy)]
+pub enum Opt<T> {
+    None,
+    Some(T),
+}
+
+D|impl<T> Opt<T> {
+H|impl<T: Value> Opt<T> {
+    pub fn is_some(&self) -> bool {
+        match self {
+            Opt::Some(_) => true,
+            Opt::None => false,
+        }
+    }
+
+    pub fn take(&mut self) -> Opt<T> {
+        self.replace(Opt::None)
+    }
+
+    pub fn replace(&mut self, value: Opt<T>) -> Opt<T> {
+        let place: *mut Opt<T> = self;
+        unsafe {
+            let old = place.read();
+            place.write(value);
+            old
+        }
+    }
+
+    pub fn or(self, other: T) -> T {
+        match self {
+D|            Opt::Some(value) => value,
+H|            Opt::Some(value) => {
+H|                other.release();
+H|                value
+H|            }
+            Opt::None => other,
+        }
+    }
+}
+
+impl<T: Value> Value for Opt<T> {
+    fn make(n: i64) -> Opt<T> {
+        if n % 3 == 0 {
+            Opt::None
+        } else {
+            Opt::Some(T::make(n / 3))
+        }
+    }
+    fn num(&self) -> i64 {
+        match self {
+            Opt::Some(value) => value.num() + 1,
+            Opt::None => 0,
+        }
+    }
+H|    fn release(self) {
+H|        match self {
+H|            Opt::Some(value) => value.release(),
+H|            Opt::None => {}
+H|        }
+H|    }
+}
+
+/// Stands for `Result`.
+H|#[derive(Clone, Copy)]
+pub enum Res<T> {
+    Ok(T),
+    Err(Fault),
+}
+
+H|#[derive(Clone, Copy)]
+pub struct Fault {
+    pub code: i64,
+    pub text: Text,
+}
+
+impl Fault {
+    pub fn new(code: i64) -> Fault {
+        Fault { code: code % M, text: Text::from(b"fault") }
+    }
+}
+
+impl Value for Fault {
+    fn make(n: i64) -> Fault {
+        Fault::new(n)
+    }
+    fn num(&self) -> i64 {
+        (self.code + self.text.hash()) % M
+    }
+H|    fn release(self) {
+H|        self.text.release();
+H|    }
+}
+
+/// Stands for `Box`.
+H|#[derive(Clone, Copy)]
+pub struct Own<T> {
+    ptr: *mut T,
+}
+
+D|impl<T> Own<T> {
+H|impl<T: Value> Own<T> {
+    pub fn new(value: T) -> Own<T> {
+        let ptr = alloc::<T>(1);
+        unsafe {
+            ptr.write(value);
+        }
+        Own { ptr }
+    }
+
+    pub fn get(&self) -> &T {
+        unsafe { &*self.ptr }
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.ptr }
+    }
+
+D|    pub fn into_inner(mut self) -> T {
+H|    pub fn into_inner(self) -> T {
+        let value = unsafe { self.ptr.read() };
+        dealloc(self.ptr, 1);
+D|        self.ptr = 0 as *mut T;
+        value
+    }
+}
+
+D|impl<T> Drop for Own<T> {
+D|    fn drop(&mut self) {
+D|        if !self.ptr.is_null() {
+D|            unsafe {
+D|                self.ptr.read();
+D|            }
+D|            dealloc(self.ptr, 1);
+D|        }
+D|    }
+D|}
+D|
+impl<T: Value> Value for Own<T> {
+    fn make(n: i64) -> Own<T> {
+        Own::new(T::make(n / 3))
+    }
+    fn num(&self) -> i64 {
+        self.get().num()
+    }
+H|    fn release(self) {
+H|        unsafe { self.ptr.read() }.release();
+H|        dealloc(self.ptr, 1);
+H|    }
+}
+
+/// Stands for `Vec`.
+H|#[derive(Clone, Copy)]
+pub struct List<T> {
+    ptr: *mut T,
+    len: usize,
+    cap: usize,
+}
+
+D|impl<T> List<T> {
+H|impl<T: Value> List<T> {
+    pub fn new() -> List<T> {
+        List { ptr: 0 as *mut T, len: 0, cap: 0 }
+    }
+
+    pub fn with_capacity(cap: usize) -> List<T> {
+        if cap == 0 {
+            return List::new();
+        }
+        List { ptr: alloc::<T>(cap), len: 0, cap }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn grow(&mut self) {
+        let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        let ptr = alloc::<T>(cap);
+        for i in 0..self.len {
+            unsafe {
+                ptr.add(i).write(self.ptr.add(i).read());
+            }
+        }
+        if self.cap > 0 {
+            dealloc(self.ptr, self.cap);
+        }
+        self.ptr = ptr;
+        self.cap = cap;
+    }
+
+    pub fn push(&mut self, value: T) {
+        if self.len == self.cap {
+            self.grow();
+        }
+        unsafe {
+            self.ptr.add(self.len).write(value);
+        }
+        self.len += 1;
+    }
+
+    pub fn pop(&mut self) -> Opt<T> {
+        if self.len == 0 {
+            return Opt::None;
+        }
+        self.len -= 1;
+        Opt::Some(unsafe { self.ptr.add(self.len).read() })
+    }
+
+    pub fn at(&self, index: usize) -> &T {
+        if index >= self.len {
+            crate::stop();
+        }
+        unsafe { &*self.ptr.add(index) }
+    }
+
+    pub fn clear(&mut self) {
+D|        while let Opt::Some(_) = self.pop() {}
+H|        while let Opt::Some(value) = self.pop() {
+H|            value.release();
+H|        }
+    }
+}
+
+D|impl<T> Drop for List<T> {
+D|    fn drop(&mut self) {
+D|        for i in 0..self.len {
+D|            unsafe {
+D|                self.ptr.add(i).read();
+D|            }
+D|        }
+D|        if self.cap > 0 {
+D|            dealloc(self.ptr, self.cap);
+D|        }
+D|    }
+D|}
+D|
+impl<T: Value> Value for List<T> {
+    fn make(n: i64) -> List<T> {
+        let mut list = List::new();
+        for i in 0..n & 3 {
+            list.push(T::make(n / 4 + i));
+        }
+        list
+    }
+    fn num(&self) -> i64 {
+        let mut sum = 0;
+        for i in 0..self.len {
+            sum = (sum * 5 + self.at(i).num()) % M;
+        }
+        sum
+    }
+H|    fn release(self) {
+H|        for i in 0..self.len {
+H|            unsafe { self.ptr.add(i).read() }.release();
+H|        }
+H|        if self.cap > 0 {
+H|            dealloc(self.ptr, self.cap);
+H|        }
+H|    }
+}
+
+struct Counted<T> {
+    count: i64,
+    value: T,
+}
+
+/// Stands for `Rc`.
+H|#[derive(Clone, Copy)]
+pub struct Shared<T> {
+    ptr: *mut Counted<T>,
+}
+
+D|impl<T> Shared<T> {
+H|impl<T: Value> Shared<T> {
+    pub fn new(value: T) -> Shared<T> {
+        let ptr = alloc::<Counted<T>>(1);
+        unsafe {
+            ptr.write(Counted { count: 1, value });
+        }
+        Shared { ptr }
+    }
+
+    pub fn share(&self) -> Shared<T> {
+        unsafe {
+            (*self.ptr).count += 1;
+        }
+        Shared { ptr: self.ptr }
+    }
+
+    pub fn count(&self) -> i64 {
+        unsafe { (*self.ptr).count }
+    }
+
+    pub fn get(&self) -> &T {
+        unsafe { &(*self.ptr).value }
+    }
+}
+
+D|impl<T> Drop for Shared<T> {
+D|    fn drop(&mut self) {
+D|        unsafe {
+D|            (*self.ptr).count -= 1;
+D|            if (*self.ptr).count == 0 {
+D|                self.ptr.read();
+D|                dealloc(self.ptr, 1);
+D|            }
+D|        }
+D|    }
+D|}
+D|
+impl<T: Value> Value for Shared<T> {
+    fn make(n: i64) -> Shared<T> {
+        Shared::new(T::make(n / 3))
+    }
+    fn num(&self) -> i64 {
+        self.get().num()
+    }
+H|    fn release(self) {
+H|        unsafe {
+H|            (*self.ptr).count -= 1;
+H|            if (*self.ptr).count == 0 {
+H|                self.ptr.read().value.release();
+H|                dealloc(self.ptr, 1);
+H|            }
+H|        }
+H|    }
+}
+
+/// Stands for `String`.
+H|#[derive(Clone, Copy)]
+pub struct Text {
+    ptr: *mut u8,
+    len: usize,
+    cap: usize,
+}
+
+impl Text {
+    pub fn new() -> Text {
+        Text { ptr: 0 as *mut u8, len: 0, cap: 0 }
+    }
+
+    pub fn from(bytes: &[u8]) -> Text {
+        let mut text = Text::new();
+        for i in 0..bytes.len() {
+            text.push(bytes[i]);
+        }
+        text
+    }
+
+    pub fn number(n: i64) -> Text {
+        let mut text = Text::new();
+        text.push_number(n);
+        text
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn push(&mut self, byte: u8) {
+        if self.len == self.cap {
+            let cap = self.cap * 2 + 8;
+            let ptr = alloc::<u8>(cap);
+            for i in 0..self.len {
+                unsafe {
+                    ptr.add(i).write(self.ptr.add(i).read());
+                }
+            }
+            if self.cap > 0 {
+                dealloc(self.ptr, self.cap);
+            }
+            self.ptr = ptr;
+            self.cap = cap;
+        }
+        unsafe {
+            self.ptr.add(self.len).write(byte);
+        }
+        self.len += 1;
+    }
+
+    pub fn push_number(&mut self, n: i64) {
+        let mut rest = n & 0xffff;
+        while rest > 0 {
+            self.push(b'0' + (rest % 10) as u8);
+            rest /= 10;
+        }
+    }
+
+    pub fn join(&self, other: &Text) -> Text {
+        let mut text = Text::new();
+        for i in 0..self.len {
+            text.push(unsafe { self.ptr.add(i).read() });
+        }
+        text.push_number(other.hash());
+        text
+    }
+
+    pub fn hash(&self) -> i64 {
+        let mut hash = self.len as i64;
+        for i in 0..self.len {
+            hash = (hash * 31 + unsafe { self.ptr.add(i).read() } as i64) % M;
+        }
+        hash
+    }
+}
+
+D|impl Drop for Text {
+D|    fn drop(&mut self) {
+D|        if self.cap > 0 {
+D|            dealloc(self.ptr, self.cap);
+D|        }
+D|    }
+D|}
+D|
+impl Value for Text {
+    fn make(n: i64) -> Text {
+        Text::number(n + 7)
+    }
+    fn num(&self) -> i64 {
+        self.hash()
+    }
+H|    fn release(self) {
+H|        if self.cap > 0 {
+H|            dealloc(self.ptr, self.cap);
+H|        }
+H|    }
+}
+
+/// A block of numbers whose size does not change.
+H|#[derive(Clone, Copy)]
+pub struct Buf {
+    ptr: *mut i64,
+    len: usize,
+}
+
+impl Buf {
+    pub fn new(len: usize) -> Buf {
+        let ptr = alloc::<i64>(len);
+        for i in 0..len {
+            unsafe {
+                ptr.add(i).write(0);
+            }
+        }
+        Buf { ptr, len }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn set(&mut self, index: usize, value: i64) {
+        if index < self.len {
+            unsafe {
+                *self.ptr.add(index) = value % M;
+            }
+        }
+    }
+
+    pub fn sum(&self) -> i64 {
+        let mut sum = self.len as i64;
+        for i in 0..self.len {
+            sum += unsafe { *self.ptr.add(i) };
+        }
+        sum % M
+    }
+}
+
+D|impl Drop for Buf {
+D|    fn drop(&mut self) {
+D|        dealloc(self.ptr, self.len);
+D|    }
+D|}
+D|
+impl Value for Buf {
+    fn make(n: i64) -> Buf {
+        let mut buf = Buf::new((n & 7) as usize + 1);
+        buf.set(0, n);
+        buf
+    }
+    fn num(&self) -> i64 {
+        self.sum()
+    }
+H|    fn release(self) {
+H|        dealloc(self.ptr, self.len);
+H|    }
+}
+
+/// Stands for a file or socket.
+H|#[derive(Clone, Copy)]
+pub struct Handle {
+    id: i64,
+}
+
+impl Handle {
+    pub fn open(id: i64) -> Handle {
+        unsafe {
+            LIVE += 1;
+        }
+        Handle { id: id % M }
+    }
+
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+}
+
+D|impl Drop for Handle {
+D|    fn drop(&mut self) {
+D|        trace(self.id);
+D|        unsafe {
+D|            LIVE -= 1;
+D|        }
+D|    }
+D|}
+D|
+impl Value for Handle {
+    fn make(n: i64) -> Handle {
+        Handle::open(n + 3)
+    }
+    fn num(&self) -> i64 {
+        self.id
+    }
+H|    fn release(self) {
+H|        trace(self.id);
+H|        unsafe {
+H|            LIVE -= 1;
+H|        }
+H|    }
+}
+
+/// Stands for the guard of a lock.
+H|#[derive(Clone, Copy)]
+pub struct Guard {
+    level: i64,
+}
+
+impl Guard {
+    pub fn enter() -> Guard {
+        unsafe {
+            DEPTH += 1;
+            Guard { level: DEPTH }
+        }
+    }
+
+    pub fn level(&self) -> i64 {
+        self.level
+    }
+}
+
+D|impl Drop for Guard {
+D|    fn drop(&mut self) {
+D|        trace(self.level + 500);
+D|        unsafe {
+D|            DEPTH -= 1;
+D|        }
+D|    }
+D|}
+H|impl Value for Guard {
+H|    fn make(_n: i64) -> Guard {
+H|        Guard::enter()
+H|    }
+H|    fn num(&self) -> i64 {
+H|        self.level
+H|    }
+H|    fn release(self) {
+H|        trace(self.level + 500);
+H|        unsafe {
+H|            DEPTH -= 1;
+H|        }
+H|    }
+H|}

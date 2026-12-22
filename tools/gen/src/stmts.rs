@@ -333,6 +333,14 @@ impl<'w> Gen<'w> {
     }
     /// Guards must not modify anything: rustc rejects it.
     fn guard(&mut self, mode: &Mode) -> E {
+        if self.w.cfg.closures || self.w.cfg.drops {
+            // The guard of an or-pattern counts as run several times, so it must not end a borrow. As above, this fix
+            // would change the frozen inputs.
+            return self.quiet(|g| g.guard_expr(mode));
+        }
+        self.guard_expr(mode)
+    }
+    fn guard_expr(&mut self, mode: &Mode) -> E {
         let held = match mode {
             Mode::Ref(o, true) => o.clone(),
             _ => vec![],
@@ -412,7 +420,7 @@ impl<'w> Gen<'w> {
     }
     fn can_return(&self) -> bool {
         // Inside loops, `self` may be borrowed by something outside.
-        !self.ret.is_ref() || self.locals.iter().all(|l| !l.param || l.fz == 0 && l.ro == 0)
+        !self.x.no_return && (!self.ret.is_ref() || self.locals.iter().all(|l| !l.param || l.fz == 0 && l.ro == 0))
     }
 
     // ---- statements ----
@@ -470,6 +478,9 @@ impl<'w> Gen<'w> {
         if let Ty::P(_) = t {
             if !m {
                 l.iv = x.iv;
+            } else if self.w.cfg.closures || self.w.cfg.drops {
+                // The initial value may be outside, e.g. `i64::MAX`. Without the options the fix would change the frozen inputs.
+                l.iv = l.iv.join(x.iv);
             }
         }
         l.org = x.org;
@@ -512,6 +523,9 @@ impl<'w> Gen<'w> {
         }
         self.first = false;
         self.hoist = true;
+        if (self.w.cfg.closures || self.w.cfg.drops) && self.extra_stmt(budget, out) {
+            return true;
+        }
         // Weights are statements wanted per line, corrected by the feedback.
         let big = budget >= 4;
         let in_loop = !self.loops.is_empty();
@@ -1073,6 +1087,7 @@ impl<'w> Gen<'w> {
     }
 
     pub fn function(&mut self, f: FnId) -> String {
+        self.extra_items();
         let fu = self.w.func(f);
         let cap = [400u64, 1500, 6000, 20_000, 60_000, 150_000][fu.level as usize] + 40 * fu.lines as u64;
         self.cur = f;

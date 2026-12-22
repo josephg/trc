@@ -238,6 +238,10 @@ pub struct Cfg {
     pub profile: S,
     /// Profile `real`: factor on the instances per generic item; 0 gives each a single one.
     pub instances: f64,
+    /// Profile `real`: mix in closures.
+    pub closures: bool,
+    /// Profile `real`: mix in owning types.
+    pub drops: bool,
 }
 
 pub struct World {

@@ -36,6 +36,8 @@ pub enum E {
     Ret(Option<Box<E>>),
     Brk(S, Option<Box<E>>),
     Cont(S),
+    /// Parameters with their bars, and the body.
+    Clo(S, Box<E>),
     /// `lhs op rhs` for `=` and `op=`.
     Asg(S, Box<E>, Box<E>),
 }
@@ -95,7 +97,7 @@ fn prec(e: &E) -> u8 {
         E::B(op, ..) => bin_prec(op),
         E::U(..) => 18,
         E::C(..) => 17,
-        E::Ret(_) | E::Brk(..) | E::Cont(_) | E::Asg(..) | E::Let(..) => 0,
+        E::Ret(_) | E::Brk(..) | E::Cont(_) | E::Asg(..) | E::Let(..) | E::Clo(..) => 0,
         // As operands, block-like expressions are always parenthesised.
         _ if e.block_like() => 0,
         _ => 20,
@@ -344,6 +346,11 @@ impl Printer<'_> {
                 }
                 true
             }
+            E::Clo(p, x) => {
+                self.out.push_str(p);
+                self.out.push(' ');
+                self.flat(x, lim)
+            }
             E::Asg(op, a, b) => {
                 let r = self.flat(a, lim);
                 self.out.push(' ');
@@ -397,7 +404,7 @@ impl Printer<'_> {
             return;
         }
         // A lone block-like or struct argument hugs the parentheses.
-        if v.len() == 1 && (v[0].block_like() || matches!(v[0], E::SL(..) | E::Call(..) | E::Arr(_))) {
+        if v.len() == 1 && (v[0].block_like() || matches!(v[0], E::SL(..) | E::Call(..) | E::Arr(_) | E::Clo(..))) {
             self.out.push('(');
             self.expr(&v[0], ind, 2);
             self.out.push(')');
@@ -415,6 +422,11 @@ impl Printer<'_> {
     fn broken(&mut self, e: &E, ind: usize, room: usize) {
         match e {
             E::A(s) => self.out.push_str(s),
+            E::Clo(p, x) => {
+                self.out.push_str(p);
+                self.out.push(' ');
+                self.expr(x, ind, room);
+            }
             E::Call(f, a) => {
                 self.out.push_str(f);
                 self.args(a, ind);
