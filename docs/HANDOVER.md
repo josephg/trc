@@ -152,6 +152,9 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Macros: differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
+- `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc.
+- Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
+- A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
 - `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
