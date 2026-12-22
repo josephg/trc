@@ -61,7 +61,8 @@ and constants of §6.6, and the path `core::mem::size_of`.
 - **Identifiers**: XID, compared in NFC; `r#name` for any but `crate self super Self _`. Names directly before `"`, `'` or `#` are reserved prefixes, but for those of literals.
 - **Keywords** (never identifiers): `as async await break const continue crate dyn else enum extern false fn for if impl
   in let loop match mod move mut pub ref return Self self static struct super trait true type unsafe use where while`,
-  and reserved: `abstract become box do final macro override priv try typeof unsized virtual yield`.
+  and reserved: `abstract become box do final macro override priv try typeof unsized virtual yield`. With `forced_keywords`, from 2021 on, `k#fn` is the keyword; of another word it is something nothing can begin with, which is what the real core
+  needs. Macros do not tell `k#type` from `type`, and rustc does. The feature must be named in the same file.
 - **Lifetimes / labels**: `'` identifier, not followed by `'`. `'a'` is a char literal; `'a` is a lifetime.
 - **Integer literals**: decimal, `0x`, `0o`, `0b`; `_` allowed between digits; optional suffix `i8 .. i128 isize u8 .. u128 usize`,
   and `f32 f64` for decimal ones. The value must fit in 128 unsigned bits.
@@ -264,7 +265,7 @@ root, `pub(super)` the parent, `pub(in path)` the module named, which must be an
 - the constructor of a tuple struct is visible where all its fields are, at most where the struct is. With a name in both namespaces only what is visible is taken;
 - variants, their fields and the items of traits are as visible as the enum or trait; writing `pub` on them, on an `impl` or an `extern` block is an error;
 - a value whose type is less visible than the place where it is used (rustc: "type `P` is private").
-Macros by example have no say in this: a name is checked as seen from the module in which the expansion stands.
+A `macro_rules!` has no say in this: a name is checked as seen from the module in which the expansion stands. What a `macro` writes is seen from its module (11.6).
 
 `#[cfg]`, `#[cfg_attr]`: docs/design/crates.md. Inner attributes `#![..]` stand before all else in a file, module, block, `impl`, `trait` or `extern` block, elsewhere they are an error.
 `#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
@@ -274,13 +275,17 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
 - `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: `bin`, `lib`, `rlib`;
+- most `rustc_..` that rustc's own library uses (`RUSTC_IGNORED`), with the feature `rustc_attrs`: nothing. Not those that change layout, calls, symbols or which method is found (`rustc_layout_..`,
+  `rustc_paren_sugar`, `rustc_scalable_vector`, `rustc_pass_indirectly_in_non_rustic_abis`, `rustc_std_internal_symbol`, `rustc_legacy_const_generics`, `rustc_skip_during_method_dispatch`), nor `marker`, `may_dangle`: "unsupported".
+  `rustc_macro_transparency`: `opaque` and `semiopaque`, of a `macro`. `lint::..` with the feature `register_tool`: nothing;
 - `feature`: any name, except the few that change what a program means without any syntax of their own. What a feature allows and we lack is an error where it is used;
 - `crate_name`: what `module_path!` begins with;
 - `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 16, `transparent` on structs, integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
   "Unsupported": `simd`, larger alignment, `transparent` on enums; in signatures of C fns, by value: `packed`, `align`, and `transparent` around integers of less than 32 bits (arm64, on the stack: 64); addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it (`track_caller`: no message names a place, `Location` is missing).
-Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates.
+Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates but for those in `mac::FEATS`.
+`impl(crate) trait T` (`impl_restriction`) and `final fn` in traits (`final_associated_functions`) are read, but nobody checks who implements the trait or overrides the fn.
 `extern crate name as x;` works for all crates and `self`. An `extern "C" fn` may be in impls and traits too.
 
 ### 4.6 Patterns and locals
@@ -477,7 +482,7 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
 - `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
   wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
-- `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Atomic ones take the ordering as a type (`core::intrinsics::ord`) until there are const parameters.
+- `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Without a body (`fn name(..);`) the name means the fn of `core::intrinsics` or, in core itself, the one in `crate::intrinsics_`; only the compiler's own can be called if there is none. In a program it must be one that rustc knows, with the same safety and numbers of generics, parameters and results (`intrinsics.txt`, made from the real core); types are not compared, and the bounds are those of our fn. Atomic ones take the ordering as a const parameter, `AtomicOrdering`, as in the real core; if it is not known where the body is read, the strongest is used.
 
 ## 8. Evaluation
 
@@ -611,7 +616,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Instantiation is keyed by (item, concrete type arguments), collected transitively from `main`. Non-generic fns
   unreachable from `main` need type checking but not code. Polymorphic recursion without bound: error at a depth limit
   (rustc's is 128), not a hang.
-- **Constants as parameters** (`const N: usize`): of an integer type, `bool` or `char`. An argument is a literal, with `-` or not, a block, or a name; a name
+- **Constants as parameters** (`const N: usize`): of an integer type, `bool` or `char`; with `adt_const_params` also an enum without fields (that it derives `ConstParamTy` is not checked). An argument is a literal, with `-` or not, a block, or a name; a name
   that is also a type means the type. A parameter may be used alone (`N`, `{ N }`) as a length or argument, and anywhere in bodies and in associated constants; `[T; N + 1]` in a type is an error, as in rustc. Lengths and arguments may be `_` in
   bodies, also in `[x; _]`, and patterns on arrays say how long these are. Two instances with the same value are one type, whatever expression it came from.
   Unsupported: a macro that expands to a parameter as argument (`Buf<{ n!() }>` with `N`), and in generic items lengths that mention other parameters without needing them (`[0; Self::ASSOC]`), against which rustc warns.
@@ -620,6 +625,9 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - Required and provided methods, static methods, associated types, associated consts, supertraits, type parameters on
   traits (`Conv<T>`). Impls for any type, including primitives, references, tuples and blanket `impl<T: A> B for T`.
   `Self`, `Self::Item`, `T::Item` and `<T as Tr>::Item` denote what they do in Rust.
+- Bounds on associated types where a trait is named: `Iterator<Item: Copy + Into<u64>>`, in all places of bounds. In a supertrait they hold for all that has the trait.
+- `const trait`, `const impl`, `T: [const] A`, `T: const A`, `derive_const` (unstable; `const_trait_impl`, `derive_const`): their fns run in constants, and so do operators,
+  `==` and `*` of types with `const impl`s. Not checked: that a bound in a `const fn` is `[const]`. Not supported: closures in constants.
 - **`impl Trait`.** As the type of a parameter of a fn, also within it (`&[impl A]`): a type parameter without a name. Such a fn takes explicit arguments
   for its named parameters only. In the result of a free fn or an inherent method, also within it (`Option<impl A>`): an opaque type, one for each fn, place and
   list of the fn's generic arguments. Users of the fn see its bounds and nothing else, but for auto traits: it has those of the type behind it, also if
@@ -704,18 +712,24 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - **Tokens** that only macros may contain: `$`, `?`, `~`. An identifier directly before `!` is a macro call.
 - **Matching** is that of rustc: rules in order, no going back into a fragment, "local ambiguity" and "no rules expected" are errors, as are
   tokens that may not follow a fragment. An error inside a fragment ends the compilation; the next rule is not tried. A matched `expr`, `ty`, `pat`, .. is opaque to further macros and one operand. At most 128 nested calls.
-- **Hygiene**: locals and labels from the body of a macro are separate from those of its caller. Everything else (items, fields, methods, types, lifetimes) is not.
+- **Hygiene**: locals and labels from the body of a macro are separate from those of its caller. Everything else (items, fields, methods, types, lifetimes) is not, but see `macro`.
+- **`macro` items** (`decl_macro`): `macro m(..) { .. }` and `macro m { (..) => { .. }, .. }`, found by path like other items, with a visibility, also before they are defined and in fns. The first name of a path in the body
+  is looked up in the module of the `macro`, and private items and fields that this one sees may be used.
+- **Metavariable expressions** (`macro_metavar_expr`, `macro_metavar_expr_concat`): `$$`, `${count($x, depth)}`, `${index(depth)}`, `${len(depth)}`, `${ignore($x)}`, `${concat(..)}`, `${concat_str(..)}`.
+- **`#[rustc_builtin_macro]`** (`rustc_attrs`) on a `macro_rules!` or `macro` without `#[macro_export]` or with it: the macro that the compiler has under this name. It is an error to call one that it does not have, not to define it.
+- Without its `#![feature]` each of these three is an error.
 - **Scope**: textual, `#[macro_use]` on modules, `#[macro_export]` to the crate root, `use` of macros, paths.
 - **Statements**: `m!{..}` and `m!(..);` are statements, `m!(..)` at the end of a block is its value; a `;` after the call goes to the last expression of the expansion. A macro in statement position may
   bind variables for the statements after it.
 - **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated, not formatted; the message is not printed.
-- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), procedural macros, `macro` items, `include!`, `asm!`, `$$` and `${..}` (unstable).
+- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), procedural macros, `include!`, `asm!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;
 - `$p { .. }` in an expression with a `path` fragment `$p` that came through `tt` fragments, or with a `ty` fragment; `|| -> T $b` with a `block` fragment; `{ $e[0] }` with an `expr` fragment that is a block;
+- outside of a `macro` names of items that it wrote itself, and in it private fns and types of its module where rustc says that their type is private; raw identifiers in `${concat(..)}`; `#[macro_export] macro`;
 - an import of a macro that clashes with an exported macro of the root (E0255), a name that is both in textual scope and in a module (E0659), `#[macro_use(name)]`.
 
 Different result: literals in matchers are compared by value, so `00` matches `0` and `'\x61'` matches `'a'`. `stringify!` does not break long lines.

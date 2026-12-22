@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """realcore.py COMPILER [RUST] [--crate core|alloc] [--out DIR] [--max N] [-v] : what stops the real library?
-Works on a copy of RUST/library (default ~/3rdparty/rust) in DIR, never on the original. First come rewrites (RULES): each takes a feature out of the text where that leaves the rest
+Works on a copy of RUST/library (default: the one of the installed rustc, component rust-src) in DIR, never on the original. First come rewrites (RULES): each takes a feature out of the text where that leaves the rest
 as it was, and is counted. Then the compiler is asked again and again; the item at the place of an error is blanked, and counted under the reason, which is the message without its names.
 If a name is missing that was blanked before, the reason is that of the first. Lines stay where they are. At the end: reasons by items and files, and what is left compiles."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
@@ -10,7 +10,7 @@ def opt(n, d=None):
     i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
 crate, out, most = opt('--crate', 'core'), opt('--out'), int(opt('--max', '20000')); limit = float(opt('--time', '1e9'))
 verbose = '-v' in a and not a.remove('-v')
-cc, rust = os.path.abspath(a[0]), os.path.expanduser((a[1:] + ['~/3rdparty/rust'])[0])
+cc, rust = os.path.abspath(a[0]), os.path.expanduser(a[1]) if a[1:] else subprocess.run(['rustc', '--print', 'sysroot'], stdout=subprocess.PIPE, text=True).stdout.strip() + '/lib/rustlib/src/rust'
 assert out and not os.path.exists(out), '--out must name a new directory'
 LEX = re.compile(r'''(?P<c>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)|(?P<s>\b(?:b|c)?r(?P<h>#*)"(?s:.*?)"(?P=h)|(?:\b[bc])?"(?:[^"\\]|\\(?s:.))*"|(?:\bb)?'(?:[^'\\\n]|\\x..|\\u\{[^}]*\}|\\.)')|(?P<b>[()\[\]{}])|'(?=[a-zA-Z_])''')
 class File:
@@ -84,7 +84,8 @@ def file(p):
 A = r'(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*'
 def attr(n): return rf'#!?\[\s*(?:{n})\b{A}\]'
 src = f'{out}/library'; root = f'{src}/{crate}/src/lib.rs'
-LANGS = re.search(r'\nlangs! \{(.*?)\n\}', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/glob.rs')).read(), re.S)
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../core/src/')
+LANGS = re.search(r'\nlangs! \{(.*?)\n\}', open(SRC + 'glob.rs').read(), re.S)
 LANGS = set(re.findall(r'"(\w+)"', LANGS.group(1))) if LANGS else set()
 langs, intrinsics = collections.Counter(), collections.OrderedDict()
 def lang(m, f):
@@ -95,26 +96,14 @@ def intrinsic(m, f):
     i = m.end(); n = re.compile(r'(?s).*?\bfn\s+(\w+)').match(f.mask, i); j = n.end()
     while f.mask[j] not in '{;': j = f.pair[j] if f.mask[j] in '([' else j + 1
     intrinsics[n.group(1)] = f.path; return m.start(), j + 1, f.text[i:j] + ('{ loop {} }' if f.mask[j] == ';' else '{')
-def macro2(m, f):
-    """`macro n(..) {..}` and `macro n { (..) => {..}, .. }` by macro_rules."""
-    o = m.end() - 1; e = f.pair.get(o); t = f.text
-    if e is None: return None
-    n = m.group('n')
-    export, back = '#[macro_export] ', '' if f.path == root else f' pub use {n};'
-    if t[o] != '{': b = f.mask.index('{', e); return m.start(), f.pair[b] + 1, f'{export}macro_rules! {n} {{ {t[o:e + 1]} => {t[b:f.pair[b] + 1]} }}{back}'
-    out, i, k = [], o + 1, 0
-    while i < e:
-        c = f.mask[i]
-        if c in '([{': out.append(t[i:f.pair[i] + 1]); i = f.pair[i] + 1; continue
-        out.append(';' if c == ',' else t[i]); i += 1
-    return m.start(), e + 1, f'{export}macro_rules! {n} {{' + ''.join(out) + '}' + back
 def whole(m, f):
     """The item with this is blanked."""
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
     return f.docs(p), q, ''
 # Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
-IGN = r"rustc_(?!intrinsic\b|builtin_macro|clean|const_stable\b|const_unstable\b|deprecated_safe_2024|diagnostic_item|dummy|no_mir_inline|on_unimplemented|promotable)\w+|marker|unstable_feature_bound|register_tool|lint::\w+|link_section"
+OVER = re.findall(r'"(\w+)"', re.search(r'RUSTC_IGNORED[^=]*=(.*?);', open(SRC + 'attr.rs').read(), re.S).group(1))
+IGN = r"rustc_(?!(?:intrinsic|builtin_macro|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|marker|link_section"
 BUILTIN = r'(?:Copy|Clone|Drop|Fn|FnMut|FnOnce|Sized)'
 def use(m, f):
     """`use` without the traits that derust knows by name."""
@@ -125,13 +114,17 @@ def raw(m, f):
     x = re.match(r'(b?)r(#*)"(.*)"\2$', f.text[m.start():m.end()], re.S)
     return x and x.group(1) + '"' + x.group(3).replace('\\', '\\\\').replace('"', '\\"') + '"'
 NATIVE = 'stringify|concat|line|column|file|module_path|cfg|compile_error|cfg_select'
-SELF = r'Send|Sync|Unpin|UnsafeUnpin|Freeze|UnwindSafe|RefUnwindSafe|Pointee|PointeeSized|MetaSized|Tuple|DiscriminantKind|Destruct|FnPtr|BikeshedGuaranteedNoDrop|Unsize|UnsizedConstParamTy|ConstParamTy_'
+SELF = r'Pointee|PointeeSized|MetaSized|Tuple|DiscriminantKind|Destruct|FnPtr|BikeshedGuaranteedNoDrop|Unsize|UnsizedConstParamTy|ConstParamTy_'
 def holds(m, f):
     e = f.pair[m.end() - 1]; t = f.text[m.start():e + 1]; n = m['n']
     ty = {'Pointee': 'type Metadata = ();', 'DiscriminantKind': 'type Discriminant = isize;'}.get(n, '')
     if n == 'FnPtr': return m.start(), e + 1, t
     if n == 'Unsize': return m.start(), e + 1, t + ' impl<T: ?Sized, U: ?Sized> Unsize<U> for T {}'
     return m.start(), e + 1, t + f' {"unsafe " if "unsafe" in m.group() else ""}impl<T: ?Sized> {n} for T {{ {ty} }}'
+def sizes(m, f):
+    """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
+    b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
+    return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 RULES = [
     ('raw strings', r'~+(?<!^)', raw),
     ('attributes that change nothing for a right program', r'(?:(?<=\[)|(?<=\[unsafe\())(?P<x>' + IGN + r')(?=[\s(\]=])', 'stable'),
@@ -142,42 +135,33 @@ RULES = [
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
     ('extern crate self as core', r'extern crate self as core;', ''),
     ('extern crate self as core', r'(?<![\w:$])(?:::)?core(?=::)', 'crate'),
-    ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(partial_eq='eq', eq='Eq', debug='Debug').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
-    ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Default|Hash|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator").get(m[1], m[1])}"] ' + m[0]),
+    ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
+    ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('prelude_import', attr('prelude_import'), ''),
     ('lang items that derust does not know', attr('lang'), lang),
-    ('derive_const', r'(?P<x>\bderive_const)\b', 'derive'),
     ('macros that are built in, by path', r'\b(?:crate|core)::(?=(?:' + NATIVE + r')!)', ''),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
-    ('macros that are built in, as items', attr('rustc_builtin_macro'), whole),
     ('intrinsics', attr('rustc_intrinsic'), intrinsic),
-    ('const traits: `const trait`, `impl const`, `const impl`', r'\bconst(?=\s+(?:unsafe\s+)?(?:auto\s+)?(?:trait|impl)\b)|(?<=\bimpl)\s+const\b|(?<=>)\s*const(?=\s+[\w:!&(\[*]+[^;{}=()]*\bfor\b)', ' '),
-    ('const traits: `[const] Trait`', r'\[const\]', ''),
-    ('safe fn, safe static', r'\bsafe(?=\s+(?:fn|static)\b)', ''),
-    ('macros 2.0: `macro`', r'\b(?:pub(?:\([^)]*\))?\s+)?macro\s+(?P<n>\w+)\s*[({]', macro2),
     ('traits that derust knows by name: definition', r'\btrait\s+(?=' + BUILTIN + r'\b)', whole),
     ('traits that derust knows by name: `use`', r'(?:\bpub(?:\([^)]*\))?\s+)?\buse\s[^;]*\b' + BUILTIN + r'\b[^;]*;', use),
     ('traits that derust knows by name: paths', r'\b(?:(?:crate|core|super)::)?(?:marker|ops|clone|function)::(?=' + BUILTIN + r'\b(?!\s*;))', ''),
+    ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?<=[:+])\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
     ('`?Sized` for associated types', r'\btype\s+\w+(?P<x>\s*:\s*\?\s*Sized)\s*[;=]', ''),
     ('`?Sized` for associated types', r'\btype\s+\w+\s*:[^;=]*?(?P<x>\+\s*\?\s*Sized)\s*[;=]', ''),
-    ('pattern types', r'(?:\bcrate::pat::)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
+    ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
     ('ABIs of the library (rust-call, unadjusted, ..)', r'\bextern\s+(?P<s>~+)', lambda m, f: None if f.text[m.start('s'):m.end('s')] in ('"C"', '"system"') else 'extern "C"' if re.match(r'\s*\{', f.mask[m.end():]) else ''),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('trait aliases', r'\btrait\s+(\w+)(\s*<[^=;{]*>)?\s*=\s*([^;{]*);', lambda m, f: f'trait {m[1]}{m[2] or ""}: {m[3]} {{}}'),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
     ('traits that hold by themselves: impls by hand', r'\bimpl\b(?=[^{;]*?\b(?:' + SELF + r')(?:\s*<[^{;]*?>)?\s+for\b)', whole),
-    ('traits that hold by themselves (auto traits, Pointee, Tuple ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
+    ('traits that hold by themselves (Pointee, Tuple ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
     ('`clone_from` in impls of the built-in `Clone`', r'\bfn\s+clone_from\s*(?=\(&mut self)', whole),
     ('lifetimes of associated types', r"\btype\s+\w+(?P<x>\s*<\s*'[^>]*>)\s*[:=;]", ''),
     ('lifetimes of associated types', r"(?:::|<|,\s)(?:Searcher|CallRefFuture|View|ViewMut|Reified)(?P<x><'\w+>)", ''),
     ('async fns', r'\basync(?=\s+(?:unsafe\s+)?fn\b)', whole),
     ('dyn: read as a struct `DynAny`', r"\bdyn\s+(?:for\s*<[^>]*>\s*)?(?:[\w:]+(?:<(?:[^<>]|<[^<>]*>)*>)?(?:\([^()]*\)(?:\s*->\s*[&\w:]+(?:<[^<>]*>)?)?)?)(?:\s*\+\s*(?:'\w+|[\w:]+(?!\w*!)))*", 'crate::DynAny'),
     ('bounds of `Pointee::Metadata`, `Discriminant`', r'\btype\s+(?:Metadata|Discriminant)\s*(?P<x>:[^;]*);', ': Copy'),
-    ('unions, read as structs', r'\bunion(?=\s+\w+\s*[<{])', 'struct'),
-    ('auto traits', r'\bauto\s+(?=trait\b)', ''),
-    ('negative impls', r'\bimpl\b(?=[^{;]*?\s!\s*\w[^{;]*\bfor\b)', whole),
     ('specialization: `default` items', r'\bdefault\s+(?=(?:unsafe\s+|const\s+)*(?:fn|type)\b)', ''),
-    ('impl restriction, final fns', r'(?<=\s)impl\s*\((?:crate|self|super|in[^)]*)\)\s+(?=(?:unsafe\s+)?trait)|\bfinal\s+(?=(?:unsafe |const )*fn)', ''),
 ]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
@@ -196,7 +180,7 @@ for d, _, l in os.walk(f'{src}/{crate}/src'):
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--no-core'] if crate == 'core' else ['--image', f'{out}/libcore']
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--image', f'{out}/libcore']
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []
