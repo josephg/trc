@@ -151,7 +151,7 @@ pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pu
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
 /// `hid` the type that the body returns, + 1, once that is checked. Its arguments are the tuple of all parameters of the fn.
-pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32 }
+pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32, pub rlx: bool /* `?Sized` */ }
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
@@ -167,7 +167,8 @@ pub struct Sel { pub tr: u32, pub args: Ty, pub im: u32, pub iargs: Ty }
 /// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
 /// `params` is a tuple. `kind`: 1 `FnOnce` only, 2 `FnMut` too, 3 `Fn` too. Complete once that fn has been checked.
 #[derive(Clone, Copy)]
-pub struct Clo { pub tok: u32, pub caps: u32, pub real: u32 /* the same with what a captured reference points to: `caps` has `&()` for it */, pub ncaps: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub kept: *const crate::ir::Kept }
+pub struct Clo { pub tok: u32, pub caps: u32, pub real: u32 /* the same with what a captured reference points to: `caps` has `&()` for it */, pub ncaps: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub kept: *const crate::ir::Kept, pub own: u32 /* the fn it is in, `NOWN` in a second body */, pub nth: u32 /* of the closures there */ }
+pub const NOWN: u32 = !0;
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance { pub f: u32, pub args: Ty, pub depth: u32 }
@@ -275,6 +276,8 @@ pub struct G {
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
+    /// The closures of second bodies: (fn, number there).
+    pub wclos: Mutex<HashMap<(u32, u32), u32>>,
     pub wbodies: Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>,
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
@@ -1010,6 +1013,8 @@ impl G {
     pub fn auto(&self, tr: u32, t: Ty, env: &[Bound], caps: &dyn Fn(u32) -> Option<Vec<Ty>>, seen: &mut Vec<(u32, Ty)>) -> u8 {
         if t & LOCAL != 0 { return 1; }
         if seen.contains(&(tr, t)) || env.iter().any(|b| (b.tr, b.args) == (tr, t)) { return 2; }
+        // `Sized`, which only bounds on other types than parameters say.
+        if tr == self.lang[La::TSIZED as usize] { return !(self.no_size(t) || self.open_proj(t)) as u8 * 2; }
         let n = seen.len();
         let up = Above::new(self, tr, t, n == 0);
         seen.push((tr, t));
@@ -1107,7 +1112,7 @@ impl G {
     /// What a call of trait fn `f` with concrete arguments (a tuple type) calls: a plain fn, or Err(instance).
     /// Does one of these bounds say that `t` is `Sized`?
     #[cold]
-    pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool { l.iter().any(|b| b.tr & BIND == 0 && self.bself(b) == t && self.self_sized(b.tr)) }
+    pub fn asks_size(&self, t: Ty, l: &[Bound]) -> bool { l.iter().any(|b| b.tr & BIND == 0 && self.bself(b) == t && (b.tr == self.lang[La::TSIZED as usize] || self.self_sized(b.tr))) }
     /// Must what implements `tr` be `Sized`?
     pub fn self_sized(&self, tr: u32) -> bool { let t = &self.traits[tr as usize]; tr <= CLONE || t.sized || self.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|b| b.tr & BIND == 0 && self.self_sized(b.tr)) }
     /// Does type `t`, in a trait, hold `Self` by value, or is it `Self` if `top`?
@@ -1159,6 +1164,9 @@ impl G {
         if t & LOCAL != 0 { fail(0, "pointer to inferred type nested too deeply"); }
         self.intern(Tk::Ptr(t)) | m << 24
     }
+    /// Is it an associated type that may have no size?
+    #[inline]
+    pub fn open_proj(&self, t: Ty) -> bool { mods(t) == 0 && t & LOCAL == 0 && self.hasj(t) && matches!(self.tys[t as usize], Tk::Proj(it, _) if self.atys[it as usize].rlx) }
     /// Has a value of this (global) type no size of its own?
     #[inline]
     pub fn no_size(&self, t: Ty) -> bool { t == t::STR || mods(t) == 0 && t >= t::NPRIM && matches!(self.tys[t as usize], Tk::Slice(_)) }

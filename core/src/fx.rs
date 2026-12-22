@@ -190,6 +190,7 @@ pub struct Fx<'g> {
     pub wide: bool,
     cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
+    pub relaxes: bool, // `?Sized` was read
     mrlx: Option<u64>, // the parameters with `?Sized` of the impl that `mat` compares with
     opent: std::cell::Cell<u32>, // where a value of open type first appeared, or 0
     /// Bounds in scope, closed over supertraits.
@@ -257,7 +258,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, low: crate::par::low(0), tail: 0, p: 0, macs: !g.side.is_null(), up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), fatv: vec![], wide: false, openp: 0, mrlx: None, pk: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), fatv: vec![], wide: false, relaxes: false, openp: 0, mrlx: None, pk: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -515,8 +516,14 @@ impl<'g> Fx<'g> {
         let b = self.sh(t & BASE);
         if mods(b) != 0 { return false; }
         if b & LOCAL != 0 { return matches!(self.lt[(b & (LOCAL - 1)) as usize], Lt::Var) && self.late_var(b & (LOCAL - 1), true); }
-        b.wrapping_sub(t::PARAM0) < 64 && self.openp >> (b - t::PARAM0) & 1 != 0
+        b.wrapping_sub(t::PARAM0) < 64 && self.openp >> (b - t::PARAM0) & 1 != 0 || self.g.open_proj(b)
     }
+    /// May `t` have no size in an instance of this body?
+    pub(super) fn may_open(&self, t: Ty) -> bool { let t = self.sh(t); self.cur != NOWN && t.wrapping_sub(t::PARAM0) < 64 && self.relaxed_of(self.cur as usize) >> (t - t::PARAM0) & 1 != 0 || self.g.open_proj(t) }
+    /// Notes a pointer that the first body takes for thin and that may be fat by instance, though no type argument shows it.
+    #[cold]
+    #[inline(never)]
+    fn note_open(&self, t: Ty) { let b = self.g.deref(t).1; if !self.wide && self.g.open_proj(b) { let mut l = self.b.open.borrow_mut(); if !l.contains(&b) { l.push(b); } } }
     /// The pointer `e` of open class, from its two words. An instance in which it is thin takes the first.
     #[cold]
     #[inline(never)]
@@ -552,6 +559,7 @@ impl<'g> Fx<'g> {
             if v as usize >= self.lt.len() { continue; }
             let t = self.sh(LOCAL | v);
             let known = mods(t) == 0 && !self.is_var(t);
+            if known && t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t | REF << 24); }
             for (is, k) in [(known && self.is_fat(t | REF << 24), false), (known && self.is_wide(t | REF << 24), true)] {
                 if is != self.fatv.contains(&(v, k)) { again = true; if is { self.fatv.push((v, k)); } else { self.fatv.retain(|x| *x != (v, k)); } }
             }
@@ -646,6 +654,7 @@ impl<'g> Fx<'g> {
         let q = self.p;
         while matches!(self.t() & 63, k::IDENT | k::PATH) || self.t() & 63 == k::KW && self.t() != kw(s::WHERE) { self.p += 1; }
         if self.p == q { self.err("expected identifier"); }
+        self.relaxes = true;
         let i = me.wrapping_sub(t::PARAM0); if i < t::NPARAM { self.rlx |= 1 << i; }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) { fail(q, "bounds can only be relaxed with `?Sized`"); }
     }
@@ -654,7 +663,7 @@ impl<'g> Fx<'g> {
         loop {
             // `Sized` holds for everything a bound can be about; what is not sized is rejected where it matters.
             self.for_lifetimes();
-            match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; self.p += 1 } k::LP => {
+            match self.t() & 63 { k::LIFE => self.p += 1, k::ODD if self.t() == odd::QUEST => { self.p += 1; self.relax(me); } k::IDENT if self.t() >> 6 == s::SIZED && self.g.lexical(self.module, s::SIZED, 0) == 0 => { self.sized |= me == t::PARAM0; if me.wrapping_sub(t::PARAM0) >= t::NPARAM { let tr = self.g.lang[La::TSIZED as usize]; if tr != 0 { out.push(Bound { tr, args: me }); } } self.p += 1 } k::LP => {
                 let end = self.p + (self.t() >> 6);
                 self.p += 1;
                 let (mut q, mut d) = (self.p, 0); while q < end { match self.g.tok(q) & 63 { k::LT => d += 1, k::GT => d -= 1, k::SHL => d += 2, k::SHR => d -= 2, k::PLUS if d == 0 => fail(q, "expected `)`, found `+`"), k::LP | k::LB => q += self.g.tok(q) >> 6, _ => {} } q += 1; }
@@ -668,7 +677,7 @@ impl<'g> Fx<'g> {
                 let b = self.trait_ref(me);
                 let sized = self.g.traits[b.tr as usize].lang == La::TSIZED as u8 + 1;
                 if part { self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment"); }
-                if sized { self.sized |= me == t::PARAM0; } else { out.push(b); }
+                if sized { self.sized |= me == t::PARAM0; if me.wrapping_sub(t::PARAM0) >= t::NPARAM { out.push(b); } } else { out.push(b); }
                 for (sym, ty) in std::mem::take(&mut self.binds) {
                     let Some((it, a)) = self.sup_type(b, sym) else { fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.g.name(self.g.traits[b.tr as usize].name))) };
                     let args = self.tuple(&[a, ty]); out.push(Bound { tr: BIND | it, args });
@@ -1485,7 +1494,7 @@ impl<'g> Fx<'g> {
     fn passes(&self, t: Ty, f: u32, i: u32, own: &mut Option<u64>) {
         // Provided methods: see `check_unsized`.
         let own = *own.get_or_insert_with(|| if self.cur == u32::MAX { 0 } else { self.relaxed_of(self.cur as usize) & !(self.g.fns[self.cur as usize].of_trait().is_some() as u64) });
-        if own >> (t - t::PARAM0) & 1 == 0 || i < 64 && self.relaxed_of(f as usize) >> i & 1 != 0 { return; }
+        if t.wrapping_sub(t::PARAM0) < 64 && own >> (t - t::PARAM0) & 1 == 0 || i < 64 && self.relaxed_of(f as usize) >> i & 1 != 0 { return; }
         if self.g.asks_size(t, &self.env) { return; }
         self.no_size(t, self.p.saturating_sub(1));
     }
@@ -1573,7 +1582,7 @@ impl<'g> Fx<'g> {
     fn must(&mut self, a: Ty, b: Ty) { if !self.unify(a, b) { let m = format!("mismatched types: expected `{}`, found `{}`", self.tn(a), self.tn(b)); self.err(m); } }
     fn cls(&self, t: Ty) -> Cls {
         let t = self.sh(t);
-        if mods(t) != 0 { return if self.is_fat(t) { Cls::Fat } else if self.is_wide(t) { Cls::Agg } else { Cls::Scalar }; }
+        if mods(t) != 0 { return if self.is_fat(t) { Cls::Fat } else if self.is_wide(t) { Cls::Agg } else { if self.gener && t & LOCAL == 0 && self.g.hasj(t) { self.note_open(t); } Cls::Scalar }; }
         if t & LOCAL != 0 { return match self.lt[(t & (LOCAL - 1)) as usize] { Lt::IntVar | Lt::FloatVar => Cls::Scalar, Lt::Var => { if self.opent.get() == 0 { self.opent.set(self.p); } Cls::Agg } Lt::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }; }
         if t < t::NPRIM { return if t <= t::NEVER { Cls::Unit } else if is_wide(t) { Cls::Agg } else { Cls::Scalar }; }
         match self.g.tys[t as usize] { Tk::Enum(_) if self.g.is_cenum(t) => Cls::Scalar, Tk::FnPtr(_) => Cls::Scalar, _ => Cls::Agg }
@@ -2497,6 +2506,8 @@ impl<'g> Fx<'g> {
                     let v = self.e2(op::WADD, t::USIZE, v, x);
                     return E { ty: fun.ret, v: S(v) };
                 }
+                // The second reading uses the pointer: closures must capture it.
+                if self.incl && a.1 < ARGT && self.may_open(ty) { let z = self.imm(0); self.e2(op::GE, t::USIZE, a.0, z); }
                 self.hz(a.0, a.1);
                 let what = if fun.intr == intr::SIZE_VAL { intr::SIZE } else { intr::ALIGN } as u32;
                 let el = if mods(ty) != 0 { NONE } else { match self.lk(ty) { Lt::Slice(e) => self.sh(e), Lt::Link(t::STR) => t::U8, _ => NONE } };
@@ -4410,7 +4421,7 @@ impl<'g> Fx<'g> {
             for c in &self.b.gcalls {
                 // Only `Self` of a trait may be unsized.
                 let skip = self.g.fns[c.0 as usize].of_trait().is_some() as u32;
-                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 { self.passes(r, c.0, i - c.1, &mut own); } if self.g.no_size(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
+                for i in c.1 + skip..c.1 + c.2 { let r = self.b.gargs[i as usize]; if r.wrapping_sub(t::PARAM0) < 64 || self.g.open_proj(r) { self.passes(r, c.0, i - c.1, &mut own); } if self.g.no_size(r) && (i - c.1 > 63 || self.relaxed_of(c.0 as usize) >> (i - c.1) & 1 == 0) { fail(self.p.saturating_sub(1), format!("the size of `{}` is not known, as a type argument must be", self.g.tyname(r))); } }
             }
     }
 }

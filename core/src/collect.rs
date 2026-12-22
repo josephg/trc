@@ -495,7 +495,7 @@ impl<'g> Collect<'g> {
             let (nm, x);
             if self.g.const_fn(self.p) { fail(self.p, NOCONST); }
             if self.eat(kw(s::TYPE)) {
-                nm = self.ident(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0 });
+                nm = self.ident(); x = mkdef(d::ATYPE, self.o.atys.len() as u32); self.o.atys.push(AType { name: nm, tr: id, tok: self.p, b0: 0, nb: 0, hid: 0, rlx: false });
                 if !matches!(self.t(), k::COLON | k::SEMI) { fail(self.p, "expected `:` or `;`"); }
                 self.skip_to_semi();
             }
@@ -1035,6 +1035,8 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
 fn adopt(g: &G, i0: u32, t0: u32) {
     for i in i0..g.traits.len() as u32 {
         let t = g.traits[i as usize];
+        // Asked about like an auto trait: see `G::auto`.
+        if t.lang == La::TSIZED as u8 + 1 { g.traits.at(i as usize).auto = true; }
         let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else { continue };
         let e = g.names.get(t.module, t.name);
         if e.ty == mkdef(d::TRAIT, i) { g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to)); }
