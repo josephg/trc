@@ -655,7 +655,7 @@ impl Fx<'_> {
         if !g.is_fat(ty) { let e = self.deref(e); return self.cpat(e.typed(to), to, Cv::At(r.0, r.1), fl, tk); }
         let n = { let mut x = [0; 8]; let k = g.pw as usize; x[..k].copy_from_slice(&obj(o).bytes[off as usize + k..off as usize + 2 * k]); u64::from_le_bytes(x) as u32 };
         if to == t::STR { return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl); }
-        let Tk::Slice(el) = g.tys[to as usize] else { unreachable!() };
+        let Tk::Slice(el) = g.tys[to as usize] else { fail(tk, format!("cannot use unsized non-slice type `{}` in constant patterns", g.tyname(to))) };
         let F(p, len) = self.deref(e).v() else { unreachable!() };
         let p = if rk(p) == TMP { let l = self.newlocal(t::USIZE, 0); self.set(l, p); mk(LOC, l) } else { p };
         let k = self.imm(n as i64); self.test(op::EQ, t::USIZE, len, k, fl);
