@@ -53,6 +53,7 @@ pub const fn kw(sym: u32) -> u32 {
 
 /// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is its `side` word, see `mac`.
 pub const XMAX: usize = 1 << 28;
+pub const UNMATCHED: &str = "unmatched closing bracket";
 /// Symbols that macros may add, see `Syms::fresh`.
 const FRESH: usize = 1 << 25;
 /// Lock-free symbol table. Names of up to 8 bytes are their own key (exact); longer ones use a
@@ -347,7 +348,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
         tail = st + 1;
         macro_rules! two { ($k:expr) => {{ push!($k as u32, st); tail = st + 2; if off < 63 { b.start &= b.start - 1; } else { seek!(st + 2); } }}; }
         macro_rules! close { ($k:ident, $o:ident) => {{
-            let Some(o) = open.pop() else { return Err(LexErr(st, "unmatched closing bracket")) };
+            let Some(o) = open.pop() else { return Err(LexErr(st, UNMATCHED)) };
             let ot = unsafe { &mut *out.add(o as usize) };
             if *ot != k::$o { return Err(LexErr(st, "mismatched closing bracket")); }
             *ot = tok(k::$o, n as u32 - o); push!(tok(k::$k, 0), st); }}; }

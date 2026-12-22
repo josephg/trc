@@ -1037,6 +1037,12 @@ impl<'g> X<'g> {
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
                 if mode & (SAFE | STMT) == SAFE { return false; }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
+                if mode & STMT != 0 {
+                    // `m! {..}` would be a statement by itself.
+                    let mut q = s;
+                    while q < e && matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
+                    if q + 2 < e && g.tok(q) & 63 == k::MACID && g.tok(q + 2) & 63 == k::LC && q + 3 + (g.tok(q + 2) >> 6) != e { return true; }
+                }
                 if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
             }
@@ -1209,16 +1215,24 @@ impl G {
             if m == q { return at as usize; }
             return LAST.with_borrow_mut(|l| {
                 if l.0 != m { (l.0, l.1) = (m, vec![]); }
+                let mut to = at as usize;
                 let mut size = 16 * (q - m) as usize;
-                while l.1.len() <= (q - m) as usize && at as usize + size / 4 < e { l.1.clear(); self.positions(at as usize, e.min(at as usize + size), &mut l.1); size *= 4; }
+                while l.1.len() <= (q - m) as usize && to < e { to = e.min(at as usize + size); l.1.clear(); self.positions(at as usize, to, &mut l.1); size *= 4; }
                 *l.1.get((q - m) as usize).unwrap_or(&(e as u32)) as usize
             });
         }
         let v = self.mac.offsets[i].get_or_init(|| { let mut pos = vec![]; self.positions(s, e, &mut pos); pos });
         *v.get((q - first) as usize).unwrap_or(&(e as u32)) as usize
     }
-    /// Byte offsets of the tokens that start in `s..e`, where one starts at `s`.
-    fn positions(&self, s: usize, e: usize, pos: &mut Vec<u32>) { let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130); let _ = lex(self.src, s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())); }
+    /// Byte offsets of the tokens that start in `s..e`, where one starts at `s`. May start within brackets.
+    fn positions(&self, mut s: usize, e: usize, pos: &mut Vec<u32>) {
+        let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
+        while let Err(LexErr(at, m)) = lex(self.src, s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())) {
+            if m != UNMATCHED { break; }
+            pos.push(at as u32);
+            s = at + 1;
+        }
+    }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
         // The number of newlines before each block.
