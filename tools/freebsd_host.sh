@@ -36,6 +36,6 @@ hashes) c='ulimit -t 20; for t in $($D --print target-list); do python3 tools/ha
   there "current 1>&2; room hashes 1>&2; $c" > "$T/there"; (D=$PWD/core/target/release/derust JOBS=4 bash -c "$c") > "$T/here"; cat "$T/there"
   [ $(wc -l < "$T/there") = 10 ] && cmp "$T/here" "$T/there" && echo "the same bytes as from the compiler here" || { diff "$T/here" "$T/there"; r=1; };;
 time) there 'room time; for f in r100 k100; do for j in 1 4; do echo "$f -j $j"; python3 tools/bench.py -n 5 -j $j $D target/bench/$f.rs | tail -1; done; done';;
-clean) there 'mv core/target/release/derust target/derust && rm -rf core/target target/tmp target/cargo-home target/build.log && mkdir -p core/target/release && mv target/derust core/target/release/; room left';;
+clean) there 'mv core/target/release/derust target/derust && rm -rf core/target target/{tmp,cargo-home,embed,build.log} && mkdir -p core/target/release && mv target/derust core/target/release/; room left';;
 *) sed -n 2,7p "$0"; exit 2;;
 esac; done; exit $r
