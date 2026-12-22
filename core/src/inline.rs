@@ -556,7 +556,6 @@ if *STAT { eprintln!("STAT {} {} {} {} {} {}", b.insts.len(), n0, self.ins.len()
         let n = self.ins.len();
         o.insts.extend(self.ins.iter().map(|i| if i.op == MARK { Inst { a: 0, b: 0, ..*i } } else { *i }));
         let (mut stack, mut block, mut call): (Vec<u32>, u32, u32) = (vec![], 0, 0);
-        let mut starts = vec![0u32; n]; // depth at each instruction
         fn mention(o: &mut Body, stack: &[u32], l: usize, p: u32) {
             let (depth, nc) = (stack.len(), o.ncalls);
             let x = &mut o.locals[l];
@@ -564,16 +563,18 @@ if *STAT { eprintln!("STAT {} {} {} {} {} {}", b.insts.len(), n0, self.ins.len()
             x.end = p; x.call_e = nc; x.weight = x.weight.saturating_add(1 << (3 * depth.min(5)));
             if depth > x.depth as usize { x.loopid = stack[x.depth as usize]; }
         }
+        // Hints are for values with one use.
+        let mut one = std::mem::take(&mut self.uses); one.clear(); one.resize(n, 0);
+        for k in 0..n { let mut i = self.ins[k]; Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| if rk(*r) == TMP { one[ri(*r)] += 1; }); }
         let mut deep = vec![0u8; n];
         for k in 0..n {
             deep[k] = stack.len() as u8;
             let mut i = self.ins[k];
             let p = k as u32;
             if i.op == MARK { if i.a == 1 { o.loops.push(LoopRange { start: p, end: 0, calls: 0 }); stack.push(o.loops.len() as u32 - 1); } else if i.a == 3 { let x = &mut o.locals[i.b as usize]; if x.start == u32::MAX { x.start = p; x.call_s = o.ncalls; x.depth = stack.len() as u8; } } else if i.a == 2 { let l = stack.pop().unwrap() as usize; (o.loops[l].end, o.loops[l].calls) = (p, o.ncalls); } continue; }
-            // Hints are for values that nothing has used yet.
-            if i.op == op::SET && rk(i.b) == TMP && ri(i.b) + 1 == k && o.insts[k - 1].uses == 0 && i.a < (HINT - HLOC) as u32 && o.insts[k - 1].x == 0 && o.insts[k - 1].op != op::RET2 { o.insts[k - 1].x = HLOC + i.a as u16; }
-            if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) + 1 == k && (op::EQ..=op::GE).contains(&o.insts[k - 1].op) && o.insts[k - 1].uses == 0 { o.insts[k - 1].x = FUSED; }
-            if i.op == op::CALL { let e = &self.extra[i.b as usize..]; for j in 0..((e[0] & NARGS) as usize).min(8) { let a = e[2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if x.uses == 0 && x.x == 0 { x.x = HARG + j as u16; } } } }
+            if i.op == op::SET && rk(i.b) == TMP && ri(i.b) + 1 == k && one[k - 1] == 1 && i.a < (HINT - HLOC) as u32 && o.insts[k - 1].x == 0 && o.insts[k - 1].op != op::RET2 { o.insts[k - 1].x = HLOC + i.a as u16; }
+            if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) + 1 == k && (op::EQ..=op::GE).contains(&o.insts[k - 1].op) && one[k - 1] == 1 { o.insts[k - 1].x = FUSED; }
+            if i.op == op::CALL { let e = &self.extra[i.b as usize..]; for j in 0..((e[0] & NARGS) as usize).min(8) { let a = e[2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if one[ri(a)] == 1 && x.x == 0 { x.x = HARG + j as u16; } } } }
             Self::each_ref(&mut i, &mut self.extra, |r: &mut Ref, _| match rk(*r) {
                 TMP => {
                     let t = ri(*r);
@@ -600,7 +601,7 @@ if *STAT { eprintln!("STAT {} {} {} {} {} {}", b.insts.len(), n0, self.ins.len()
                 _ => {}
             }
         }
-        let _ = &mut starts;
+        self.uses = one;
         for l in &mut o.locals { if l.start == u32::MAX { l.start = 0; } }
     }
 }
