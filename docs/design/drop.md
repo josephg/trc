@@ -76,4 +76,4 @@ The way from an expression to its operands (`expr1`, `binary_since`, `unary`, `p
 third off the overhead; doing it for all of `Fx` would leave about 0.5% (plain build), for twice the code.
 
 Programs with drops, against the same program that calls clean-up fns by hand (`target/bench/drop`): 4-5% more instructions to compile and 6-10% more time, code 10%
-smaller, run time 0.5-1.3% less.
+smaller, 0.5-1.3% fewer instructions when run.
