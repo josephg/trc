@@ -991,3 +991,8 @@ gives the opaque type its body defines.
 locals. The edition is that of the crate the code comes from, so bodies of library crates that are read again in the final program keep theirs.
 
 **`offset_of!`** is written in core as in the real one, `builtin # offset_of(..)`; it is the address of the field in a value at address 0, made with the same instructions as any place, so generic types need nothing more.
+
+**Unions** are structs with one bit in `Adt::repr`: all offsets 0, nothing to drop, nothing known to be valid. The word `union` had no free lunch: items in fns are found by tokens the lexer notes with one shift of a mask by the symbol
+number, so `union` got a number right behind the keywords, and what notes it costs nothing. `u.a = x` is safe and `u.a += 1` is not, which only shows behind the place: the few tokens after an access outside of `unsafe` are looked at.
+`tools/abifuzz.py` makes unions too: no difference to clang on arm64 (400 programs) and wasm (400). On x86-64 (500) the programs that differ from clang 18 are those in which rustc does too, but for one; that one (seed 9469) is clang 18
+putting an integer on the stack behind an `i128` that did not fit, though a register is left; rustc and we use the register, and rustc's program only happens to find the right bit there. **Derived `Copy` and `Clone`** now need fields that have them.

@@ -110,7 +110,7 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 pub const OFF: u32 = 1 << 5;
 /// Traits to derive.
 const DERIVED: u32 = 1 << COPY | 1 << CLONE | 127 << 8;
-const NODERIVE: &str = "`derive` may only be applied to `struct`s and `enum`s";
+const NODERIVE: &str = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
 /// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`, `EXPORTED` or `OFF`.
 pub fn attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } attrs1(g, p, 1, 0) }
 /// The same before a variant, where there may be `#[default]`.
@@ -140,7 +140,13 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
         s::MACRO_USE => *r |= USED,
         s::MACRO_EXPORT => *r |= EXPORTED,
-        s::DERIVE => for q in p + 2..end - 1 { let t = g.tok(q); if t == tok(k::IDENT, s::CLONE) { *r |= 1 << CLONE; } else if t == tok(k::IDENT, s::COPY) { *r |= 1 << COPY; } else if t != k::COMMA && *r & OFF == 0 { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => *r |= 1 << (8 + i), _ => fail(q, "unsupported derive") } } }
+        s::DERIVE => for q in p + 2..end - 1 {
+            let t = g.tok(q);
+            if t == k::COMMA || *r & OFF != 0 { continue; }
+            let bit = if t == tok(k::IDENT, s::CLONE) { CLONE } else if t == tok(k::IDENT, s::COPY) { COPY } else { match (t & 63 == k::IDENT).then(|| DERIVES.iter().position(|x| x.0 == g.name(t >> 6))).flatten() { Some(i) => 8 + i as u32, _ => fail(q, "unsupported derive") } };
+            if *r >> bit & 1 != 0 { fail(q, format!("conflicting implementations of trait `{}`: it is derived twice", g.name(t >> 6))); }
+            *r |= 1 << bit;
+        }
         s::CFG | s::CFG_ATTR => {
             if g.tok(p + 1) & 63 != k::LP { fail(p + 1, "expected `(`"); }
             let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
@@ -245,6 +251,9 @@ impl<'g> Collect<'g> {
         if uns { self.p += 1; t = self.t(); }
         let auto = t == tok(k::IDENT, s::AUTO) && g.tok(self.p + 1) == kw(s::TRAIT);
         if auto { self.p += 1; t = self.t(); }
+        // A union is a struct, the fields of which are all in the same place.
+        let uni = t == UNI && g.tok(self.p + 1) & 63 == k::IDENT;
+        if uni { t = kw(s::STRUCT); }
         if t & 63 != k::KW { if self.p == start && at_mac(g, self.p) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(self.p, "expected item"); }
         if g.tok(start) == kw(s::PUB) && t == kw(s::IMPL) { fail(start, NOVIS); }
         if flags & DERIVED != 0 && t != kw(s::STRUCT) && t != kw(s::ENUM) { fail(start, NODERIVE); }
@@ -253,7 +262,7 @@ impl<'g> Collect<'g> {
         if konst { self.p += 1; t = self.t(); }
         self.p += 1;
         let at = self.p;
-        if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs and enums"); }
+        if flags & attr::REPR != 0 && !matches!(t >> 6, s::STRUCT | s::ENUM) { fail(first, "attribute `repr` can only be used on structs, enums and unions"); }
         match t >> 6 {
             s::EXTERN if self.t() == kw(s::CRATE) => self.extern_crate(first, start, vis, flags),
             s::MOD => {
@@ -312,11 +321,16 @@ impl<'g> Collect<'g> {
                     let vs = &self.o.variants[a.variants as usize..];
                     if vs.iter().any(|v| v.kind != 2) && a.repr >> 8 == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
                 } else {
+                    if uni {
+                        if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }
+                        if a.der & !2 != 0 { fail(start, "this trait cannot be derived for unions"); }
+                    }
                     a.kind = match self.t() & 63 { k::LC => 0, k::LP => 1, _ => 2 };
                     if a.kind != 2 { self.skip_group(); }
                     self.skip_where();
                     if a.kind != 0 { self.want(k::SEMI, "`;`"); }
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
+                    if uni { if a.repr & attr::TRANSPARENT != 0 { fail(start, "transparent unions are unstable"); } a.repr |= attr::UNION; g.unions.store(true, Relaxed); }
                 }
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
                 self.o.hc |= flags & 3 == 1 << COPY;

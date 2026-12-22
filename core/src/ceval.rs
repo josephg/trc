@@ -121,7 +121,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             }
             continue;
         }
-        if t < t::NPRIM || ob.relocs.is_empty() { continue; }
+        if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) { continue; }
         if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size)); } continue; }
         let tag = g.adt(t).filter(|a| a.kind == 3 && a.nvariants > 1).map(|a| { let n = 1usize << (a.tag & 3); let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), a.tag | 8) });
         for (v, i, ft) in g.all_fields(t) { if v == NONE || tag.is_none_or(|x| g.disc(v as usize) == x) { todo.push((ft, o, off + g.field_off(t, i) as u32)); } }
