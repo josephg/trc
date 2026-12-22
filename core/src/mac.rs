@@ -5,11 +5,10 @@
 //! copied from, or `CTX | c` if it was written in the macro's body. `c` is the context: two words in front of the expansion,
 //! `tok(c)` the position of the call, `side(c)` the same kind of word for the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`.
 use crate::{glob::*, lex::*, util::{Alone, Phase}};
+use std::cell::Cell;
 use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, OnceLock};
 
 pub const CTX: u32 = 1 << 31;
-/// Largest token position + 1, source and expansions together: `Def` has 28 bits for one.
-pub const XMAX: usize = 1 << 28;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
@@ -97,7 +96,7 @@ pub struct Shared {
     /// End of the text of literals made by macros.
     pub text: Alone<AtomicUsize>,
     pub macs: Phase<Macs>,
-    /// Computed on demand: byte offsets of the tokens of each chunk, and of the lines.
+    /// Computed on demand: byte offsets of the tokens of each chunk, and see `place`.
     offsets: Vec<OnceLock<Vec<u32>>>,
     lines: OnceLock<Vec<u32>>,
 }
@@ -674,6 +673,8 @@ const ENTER: u32 = 1 << 30; const ITER: u32 = 1 << 31;
 
 /// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it. `undo` and `loops`: what was in scope at its definition.
 pub struct LocalMac { m: Box<Macro>, prev: u32, pub undo: u32, pub loops: u32 }
+/// Size of `X::known`.
+const KNOWN: usize = 256;
 /// Expands macros into a piece of the token space that belongs to it alone.
 pub struct X<'g> {
     g: &'g G,
@@ -690,18 +691,32 @@ pub struct X<'g> {
     pub locals: Vec<LocalMac>,
     /// Where names are looked up: the module, the last macro of the fn in scope (+ 1), and while items are being collected the textual scope.
     pub module: u32, pub live: u32, pub scope: Option<u32>,
+    /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
+    home: Cell<(u32, bool)>,
+    /// What names mean: (textual scope, name, module).
+    known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], at: vec![], depth: 0, locals: vec![], module: 0, live: 0, scope: None } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], at: vec![], depth: 0, locals: vec![], module: 0, live: 0, scope: None, home: Cell::new((NONE, false)), known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; if !self.locals.is_empty() { self.locals.clear(); } }
+    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); if !self.locals.is_empty() { self.locals.clear(); } }
 
     #[inline]
     pub fn used(&self) -> bool { self.end != 0 || !self.locals.is_empty() }
 
     #[inline]
     fn set(&self, q: u32, t: u32, side: u32) { unsafe { *(self.g.toks as *mut u32).add(q as usize) = t; *self.g.side.add(q as usize) = side; } }
+    /// Writes the `n` tokens from `s` on, which stay as they are; `side(i)` is the `side` word of the `i`th. There must be room.
+    #[inline(always)]
+    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> u32) {
+        let (toks, sides) = (self.g.toks as *mut u32, self.g.side);
+        unsafe {
+            let (from, to, w) = (toks.add(s as usize), toks.add(self.pos as usize), sides.add(self.pos as usize));
+            for i in 0..n as usize { *to.add(i) = *from.add(i); *w.add(i) = side(i); }
+        }
+        self.pos += n;
+    }
     /// Makes room for `n` more tokens. A piece that is full is left for a larger one, along with the expansion in the making.
     #[inline]
     fn need(&mut self, n: u32) { if self.end - self.pos < n + 1 { self.grow(n); } }
@@ -750,12 +765,21 @@ impl<'g> X<'g> {
             while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { twice(found); found = &*x.m; if x.m.depth <= self.depth { return (found, q, q + 2); } } l = x.prev; }
             let (mut h, depth) = match self.scope {
                 Some(h) => (h, self.depth),
-                None => { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); (if i == 0 { 0 } else { macs.log[i - 1].1 }, if r < g.x0 { self.depth } else { NONE }) }
+                None => {
+                    // The same everywhere in a fn.
+                    if self.home.get().0 == NONE { let r = g.root(p, g.mac.xitems.load(Relaxed)); let i = macs.log.partition_point(|x| x.0 <= r); self.home.set((if i == 0 { 0 } else { macs.log[i - 1].1 }, r < g.x0)); }
+                    let (h, src) = self.home.get();
+                    (h, if src { self.depth } else { NONE })
+                }
             };
+            let key = (h, sym, self.module);
+            let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
+            if found.is_null() && c.get().0 == key { return (c.get().1, q, q + 2); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = &*macs.list[x.1 as usize]; found = m; if m.depth <= depth { break; } } h = x.2; }
-            if !found.is_null() { return (found, q, q + 2); }
-            let m = global(g.lookup(self.module, MACSYM | sym, 0));
-            if m.is_null() { core() } else { m }
+            if found.is_null() { found = global(g.lookup(self.module, MACSYM | sym, 0)); if found.is_null() { found = core(); } }
+            // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
+            if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
+            found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
             if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && g.first(self.module, g.tok(a) >> 6, 0) == 0 { return (core(), q, q + 2); } }
@@ -879,8 +903,8 @@ impl<'g> X<'g> {
                 Out::Run(s, n) => {
                     self.need(n);
                     self.meet(self.g.tok(s));
-                    if m.ctxs.len() == 1 { let c = CTX | self.start; for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), c); } } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } }
-                    self.pos += n;
+                    let c = CTX | self.start;
+                    if m.ctxs.len() == 1 { self.set_all(s, n, |_| c); } else { for j in 0..n { self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j)); } self.pos += n; }
                 }
                 Out::Open(k) => {
                     let at = self.pos - self.start;
@@ -946,8 +970,7 @@ impl<'g> X<'g> {
         let g = self.g;
         if n == 1 { let t = g.tok(s); self.meet(t); self.set(self.pos, norm(t), if s < g.x0 { s } else { g.sidew(s) }); self.pos += 1; return; }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
-        if s < g.x0 { for i in 0..n { self.set(self.pos + i, g.tok(s + i), s + i); } } else { for i in 0..n { self.set(self.pos + i, g.tok(s + i), g.sidew(s + i)); } }
-        self.pos += n;
+        if s < g.x0 { self.set_all(s, n, |i| s + i as u32); } else { self.set_all(s, n, |i| g.sidew(s + i as u32)); }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) { let at = self.pos - self.start; self.own1(k::NTO); self.copy(s, e); self.close(at, tok(k::NTC, kind)); }
     fn fragment(&mut self, a: u32, b: u32, kind: u32, mode: u32) {
@@ -1122,6 +1145,8 @@ pub fn text0(n: usize) -> usize { (n + crate::util::PAGE - 1) & !(crate::util::P
 /// Room for the tokens of `PRELUDE`.
 pub const PTOKS: usize = 4096;
 
+/// How far back `G::offset` looks for a macro call.
+const NEAR: u32 = 4096;
 impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> Def {
@@ -1141,23 +1166,37 @@ impl G {
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
+        // Mostly the caller is a macro, and the start of the closest macro call before it is known (`lex::bang`).
+        thread_local! { static LAST: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((NONE, vec![])) }; }
         let i = self.chunks.iter().enumerate().rposition(|(i, c)| c.0 + i <= q as usize).unwrap_or(0);
         let (s, e, _) = self.chunks[i];
-        let v = self.mac.offsets[i].get_or_init(|| {
-            let mut pos = vec![];
-            let buf = crate::util::reserve((e - s + 2) * 4) as *mut u32;
-            let _ = lex(self.src, s, e, buf, &self.syms, Some(&mut pos), Some(&mut Loose::default()));
-            pos
-        });
-        *v.get(q as usize - s - i).unwrap_or(&(e as u32)) as usize
+        let first = (s + i) as u32;
+        let start = |m: u32| if self.tok(m) & 63 == k::MACID { self.sidew(m) } else { 0 };
+        let near = if self.side.is_null() { None } else { (first.max(q.saturating_sub(NEAR))..=q).rev().find(|m| start(*m) != 0) };
+        if let Some(m) = near {
+            let at = start(m) - 1;
+            if m == q { return at as usize; }
+            return LAST.with_borrow_mut(|l| {
+                if l.0 != m { (l.0, l.1) = (m, vec![]); }
+                let mut size = 16 * (q - m) as usize;
+                while l.1.len() <= (q - m) as usize && at as usize + size / 4 < e { l.1.clear(); self.positions(at as usize, e.min(at as usize + size), &mut l.1); size *= 4; }
+                *l.1.get((q - m) as usize).unwrap_or(&(e as u32)) as usize
+            });
+        }
+        let v = self.mac.offsets[i].get_or_init(|| { let mut pos = vec![]; self.positions(s, e, &mut pos); pos });
+        *v.get((q - first) as usize).unwrap_or(&(e as u32)) as usize
     }
+    /// Byte offsets of the tokens that start in `s..e`, where one starts at `s`.
+    fn positions(&self, s: usize, e: usize, pos: &mut Vec<u32>) { let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130); let _ = lex(self.src, s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())); }
     /// Line and column of the token at `q`.
     pub fn place(&self, q: u32) -> (usize, usize) {
-        let l = self.mac.lines.get_or_init(|| self.src.iter().enumerate().filter(|x| *x.1 == b'\n').map(|x| x.0 as u32 + 1).collect());
+        // The number of newlines before each block.
+        const B: usize = 4096;
+        let count = |s: &[u8]| s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as usize).sum::<usize>();
+        let l = self.mac.lines.get_or_init(|| { let mut n = 0; self.src.chunks(B).map(|s| { let m = n; n += count(s) as u32; m }).collect() });
         let o = self.offset(q);
-        let i = l.partition_point(|x| *x as usize <= o);
-        let a = if i == 0 { 0 } else { l[i - 1] as usize };
-        (i + 1, String::from_utf8_lossy(&self.src[a..o]).chars().count() + 1)
+        let a = self.src[..o].iter().rposition(|c| *c == b'\n').map_or(0, |a| a + 1);
+        (1 + l[o / B] as usize + count(&self.src[o / B * B..o]), String::from_utf8_lossy(&self.src[a..o]).chars().count() + 1)
     }
     /// The text of a literal, and what follows it.
     pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; unsafe { std::slice::from_raw_parts(self.src.as_ptr().add(o), text0(self.src.len()) + TEXT - o) } }

@@ -110,8 +110,8 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     // Behind them is room for the macros of `core` and for expansions.
     let ptok = len + 1024;
     let x0 = ptok + mac::PTOKS;
-    if x0 >= mac::XMAX / 2 { eprintln!("error: {input}: file too large"); return 1; }
-    let more = (mac::XMAX - ptok) * 4;
+    if x0 >= lex::XMAX / 2 { eprintln!("error: {input}: file too large"); return 1; }
+    let more = (2 * lex::XMAX - ptok) * 4;
     let toks = if threads > 1 && len < 4 << 20 { reserve(ptok * 4 + more) } else { reserve_more(ptok * 4, len / 2, more) } as *mut u32;
     let mut chunks = vec![];
     if threads > 1 {
@@ -146,7 +146,7 @@ fn compile(input: &str, out: &str, threads: usize, time: bool) -> i32 {
     let cap = nt + if macs { 1 << 22 } else { 1024 }; // macros make more than there is in the source
     let nsym = syms.count();
     let mac = Box::new(mac::Shared::new(x0, mac::text0(src.len()) + mac::PRELUDE.len() + 128, chunks.len()));
-    let side = if macs { (reserve((mac::XMAX - x0) * 4) as *mut u32).wrapping_sub(x0) } else { std::ptr::null_mut() };
+    let side = if macs { unsafe { toks.add(lex::XMAX) } } else { std::ptr::null_mut() };
     let g = G {
         src, toks, syms, path: input.to_string(), chunks,
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2 + (1 << 20)), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), arena: VArr::large(1 << 31), clos: VArr::new(cap), fnobjs: Default::default(),

@@ -51,6 +51,8 @@ pub const fn kw(sym: u32) -> u32 {
     tok(k::KW, sym)
 }
 
+/// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is its `side` word, see `mac`.
+pub const XMAX: usize = 1 << 28;
 /// Symbols that macros may add, see `Syms::fresh`.
 const FRESH: usize = 1 << 25;
 /// Lock-free symbol table. Names of up to 8 bytes are their own key (exact); longer ones use a
@@ -392,7 +394,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 if c >= 128 { return Err(LexErr(st, "unexpected character")); }
                 let t = PUNCT[c as usize];
                 if t[0] == 0 {
-                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
+                    if c == b'!' { if d == b'=' { two!(k::NE) } else { bang(out, n, syms, if POS { None } else { Some((src, st)) }); push!(k::BANG, st) } } else { push!(odd_tok(c, st)?, st) }
                     continue;
                 }
                 if d == b'=' && t[1] != 0 { two!(t[1]) }
@@ -414,13 +416,21 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     Ok(n)
 }
 
-/// Notes that the last token is directly before a `!`.
+/// Notes that the last token is directly before a `!`, and as its `side` word where it starts (+ 1): `line!` wants to know.
 #[cold]
 #[inline(never)]
-fn bang(out: *mut u32, n: usize, syms: &Syms) {
+fn bang(out: *mut u32, n: usize, syms: &Syms, at: Option<(&[u8], usize)>) {
     if n == 0 { return; }
     let t = unsafe { &mut *out.add(n - 1) };
-    if *t & 63 == k::IDENT { *t += k::MACID - k::IDENT; if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); } }
+    if *t & 63 != k::IDENT { return; }
+    *t += k::MACID - k::IDENT;
+    if !syms.macs.load(Relaxed) { syms.macs.store(true, Relaxed); }
+    let Some((src, mut p)) = at else { return };
+    while p > 0 && src[p - 1].is_ascii_whitespace() { p -= 1; }
+    let e = p;
+    while p > 0 && CLASS[src[p - 1] as usize] & 1 != 0 { p -= 1; }
+    // Not known if there is a comment in between.
+    if p != e { unsafe { *out.add(n - 1 + XMAX) = p as u32 + 1; } }
 }
 /// The token for a character that only macros use.
 #[cold]
