@@ -597,6 +597,14 @@ impl G {
             _ => 0,
         }
     }
+    /// Everything `field_off` can say about `t`.
+    pub fn offsets(&self, t: Ty, mut f: impl FnMut(u64)) {
+        match self.tys[t as usize] {
+            Tk::Tuple(_, n) => for i in 0..n { f(self.field_off(t, i)); },
+            Tk::App(a, ..) => { self.layout(t); for o in self.offs.slice(self.appoff.raw_get(t) as usize, self.adts[a as usize].nf as usize) { f(*o as u64); } }
+            _ => {}
+        }
+    }
     fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= 1 << 31 { fail(0, "type too large"); } Layout { size: size as u32, align, kind: 0 } }
     fn lay_fields(&self, f: u32, n: u32, start: u64) -> (u64, u8) {
         let (mut sz, mut al) = (start, 1);

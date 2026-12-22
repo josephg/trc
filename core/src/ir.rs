@@ -72,7 +72,7 @@ pub struct Lab { pub refs: u32, pub alias: u32 }
 pub struct Body {
     pub insts: Vec<Inst>, pub extra: Vec<u32>, pub locals: Vec<Local>, pub labels: Vec<Lab>, pub loops: Vec<LoopRange>,
     pub bigs: Vec<i64>, pub params: Vec<u32>, pub sret: u32, pub ncalls: u32, pub unsorted: bool, pub max_stack_args: u32,
-    pub ltres: Vec<u32>, slots: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
+    pub ltres: Vec<u32>, slots: Vec<u32>, shape: Vec<u32>, pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the arguments, `TUPLE`).
     pub gcalls: Vec<(u32, u32, u32)>, pub gargs: Vec<u32>,
 }
@@ -83,7 +83,11 @@ pub struct Ir<'a> {
     pub insts: &'a [Inst], pub extra: &'a [u32], pub locals: &'a [Local], pub labels: &'a [Lab], pub loops: &'a [LoopRange], pub bigs: &'a [i64], pub params: &'a [u32],
     pub ltres: &'a [u32], pub bigcross: &'a [(u32, u32)], pub gcalls: &'a [(u32, u32, u32)], pub gargs: &'a [u32],
     pub sret: u32, pub ncalls: u32, pub max_stack_args: u32, pub unsorted: bool,
+    /// Kept bodies: how code depends on the types in `ltres`. For each its uses (`BYVAL`, `BYPTR`, `FIELDS`).
+    /// `None` if it depends on more than that.
+    pub shape: Option<&'a [u32]>,
 }
+const BYVAL: u32 = 1; const BYPTR: u32 = 2; const FIELDS: u32 = 4;
 pub type Kept = Ir<'static>;
 /// Copies a list to `*p`, which has room for it, and moves `*p` past it.
 #[inline]
@@ -95,45 +99,56 @@ fn keep<T: Copy>(p: &mut *mut u64, v: &[T]) -> &'static [T] {
 fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 /// What an instance has of its own (see `Kept`); reused between instances.
 #[derive(Default)]
-pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
+pub struct Own { ltres: Vec<u32>, params: Vec<u32>, pub sig: Vec<u64> }
 impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
-    fn slot_types(&mut self, g: &crate::glob::G) {
+    fn slot_types(&mut self, g: &crate::glob::G) -> bool {
         use crate::glob::{mods, res, Ty, BASE, LOCAL, NONE};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();
+        let shape = &mut self.shape;
+        shape.clear();
+        let mut plain = true;
         let mut memo = [(0u32, 0u32); 32]; // direct-mapped: type -> its entry
-        let lt = Ir { ltres: &old, insts: &[], extra: &[], locals: &[], labels: &[], loops: &[], bigs: &[], params: &[], bigcross: &[], gcalls: &[], gargs: &[], sret: 0, ncalls: 0, max_stack_args: 0, unsorted: false };
-        let mut slot = |t: &mut Ty| {
+        let lt = Ir { ltres: &old, insts: &[], extra: &[], locals: &[], labels: &[], loops: &[], bigs: &[], params: &[], bigcross: &[], gcalls: &[], gargs: &[], sret: 0, ncalls: 0, max_stack_args: 0, unsorted: false, shape: None };
+        // `u`: is a value of the type used, or only its name?
+        let mut slot = |t: &mut Ty, u: u32| {
             if *t == NONE { return; }
             if *t & LOCAL != 0 { *t = res(g, &lt, *t); }
             // Unresolved is fine where it does not matter.
             if *t & LOCAL == 0 && !g.hasp(*t) { return; }
             let b = *t & BASE;
             let m = &mut memo[(b & 31) as usize];
-            if m.0 != b { *m = (b, new.iter().position(|x| *x == b).unwrap_or_else(|| { new.push(b); new.len() - 1 }) as u32); }
+            if m.0 != b { *m = (b, new.iter().position(|x| *x == b).unwrap_or_else(|| { new.push(b); shape.push(0); new.len() - 1 }) as u32); }
+            shape[m.1 as usize] |= if u == BYVAL && mods(*t) != 0 { BYPTR } else { u };
             *t = LOCAL | m.1 | mods(*t) << 24;
         };
         for i in &mut self.insts {
-            slot(&mut i.ty);
-            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR) { slot(&mut i.b); }
-            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t); } }
+            slot(&mut i.ty, if i.op == op::FIELD { BYVAL | FIELDS } else { BYVAL });
+            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR) { plain &= i.op == op::CAST; slot(&mut i.b, if i.op == op::CAST { BYVAL } else { 0 }); }
+            if i.op == op::CALLG { let x = i.b as usize; let n = (self.extra[x] & !GRET) as usize; for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] { slot(t, BYVAL); } }
         }
-        for l in &mut self.locals { slot(&mut l.ty); }
-        for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t); *c = (c.0, t, TUPLE); }
+        // Codegen does not look at locals that are never used, unless they are parameters or the second half of a pair.
+        let mut pair = false;
+        for l in &mut self.locals { slot(&mut l.ty, if l.end | l.weight != 0 || pair { BYVAL } else { 0 }); pair = l.flags & PAIR != 0; }
+
+        for c in &mut self.gcalls { let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]); slot(&mut t, 0); *c = (c.0, t, TUPLE); }
+        plain &= new.iter().all(|t| t & LOCAL == 0);
+        for p in &self.params { if p & PARAMT != 0 { let t = self.locals[(p & !PARAMT) as usize].ty; if t & LOCAL != 0 { self.shape[(t & (LOCAL - 1)) as usize] |= if mods(t) != 0 { BYPTR } else { BYVAL }; } } }
         (self.ltres, self.slots) = (new, old);
+        plain
     }
     pub fn keep(&mut self, g: &crate::glob::G) -> *const Kept {
-        self.slot_types(g);
+        let plain = self.slot_types(g);
         let head = std::mem::size_of::<Kept>() / 8;
-        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls);
+        let n = head + words(&self.insts) + words(&self.extra) + words(&self.locals) + words(&self.labels) + words(&self.loops) + words(&self.bigs) + words(&self.params) + words(&self.ltres) + words(&self.bigcross) + words(&self.gcalls) + words(&self.shape);
         let k = g.arena.alloc(n);
         let mut q = unsafe { k.add(head) };
         let p = &mut q;
         let r = Kept { insts: keep(p, &self.insts), extra: keep(p, &self.extra), locals: keep(p, &self.locals), labels: keep(p, &self.labels), loops: keep(p, &self.loops), bigs: keep(p, &self.bigs), params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted };
+            ltres: keep(p, &self.ltres), bigcross: keep(p, &self.bigcross), gcalls: keep(p, &self.gcalls), gargs: &[], sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted, shape: plain.then_some(keep(p, &self.shape)) };
         unsafe { (k as *mut Kept).write(r); }
         k as *const Kept
     }
@@ -144,7 +159,7 @@ impl Body {
     }
     pub fn ir(&self) -> Ir<'_> {
         Ir { insts: &self.insts, extra: &self.extra, locals: &self.locals, labels: &self.labels, loops: &self.loops, bigs: &self.bigs, params: &self.params, ltres: &self.ltres, bigcross: &self.bigcross, gcalls: &self.gcalls, gargs: &self.gargs,
-            sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted }
+            sret: self.sret, ncalls: self.ncalls, max_stack_args: self.max_stack_args, unsorted: self.unsorted, shape: None }
     }
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(&self.bigs, r) }
@@ -154,16 +169,11 @@ fn cval(bigs: &[i64], r: Ref) -> Option<i64> { match rk(r) { IMM => Some(((r << 
 impl<'a> Ir<'a> {
     #[inline]
     pub fn cval(&self, r: Ref) -> Option<i64> { cval(self.bigs, r) }
-    /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
-    /// so nothing else needs a look: codegen resolves them as it does inferred types.
-    pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
-        use crate::glob::{mods, res, Tk, LOCAL};
-        let Tk::Tuple(a, n) = g.tys[targs as usize] else { unreachable!() };
-        let args = g.tylist.slice(a as usize, n as usize);
-        // Passing on all of one's own arguments is common: the other methods of an impl.
-        let own_args = |t| g.canon(t) && matches!(g.tys[t as usize], Tk::Tuple(_, k) if k == n);
-        own.ltres.clear(); own.params.clear();
-        for &t in self.ltres { own.ltres.push(if t & LOCAL != 0 { t } else if own_args(t) { targs } else { g.subst(t, args) }); }
+    /// The instance of this generic body for the tuple `targs`, after `Own::types`. All types that depend on parameters sit in
+    /// `ltres` (see `keep`), so nothing else needs a look: codegen resolves them as it does inferred types.
+    pub fn instance(&self, g: &crate::glob::G, own: &'a mut Own) -> Ir<'a> {
+        use crate::glob::{mods, res};
+        own.params.clear();
         let b = Ir { ltres: &own.ltres, ..*self };
         for &p in self.params {
             if p & PARAMT == 0 { own.params.push(p); continue; }
@@ -173,6 +183,35 @@ impl<'a> Ir<'a> {
             if mods(t) != 0 && g.is_fat(t) { own.params.extend([l | PM_LO << 30, l | PM_HI << 30]); } else if y.kind != 0 { own.params.push(l | PM_LO << 30); } else if !g.is_unit(t) { own.params.push(l | PM_PTR << 30); }
         }
         Ir { params: &own.params, ..b }
+    }
+}
+impl Own {
+    /// Substitutes the types that `k` needs for the instance with arguments `targs`.
+    pub fn types(&mut self, g: &crate::glob::G, k: &Kept, targs: crate::glob::Ty) {
+        use crate::glob::{Tk, LOCAL};
+        let Tk::Tuple(a, n) = g.tys[targs as usize] else { unreachable!() };
+        let args = g.tylist.slice(a as usize, n as usize);
+        // Passing on all of one's own arguments is common: the other methods of an impl.
+        let own_args = |t| g.canon(t) && matches!(g.tys[t as usize], Tk::Tuple(_, k) if k == n);
+        self.ltres.clear();
+        for &t in k.ltres { self.ltres.push(if t & LOCAL != 0 { t } else if own_args(t) { targs } else { g.subst(t, args) }); }
+    }
+    pub fn ltres(&self) -> &[u32] { &self.ltres }
+    /// Puts into `sig` all that codegen can learn of the types in `ltres`: instances of `f` for which it is the same have the same code but for
+    /// the targets of calls. Whatever codegen asks of a type must be in here. Returns a hash.
+    pub fn shape(&mut self, g: &crate::glob::G, f: u32, shape: &[u32]) -> u64 {
+        use crate::{glob::{mods, t, Tk}, util::mix};
+        self.sig.clear();
+        let mut h = f as u64;
+        for (&ty, u) in self.ltres.iter().zip(shape) {
+            let bare = mods(ty) == 0 && (ty == t::STR || matches!(g.tys[ty as usize], Tk::Slice(_)));
+            let mut w = (u & BYPTR != 0 && bare) as u64;
+            if u & BYVAL != 0 && !bare { let l = g.layout(ty); w |= 2 | (g.is_unit(ty) as u64) << 2 | (mods(ty) != 0 && g.is_fat(ty)) as u64 * 8 | (l.kind as u64) << 8 | (l.align as u64) << 16 | (l.size as u64) << 32; }
+            h = mix(h ^ w, 0x9E37_79B9_7F4A_7C15);
+            self.sig.push(w);
+            if u & FIELDS != 0 { g.offsets(ty, |w| { h = mix(h ^ w, 0x9E37_79B9_7F4A_7C15); self.sig.push(w); }); }
+        }
+        h
     }
 }
 /// Truncates `v` to scalar kind `k` and re-extends: the canonical constant form.
