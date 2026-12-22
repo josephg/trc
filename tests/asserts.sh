@@ -1,0 +1,17 @@
+#!/bin/bash
+# asserts.sh FILES.. : builds the compiler with its debug assertions, among them that no table is read outside of its bounds, and has it compile each
+# file with -j 2. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. Arithmetic wraps
+# on purpose in many places, so overflow is not checked. At most $JOBS at once. With --build it only builds, which takes more than 20 s of CPU time.
+cd "$(dirname "$0")/.."; T=$(mktemp -d); trap 'rm -rf $T' EXIT
+(cd core && CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_TARGET_DIR=target/asserts cargo build 2>&1 | grep -E '^error' -A9) && { echo "BUILD FAILED"; exit 1; }
+[ "$1" = --build ] && exit 0
+cp core/target/asserts/debug/derust $T/derust; export T
+one() {
+  n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
+  perl -e 'alarm 60; exec @ARGV' $T/derust "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
+  if grep -q 'panicked at src/' $n.log; then echo "BAD $1: $(grep -A1 'panicked at src/' $n.log | head -2 | tr '\n' ' ')"; elif [ $r -gt 100 ]; then echo "BAD $1: exit $r"; else echo ok; fi
+  rm -rf $n.*
+}
+export -f one
+printf '%s\0' "$@" | xargs -0 -n 1 -P ${JOBS:-4} bash -c 'one "$0"' > $T/all
+grep -v '^ok' $T/all; n=$(grep -c '^ok' $T/all); echo "no assertion failed: $n of $# ok"; [ $n = $# ]
