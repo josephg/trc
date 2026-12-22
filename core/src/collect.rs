@@ -5,7 +5,7 @@
 //! 3. `expand`: calls of macros between items, each a small walk of its own. In parallel.
 //! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names. In parallel.
 //! 5. `imports::resolve`. What waited for a macro that is imported goes through 3 and 4 afterwards.
-use crate::{glob::*, imports, lex::*, mac::*, par};
+use crate::{glob::*, imports, lex::*, mac::*, par, util::all_used};
 use std::sync::atomic::Ordering::*;
 
 /// A module as the walk of a chunk knows it: a number that counts from the start of the chunk, or, by the top two bits:
@@ -509,11 +509,13 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
         names += p.names.len() + p.traits.len() + p.variants.len() + p.titems.len() + p.imports.len() + (p.inh + p.ntimpls) as usize;
         r
     }).collect();
-    g.names.get_mut().reserve(names);
-    g.fns.set_len(b.fns as usize); g.consts.set_len(b.consts as usize); g.adts.set_len(b.adts as usize); g.tys.set_len(b.ty as usize); g.variants.set_len(b.variants as usize); g.aliases.set_len(b.aliases as usize); g.traits.set_len(b.traits as usize); g.atys.set_len(b.atys as usize);
-    g.titems.set_len(b.titems as usize); g.impls.set_len(b.impls as usize); g.timpls.set_len(b.timpls as usize); g.assoc.set_len(b.assoc as usize); g.imports.set_len(b.imports as usize); g.steps.set_len(b.steps as usize);
+    let slots = g.names.get_mut().reserve(names);
+    let mem = [g.fns.lengthen(b.fns as usize), g.consts.lengthen(b.consts as usize), g.adts.lengthen(b.adts as usize), g.tys.lengthen(b.ty as usize), g.variants.lengthen(b.variants as usize), g.aliases.lengthen(b.aliases as usize), g.traits.lengthen(b.traits as usize),
+        g.atys.lengthen(b.atys as usize), g.titems.lengthen(b.titems as usize), g.impls.lengthen(b.impls as usize), g.timpls.lengthen(b.timpls as usize), g.assoc.lengthen(b.assoc as usize), g.imports.lengthen(b.imports as usize), g.steps.lengthen(b.steps as usize), slots];
     if b.ty >= LOCAL - 1 { fail(0, "too many types"); }
-    let r = par::map(threads.min(names / 256 + 1), list.len(), |_| (), |_, i| guard(|| put(g, &list[i].1, &bases[i], &mods[list[i].0])));
+    let threads = threads.min(names / 256 + 1);
+    all_used(threads, &mem);
+    let r = par::map(threads, list.len(), |_| (), |_, i| guard(|| put(g, &list[i].1, &bases[i], &mods[list[i].0])));
     let bad: Vec<(u32, u32)> = r.into_iter().flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)))).collect();
     if !bad.is_empty() { twice(g, list, &bases, mods, &bad); }
     // The lists of trait items by name.

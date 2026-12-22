@@ -123,7 +123,7 @@ pub fn link(g: &G, cgs: &[Cg], batches: &[Batch], fnpos: &VArr<(u32, u32)>, inst
     // built around it, in the room `Code` keeps in front of its buffer and after it.
     let c0 = &cgs[batches[0].worker as usize].code;
     let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
-    let img = Img(if inplace { c0.clear_tail(); unsafe { (c0.p as *mut u8).sub(HDR) } } else { reserve(total) });
+    let img = Img(if inplace { c0.clear_tail(); unsafe { (c0.p as *mut u8).sub(HDR) } } else { let p = reserve(total); crate::util::all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
