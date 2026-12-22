@@ -1093,6 +1093,7 @@ impl G {
         // Exactly one pointer level over str or a slice.
         mods(t) != 0 && mods(t) >> 3 == 0 && { let b = t & BASE; b == t::STR || b & LOCAL == 0 && b >= t::NPRIM && matches!(self.tys[b as usize], Tk::Slice(_)) }
     }
+    #[inline]
     pub fn layout(&self, t: Ty) -> Layout {
         if is_ptr(t) { return if self.is_fat(t) { Layout { size: 2 * self.pw, align: self.pw as u8, kind: 0 } } else { Layout { size: self.pw, align: self.pw as u8, kind: self.pk } }; }
         let l = Layout::unpack(self.lay.read(t));
@@ -1115,7 +1116,12 @@ impl G {
     }
     fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: self.pk & 3, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
     #[inline]
-    pub fn enc(&self, t: Ty) -> Enc { self.lx(t).enc }
+    pub fn enc(&self, t: Ty) -> &Enc {
+        static NO: Enc = NOENC;
+        let mut i = self.lxi.read(t);
+        if i == 0 { self.layout(t); i = self.lxi.read(t); }
+        if i == 0 { &NO } else { &self.lxs[i as usize - 1].enc }
+    }
     /// How to tell from an enum of concrete type `t` whether it is of variant `v`.
     pub fn is_variant(&self, t: Ty, v: u32) -> Is {
         let e = self.enc(t);
@@ -1141,8 +1147,9 @@ impl G {
         let x = at(e.off, e.kind);
         (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
     }
-    fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part { size: l.size as u64, align: l.align, niche: x.niche, un: x.un } }
+    fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.align, x.un, x.niche) }
     #[cold]
+    #[inline(never)]
     fn compute_layout(&self, ty: Ty) -> Layout {
         let i = ty as usize;
         let mut of = vec![];

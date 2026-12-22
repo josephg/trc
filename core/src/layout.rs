@@ -36,8 +36,11 @@ impl Niche {
 }
 /// A field, as far as it matters for the layout around it.
 #[derive(Clone, Copy)]
-pub struct Part { pub size: u64, pub align: u8, pub niche: Option<Niche>, pub un: bool }
-impl Part { fn nothing(&self) -> bool { self.size == 0 && self.align == 1 } fn spare(&self) -> u128 { self.niche.map_or(0, |n| n.spare()) } }
+pub struct Part { pub size: u64, pub align: u8, pub un: bool, pub niche: Option<Niche>, spare: u128 }
+impl Part {
+    pub fn new(size: u64, align: u8, un: bool, niche: Option<Niche>) -> Part { Part { size, align, un, niche, spare: niche.map_or(0, |n| n.spare()) } }
+    fn nothing(&self) -> bool { self.size == 0 && self.align == 1 }
+}
 /// `Tail`: the last field may be unsized in another instance, so it stays there. Behind a tag of that size and alignment.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape { Sized, Tail, After(u64, u8) }
@@ -45,6 +48,9 @@ pub struct Laid { pub size: u64, pub align: u8, pub niche: Option<Niche> }
 
 /// Fields in the order of a struct with `repr`: offsets go to `of`.
 pub fn fields(l: &[Part], repr: u32, shape: Shape, of: &mut Vec<u32>) -> Laid {
+    // Most have none, or one.
+    if let ([], Shape::Sized, 0) = (l, shape, repr) { return Laid { size: 0, align: 1, niche: None }; }
+    if let ([f], Shape::Sized, 0) = (l, shape, repr) { of.push(0); return Laid { size: up(f.size, f.align), align: f.align, niche: f.niche }; }
     let at = of.len();
     let r = biased(l, repr, shape, false, of);
     if let Some(n) = r.niche.filter(|_| l.len() > 1 && shape != Shape::Tail) {
@@ -59,23 +65,37 @@ pub fn fields(l: &[Part], repr: u32, shape: Shape, of: &mut Vec<u32>) -> Laid {
     }
     r
 }
+/// Sorts a few numbers by a key, equal ones as they are.
+fn arrange<K: Ord + Copy>(l: &mut [u32], key: impl Fn(u32) -> K) {
+    if l.len() > 16 { return l.sort_by_key(|i| key(*i)); }
+    let Some(mut last) = l.first().map(|i| key(*i)) else { return };
+    for i in 1..l.len() {
+        let (x, k) = (l[i], key(l[i]));
+        if last <= k { last = k; continue; }
+        let mut j = i;
+        while j > 0 && key(l[j - 1]) > k { l[j] = l[j - 1]; j -= 1; }
+        l[j] = x;
+    }
+}
 /// `end`: rather put the largest niche last than first.
 fn biased(l: &[Part], repr: u32, shape: Shape, end: bool, of: &mut Vec<u32>) -> Laid {
     let pack = if repr & attr::PACKED != 0 { 1 << (repr & 7) } else { u8::MAX };
-    let mut order: Vec<u32> = (0..l.len() as u32).collect();
+    let (mut few, mut many) = ([0; 16], vec![]);
+    let order = if l.len() <= few.len() { &mut few[..l.len()] } else { many.resize(l.len(), 0); &mut many[..] };
+    for (i, x) in order.iter_mut().enumerate() { *x = i as u32; }
     if l.len() > 1 && repr & attr::C == 0 && repr >> 8 == 0 {
         let s = &l[..l.len() - (shape == Shape::Tail) as usize];
-        let (top, most) = (s.iter().map(|f| f.align).max().unwrap_or(1).trailing_zeros(), s.iter().map(|f| f.spare()).max().unwrap_or(0));
+        let (top, most) = (s.iter().map(|f| f.align).max().unwrap_or(1).trailing_zeros(), s.iter().map(|f| f.spare).max().unwrap_or(0));
         let group = |f: &Part| {
             if pack != u8::MAX { return f.align.min(pack) as u32; }
             let z = (f.size.max(f.align as u64)).trailing_zeros();
-            if most == 0 { z } else if !end { z.min(top) } else if f.spare() == most { f.align.trailing_zeros() } else { z }
+            if most == 0 { z } else if !end { z.min(top) } else if f.spare == most { f.align.trailing_zeros() } else { z }
         };
-        if let Shape::After(..) = shape { order[..s.len()].sort_by_key(|i| { let f = &l[*i as usize]; (group(f), f.spare()) }); } else {
-            order[..s.len()].sort_by_key(|i| {
-                let f = &l[*i as usize];
+        if let Shape::After(..) = shape { arrange(&mut order[..s.len()], |i| { let f = &l[i as usize]; (group(f), f.spare) }); } else {
+            arrange(&mut order[..s.len()], |i| {
+                let f = &l[i as usize];
                 let at = f.niche.map_or(0, |n| if end { !(f.size - (1 << n.lg) - n.off as u64) } else { n.off as u64 });
-                (!group(f), if end { f.spare() } else { !f.spare() }, at)
+                (!group(f), if end { f.spare } else { !f.spare }, at)
             });
         }
     }
@@ -83,12 +103,12 @@ fn biased(l: &[Part], repr: u32, shape: Shape, end: bool, of: &mut Vec<u32>) -> 
     let (mut niche, mut most) = (None, 0);
     let at = of.len();
     of.resize(at + l.len(), 0);
-    for i in order {
+    for &i in order.iter() {
         let f = &l[i as usize];
         let a = f.align.min(pack);
         o = up(o, a); al = al.max(a);
         of[at + i as usize] = o as u32;
-        if let Some(n) = f.niche { let k = n.spare(); if k > most || end && k == most { most = k; niche = Some(Niche { off: n.off + o as u32, ..n }); } }
+        if let Some(n) = f.niche { let k = f.spare; if k > most || end && k == most { most = k; niche = Some(Niche { off: n.off + o as u32, ..n }); } }
         o += f.size;
         if o >= 1 << 32 { return Laid { size: o, align: al, niche: None }; }
     }
@@ -97,9 +117,9 @@ fn biased(l: &[Part], repr: u32, shape: Shape, end: bool, of: &mut Vec<u32>) -> 
 }
 /// The smallest range with all the values of `1 << lg` bytes in it.
 fn range(mut l: Vec<u128>, lg: u8) -> (u128, u128) {
-    l.sort_unstable();
-    let (Some(&a), Some(&b)) = (l.first(), l.last()) else { return (0, 0) };
+    let (Some(&a), Some(&b)) = (l.iter().min(), l.iter().max()) else { return (0, 0) };
     if b - a <= 1 << ((8u32 << lg) - 1) { return (a, b); }
+    l.sort_unstable();
     // The widest gap is left out.
     let size = |(s, e): (u128, u128)| e.wrapping_sub(s) & mask(lg);
     l.windows(2).filter(|w| w[0] != w[1]).map(|w| (w[1], w[0])).fold((a, b), |r, x| if size(x) < size(r) { x } else { r })
@@ -141,6 +161,7 @@ fn tagged(vs: &[&[Part]], discs: &[i64], repr: u32, int: u8, of: &mut Vec<u32>) 
     let at = of.len();
     let (mut size, mut align, mut first) = (0, 1, u8::MAX);
     for v in vs {
+        if v.is_empty() && !c && repr & attr::ALIGNED == 0 { size = size.max(1 << lg); align = align.max(1 << lg); continue; }
         let o = of.len();
         let r = fields(v, repr, Shape::After(1 << lg, ta), of);
         size = size.max(r.size); align = align.max(r.align);
