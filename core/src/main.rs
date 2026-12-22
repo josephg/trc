@@ -284,7 +284,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind those of the root file is room for other files, the macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len) * 4);
-    let toks = if threads > 1 || base.is_some() { reserve(own + room) } else { reserve_more(own, len / 2, room) } as *mut u32;
+    let toks = if threads > 1 { reserve(own + room) } else { reserve_more(at.toks * 4, own, len / 2, room) } as *mut u32;
     let nsym = base.as_ref().map_or(0, |b| b.nsym());
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);

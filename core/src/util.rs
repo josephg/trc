@@ -53,24 +53,24 @@ pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
 /// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written. Linux
 /// backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to pay for one, the first
 /// `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
-pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(bytes, sure, 0) }
-/// The same with `more` bytes behind it that will hardly ever be used.
-pub fn reserve_more(bytes: usize, sure: usize, more: usize) -> *mut u8 {
+pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 { reserve_more(0, bytes, sure, 0) }
+/// The same with `more` bytes behind it that will hardly ever be used, and `front` before it, a multiple of `PAGE`, that something else fills. Returns the start of all.
+pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> *mut u8 {
     #[cfg(target_os = "linux")]
     {
         let small = if sure >= 2 * SMALL { 0 } else { SMALL };
         if bytes >= HUGE + small {
             let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
             unsafe {
-                let p = reserve(bytes + more + HUGE).add(small);
+                let p = reserve(front + bytes + more + HUGE).add(front + small);
                 let p = p.add(p.align_offset(HUGE));
                 madvise(p as *mut c_void, n, 14); // MADV_HUGEPAGE; only a hint, so failure is fine
-                return p.sub(small);
+                return p.sub(front + small);
             }
         }
     }
     let _ = sure;
-    reserve(bytes + more)
+    reserve(front + bytes + more)
 }
 
 /// Maps a file read-only at offset `at`, a multiple of `PAGE`, of `size` bytes, of which the rest reads as zeros and can be written to from the next multiple of `PAGE` on.

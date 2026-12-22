@@ -299,8 +299,6 @@ pub fn dep_info(g: &G, out: &str) -> String {
 pub fn load(g: &G, at: crate::image::Free, len: usize, rt: &str, threads: &mut usize, more: bool) -> Result<Vec<Chunk>, CompileError> {
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
-    // See `compile`: here they are not at the start of the reservation.
-    if *threads == 1 && at.toks != 0 { will_fill(unsafe { g.toks.add(at.toks) } as *mut u8, len / 2); }
     let (s, p) = head(g, at.text, end);
     let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new() }));
     let all = g.files.cuts.get_mut();
