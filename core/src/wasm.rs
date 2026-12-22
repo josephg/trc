@@ -802,7 +802,7 @@ impl Wasm {
         } else { for j in 0..n { ops.push(od(b.extra[x + 2 + j], I32)); } }
         let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         // See `Cg::call`.
-        let virt = if target & !SLOT == RVIRT { Some(ops.remove(1)) } else { None };
+        let virt = if target & !(SLOT | AGGR) != RVIRT { None } else if target & AGGR == 0 { Some(ops.remove(1)) } else { let o = ops[0]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } Some(Opd { load: g.pk, off: o.off + g.pw as i32, ..o }) };
         let mut s = (result(g, rt), vec![]);
         let (c, mut one) = (self.csig.take(), None);
         if let Some((ps, r)) = &c {

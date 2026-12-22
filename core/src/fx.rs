@@ -1935,6 +1935,7 @@ impl<'g> Fx<'g> {
         if w == f { return e.typed(w); }
         if f == t::NEVER { if self.is_var(w) { self.divs.push(w); } return E::new(w, self.poison(w)); }
         if mods(w) != 0 && mods(f) != 0 { if let Some(e) = self.coerce_refs(e, w, f) { return e; } }
+        else if mods(w) | mods(f) == 0 && w >= t::NPRIM && f >= t::NPRIM && self.coerces(w, f) { return self.coerce_struct(e, w, f); }
         if !self.unify(want, e.ty()) { return self.coerce_fn(e, w, f); }
         if let M(..) = e.v() { self.pre(e) } else { e }
     }
@@ -2732,6 +2733,7 @@ impl<'g> Fx<'g> {
         let nt = self.p - 1;
         let mut e = e.typed(self.sh(e.ty()));
         let (e0, plain) = (e, std::mem::take(&mut self.plain));
+        if !plain && self.g.patsym.raw_get(name) & ODD != 0 { return self.probe(e0, name, nt); }
         loop {
             let ty = e.ty();
             let own = if mods(ty) == 0 { match self.adt_of(ty) { Some(a) => self.g.adts[a as usize].ty, _ if self.on() => self.own_prim(ty, name), _ => NONE } } else if self.on() && self.der(ty).0 > MUTREF { self.own_prim(ty, name) } else { NONE };
@@ -2824,6 +2826,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn probe(&mut self, e0: E, name: u32, nt: u32) -> E {
         let mut e = e0;
+        let odd = self.g.patsym.raw_get(name) & ODD != 0;
         loop {
             self.learn(e.ty());
             let c = self.sh(e.ty());
@@ -2845,18 +2848,19 @@ impl<'g> Fx<'g> {
                             if dk(it.def) != d::FN { continue; }
                             if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(it.def)); }
                             let f = &self.g.fns[di(it.def)];
-                            if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || !self.applies(it.tr, x, env) { continue; }
+                            if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || !self.applies(it.tr, x, env) { continue; }
                             if hit.is_some() { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); }
                             hit = Some((di(it.def), x));
                         }
                     }
                     if hit.is_some() { break; }
                 }
+                if hit.is_none() && odd { if let Some((f, x)) = self.odd_method(c, adj, name, nt) { let e = self.receiver(e, c, adj); return self.odd_call(f, x, e, nt); } }
                 let Some((f, x)) = hit else { continue };
                 let fun = &self.g.fns[f];
                 if fun.vis != 0 { self.see_sig(f, nt); }
                 let (f, gv) = match self.direct(f, x) { Some(f) => (f, 0), None => { let gv = self.fresh_on(x, fun.np as u32); self.bind_targs(nt, fun, gv); (f, gv) } };
-                let r = if adj == 0 { e } else { let e = if adj == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) };
+                let r = self.receiver(e, c, adj);
                 let base = self.args.len();
                 if self.cls(r.ty()) == Cls::Agg { let d = self.memlocal(r.ty()); self.put(d, r); self.push_mem(d.p, r.ty()); } else { let r = self.rv(r); self.push_arg(r); }
                 return self.call(f, base, 1, ND, gv, NONE);
@@ -2869,6 +2873,9 @@ impl<'g> Fx<'g> {
         }
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
     }
+    /// The place `e` of type `c`, or if `adj` says so a reference to it.
+    #[inline]
+    fn receiver(&mut self, e: E, c: Ty, adj: u32) -> E { if adj == 0 { return e; } let e = if adj == MUTREF { self.own(e) } else { e }; if self.pk { self.aligned(e); } let v = self.addr_of(e); if self.incl { self.note_ref(v, adj, e.ty()); } E::new(self.ptr_to(c, adj), v) }
     /// The fn of an impl that a call of trait fn `f` on known type `x` means, if neither has other parameters: an ordinary call then.
     #[inline(never)]
     fn direct(&self, f: usize, x: Ty) -> Option<usize> {
@@ -2900,7 +2907,7 @@ impl<'g> Fx<'g> {
             if dk(f) != d::FN { return false; }
             if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(f)); }
             let f = &self.g.fns[di(f)];
-            return f.has_self && self.g.by(f) == rm && self.g.sees(f.vis & !LEAK, self.module);
+            return f.has_self && self.g.by(f) == rm && !self.g.odd_self(f) && self.g.sees(f.vis & !LEAK, self.module);
         }
         if self.on() { let o = self.own_prim(x, name); if o != NONE { let mut f = self.assoc(o, name); if dk(f) == d::CANDS { f = self.pick(f, x, self.p); } if dk(f) == d::FN { let f = &self.g.fns[di(f)]; return f.has_self && self.g.by(f) == rm; } } }
         if is_int(x) { return rm == 0 && matches!(name, s::WADD | s::WSUB | s::WMUL | s::WNEG); }
@@ -3188,7 +3195,9 @@ impl<'g> Fx<'g> {
         if !ok && !self.lax() { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
         ok
     }
-    fn primary(&mut self, want: Ty, dst: Dst) -> E {
+    fn primary(&mut self, want: Ty, mut dst: Dst) -> E {
+        // The value may be of another type, and then has to be converted before it goes there.
+        if dst.p != NOREF && want >= t::NPRIM && self.convertible(want) { dst = ND; }
         let t = self.t();
         let tk = self.p;
         match t & 63 {
@@ -4561,7 +4570,7 @@ impl<'g> Fx<'g> {
                 let q = self.p;
                 let mut m = 0;
                 if self.eat(k::AND) { m = REF; if self.t() & 63 == k::LIFE { self.p += 1; } if self.eat(kw(s::MUT)) { m = MUTREF; } } else { self.eat(kw(s::MUT)); }
-                if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.unsized_(fun.self_ty) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; self.eat(k::COMMA); continue; }
+                if self.eat(kw(s::SELF)) { if m == 0 && fun.body != 0 && self.t() != k::COLON && self.unsized_(fun.self_ty) { self.no_size(fun.self_ty, q); } fun.has_self = true; let t = if m == 0 && self.eat(k::COLON) { self.self_type(fun) } else if m == 0 { fun.self_ty } else { g.ptr_to(fun.self_ty, m) }; out.push(t); n = 1; self.eat(k::COMMA); continue; }
                 self.p = q;
             }
             self.skip_to(k::COLON); self.p += 1;
@@ -4595,10 +4604,10 @@ impl<'g> Fx<'g> {
     fn self_type(&mut self, fun: &Func) -> Ty {
         let q = self.p;
         let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() };
-        let mut i = t;
-        while i != fun.self_ty && mods(i) != 0 { let (k, j) = self.der(i); if k > MUTREF { break; } i = j; }
-        if i != fun.self_ty { fail(q, format!("invalid `self` parameter type: `{}`", self.tn(t))); }
-        if t != i && self.der(t).1 != i { fail(q, "unsupported: references to references as `self`"); }
+        if t == fun.self_ty || mods(t) != 0 && self.der(t).1 == fun.self_ty && self.der(t).0 <= MUTREF { return t; }
+        // That each step has a `Deref` is checked once impls are known.
+        self.g.mark(fun.name, ODD);
+        self.g.odds.lock().unwrap().push((q, t, fun.self_ty));
         t
     }
     /// Notes that a fn is visible in more places than a type in its signature.

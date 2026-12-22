@@ -110,7 +110,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" PHANT
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" }
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -118,6 +118,8 @@ pub const DEFAULT: u32 = 5;
 /// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
 pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("PartialOrd", La::PARTIAL_ORD), ("Ord", La::ORD), ("Hash", La::HASH), ("Default", La::DEFAULT), ("Debug", La::DEBUG)];
 pub const IMPLF: u32 = 1 << 31;
+/// In `patsym`: the name of a method with an unusual `self`, see `G::odd_self`.
+pub const ODD: u8 = 4;
 /// In `AType::tr`.
 pub const OPAQUE: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
@@ -339,6 +341,8 @@ pub struct G {
     pub names: Phase<Names>,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2 = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
+    /// Types written after `self:` that are not `Self` or a reference to it: token, type, `Self`.
+    pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
@@ -775,6 +779,8 @@ impl G {
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
+    /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
+    pub fn odd_self(&self, f: &Func) -> bool { let t = self.tylist[f.params as usize]; t != f.self_ty && (mods(t) == 0 || self.deref(t).1 != f.self_ty) }
     /// The type under which the inherent items of `t`, which only core has if it is not nominal, are entered.
     pub fn owner(&self, t: Ty) -> Ty {
         if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }

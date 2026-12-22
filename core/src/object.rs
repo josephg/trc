@@ -84,6 +84,21 @@ impl G {
         if !l.0 { l.1.push((d, tok)); } else if l.2.insert(d) { drop(l); self.check_shape(d, tok); }
     }
     /// The signatures are known.
+    pub fn check_odds(&self) {
+        for (tk, t, me) in std::mem::take(&mut *self.odds.lock().unwrap()) {
+            let mut x = t;
+            while x != me {
+                x = if mods(x) != 0 { let (k, i) = self.deref(x); if k > MUTREF { self.no_recv(tk, t); } i } else {
+                    match self.tys[x as usize] {
+                        Tk::App(d, s, n) if n != 0 => { if self.adts[d as usize].repr & crate::attr::RECV == 0 { self.no_recv(tk, t); } self.tylist[s as usize] }
+                        Tk::Param(_) => self.no_recv(tk, t),
+                        _ => fail(tk, format!("invalid `self` parameter type: `{}`", self.tyname(t))),
+                    }
+                };
+            }
+        }
+    }
+    fn no_recv(&self, tk: u32, t: Ty) -> ! { fail(tk, format!("`{}` cannot be used as the type of `self` without the `arbitrary_self_types` feature", self.tyname(t))) }
     pub fn check_dyns(&self) {
         let mut l = { let mut u = self.dynuse.lock().unwrap(); if u.1.is_empty() { u.0 = true; } std::mem::take(&mut u.1) };
         if !self.has_dyn() { return; }
@@ -239,7 +254,11 @@ impl G {
         let b = self.dyn_ref(me, me).unwrap();
         let tr = self.fns[f as usize].tr - 1;
         let args = self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]);
-        match self.slots(b).iter().position(|s| *s == Slot::Fn(f, args)) { Some(i) => i as u32 + 3, None => fail(self.fns[f as usize].sig, format!("the method `{}` cannot be invoked on a trait object", self.name(self.fns[f as usize].name))) }
+        // The one place that says how a receiver travels: a pointer as its first word, which is the thin pointer to the value; a struct around one by address, where
+        // the first word is that pointer too. It changes if small structs ever travel in registers.
+        let me = self.tylist[self.fns[f as usize].params as usize];
+        let held = if mods(me) == 0 && me != t::PARAM0 { crate::cg::AGGR } else { 0 };
+        match self.slots(b).iter().position(|s| *s == Slot::Fn(f, args)) { Some(i) => held | (i as u32 + 3), None => fail(self.fns[f as usize].sig, format!("the method `{}` cannot be invoked on a trait object", self.name(self.fns[f as usize].name))) }
     }
     /// How `dyn` type `t` can be called: as `callable`.
     #[cold]
@@ -439,6 +458,123 @@ impl Fx<'_> {
         let l = self.tuple(&[f, o]);
         let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
         Some(E::new(w, F(p, v)))
+    }
+    /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn odd_method(&mut self, c: Ty, adj: u32, name: u32, nt: u32) -> Option<(usize, Ty)> {
+        let g = self.g;
+        let want = if adj == 0 { c } else { self.ptr_to(c, adj) };
+        // What `Self` may be: whatever `c` is around.
+        let mut l = vec![c];
+        while let Some(t) = self.within_ptr(*l.last().unwrap()) { l.push(t); }
+        for own in [true, false] { for &x in &l {
+            if self.is_var(x) { continue; }
+            let mut hit = None;
+            if own {
+                let Some(a) = (if mods(x) == 0 { self.adt_of(x) } else { None }) else { continue };
+                let mut f = self.assoc(g.adts[a as usize].ty, name);
+                if dk(f) == d::CANDS { f = self.pick(f, x, nt); }
+                if dk(f) == d::FN && self.usable(f) { hit = Some(di(f)); }
+            } else {
+                for env in [true, false] {
+                    let mut i = g.tsym.raw_get(name);
+                    while i != 0 && hit.is_none() {
+                        let it = g.titems[i as usize - 1];
+                        i = it.next;
+                        if dk(it.def) != d::FN { continue; }
+                        let f = &g.fns[di(it.def)];
+                        if f.has_self && g.odd_self(f) && self.takes(f, want, x) && self.applies(it.tr, x, env) { hit = Some(di(it.def)); }
+                    }
+                }
+            }
+            if let Some(f) = hit { let y = &g.fns[f]; if y.has_self && g.odd_self(y) && (!own || self.takes(y, want, x)) { return Some((f, x)); } }
+        } }
+        None
+    }
+    /// What a pointer, or a struct around one, points to.
+    fn within_ptr(&self, t: Ty) -> Option<Ty> {
+        let t = self.sh(t);
+        if mods(t) != 0 { return Some(self.sh(self.der(t).1)); }
+        match self.lk(t) { Lt::App(_, s, n) if n != 0 => Some(self.sh(self.telem(t, s, 0))), _ => None }
+    }
+    /// Is `want` the type of `self` of method `f`, if `Self` is `x`?
+    fn takes(&mut self, f: &Func, want: Ty, x: Ty) -> bool {
+        let (mut p, mut w) = (self.g.tylist[f.params as usize], want);
+        loop {
+            w = self.sh(w);
+            if p == f.self_ty { return self.same(w, x) == 2; }
+            if mods(p) != 0 { if mods(w) == 0 || self.g.deref(p).0 != self.der(w).0 { return false; } (p, w) = (self.g.deref(p).1, self.der(w).1); continue; }
+            match (self.g.tys[p as usize], if mods(w) == 0 { self.lk(w) } else { Lt::Var }) { (Tk::App(d, s, _), Lt::App(e, ..)) if d == e => (p, w) = (self.g.tylist[s as usize], self.within_ptr(w).unwrap()), _ => return false }
+        }
+    }
+    /// The call of method `f` of type `x`, found by `odd_method`, with `e` as `self`.
+    #[cold]
+    pub(super) fn odd_call(&mut self, f: usize, x: Ty, e: E, nt: u32) -> E {
+        let fun = &self.g.fns[f];
+        if fun.vis != 0 { self.see_sig(f, nt); }
+        let gv = if fun.of_trait().is_some() { self.fresh_on(x, fun.np as u32) } else if fun.np != 0 { self.callee_args(fun, x).0 } else { self.no_targs(nt); 0 };
+        if fun.np != 0 { self.bind_targs(nt, fun, gv); }
+        let pt = self.g.tylist[fun.params as usize];
+        let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
+        let e = self.coerce(e, pt);
+        let base = self.args.len();
+        if self.cls(pt) == Cls::Agg { let d = self.memlocal(pt); self.put(d, e); self.push_mem(d.p, pt); } else { let e = self.rv(e); self.push_arg(e); }
+        self.call(f, base, 1, ND, gv, NONE)
+    }
+    /// Is `t` a struct with an impl of `CoerceUnsized`?
+    #[inline]
+    pub(super) fn convertible(&self, t: Ty) -> bool { let t = self.sh(t); mods(t) == 0 && t >= t::NPRIM && matches!(self.lk(t), Lt::App(d, ..) if self.g.adts[d as usize].repr & crate::attr::COERCE != 0) }
+    /// Are both the same struct, one with an impl of `CoerceUnsized`, and does `f` have to change to become `w`?
+    #[inline]
+    pub(super) fn coerces(&mut self, w: Ty, f: Ty) -> bool {
+        let (Lt::App(d, ..), Lt::App(x, ..)) = (self.lk(w), self.lk(f)) else { return false };
+        d == x && self.g.adts[d as usize].repr & crate::attr::COERCE != 0 && self.differs(w, f)
+    }
+    /// Is there a pointer in `f` that gets other metadata where it is to become `w`?
+    #[cold]
+    #[inline(never)]
+    fn differs(&mut self, w: Ty, f: Ty) -> bool {
+        let (w, f) = (self.sh(w), self.sh(f));
+        if mods(w) != 0 && mods(f) != 0 {
+            let (w, f) = (self.der(w).1, self.der(f).1);
+            let (w, f) = (self.sh(w), self.sh(f));
+            if self.dynamic(w) { return w != f && !self.is_var(f) && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _), Lt::Dyn(y, _)) if x == y); }
+            return mods(w) == 0 && mods(f) == 0 && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..))) || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y && self.g.adts[x as usize].tail != t::UNIT) && self.shrinks(w, f));
+        }
+        if mods(w) | mods(f) != 0 { return false; }
+        let (Lt::App(d, ..), Lt::App(x, ..)) = (self.lk(w), self.lk(f)) else { return false };
+        if d != x || self.g.adts[d as usize].repr & crate::attr::COERCE == 0 { return false; }
+        self.pairs(d, w, f).iter().any(|&(_, w, f)| self.differs(w, f))
+    }
+    /// The fields of struct `d` with their types in `w` and in `f`.
+    fn pairs(&mut self, d: u32, w: Ty, f: Ty) -> Vec<(u32, Ty, Ty)> {
+        let g = self.g;
+        let a = &g.adts[d as usize];
+        let (gw, gf) = (self.app_args(w), self.app_args(f));
+        (a.fields..a.fields + a.nfields).map(|i| { let t = g.fields[i as usize].ty; let w = self.inst(t, gw); (i, w, self.inst(t, gf)) }).collect()
+    }
+    /// The struct `e` as one of type `w`: its fields, of which one is coerced. See `coerces`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn coerce_struct(&mut self, e: E, w: Ty, f: Ty) -> E {
+        let Lt::App(d, ..) = self.lk(f) else { unreachable!() };
+        // Moved as a whole; what the copy holds is dropped by the new owner.
+        let (from, to) = (self.memlocal(f), self.memlocal(w));
+        self.put(from, e);
+        let mut one = false;
+        for (i, tw, tf) in self.pairs(d, w, f) {
+            let (_, p, o) = self.fplace1(f, from.p, from.off, i);
+            let x = E::new(tf, L(p, o));
+            let x = if self.differs(tw, tf) {
+                if one { self.err(format!("mismatched types: expected `{}`, found `{}`", self.tn(w), self.tn(f))); }
+                one = true;
+                self.coerce(x, tw)
+            } else if self.adt_of(tf).is_some_and(|a| self.g.lang[La::PHANTOM as usize] == a) { continue } else { self.must(tw, tf); x };
+            let (_, p, o) = self.fplace1(w, to.p, to.off, i);
+            self.put(Dst { p, off: o }, x);
+        }
+        E::new(w, M(to.p, to.off))
     }
     /// The body of fn `f` of a trait with `Self` as an object, for those who need its address: calls the fn through the vtable.
     #[cold]

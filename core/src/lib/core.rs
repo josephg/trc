@@ -45,6 +45,16 @@ pub mod ops {
         impl<T> IndexMut<$t> for [T] { #[inline] fn index_mut(&mut self, $r: $t) -> &mut [T] { &mut self[$i] } }
     )* } }
     index! { Range<usize>, r => r.start..r.end; RangeTo<usize>, r => ..r.end; RangeFrom<usize>, r => r.start..; RangeInclusive<usize>, r => r.start + r.exhausted as usize..=r.end; RangeToInclusive<usize>, r => ..=r.end; RangeFull, _r => ..; }
+    #[lang = "coerce_unsized"] pub trait CoerceUnsized<T: ?Sized> {}
+    #[lang = "dispatch_from_dyn"] pub trait DispatchFromDyn<T> {}
+    impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a mut U> for &'a mut T {} impl<'a, 'b: 'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a U> for &'b mut T {}
+    impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<*mut U> for &'a mut T {} impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<*const U> for &'a mut T {}
+    impl<'a, 'b: 'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a U> for &'b T {} impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<*const U> for &'a T {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<*mut U> for *mut T {} impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<*const U> for *mut T {} impl<T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<*const U> for *const T {}
+    #[lang = "legacy_receiver"] pub trait LegacyReceiver {} impl<T: ?Sized> LegacyReceiver for &T {} impl<T: ?Sized> LegacyReceiver for &mut T {}
+    impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<&'a U> for &'a T {} impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<&'a mut U> for &'a mut T {}
+    impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<*const U> for *const T {} impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<*mut U> for *mut T {}
+    use super::marker::Unsize;
     #[lang = "deref"] pub trait Deref { type Target: ?Sized; fn deref(&self) -> &Self::Target; }
     #[lang = "deref_mut"] pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
     impl<T: ?Sized> Deref for &T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
@@ -440,6 +450,7 @@ pub mod intrinsics {
 pub mod marker {
     #[lang = "sized"] pub trait Sized {}
     #[lang = "copy"] pub trait Copy: Clone {}
+    #[lang = "unsize"] pub trait Unsize<T: ?Sized> {}
     #[lang = "send"] pub unsafe auto trait Send {}
     impl<T: ?Sized> !Send for *const T {} impl<T: ?Sized> !Send for *mut T {}
     unsafe impl<T: Sync + ?Sized> Send for &T {}
@@ -513,6 +524,7 @@ pub mod mem {
     }
 }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
+#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _>::__of(&mut { $value }) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
@@ -624,6 +636,7 @@ pub mod ptr {
         #[inline] pub const unsafe fn read(self) -> T { self.pointer.read() }
         #[inline] pub const unsafe fn write(self, val: T) { self.as_ptr().write(val) }
     }
+    impl<T: ?Sized + super::marker::Unsize<U>, U: ?Sized> super::ops::CoerceUnsized<NonNull<U>> for NonNull<T> {} impl<T: ?Sized + super::marker::Unsize<U>, U: ?Sized> super::ops::DispatchFromDyn<NonNull<U>> for NonNull<T> {}
     impl<T: ?Sized> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
     impl<T: ?Sized> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
@@ -644,27 +657,31 @@ pub mod panic {
     }
 }
 pub mod cell {
-    #[lang = "unsafe_cell"] #[repr(transparent)] pub struct UnsafeCell<T> { value: T }
-    impl<T> !Sync for UnsafeCell<T> {}
-    impl<T> UnsafeCell<T> {
-        #[inline] pub const fn new(value: T) -> UnsafeCell<T> { UnsafeCell { value } }
-        #[inline] pub const fn into_inner(self) -> T { self.value }
+    #[lang = "unsafe_cell"] #[repr(transparent)] pub struct UnsafeCell<T: ?Sized> { value: T }
+    impl<T: ?Sized> !Sync for UnsafeCell<T> {}
+    impl<T> UnsafeCell<T> { #[inline] pub const fn new(value: T) -> UnsafeCell<T> { UnsafeCell { value } } #[inline] pub const fn into_inner(self) -> T { self.value } }
+    impl<T: ?Sized> UnsafeCell<T> {
         #[inline] pub const fn get(&self) -> *mut T { self as *const UnsafeCell<T> as *const T as *mut T }
         #[inline] pub const fn get_mut(&mut self) -> &mut T { &mut self.value }
         #[inline] pub const fn raw_get(this: *const Self) -> *mut T { this as *const T as *mut T }
     }
     impl<T: Default> Default for UnsafeCell<T> { fn default() -> Self { UnsafeCell::new(T::default()) } }
     impl<T> From<T> for UnsafeCell<T> { fn from(t: T) -> Self { UnsafeCell::new(t) } }
-    #[repr(transparent)] pub struct Cell<T> { value: UnsafeCell<T> }
+    impl<T: super::ops::CoerceUnsized<U>, U> super::ops::CoerceUnsized<UnsafeCell<U>> for UnsafeCell<T> {}
+    impl<T: super::ops::CoerceUnsized<U>, U> super::ops::CoerceUnsized<Cell<U>> for Cell<T> {}
+    #[repr(transparent)] pub struct Cell<T: ?Sized> { value: UnsafeCell<T> }
+    impl<T: ?Sized> Cell<T> {
+        #[inline] pub const fn as_ptr(&self) -> *mut T { self.value.get() }
+        #[inline] pub const fn get_mut(&mut self) -> &mut T { self.value.get_mut() }
+        #[inline] pub const fn from_mut(t: &mut T) -> &Cell<T> { unsafe { &*(t as *mut T as *const Cell<T>) } }
+    }
+    impl<T> Cell<[T]> { pub const fn as_slice_of_cells(&self) -> &[Cell<T>] { unsafe { &*(self as *const Cell<[T]> as *const [Cell<T>]) } } }
     impl<T> Cell<T> {
         #[inline] pub const fn new(value: T) -> Cell<T> { Cell { value: UnsafeCell::new(value) } }
         #[inline] pub fn set(&self, val: T) { self.replace(val); }
         #[inline] pub fn swap(&self, other: &Cell<T>) { if self.as_ptr() != other.as_ptr() { unsafe { super::ptr::swap(self.as_ptr(), other.as_ptr()) } } }
         #[inline] pub const fn replace(&self, val: T) -> T { unsafe { super::ptr::replace(self.as_ptr(), val) } }
         #[inline] pub const fn into_inner(self) -> T { self.value.into_inner() }
-        #[inline] pub const fn as_ptr(&self) -> *mut T { self.value.get() }
-        #[inline] pub const fn get_mut(&mut self) -> &mut T { self.value.get_mut() }
-        #[inline] pub const fn from_mut(t: &mut T) -> &Cell<T> { unsafe { &*(t as *mut T as *const Cell<T>) } }
         #[inline] pub fn take(&self) -> T where T: Default { self.replace(T::default()) }
     }
     impl<T: Copy> Cell<T> { #[inline] pub const fn get(&self) -> T { unsafe { *self.as_ptr() } } #[inline] pub fn update<F: FnOnce(T) -> T>(&self, f: F) { self.set(f(self.get())); } }
@@ -676,6 +693,45 @@ pub mod cell {
     impl<T: Copy + Ord> Ord for Cell<T> { fn cmp(&self, o: &Self) -> super::cmp::Ordering { self.get().cmp(&o.get()) } }
     impl<T: Copy + super::fmt::Debug> super::fmt::Debug for Cell<T> {}
     impl<T> From<T> for Cell<T> { fn from(t: T) -> Self { Cell::new(t) } }
+}
+pub mod pin {
+    use super::{cmp::Ordering, hash::{Hash, Hasher}, marker::Unpin, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn}};
+    #[lang = "pin"] #[repr(transparent)] #[derive(Copy, Clone)] pub struct Pin<Ptr> { pointer: Ptr }
+    impl<Ptr: Deref, Q: Deref> PartialEq<Pin<Q>> for Pin<Ptr> where Ptr::Target: PartialEq<Q::Target> { fn eq(&self, o: &Pin<Q>) -> bool { Ptr::Target::eq(self, o) } }
+    impl<Ptr: Deref> Eq for Pin<Ptr> where Ptr::Target: Eq {}
+    impl<Ptr: Deref, Q: Deref> PartialOrd<Pin<Q>> for Pin<Ptr> where Ptr::Target: PartialOrd<Q::Target> { fn partial_cmp(&self, o: &Pin<Q>) -> Option<Ordering> { Ptr::Target::partial_cmp(self, o) } }
+    impl<Ptr: Deref> Ord for Pin<Ptr> where Ptr::Target: Ord { fn cmp(&self, o: &Self) -> Ordering { Ptr::Target::cmp(self, o) } }
+    impl<Ptr: Deref> Hash for Pin<Ptr> where Ptr::Target: Hash { fn hash<H: Hasher>(&self, state: &mut H) { Ptr::Target::hash(self, state) } }
+    impl<Ptr: Deref> Pin<Ptr> where Ptr::Target: Unpin {
+        #[inline(always)] pub const fn new(pointer: Ptr) -> Pin<Ptr> { Pin { pointer } }
+        #[inline(always)] pub const fn into_inner(pin: Pin<Ptr>) -> Ptr { pin.pointer }
+    }
+    impl<Ptr: Deref> Pin<Ptr> {
+        #[inline(always)] pub const unsafe fn new_unchecked(pointer: Ptr) -> Pin<Ptr> { Pin { pointer } }
+        #[inline(always)] pub fn as_ref(&self) -> Pin<&Ptr::Target> { Pin { pointer: &*self.pointer } }
+        #[inline(always)] pub const unsafe fn into_inner_unchecked(pin: Pin<Ptr>) -> Ptr { pin.pointer }
+    }
+    impl<Ptr: DerefMut> Pin<Ptr> {
+        #[inline(always)] pub fn as_mut(&mut self) -> Pin<&mut Ptr::Target> { Pin { pointer: &mut *self.pointer } }
+        #[inline(always)] pub fn set(&mut self, value: Ptr::Target) where Ptr::Target: Sized { *(self.pointer) = value; }
+    }
+    impl<'a, T: ?Sized> Pin<&'a T> {
+        pub unsafe fn map_unchecked<U: ?Sized, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&'a U> { let p = &*self.pointer; let q = func(p); Pin { pointer: q } }
+        #[inline(always)] pub const fn get_ref(self) -> &'a T { self.pointer }
+    }
+    impl<'a, T: ?Sized> Pin<&'a mut T> {
+        #[doc(hidden)] #[inline(always)] pub const fn __of(pointer: &'a mut T) -> Self { Pin { pointer } }
+        #[inline(always)] pub const fn into_ref(self) -> Pin<&'a T> { Pin { pointer: self.pointer } }
+        #[inline(always)] pub const fn get_mut(self) -> &'a mut T where T: Unpin { self.pointer }
+        #[inline(always)] pub const unsafe fn get_unchecked_mut(self) -> &'a mut T { self.pointer }
+        pub unsafe fn map_unchecked_mut<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(self, func: F) -> Pin<&'a mut U> { let p = Pin::get_unchecked_mut(self); let q = func(p); Pin { pointer: q } }
+    }
+    impl<Ptr: Deref> Deref for Pin<Ptr> { type Target = Ptr::Target; fn deref(&self) -> &Ptr::Target { &*self.pointer } }
+    impl<Ptr: DerefMut> DerefMut for Pin<Ptr> where Ptr::Target: Unpin { fn deref_mut(&mut self) -> &mut Ptr::Target { &mut *self.pointer } }
+    impl<Ptr: super::ops::LegacyReceiver> super::ops::LegacyReceiver for Pin<Ptr> {}
+    impl<Ptr: CoerceUnsized<U>, U> CoerceUnsized<Pin<U>> for Pin<Ptr> {}
+    impl<Ptr: DispatchFromDyn<U>, U> DispatchFromDyn<Pin<U>> for Pin<Ptr> {}
+    pub use crate::__pin as pin;
 }
 pub mod option {
     use self::Option::*;
