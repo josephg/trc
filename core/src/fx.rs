@@ -2166,7 +2166,7 @@ impl<'g> Fx<'g> {
                 if DR { self.d.extm = ext; }
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
-                if self.cmode && m { self.cmut = true; }
+                if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
                 let v = self.addr_of(e);
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
