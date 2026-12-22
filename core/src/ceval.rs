@@ -122,7 +122,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             }
             continue;
         }
-        if t < t::NPRIM || ob.relocs.is_empty() { continue; }
+        if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) { continue; }
         if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
         for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
