@@ -673,7 +673,8 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     }
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
-    *g.dr.get_mut() = true;
+    // Those of core only drop what they hold: nothing to do as long as no other type has a `Drop`, and no reason to track moves.
+    if !g.in_core(im.module) { *g.dr.get_mut() = true; }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {

@@ -675,11 +675,14 @@ impl G {
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         match what as u8 {
             intr::ALIGN => self.layout(t).align as i64,
-            intr::NEEDS_DROP => self.needs_drop(t) as i64,
+            intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(l[0]), self.tyname(l[1]))); } 0 }
             _ => self.layout(t).size as i64,
         }
     }
+    /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
+    #[cold]
+    fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
