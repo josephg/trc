@@ -547,7 +547,7 @@ pub fn link(g: &G, fx: &mut Fx) {
     let mut dummy = 0;
     for f in fns {
         let x = g.fns[f as usize];
-        if x.np != 0 || x.opaques != 0 || !g.tylist.slice(x.params as usize, x.nparams as usize).iter().chain([&x.ret]).any(|t| *t != NONE && t & LOCAL == 0 && g.hasj(*t)) { continue; }
+        if x.np != 0 || x.opaques != 0 || !g.tylist.slice(x.params as usize, x.nparams as usize).iter().chain([&x.ret]).any(|t| *t != NONE && t & LOCAL == 0 && g.hasj(*t) && { let mut l = vec![]; g.opaques_in(*t, 0, &mut |o| g.atys[o as usize].al != 0, &mut l); !l.is_empty() }) { continue; }
         if dummy == 0 { dummy = g.atys.extend(&[AType { name: 0, tr: OPAQUE | NOFN, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false, al: DEF | NOFN }]) + 1; }
         g.fns.at(f as usize).opaques = dummy;
     }
