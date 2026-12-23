@@ -278,6 +278,7 @@ impl Fx<'_> {
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
         if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E::new(to, S(self.e1(op::CAST, to, a, from))); }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
+        if mods(from) | mods(to) == 0 && from >= t::NPRIM && to >= t::NPRIM && self.coerces(to, from) { return self.coerce_struct(e, to, from); }
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];

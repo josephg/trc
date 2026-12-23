@@ -1,7 +1,7 @@
 //! Global program tables: types, items, names. Written in serial phases (or under `lock`), then
 //! read lock-free by the body workers.
 use crate::{attr, ir::wrap, layout::{self, *}, lex::*, mac::*, util::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::Mutex;
@@ -124,7 +124,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" }
+  TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
 pub const ADOPTED: [(La, u32); 6] = [(La::TCOPY, COPY), (La::TCLONE, CLONE), (La::TDROP, DROP), (La::TFNONCE, FNONCE), (La::TFNMUT, FNMUT), (La::TFN, FN)];
 /// The place of `Default` in there.
@@ -132,6 +132,8 @@ pub const DEFAULT: u32 = 5;
 /// Derives other than of `Copy` and `Clone`: bits of `Adt::der`.
 pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("PartialOrd", La::PARTIAL_ORD), ("Ord", La::ORD), ("Hash", La::HASH), ("Default", La::DEFAULT), ("Debug", La::DEBUG)];
 pub const IMPLF: u32 = 1 << 31;
+/// In `patsym`: the name of a method with an unusual `self`, see `G::odd_self`.
+pub const ODD: u8 = 4;
 /// In `AType::tr`.
 pub const OPAQUE: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
@@ -326,6 +328,8 @@ pub struct G {
     pub kmap: Ids,
     pub klock: Mutex<()>,
     /// The IR of `const fn`s that constants have called.
+    /// Endless recursion was found: no more instances.
+    pub halt: std::sync::atomic::AtomicBool,
     pub cbodies: Mutex<std::collections::HashMap<u32, usize>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
@@ -366,6 +370,8 @@ pub struct G {
     pub names: Phase<Names>,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2 = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<u8>,
+    /// Types written after `self:` that are not `Self` or a reference to it: token, type, `Self`.
+    pub odds: Mutex<Vec<(u32, Ty, Ty)>>,
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
@@ -695,13 +701,44 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
         self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
-            if depth > 128.max(self.mac.limit.load(Relaxed)) { fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+            if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
             self.inst_depth(i as usize).store(depth + 1, Release);
+            if i >= 1 << 14 && (i as usize).is_power_of_two() { self.exploding(i as usize); }
             i as u32
         })
+    }
+    /// Endless recursion that branches fills the memory long before it is deep. It is there if one fn makes up much of the instances and its
+    /// arguments are in each other, level after level.
+    #[cold]
+    #[inline(never)]
+    fn exploding(&self, n: usize) {
+        if self.mac.limit.load(Relaxed) > 128 { return; }
+        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
+        for i in (0..n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
+            let t = t & BASE;
+            if t < t::NPRIM || t & LOCAL != 0 { return 0; }
+            if let Some(n) = memo.get(&t) { return *n; }
+            let below = match g.tys[t as usize] {
+                Tk::Tuple(a, n) | Tk::App(_, a, n) => (a..a + n).map(|i| levels(g, g.tylist[i as usize], on, memo)).max().unwrap_or(0),
+                Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::Closure(_, e) | Tk::FnDef(_, e) | Tk::FnPtr(e) => levels(g, e, on, memo),
+                _ => 0,
+            };
+            let r = below + on.contains(&t) as u32;
+            memo.insert(t, r);
+            r
+        }
+        let mut by: Vec<_> = by.into_iter().collect();
+        by.sort_unstable_by_key(|x| x.0);
+        for (f, l) in by {
+            if l.len() < n / 16 { continue; }
+            let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
+            let mut memo = HashMap::new();
+            if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
+        }
     }
     /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it before.
     fn inst_depth(&self, i: usize) -> &AtomicU32 { unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.raw().add(i)).depth) } }
@@ -821,6 +858,8 @@ impl G {
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
+    /// Is the type of `self` other than `Self`, `&Self` and `&mut Self`?
+    pub fn odd_self(&self, f: &Func) -> bool { let t = self.tylist[f.params as usize]; t != f.self_ty && (mods(t) == 0 || self.deref(t).1 != f.self_ty) }
     /// The type under which the inherent items of `t`, which only core has if it is not nominal, are entered.
     pub fn owner(&self, t: Ty) -> Ty {
         if mods(t) != 0 { return if self.deref(t).0 == CPTR { t::PARAM0 } else { t::PARAM0 + 1 }; }
@@ -1237,7 +1276,7 @@ impl G {
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
-        if self.virt(tr, args) { r.im = VIRT; return r; }
+        if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) { r.im = VIRT; return r; }
         for h in [h, ANY] {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {

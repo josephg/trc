@@ -92,7 +92,10 @@ Each is mergeable, with tests against rustc on all three targets.
    - `dyn Fn*`: slot 3 takes the address of the value, calls it and drops it (`FONCE`); slot 4 serves `FnMut` and `Fn`. Closures with captures go in directly, all other callables through a shim (`FSHIM`).
    - Size, alignment and drop of a type that ends in an object are fns of the instance (`with_meta`), called with the metadata.
    - Which traits have objects is checked where the text names the type, once per shape, as soon as the signatures are known (`check_shape`).
-4. `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, `self: Box<Self>` and by value.
+4. `Unsize`, `CoerceUnsized`, `DispatchFromDyn`, other types of `self`. **Built**, but for by-value `self`, which waits for `Box<dyn FnOnce()>`:
+   - A bit in `Adt.repr` (`COERCE`) says that a struct has an impl of `CoerceUnsized`; then two of its instances are compared field by field (`differs`), so the impl's bounds need not be solved in bodies.
+   - `T: Unsize<U>` as a bound is answered by `G::unsizes`, for known types only. Missing: a coercion that rests on such a bound of a parameter.
+   - Types of `self` other than `Self`, `&Self`, `&mut Self` are rare: a bit in the name table (`ODD`) sends calls of such methods to `probe`. A struct as receiver is an address, the vtable is the second word there (`cg::AGGR`).
 5. `Box<dyn A>` and then `fmt`, as far as real files of core need it.
 
 ## Risks

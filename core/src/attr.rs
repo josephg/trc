@@ -276,6 +276,10 @@ pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
 /// integer type for the discriminant, or 0.
 pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64; /// Not from an attribute: it is a union.
 pub const UNION: u32 = 128;
+/// Nor is this: there is an impl of `CoerceUnsized` for it.
+pub const COERCE: u32 = 256;
+/// One of `LegacyReceiver`.
+pub const RECV: u32 = 512;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
