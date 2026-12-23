@@ -96,6 +96,8 @@ pub mod d {
 }
 pub fn mkdef(k: u32, i: u32) -> Def { k << 28 | i }
 pub fn dk(x: Def) -> u32 { x >> 28 }
+/// What `Name {` means where `Name` is type `td` and value `vd`: types count, and variants are both.
+pub fn braced(td: Def, vd: Def) -> Def { if dk(td) == d::VARIANT || dk(vd) == d::VARIANT && td != 0 { td } else { vd } }
 pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 
 #[derive(Clone, Copy)]
@@ -1845,7 +1847,7 @@ impl G {
     }
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
-        let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
+        let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
         if own(m).0 != 0 { return false; }
         // Mostly there is one: `use super::*`.
         let one = self.globs[self.modules[m as usize].globs as usize - 1];
@@ -1898,7 +1900,8 @@ impl G {
                 let gv = if VIS { self.narrower(cv, gb.vis) } else { 0 };
                 let (own, tm) = if dk(gb.target) == d::MOD { (di(gb.target) as u32, di(gb.target) as u32) } else { (TYOWN | di(gb.target) as u32, NONE) };
                 let e = self.names.get(own, sym);
-                let (r, v) = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
+                // Variants are also types.
+                let (r, v) = if ns == 0 && tm != NONE { (e.ty, e.tvis) } else { (e.val, e.vvis) };
                 if r != 0 && dk(r) != d::IMPORT && (tm == NONE && dk(r) == d::VARIANT || tm != NONE && self.is_visible(v, m)) {
                     if !VIS { if found == 0 { found = r; } continue; }
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });

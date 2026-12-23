@@ -3579,8 +3579,6 @@ impl<'g> Fx<'g> {
         self.pty = NONE; self.targs.clear();
         if self.t() != k::PATH || t == k::LT || t == k::SHL {
             if t & 63 == k::IDENT { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } if let Some((t, c)) = self.cpar(sym) { return P::Par(t, c); } let v = self.scoped(self.module, sym, 1);
-                // `Name { .. }` is a type's or a variant's: a type with that name declared or imported here comes before a variant from a glob.
-                if dk(v) == d::VARIANT && self.t() & 63 == k::LC { let e = self.g.names.get(self.module, sym); if e.ty != 0 && dk(e.ty) != d::IMPORT && e.val == 0 { return P::Def(e.ty, 0); } }
                 return P::Def(if v == 0 || self.t() & 63 == k::LC { self.scoped(self.module, sym, 0) } else { 0 }, v); }
             if sym == s::SELF { let v = self.var_at(start, sym); if v != 0 { return P::Var(v - 1); } fail(start, "`self` is not available here"); }
             if sym == s::SELFTY && self.self_ty != NONE { let ty = self.self_ty; if mods(ty) != 0 { fail(start, "expected value"); } let ty = di(self.tdef(ty)) as u32; let c = if let Tk::Struct(a) = self.g.tys[ty as usize] { if self.g.adts[a as usize].kind != 0 { if self.g.adts[a as usize].module != self.module { self.self_ctor(a, start); } mkdef(d::CTOR, a) } else { 0 } } else { 0 }; return P::Def(mkdef(d::TYPE, ty), c); }
@@ -3943,7 +3941,7 @@ impl<'g> Fx<'g> {
         let (td, vd) = def;
         let own = self.pty;
         let nx = self.t() & 63;
-        if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = self.unalias(td); let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
+        if nx == k::LC && !self.nostruct { let end = self.p + (self.t() >> 6) + 1; if self.g.tok(end) == k::EQ { return self.destructure(tk, end); } self.d.ext = ext; let vd = braced(td, vd); if dk(vd) == d::VARIANT { return self.struct_lit(vd, dst, own, want); } let td = self.unalias(td); let own = self.pty; if dk(td) == d::TYPE { return self.struct_lit(td, dst, own, want); } }
         match dk(vd) {
             d::FN => {
                 if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(vd)); }

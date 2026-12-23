@@ -129,8 +129,8 @@ impl Fx<'_> {
                     let v = i.map_or(0, |i| std::mem::replace(&mut self.scope[i], 0));
                     let r = self.path();
                     if let Some(i) = i { self.scope[i] = v; }
-                    self.p = p;
-                    match r { P::Def(_, x) if dk(x) == d::VARIANT => (3, x), _ => return false }
+                    let nx = self.g.tok(std::mem::replace(&mut self.p, p)) & 63;
+                    match r { P::Def(td, vd) => match if nx == k::LC { braced(td, vd) } else { vd } { x if dk(x) == d::VARIANT => (3, x), _ => return false }, _ => return false }
                 }
                 _ => return false,
             };
@@ -264,6 +264,7 @@ impl Fx<'_> {
                 if dk(vd) == d::CONST && matches!(nx, k::LP | k::LC) { fail(start, "expected struct, or tuple struct or variant, found a constant"); }
                 if dk(vd) == d::CONST { return self.const_pat(e, di(vd), fl); }
                 let (e, mode) = self.strip(e, mode);
+                let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT { match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => fail(start, "expected struct pattern") } } else { vd };
                 if !matches!(dk(x), d::VARIANT | d::CTOR) { fail(start, "expected pattern"); }
