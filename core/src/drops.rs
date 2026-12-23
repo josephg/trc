@@ -392,7 +392,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn term(&mut self, end: u32) -> Term { std::mem::replace(&mut self.d.term, Term { st: self.p, end, cur: 0, close: 0, dot: 0 }) }
     /// An operand is there. Those of `Drops::term` itself, not of what is in it, live in the same scope as its temporaries: what comes last is dropped first.
-    /// That is a call, or what is made of fields or elements, but no operator: there the left operand goes after a temporary of the right one in rustc only.
+    /// That is a call, or what is made of fields or elements; for operators see `left`.
     #[cold]
     #[inline(never)]
     fn sibling(&mut self) {
@@ -415,10 +415,31 @@ impl Fx<'_> {
         }
         if x.cur != NONE && (x.cur..=x.close).contains(&p) {
             while x.cur < p { let t = g.tok(x.cur); let n = x.cur + if opens(t) { t >> 6 } else { 0 } + 1; if n > p { break; } x.cur = n; }
-            if x.cur == p { self.d.tail = self.d.sch.len() as u32; }
+            // It is whole, or is what the method is called on; not the left side of an operator.
+            if x.cur == p && (p == x.close || g.tok(p) & 63 == k::COMMA || matches!(g.tok(p - 1) & 63, k::LP | k::LB | k::LC)) { self.d.tail = self.d.sch.len() as u32; }
         }
         else if x.dot != 0 && (x.dot..x.cur).contains(&p) { self.d.tail = self.d.sch.len() as u32; }
         self.d.term = x;
+    }
+    /// The left operand of the operator before the cursor is there, which binds as `pr` says; it began at `st`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn left(&mut self, st: u32, pr: u8) {
+        let (g, x) = (self.g, self.d.term);
+        // Only brackets may be before it, and nothing behind that binds less.
+        if st < x.st || st > x.st + 32 || (x.st..st).any(|q| g.tok(q) & 63 != k::LP) { return; }
+        let (mut q, mut operand) = (self.p, false);
+        let ends = |t: u32| matches!(t & 63, k::SEMI | k::RC | k::RB | k::COMMA | k::FATARROW | k::ANDAND | k::OROR);
+        loop {
+            let t = g.tok(q);
+            if q >= x.end || ends(t) || operand && t & 63 == k::LC && self.nostruct { break; }
+            // Behind such a bracket nothing may follow that takes it as an operand.
+            if t & 63 == k::RP { q += 1; if q >= x.end || ends(g.tok(q)) || matches!(g.tok(q) & 63, k::RP | k::LC) { continue; } return; }
+            if operand && t < 64 && t != k::LT && matches!(crate::fx::prec(t), 1..) && crate::fx::prec(t) <= pr { return; }
+            operand = opens(t) || matches!(t & 63, k::IDENT | k::INT | k::FLOAT | k::STR | k::GT | k::KW) || t == odd::QUEST;
+            q += if opens(t) { t >> 6 } else { 0 } + 1;
+        }
+        self.d.tail = self.d.sch.len() as u32;
     }
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) || self.coro.out != NONE { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); if self.d.term.st != 0 { self.sibling(); } } }
