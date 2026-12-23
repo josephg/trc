@@ -25,7 +25,7 @@ pub const OVERLAP: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
-    "fundamental", "may_dangle", "needs_allocator", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
+    "fundamental", "ignore", "must_not_suspend", "no_builtins", "no_link", "no_std", "non_exhaustive", "optimize", "pattern_complexity_limit", "move_size_limit", "must_use", "rustc_const_stable",
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
@@ -85,7 +85,9 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
-        "marker" => { if p + 1 != end { malformed(g, p, end); } g.needs(p, crate::mac::MARKER); *r |= OVERLAP; }
+        "marker" => { if p + 1 != end { malformed(g, p, end); } g.needs(p, crate::mac::MARKER); if !lib && !of_trait(g, end) { refuse(g, end, p, "the `marker` attribute can only be used on traits"); } *r |= OVERLAP; }
+        // What a value drops may be gone already: the borrow checker asks.
+        "may_dangle" => if !lib { g.needs(p, crate::mac::EYEPATCH); if !of_drop(g, end) { refuse(g, end, p, "`#[may_dangle]` must be applied to a lifetime or type generic parameter in `Drop` impl"); } }
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "non_exhaustive" => *r |= INERT,
         "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
@@ -100,7 +102,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
             for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
-        "no_std" | "no_core" => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
+        "no_std" | "no_core" if n == "no_std" || lib => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // The one named `prelude`, see `prelude_of`.
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
@@ -507,12 +509,36 @@ pub fn definers(g: &G) -> Vec<u32> {
     let l: Vec<u32> = g.definers.lock().unwrap().iter().filter_map(|q| fn_behind(g, *q)).collect();
     if l.is_empty() { vec![] } else { (g.base.fns..g.fns.len() as u32).filter(|f| l.contains(&g.fns[*f as usize].sig)).collect() }
 }
-/// Where the parameters are of the fn behind the attribute at `p`.
-fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
-    // Out of a `cfg_attr`: to the end of the attribute.
-    loop { match g.tok(p) & 63 { k::RB => break, k::EOF | k::SEMI => return None, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} } p += 1; }
+/// Is what follows the attribute that ends at `p` a trait?
+#[cold]
+fn of_trait(g: &G, mut p: u32) -> bool {
+    p = behind(g, p);
+    loop { match g.tok(p) { t if t == kw(s::TRAIT) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO || t & 63 == k::KW || t == tok(k::IDENT, s::AUTO) => {} _ => return false } p += 1; }
+    // An alias is none.
+    while !matches!(g.tok(p) & 63, k::LC | k::EQ | k::SEMI | k::EOF) { if g.tok(p) == k::LT { p = g.skip_angles(p); } else { p += 1; } }
+    g.tok(p) & 63 == k::LC
+}
+/// Is what ends at `p` an attribute of a lifetime or type in the list of an `impl Drop for`?
+#[cold]
+fn of_drop(g: &G, p: u32) -> bool {
+    let mut p = behind(g, p);
+    if g.tok(p) & 63 != k::LIFE && g.tok(p) & 63 != k::IDENT { return false; }
+    let mut d = 1;
+    while d > 0 { match g.tok(p) & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => p += g.tok(p) >> 6, k::SEMI | k::EOF | k::RC => return false, _ => {} } p += 1; }
+    let mut last = 0;
+    while g.tok(p) & 63 == k::IDENT || g.tok(p) == k::PATH { last = g.tok(p); p += 1; }
+    last == tok(k::IDENT, s::TDROP) && g.tok(p) == kw(s::FOR)
+}
+/// Behind the attribute that ends at `p`, or that has this in a `cfg_attr`, and those after it.
+fn behind(g: &G, mut p: u32) -> u32 {
+    loop { match g.tok(p) & 63 { k::RB => break, k::EOF | k::SEMI => return p, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} } p += 1; }
     p += 1;
     while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB { p += 2 + (g.tok(p + 1) >> 6); }
+    p
+}
+/// Where the parameters are of the fn behind the attribute at `p`.
+fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
+    p = behind(g, p);
     loop { match g.tok(p) { t if t == kw(s::FN) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO => {} t if !matches!(t & 63, k::KW | k::STR) => return None, _ => {} } p += 1; }
     p += 2;
     if g.tok(p) == k::LT { p = g.skip_angles(p); }

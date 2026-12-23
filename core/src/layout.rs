@@ -5,7 +5,7 @@ use crate::{attr, glob::*};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Niche { pub off: u32, pub lg: u32 /* no padding, which would be different in each image */, pub lo: u64, pub hi: u64 }
 /// How an enum says which variant it is, all by number in it. The scalar of `kind` at `off` is `start + (v - from)` for variant `v`, one of the `n` from `from` on; anything else there
-/// means `big`. If `big` is `NONE` it is the discriminant. `wide`: 16 bytes are written, of which 8 tell, but see `BOTH`. `one`: there is no tag, it is always this variant.
+/// means `big`. If `big` is `NONE` it is the discriminant. `wide`: 16 bytes are written, of which 8 tell. `one`: there is no tag, it is always this variant.
 #[derive(Clone, Copy, Debug)]
 pub struct Enc { pub off: u32, pub kind: u8, pub wide: bool, pub big: u32, pub from: u32, pub n: u32, pub start: i64, pub one: u32, /* 0, as there is no padding */ pub z: [u8; 2] }
 /// What is known of a type besides its `Layout`. `un`: it has no values.
@@ -18,17 +18,15 @@ pub struct LxKept { some: u32, un: u32, niche: Niche, pub enc: Enc }
 const _: () = assert!(std::mem::size_of::<Niche>() == 4 + 4 + 8 + 8 && std::mem::size_of::<Enc>() == 5 * 4 + 1 + 1 + 8 + 2 && std::mem::size_of::<LxKept>() == 8 + 24 + 32);
 impl Lx { pub fn keep(&self) -> LxKept { LxKept { some: self.niche.is_some() as u32, un: self.un as u32, niche: self.niche.unwrap_or(Niche { off: 0, lg: 0, lo: 0, hi: 0 }), enc: self.enc } } }
 impl LxKept { pub fn lx(&self) -> Lx { Lx { niche: (self.some != 0).then_some(self.niche), un: self.un != 0, enc: self.enc } } }
-/// In the kind of a tag: it is 0 only if the 8 bytes behind it are too.
-pub const BOTH: u8 = 1 << 5;
 pub const NOENC: Enc = Enc { off: 0, kind: 0, wide: false, big: NONE, from: 0, n: 0, start: 0, one: NONE, z: [0; 2] };
 pub const PLAIN: Lx = Lx { niche: None, un: false, enc: NOENC };
 
 fn mask(lg: u32) -> u128 { u128::MAX >> (128 - (8u32 << lg)) }
 impl Niche {
     fn new(off: u32, lg: u32, lo: u128, hi: u128) -> Option<Niche> { let n = Niche { off, lg, lo: lo as u64, hi: hi as u64 }; if n.spare() == 0 { None } else { Some(n) } }
-    /// Of a number of which all values from `lo` to `hi` are allowed, around zero if `hi` is less. Of one with 16 bytes only that it is not zero is made use of.
-    pub fn within(lg: u32, lo: u128, hi: u128) -> Option<Niche> { if lg == 4 && (lo, hi) != (1, u128::MAX) { None } else { Niche::new(0, lg, lo & mask(lg), hi & mask(lg)) } }
-    /// Of 16 bytes only the lower half is kept: they are tags, whose values are small.
+    /// Of a number of which all values from `lo` to `hi` are allowed, around zero if `hi` is less.
+    pub fn within(lg: u32, lo: u128, hi: u128) -> Option<Niche> { let m = mask(lg); let n = Niche::new(0, lg, lo & m, hi & m)?; if (n.wide(n.lo) & m, n.wide(n.hi) & m) == (lo & m, hi & m) { Some(n).filter(|_| lg < 4 || (lo & m, hi & m) == (1, m)) } else { None } }
+    /// Of 16 bytes only the lower half is kept: they are tags, whose values are small, or anything but 0.
     fn wide(self, x: u64) -> u128 { if self.lg == 4 { x as i64 as i128 as u128 } else { x as u128 } }
     /// How many values are free.
     fn spare(self) -> u128 { self.wide(self.lo).wrapping_sub(self.wide(self.hi)).wrapping_sub(1) & mask(self.lg) }
@@ -220,6 +218,6 @@ fn around(vs: &[&[Part]], repr: u32, of: &mut Vec<u32>) -> Option<(Laid, Lx)> {
         if by + r.size > size { return None; }
         for x in &mut of[*o..*o + vs[i].len()] { *x += by as u32; }
     }
-    let enc = Enc { off: n.off, kind: 8 | n.lg.min(3) as u8 | if n.lg == 4 && start == 0 && to == from { BOTH } else { 0 }, wide: n.lg == 4, big: big as u32, from: from as u32, n: (to - from) as u32 + 1, start: start as i64, one: NONE, z: [0; 2] };
+    let enc = Enc { off: n.off, kind: 8 | n.lg.min(3) as u8 | if (n.lg, start, to) == (4, 0, from) { BOTHW } else { 0 }, wide: n.lg == 4, big: big as u32, from: from as u32, n: (to - from) as u32 + 1, start: start as i64, one: NONE, z: [0; 2] };
     Some((Laid { size, align, niche: left }, Lx { niche: left, un: vs.iter().all(|v| un(v)), enc }))
 }

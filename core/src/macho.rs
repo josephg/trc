@@ -32,7 +32,7 @@ const TELL: usize = 288;
 const AROUND: usize = 112;
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
 /// `fnpos[f]` holds (batch, offset) for compiled functions.
-pub fn link<C: Gen>(g: &G, cgs: &[C], _: &[Batch], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     let fnobjs = std::mem::take(&mut o.fnobjs);
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);

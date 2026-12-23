@@ -319,7 +319,7 @@ impl Cg<X64> {
     }
 }
 impl Emit for Cg<X64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, o, threads) }
+    fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, fnpos, o, threads) }
     const TEMPS: u64 = 0b111 << 8;
     const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0;
@@ -342,6 +342,7 @@ impl Emit for Cg<X64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.rr(W, 0x89, s, d); } }
+    fn or(&mut self, d: u32, s: u32) { self.rr(W, 0x09, s, d); }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
@@ -654,7 +655,6 @@ impl Emit for Cg<X64> {
     }
     fn tail(&mut self, target: u32) { self.e(0xe9, 1); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
     fn unless_flag(&mut self, off: i32) -> usize { self.rm(0, 0x80, 7, RSP, off); self.e(0, 1); self.jcc(EQ); self.code.n - 4 }
-    fn or(&mut self, d: u32, s: u32) { self.rr(wd(11), 0x09, s, d); }
     fn among(&mut self, k: u8, r: u32, v: i64, n: u32) -> u32 {
         if n == 1 { if v == 0 { self.rr(wd(k), 0x85, r, r); } else if v as i32 as i64 == v || k & 3 < 3 { self.alu(7, k, false, r, Src::I(v as i32)); } else { self.movi(B, v); self.alu(7, k, false, r, Src::R(B)); } return EQ; }
         self.mov(A, r);

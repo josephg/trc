@@ -54,6 +54,8 @@ impl Layout {
     pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, align: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
+/// Of the tag of an enum: it is 0 if both words are, `Is::In(.., 0, 1)` or `Is::Out(.., 0, 1)`.
+pub const BOTHW: u8 = 1 << 5;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
 const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
 /// No type may have so many bytes. While the body of a generic fn is checked that is no error: impls by macro for arrays of all lengths are never used.
@@ -272,7 +274,6 @@ impl Obj { /** The address at `off`. */ pub fn reloc(&self, off: usize) -> Optio
 /// Static data object (string, static, promoted constant).
 pub struct Obj { pub bytes: Vec<u8>, pub unset: Vec<(u32, u32)> /* from, to: which of them are not set, in order */, pub relocs: Vec<(u32, u32, u32)> /* off, target obj, addend; in this order */, pub align: u32 /* 0: a static that is not evaluated yet, `own` */, pub cst: bool /* value of a `const` */, pub var: bool /* in a `static`: must be in memory that can be written to */, pub own: u32 /* the static whose value this is, or NONE */ }
 
-pub use crate::layout::BOTH;
 /// What a name stands for, and the modules in which that is visible. Each namespace is one word (`Names::word`).
 #[derive(Clone, Copy)]
 #[repr(C, align(8))]
@@ -1756,10 +1757,12 @@ impl G {
         if mods(t) != 0 { return self.deref(t).0 <= MUTREF; }
         match self.tys[t as usize] {
             Tk::FnPtr(_) => true,
-            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] && self.layout(t).size != 16 || matches!(self.adts[a as usize].thin, 1 | 3) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
+            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] && self.layout(t).size != 16 || matches!(self.adts[a as usize].thin, 1 | 3) && !self.hides(a) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
             _ => false,
         }
     }
+    /// May what is in it be anything, for an enum around it?
+    fn hides(&self, a: u32) -> bool { self.adts[a as usize].repr & attr::UNION != 0 || a == self.lang[La::UNSAFE_CELL as usize] || a == self.lang[La::MAYBE_UNINIT as usize] }
     /// The same for a C fn, where a struct of a fat pointer is one of two words.
     pub fn c_inner(&self, t: Ty) -> Ty { let i = self.inner(t); if self.is_fat(i) && self.target.arch != crate::target::Arch::Wasm32 { t } else { i } }
     /// Is that by the address of a copy? `t` as `inner` gives it.
@@ -1818,14 +1821,13 @@ impl G {
         if e.big == NONE { return Some((e.off, e.kind, wrap(self.disc(v as usize), e.kind), e.wide)); }
         // One that cannot be needs none.
         if i.wrapping_sub(e.from) >= e.n { return None; }
-        Some((e.off, e.kind & !BOTH, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), e.wide))
+        Some((e.off, e.kind & !BOTHW, wrap(e.start.wrapping_add((i - e.from) as i64), e.kind), e.wide))
     }
     /// The variant of an enum of concrete type `t`, by what is at an offset in it: `None` is an address, which is not 0.
     pub fn variant_of(&self, t: Ty, at: impl Fn(u32, u8) -> Option<i64>) -> Option<u32> {
         let (e, a) = (self.enc(t), self.adt(t).unwrap());
         if e.one != NONE { return Some(a.variants + e.one); }
-        let mut x = at(e.off, e.kind);
-        if e.kind & BOTH != 0 { x = x.zip(at(e.off + 8, e.kind)).map(|(a, b)| a | b); }
+        let x = if e.kind & BOTHW == 0 { at(e.off, e.kind) } else { at(e.off, KPTR).and_then(|x| Some(x | at(e.off + 8, KPTR)?)) };
         (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
     }
     fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.align, x.un, x.niche) }
@@ -1957,8 +1959,7 @@ impl G {
             // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A fat pointer has it in its address.
             else if a != 0 && a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)); }
             // An integer or `char` that is not 0.
-            else if a == self.lang[La::NON_ZERO as usize] && l.size == 16 { x.niche = Niche::within(4, 1, u128::MAX); }
-            else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
+            else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size.min(8)) }, |n| Niche { lo: 1, ..n })); }
             else if a == self.lang[La::NANOS as usize] { x.niche = Some(Niche { off: 0, lg: 2, lo: 0, hi: 999_999_999 }); }
             return (self.lay_ok(l.size, l.align), x);
         }

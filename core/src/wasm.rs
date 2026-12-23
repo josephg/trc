@@ -314,6 +314,13 @@ impl Wasm {
         self.op2(if store { S[(k & 3 | (k & FL) >> 2) as usize] } else { L[(k & 7 | (k & FL) >> 1) as usize] }, k & 3); self.leb(off as u32);
     }
     fn load(&mut self, k: u8, a: At) { self.get(a.0); self.mem(false, k, a.1); }
+    /// Loads what tells the variant of an enum; the address is on the stack.
+    fn tag(&mut self, k: u8, off: i32) {
+        if k & BOTHW == 0 { return self.mem(false, k, off); }
+        let l = self.local(I32);
+        self.set(l); self.get(l); self.mem(false, KPTR, off); self.get(l); self.mem(false, KPTR, off + 8); self.num(OR, I64);
+        self.free(l, I32);
+    }
     fn ext(&mut self, k: u8) { match k & 7 { 0 | 1 => { self.i32(if k & 3 == 0 { 0xff } else { 0xffff }); self.op(AND); } 4 => self.op(0xc0), 5 => self.op(0xc1), _ => {} } }
     fn rel(&mut self, target: u32, n: usize) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.code.n += n; }
     fn bl(&mut self, target: u32) { self.op(0x10); self.rel(target, 4); }
@@ -997,7 +1004,7 @@ impl Wasm {
     fn if_variant(&mut self, g: &G, t: Ty, v: u32, a: At) {
         if v == NONE { return; }
         let is = g.is_variant(t, v);
-        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.load(k, (a.0, a.1 + o as i32)); if k & BOTH != 0 { self.load(11, (a.0, a.1 + o as i32 + 8)); self.num(OR, I64); } }
+        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.get(a.0); self.tag(k, a.1 + o as i32); }
         self.says(is); self.op2(IF, 0x40);
     }
     /// Takes the scalar that tells the variant, if one does: is it the one of `is`?
@@ -1013,16 +1020,9 @@ impl Wasm {
     }
     /// Subtracts `v`.
     fn less(&mut self, k: u8, v: i64) { if v != 0 { self.cons(wt(k), v); self.num(SUB, wt(k)); if k & 3 < 2 { self.ext(k & !4); } } }
-    /// Loads what tells the variant of an enum from the address on the stack, see `BOTH`.
-    fn tag_at(&mut self, k: u8, off: i32) {
-        if k & BOTH == 0 { return self.mem(false, k, off); }
-        let l = self.local(I32);
-        self.set(l); self.get(l); self.mem(false, 11, off); self.get(l); self.mem(false, 11, off + 8); self.num(OR, I64);
-        self.free(l, I32);
-    }
     fn on_variant(&mut self, g: &G, b: &Ir, ins: Inst) {
         let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
-        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let at = self.take(b, &[od(ins.a, I32)]); self.tag_at(k, at + o as i32); } else { self.drop1(b, ins.a); }
+        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let at = self.take(b, &[od(ins.a, I32)]); self.tag(k, at + o as i32); } else { self.drop1(b, ins.a); }
         self.says(is);
     }
     /// The discriminant, as an i64.
@@ -1032,7 +1032,7 @@ impl Wasm {
         if g.no_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
         if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
         let at = self.take(b, &[od(ins.a, I32)]);
-        self.tag_at(e.kind, at + e.off as i32);
+        self.tag(e.kind, at + e.off as i32);
         let ty = wt(e.kind);
         if e.big == NONE { if ty == I32 { self.op(if e.kind & 4 != 0 { EXT_S } else { EXT_U }); } return; }
         let l = self.local(ty);

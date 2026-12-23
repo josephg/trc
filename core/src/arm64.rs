@@ -159,7 +159,7 @@ impl Cg<Arm64> {
     }
 }
 impl Emit for Cg<Arm64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, o, threads) }
+    fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, fnpos, o, threads) }
     const TEMPS: u64 = 0b1111 << 9; // x9-x12
     const ARGS: u64 = 0xff; const NARG: usize = 8; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0b111 << 13; // x13-x15
@@ -186,6 +186,7 @@ impl Emit for Cg<Arm64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.w(0xaa0003e0 | d | s << 16); } }
+    fn or(&mut self, d: u32, s: u32) { self.w(0xaa000000 | d | d << 5 | s << 16); }
     /// d = n + imm (n may be SP).
     fn addi(&mut self, d: u32, n: u32, v: i64) {
         let (op, a) = if v < 0 { (0xd1000000, v.unsigned_abs()) } else { (0x91000000u32, v as u64) };
@@ -268,7 +269,6 @@ impl Emit for Cg<Arm64> {
     fn call_reg(&mut self, r: u32) { self.w(0xd63f0000 | r << 5); }
     fn tail(&mut self, target: u32) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.w(0x14000000); }
     fn unless_flag(&mut self, off: i32) -> usize { self.mem(false, 8, A, SP, off); self.w(0x34000000 | A); self.code.n - 4 }
-    fn or(&mut self, d: u32, s: u32) { self.w(rrr(0xaa000000, d, d, s)); }
     fn among(&mut self, k: u8, r: u32, v: i64, n: u32) -> u32 {
         let mut cmp = |r: u32, v: i64| if (0..4096).contains(&v) { self.w(0x7100001f | sf(k) | r << 5 | (v as u32) << 10); } else { self.movi(B, v); self.w(rrr(0x6b00001f | sf(k), 0, r, B)); };
         if n == 1 { cmp(r, v); return EQ; }
