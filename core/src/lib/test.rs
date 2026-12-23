@@ -98,7 +98,7 @@ mod testing {
     impl Tests {
         fn add(name: &'static str, flags: u32, why: &'static str, expected: &'static str, place: &'static str) { unsafe { (*&raw mut T).all.push(One { name, flags, why, expected, place }); } }
         /// Reads the arguments of the program.
-        fn start(n: usize, p: *const *const u8) { unsafe { (*&raw mut T).begin(sys::args(n, p)); } }
+        fn start(n: usize, p: *const *const u8) { #[cfg(unix)] crate::process::__program_begin(); unsafe { (*&raw mut T).begin(sys::args(n, p)); } }
         fn begin(&mut self, args: Vec<&'static [u8]>) {
             let (mut filters, mut skip, mut exact, mut ignored, mut all, mut list, mut free) = (Vec::<&[u8]>::new(), Vec::<&[u8]>::new(), false, false, false, false, false);
             self.color = sys::screen();

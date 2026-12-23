@@ -686,7 +686,8 @@ def one(a, seed):
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
             def end(cmd, env=None):
-                try: x = run(cmd, timeout=20, env=env); return x.returncode, x.stdout
+                # Killed for its use of the processor: it had not ended either.
+                try: x = run(cmd, timeout=20, env=env); return None if x.returncode in (-9, -24, 137, 152) else x.returncode, x.stdout
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
             x, y = end(a.ref + [b + '.ref']), end((a.ref if UNWIND else a.run) + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.

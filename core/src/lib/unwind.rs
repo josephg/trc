@@ -22,7 +22,7 @@ pub mod unwind_ {
     #[cfg(panic = "unwind")] pub use imp::{set_hook, take_hook, PanicHookInfo};
     #[cfg(panic = "unwind")] pub(crate) mod imp {
         use super::*;
-        use crate::{fmt, mem, process, ptr, slice, str, stdio::_eprint, vec::Vec};
+        use crate::{fmt, mem, process, ptr, slice, str, stdio::tell, vec::Vec};
         /// 1: what `raise` sends is caught, at least by the start of the program. 2: a panic aborts, with `-C panic=abort`. Made by the linker. A program that asks has all that is here.
         fn unwinds() -> u32 { 0 }
 
@@ -49,7 +49,7 @@ pub mod unwind_ {
         pub fn panicking() -> bool { unsafe { COUNT != 0 } }
         fn default_hook(i: &PanicHookInfo<'_>) {
             let first = unsafe { !i.force_no_backtrace && !mem::replace(&mut *&raw mut NOTED, true) };
-            _eprint(format_args!("\nthread 'main' panicked at {}:\n{}\n{}", i.location, as_str(i.payload).unwrap_or("Box<dyn Any>"), if first { "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n" } else { "" }));
+            tell(format_args!("\nthread 'main' panicked at {}:\n{}\n{}", i.location, as_str(i.payload).unwrap_or("Box<dyn Any>"), if first { "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n" } else { "" }));
         }
         pub fn set_hook(hook: Hook) {
             if panicking() { panic!("cannot modify the panic hook from a panicking thread"); }
@@ -75,17 +75,17 @@ pub mod unwind_ {
         fn panic_with(p: &mut dyn Payload, location: &'static Location<'static>, can_unwind: bool, force_no_backtrace: bool) -> ! {
             unsafe {
                 COUNT += 1;
-                if IN_HOOK { _eprint(format_args!("panicked at {location}:\n{}\nthread panicked while processing panic. aborting.\n", p.text())); process::abort(); }
+                if IN_HOOK { tell(format_args!("panicked at {location}:\n{}\nthread panicked while processing panic. aborting.\n", p.text())); process::abort(); }
                 IN_HOOK = true;
                 let i = PanicHookInfo { payload: p.get(), location, can_unwind, force_no_backtrace };
                 match &*&raw const HOOK { None => default_hook(&i), Some(h) => h(&i) }
                 IN_HOOK = false;
-                if !can_unwind { _eprint(format_args!("thread caused non-unwinding panic. aborting.\n")); process::abort(); }
+                if !can_unwind { tell(format_args!("thread caused non-unwinding panic. aborting.\n")); process::abort(); }
                 raise(p.take())
             }
         }
         pub fn resume(payload: Box<dyn Any + Send>) -> ! {
-            unsafe { COUNT += 1; if IN_HOOK { _eprint(format_args!("thread panicked while processing panic. aborting.\n")); process::abort(); } }
+            unsafe { COUNT += 1; if IN_HOOK { tell(format_args!("thread panicked while processing panic. aborting.\n")); process::abort(); } }
             raise(payload)
         }
         /// `panic!` with arguments.
@@ -142,12 +142,12 @@ pub mod unwind_ {
             pub unsafe fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize) { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8, i32, usize)>(at(7))(c, r, v) } }
             pub unsafe fn _Unwind_SetIP(c: *mut u8, v: usize) { unsafe { mem::transmute::<usize, unsafe extern "C" fn(*mut u8, usize)>(at(8))(c, v) } }
         }
-        pub(crate) fn fatal(m: &str) -> ! { crate::stdio::_eprint(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
+        pub(crate) fn fatal(m: &str) -> ! { crate::stdio::tell(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
         fn raise(payload: Box<dyn Any + Send>) -> ! {
             match unwinds() { 0 => { if let Some(f) = unsafe { LAST } { f(&*payload); } process::exit(101) } 2 => process::abort(), _ => {} }
             unsafe {
                 let r = _Unwind_RaiseException(Box::into_raw(Box::new(Exception { class: CLASS, cleanup: Some(deleted), private: [0; 2], own: &OWN, payload })));
-                crate::stdio::_eprint(format_args!("fatal runtime error: failed to initiate panic, error {r}, aborting\n"));
+                crate::stdio::tell(format_args!("fatal runtime error: failed to initiate panic, error {r}, aborting\n"));
                 crate::process::abort()
             }
         }
