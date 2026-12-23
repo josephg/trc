@@ -320,7 +320,8 @@ impl<'g> Fx<'g> {
         while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
-        let v = self.addr_of(e);
+        // Both words, also of what may or may not have a size: `S: Index<..> + ?Sized`.
+        let v = if let F(..) = e.v() { e.v() } else { self.addr_of(e) };
         let t0 = self.pos();
         let ns = std::mem::replace(&mut self.nostruct, false);
         let i = self.expr(NONE, ND);

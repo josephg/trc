@@ -137,7 +137,7 @@ pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
     if !r { return None; }
     // A statement that ends with its block.
     let t = g.tok(q);
-    if (t & 63 == k::LC || t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE)) && matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) { return Some(g.skip_stmt(q, end)); }
+    if (t & 63 == k::LC || t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE)) && matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) { let e = g.stmt_end(q); if g.tok(e) == k::SEMI { return Some(e + 1); } if g.tok(e) & 63 == k::RC || g.tok(e - 1) & 63 == k::RC && g.tok(e) != k::COMMA { return Some(e); } }
     // Not beyond the block around it.
     let mut a = q;
     while a < end && !matches!(g.tok(a) & 63, k::RC | k::RP | k::RB | k::NTC) { a += if opens(g.tok(a)) { g.tok(a) >> 6 } else { 0 } + 1; }
@@ -743,8 +743,10 @@ impl<'g> Collect<'g> {
     fn unknown(&mut self, mut q: u32, end: u32) -> bool {
         let g = self.g;
         let (mut local, mut ahead, mut globs) = (vec![], vec![], false);
+        let start = q;
         while q < end {
-            // Imports in the body are not resolved before the items there are known. As if they were around it, for now.
+            if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
+            // Imports in the body, also those behind a call, are not resolved before the items there are known. As if they were around it, for now.
             if g.tok(q) == kw(s::USE) {
                 let x = self.x.as_mut().unwrap();
                 let n = x.uses.len();
@@ -755,6 +757,11 @@ impl<'g> Collect<'g> {
                 while q < end && g.tok(q) != k::SEMI { if g.tok(q) & 63 == k::IDENT { let s = g.tok(q) >> 6; if new.iter().any(|x| x.1 == s) || glob || last { local.push(s); } else { ahead.push(s); } } q += 1; }
                 local.extend(new.iter().map(|x| x.1));
             }
+            if g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push(g.tok(q + 1) >> 6); }
+            q += 1;
+        }
+        q = start;
+        while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
             let sym = g.tok(q) >> 6;
@@ -857,12 +864,20 @@ impl<'g> Collect<'g> {
             if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
         }
     }
-    /// Macros that a `use` in the block at `b` names may make items there.
+    /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
     fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
         for x in l.iter().filter(|x| x.0 == b && x.2 == 0) {
             let mut q = x.1;
             while self.g.tok(q) == k::HASH { q += (self.g.tok(q + 1) >> 6) + 2; }
             if self.g.tok(q) == kw(s::USE) { self.x.as_mut().unwrap().note_use(self.m, q + 1, 0); }
+            // Those that a `macro` in it defines. It is defined once more with the other items.
+            if self.g.tok(q) == kw(s::MACRO) {
+                let (name, open, _) = decl(self.g, q);
+                let m = define(self.g, name, open, HYGIENIC + self.m, self.x.as_ref().unwrap().depth);
+                *self.g.mac.decls.get_mut() = true;
+                let id = self.g.mac.add(Box::leak(Box::new(m)));
+                self.x.as_mut().unwrap().uses.push((self.m, name, mkdef(d::MACRO, id)));
+            }
         }
     }
     fn konst(&mut self, kind: u8) -> (u32, Def) {
@@ -1364,8 +1379,9 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items { names[m.name as usize] = true; any = true; } }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
-    if g.syms.rules.load(Relaxed) { for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) { while p < a.0 {
-        if opens(g.tok(p)) { for q in p + 1..p + (g.tok(p) >> 6) { if g.tok(q) == tok(k::MACID, s::MACRO_RULES) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } } p += g.tok(p) >> 6; }
+    let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
+    if decl_macro || g.syms.rules.load(Relaxed) { for (mut p, a) in chunks.iter().filter_map(|c| Some((c.from.0, c.args?))) { while p < a.0 {
+        if opens(g.tok(p)) { for q in p + 1..p + (g.tok(p) >> 6) { if g.tok(q) == tok(k::MACID, s::MACRO_RULES) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } else if decl_macro && g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q))); } } p += g.tok(p) >> 6; }
         p += 1;
     } } }
     loop {

@@ -578,11 +578,13 @@ impl Skim<'_> {
 }
 
 impl G {
+    /// The end of the statement at `q`, without its `;`.
+    pub fn stmt_end(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.stmt(q) }
     /// The end of the statement at `q`, which is cut out, with its `;`.
     pub fn skip_stmt(&self, q: u32, end: u32) -> u32 {
         // `union U {..}` and the like.
         if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) { return self.skip_item(q); }
-        let e = Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.stmt(q);
+        let e = self.stmt_end(q);
         if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
         if e < end && !matches!(self.tok(e - 1) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
         e
