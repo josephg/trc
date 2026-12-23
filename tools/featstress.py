@@ -195,16 +195,16 @@ fn f@(x: u64) -> u64 { let mut u = U@ { a: x }; let p = P@ { a: 1, b: x, c: 3 };
 'statics': (3000, '''
 static S@: [(u32, &str); 5] = [(#1, "one"), (#2, "two"), (3, "three"), (#3, "x"), (5, "#4")];
 static mut C@: u64 = #5;
-const K@: &[u64] = &[#1, #2, K2@ as u64];
-const K2@: usize = S@.len() * 8 + 3;
-struct N@; impl N@ { const X: u64 = K2@ as u64 ^ #3; const T: [u8; 3] = [1, 2, 3]; }
+const K@: &[u64] = &[#1, #2, LEN@ as u64];
+const LEN@: usize = S@.len() * 8 + 3;
+struct N@; impl N@ { const X: u64 = LEN@ as u64 ^ #3; const T: [u8; 3] = [1, 2, 3]; }
 fn f@(x: u64) -> u64 { let s = &S@[x as usize % S@.len()]; unsafe { C@ ^= x; s.0 as u64 ^ s.1.len() as u64 ^ C@ ^ K@[x as usize % 3] ^ N@::X ^ N@::T[1] as u64 } }'''),
 'const_eval': (1200, '''
 const fn g@(mut n: u64) -> u64 { let mut i = 0; while i < 6 { n = if n % 2 == 0 { n / 2 } else { n.wrapping_mul(3).wrapping_add(#1) }; i += 1; } n }
 const fn t@() -> [u8; 12] { let mut a = [0; 12]; let mut i = 0; while i < 12 { a[i] = (g@(i as u64) % 251) as u8; i += 1; } a }
 static T@: [u8; 12] = t@();
-const N@: u64 = g@(#2) ^ T1@.len() as u64;
-const T1@: [u8; 12] = t@();
+const N@: u64 = g@(#2) ^ TWO@.len() as u64;
+const TWO@: [u8; 12] = t@();
 fn f@(x: u64) -> u64 { T@[x as usize % 12] as u64 ^ N@ ^ const { g@(#3) } }'''),
 'cfg_attributes': (3500, '''
 #[cfg(feature = "a#1")] mod off@ { pub fn x(a: u64) -> u64 { let b = a.foo(1, 2, "x"); b.bar::<u8>()[3].baz } pub struct S { a: u32, b: Vec<String> } }

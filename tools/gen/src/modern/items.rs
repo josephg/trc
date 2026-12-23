@@ -6,8 +6,8 @@ use super::*;
 /// Of each kind per 1000 lines; the kinds in the order of `item`. From the rates of impls, macros, bounds and types in features.rs.
 pub const RATES: [f64; 20] = [
     0.45, // an iterator: struct, impl Iterator, `impl Iterator` as a result
-    0.10, // a container with a type and a constant as parameters: Index, IntoIterator, Extend, FromIterator
-    0.20, // a trait with an associated type, a fn with `where I::Item: ..`
+    0.20, // a container with a type and a constant as parameters: Index, IntoIterator, Extend, FromIterator
+    0.90, // a trait with an associated type, a fn with `where I::Item: ..`
     0.55, // a scanner over text: `<'a>`, peek, next, loops, `Result`
     0.50, // macros that make items
     0.45, // small macros for expressions
@@ -20,7 +20,7 @@ pub const RATES: [f64; 20] = [
     0.012, // union
     0.10, // unsafe: raw pointers, repr(C)
     1.90, // floats, 128 bits, methods of integers, atomics (numbers.rs)
-    2.60, // parts that `cfg` leaves out, and that it leaves in
+    5.00, // parts that `cfg` leaves out, and that it leaves in
     0.02, // associated types with parameters
     0.30, // `impl Trait` as argument
     0.15, // let chains are of edition 2024; here nested `if let`, labelled blocks, `while let` with a stack
