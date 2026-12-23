@@ -23,7 +23,9 @@ struct Head { align: u32, flags: u32, own: u32, /* `Reloc::target`, or `NONE` */
 pub struct Old {
     pub mask: AtomicU32,
     keys: &'static [[u32; 5]], heads: &'static [Head], bytes: &'static [u8], relocs: &'static [(u32, u32, u32)], unset: &'static [(u32, u32)],
-    /// For `Gen::pre`.
+    /// The symbols of the image with the code.
+    pub nsym: u32,
+    /// See `Gen::old`.
     pub raw: Option<Raw>,
     /// The instances that this program had to make in place of some of the image, and the way back.
     again: Mutex<(HashMap<u32, u32>, HashMap<u32, u32>)>, some: std::sync::atomic::AtomicBool,

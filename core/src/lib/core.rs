@@ -858,11 +858,14 @@ pub mod panic {
         /// A panic with a message that has arguments.
         #[track_caller] #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>) -> ! {
             unsafe { locate(ptr::null_mut()); }
-            super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
+            // The note comes from the runtime, which knows whether it was written before.
+            #[cfg(unix)] super::stdio::_eprint(message);
+            #[cfg(not(unix))] super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
             stop()
         }
     }
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
+    pub use crate::unwind_::{catch_unwind, resume_unwind};
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
         use crate::{cell::UnsafeCell, future_::Future, pin_::Pin, task_::{Context, Poll}, ops::{Deref, DerefMut}, ptr::NonNull};
@@ -977,6 +980,7 @@ mod slice_ {
     #[inline] pub(crate) unsafe fn slice_get_unchecked<P: Pick>(p: P, i: usize) -> P::Out { p.pick(i) }
     pub struct Iter<'a, T> { p: *const T, n: usize }
     pub struct IterMut<'a, T> { p: *mut T, n: usize }
+    unsafe impl<T: Sync> Send for Iter<'_, T> {} unsafe impl<T: Sync> Sync for Iter<'_, T> {} unsafe impl<T: Send> Send for IterMut<'_, T> {} unsafe impl<T: Sync> Sync for IterMut<'_, T> {}
     impl<'a, T> Iter<'a, T> { pub const fn as_slice(&self) -> &'a [T] { if self.n == 0 { &[] } else { unsafe { from_raw_parts(self.p, self.n) } } } }
     impl<'a, T> IterMut<'a, T> { pub fn as_slice(&self) -> &[T] { self.rest() } pub fn as_mut_slice(&mut self) -> &mut [T] { unsafe { from_raw_parts_mut(self.p, self.n) } } pub(crate) fn rest(&self) -> &[T] { unsafe { from_raw_parts(self.p, self.n) } } pub fn into_slice(self) -> &'a mut [T] { if self.n == 0 { &mut [] } else { unsafe { from_raw_parts_mut(self.p, self.n) } } } }
     impl<'a, T> Clone for Iter<'a, T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n } } }

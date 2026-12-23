@@ -204,12 +204,12 @@ impl Fx<'_> {
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && self.g.syms.find("bindings_with_variant_name").is_none() { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
-    /// Does the plain name `n` in a pattern bind? Most are no constant anywhere; for one that is, what counts is this place: the code of the library is the same in every program.
+    /// Is there nothing to look at when the plain name `n` binds? Most are no constant anywhere. The code of the library is the same in every program: for it only this place counts.
     #[inline(always)]
     pub(super) fn binds(&mut self, n: u32) -> bool { self.g.patsym.raw_get(n) & 1 == 0 || self.no_const(n) }
     #[cold]
     #[inline(never)]
-    fn no_const(&mut self, n: u32) -> bool { !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) }
+    fn no_const(&mut self, n: u32) -> bool { self.g.in_core(self.module) && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) }
     fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) & 1 != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
     /// `&pat` or `&mut pat` for a value of unknown type.
     #[cold]

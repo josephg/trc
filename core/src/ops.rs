@@ -9,7 +9,7 @@ impl<'g> Fx<'g> {
     pub(super) fn ctraits(&self) -> bool { !self.g.own(self.p) || self.g.feat(crate::mac::CONSTT) }
     /// What rustc only allows in constants with one of its features for traits, which its core uses.
     #[inline]
-    pub(super) fn gated(&self, what: &str) { if self.kctx && !self.g.in_core(self.module) && !self.ctraits() { self.err(format!("{what} is not allowed in constants and `const fn`s")); } }
+    pub(super) fn gated(&self, what: &str) { if self.kctx && !self.past() && !self.g.in_core(self.module) && !self.ctraits() { self.err(format!("{what} is not allowed in constants and `const fn`s")); } }
     pub(super) fn lang(&self, l: La) -> u32 { self.g.lang[l as usize] }
     /// Is this a type with builtin operators, or not known yet?
     #[inline]

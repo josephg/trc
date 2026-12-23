@@ -51,7 +51,7 @@ impl Cg<Arm64> {
     fn ext(&mut self, d: u32, n: u32, k: u8) { let bits = (8 << (k & 3)) - 1; self.w(if k & 4 != 0 { 0x13000000 } else { 0x53000000 } | d | n << 5 | bits << 10); }
     fn sp(&mut self, op: u32) { if self.frame < 4096 { self.w(op | SP | SP << 5 | self.frame << 10); } else { let f = (self.frame + 4095) >> 12; if f >= 4096 { fail(0, "stack frame too large"); } self.w(op | 1 << 22 | SP | SP << 5 | f << 10); } }
     /// Bytes for the saved registers.
-    fn save(&self) -> u32 { let (ns, nf) = ((self.saved as u32).count_ones(), (self.saved >> 32).count_ones()); if self.leaf && ns + nf == 0 { 0 } else { 16 + (((ns + 1) & !1) + ((nf + 1) & !1)) * 8 } }
+    fn save(&self) -> u32 { let n = self.pairs().count_ones(); if self.leaf && n == 0 { 0 } else { 16 + n * 16 } }
     /// Between or into vector registers.
     #[cold]
     fn vmov(&mut self, d: u32, s: u32) { self.w(match (d > 31, s > 31) { (true, true) => 0x1e604000, (true, _) => 0x9e670000, _ => 0x9e660000 } | d & 31 | (s & 31) << 5); }
@@ -96,12 +96,22 @@ impl Cg<Arm64> {
     /// The condition after `fcmp`; its opposite holds for NaN where it does not.
     fn fcc(o: u8) -> u32 { match o { op::EQ => EQ, op::NE => NE, op::LT => 4, op::GT => GT, op::LE => LS, _ => GE } }
     fn to_label(&mut self, b: &Ir, l: u32, word: u32) { let l = Self::label(b, l); self.fix.push((self.code.n as u32, l)); self.w(word); }
-    fn saves(&mut self, op: u32) {
-        let mut m = self.saved as u32; let mut off = 2;
-        while m != 0 { let a = m.trailing_zeros(); m &= m - 1; if m == 0 { self.w(if op == 0x29000000 { 0xf9000000 } else { 0xf9400000 } | a | FP << 5 | off << 10); } else { let c = m.trailing_zeros(); m &= m - 1; self.w(op | 1 << 31 | a | c << 10 | FP << 5 | off << 15); } off += 2; }
-        let mut m = (self.saved >> 32) as u32;
-        while m != 0 { let a = m.trailing_zeros(); m &= m - 1; let c = if m != 0 { m.trailing_zeros() } else { a ^ 1 }; m &= !(1 << c); self.w(op | 0x44000000 | a | c << 10 | FP << 5 | off << 15); off += 2; } // stp d, d
+    /// The saved registers, in pairs as compact unwind info has them: bit 2 * i for x19 + 2 * i, from bit 10 on for those of d8 to d15.
+    fn pairs(&self) -> u32 { let (r, f) = (self.saved as u32 >> 19, (self.saved >> 40) as u32 & 255); (r | r >> 1) & 0x155 | ((f | f >> 1) & 0x55) << 10 }
+    /// `stp` (or `ldp`: bit 22) of the pair `i`, the first of which goes above the other. `at`: 0 at `off`, 1 << 23 the same and moves the stack pointer there, 3 << 22 the other way.
+    fn pair(&mut self, i: u32, how: u32, off: i32) { let (r, op) = if i < 10 { (19 + i, 0x2900_0000 | 1 << 31) } else { (i - 2, 0x2d00_0000 | 1 << 30) }; self.w((op ^ how) | (r + 1) | r << 10 | SP << 5 | ((off / 8) as u32 & 127) << 15); }
+    /// Before a leaf calls the panic routine: a frame like those of others, in the room that `enter` has left or below.
+    #[cold]
+    fn stand(&mut self) {
+        self.stubs = true;
+        let f = self.room();
+        if f == 0 { self.w(0xa9bf7bfd); return self.w(0x910003fd); }
+        if f <= 504 { self.w(0xa9007bfd | (f - 16) / 8 << 15); return self.w(0x910003fd | (f - 16) << 10); }
+        if f < 4096 { self.w(0xf90003fd | (f - 16) / 8 << 10); self.w(0xf90003fe | (f - 8) / 8 << 10); return self.w(0x910003fd | (f - 16) << 10); }
+        for w in [0x914003ff | (f >> 12) << 10, 0xa9bf7bfd, 0x910003fd, 0xd14003ff | (f >> 12) << 10, 0x910043ff] { self.w(w); }
     }
+    /// Bytes for locals; a leaf has 16 more on top, where the stubs of its checks put x29 and x30.
+    fn room(&self) -> u32 { if self.frame < 4096 { self.frame } else { (self.frame + 4095) & !4095 } }
 }
 /// `d` = `n` rotated right by the constant `v`, of which only the low bits count; `s` is the bit for 64 bits.
 fn ror(s: u32, d: u32, n: u32, v: i64) -> u32 { 0x13800000 | s | s >> 9 | n << 16 | (v as u32 & if s != 0 { 63 } else { 31 }) << 10 | n << 5 | d }
@@ -216,31 +226,41 @@ impl Emit for Cg<Arm64> {
     }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
-    fn up(&self) -> Option<u32> { (self.save() != 0).then_some(0) }
-    fn trap(&mut self) -> u32 { let t = self.code.n as u32; if self.tracks && self.save() == 0 { self.w(0xf81f0ffe); } let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); t }
+    fn up(&self) -> Option<u32> { Some(0) }
+    fn word(&self) -> u32 { if self.save() == 0 && !self.stubs { return NONE; } let p = self.pairs(); 0x0400_0000 | (0..5).map(|i| (p >> (2 * i) & 1) << i).sum::<u32>() | (0..4).map(|i| (p >> (10 + 2 * i) & 1) << (8 + i)).sum::<u32>() }
+    fn glue_word(n: u32) -> u32 { 0x0400_0000 | if n < 3 { 1 } else { 3 } }
+    fn trap(&mut self) -> u32 { let t = self.code.n as u32; if self.save() == 0 { self.stand(); } let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); t }
     fn fence(&mut self, loads: bool) { self.w(if loads { 0xd50339bf } else { 0xd5033bbf }); } // dmb ishld, dmb ish
     fn check(&mut self, b: &Ir, ins: Inst, k: u8) {
         let n = self.reg(b, ins.a, A);
         let y = match b.cval(ins.b) { Some(v) if (0..4096).contains(&v) => { self.w(0x7100001f | sf(k) | n << 5 | (v as u32) << 10); Opnd::Imm(v) } _ => { let m = self.reg(b, ins.b, B); self.w(rrr(0x6b00001f | sf(k), 0, n, m)); Opnd::Reg(m) } };
         self.opnds = (Opnd::Reg(n), y); self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
     fn enter(&mut self) {
-        let save = self.save();
-        if save != 0 {
-            self.w(0xa9800000 | FP | 30 << 10 | SP << 5 | ((save as i32 / -8) as u32 & 127) << 15); // stp x29,x30,[sp,#-save]!
-            self.w(0x910003fd);
-            self.saves(0x29000000);
+        let save = self.save() as i32;
+        self.stubs = false;
+        if save == 0 { if self.frame != 0 { self.frame += 16; } }
+        else if save == 16 { self.w(0xa9bf7bfd); self.w(0x910003fd); } // stp x29,x30,[sp,#-16]!; mov x29,sp
+        else {
+            // As compact unwind info wants it: x29 and x30 on top, right below them the pairs.
+            let (mut m, mut off) = (self.pairs(), 0);
+            while m != 0 { let i = 31 - m.leading_zeros(); m &= !(1 << i); self.pair(i, if off == 0 { 1 << 23 } else { 0 }, if off == 0 { -save } else { off }); off += 16; }
+            self.w(0xa9007bfd | (off as u32 / 8) << 15); self.w(0x910003fd | (off as u32) << 10); // stp x29,x30,[sp,#off]; add x29,sp,#off
         }
         if self.frame != 0 { self.sp(0xd1000000); }
         if self.over() { let lg = 31 - self.aligns.leading_zeros(); self.w(0x910003e0 | A); self.w(0x9240001f | (64 - lg) << 16 | (63 - lg) << 10 | A << 5); } // mov x16,sp; and sp,x16,#-align
     }
     fn leave(&mut self) {
-        let save = self.save();
-        if self.over() { self.w(0x910003bf); } else if self.frame != 0 { self.sp(0x91000000); }
-        if save != 0 { self.saves(0x29400000); self.w(0xa8c00000 | FP | 30 << 10 | SP << 5 | (save / 8) << 15); }
+        let save = self.save() as i32;
+        if self.over() { self.w(0xd10003bf | (save as u32 - 16) << 10); } else if self.frame != 0 { self.sp(0x91000000); }
+        if save == 16 { self.w(0xa8c17bfd); } else if save != 0 {
+            let (mut m, mut off) = (self.pairs(), save - 16);
+            self.w(0xa9407bfd | (off as u32 / 8) << 15);
+            while m != 0 { let i = m.trailing_zeros(); m &= m - 1; off -= 16; self.pair(i, if m == 0 { 1 << 22 | 1 << 24 | 1 << 23 } else { 1 << 22 }, if m == 0 { save } else { off }); }
+        }
         self.w(0xd65f03c0);
     }
     const KEEPSP: u64 = 0;
-    fn stack_param(&self, i: usize) -> (u32, i32) { if self.over() { return (FP, self.save() as i32 + (i as i32 - 8) * 8); } let f = if self.frame < 4096 { self.frame } else { (self.frame + 4095) & !4095 }; (SP, (f + self.save()) as i32 + (i as i32 - 8) * 8) }
+    fn stack_param(&self, i: usize) -> (u32, i32) { if self.over() { return (FP, 16 + (i as i32 - 8) * 8); } (SP, (self.room() + self.save()) as i32 + (i as i32 - 8) * 8) }
     fn give(&mut self, b: &Ir, ins: Inst) {
         if ins.b != NOREF { let y = self.reg(b, ins.b, B); let x = self.reg(b, ins.a, A); if y == 0 { self.mov(B, 0); self.mov(0, x); self.mov(1, B); } else if x == 1 { self.mov(A, 1); self.mov(1, y); self.mov(0, A); } else { self.mov(1, y); self.mov(0, x); } } else { let x = self.reg(b, ins.a, 0); self.mov(0, x); }
     }
@@ -263,10 +283,10 @@ impl Emit for Cg<Arm64> {
     fn sext(&mut self, r: u32) { self.w(0x93407c00 | r | r << 5); }
     fn count_down(&mut self, r: u32, top: u32) { self.w(0xf1000400 | r | r << 5); self.w(0x54000000 | NE); let at = self.code.n - 4; self.patch(at, top); }
     fn glue_enter(&mut self, n: u32) {
-        if n < 3 { self.w(0xa9be7bfd); self.w(0x910003fd); self.w(0xa90153f3); } // stp x29,x30,[sp,#-32]!; mov x29,sp; stp x19,x20,[sp,#16]
-        else { self.w(0xa9bd7bfd); self.w(0x910003fd); self.w(0xa90153f3); self.w(0xf90013f5); } // the same with 48; str x21,[sp,#32]
+        if n < 3 { for w in [0xa9be4ff4, 0xa9017bfd, 0x910043fd] { self.w(w); } } // stp x20,x19,[sp,#-32]!; stp x29,x30,[sp,#16]; add x29,sp,#16
+        else { for w in [0xa9bd57f6, 0xa9014ff4, 0xa9027bfd, 0x910083fd] { self.w(w); } } // stp x22,x21,[sp,#-48]!; stp x20,x19,[sp,#16]; stp x29,x30,[sp,#32]; add x29,sp,#32
     }
-    fn glue_leave(&mut self, n: u32) { if n < 3 { self.w(0xa94153f3); self.w(0xa8c27bfd); } else { self.w(0xf94013f5); self.w(0xa94153f3); self.w(0xa8c37bfd); } }
+    fn glue_leave(&mut self, n: u32) { if n < 3 { for w in [0xa9417bfd, 0xa8c24ff4] { self.w(w); } } else { for w in [0xa9427bfd, 0xa9414ff4, 0xa8c357f6] { self.w(w); } } }
     fn ret(&mut self) { self.w(0xd65f03c0); }
     fn shr(&mut self, r: u32, n: u32) { self.w(0xd340fc00 | r | r << 5 | n << 16); }
     fn join(&mut self, d: u32, s: u32, n: u32) { self.w(0xaa000000 | d | d << 5 | s << 16 | n << 10); }
