@@ -1057,7 +1057,7 @@ impl Vm<'_> {
         if m.contains(&true) { let mut a = 0; while a < m.len() { if !m[a] { a += 1; continue; } let s = a; while a < m.len() && m[a] { a += 1; } unset.push((s as u32, a as u32)); } }
         let own = if into != NONE { self.g.ob(into as usize).own } else { NONE };
         let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat };
-        self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else if self.stat || own != NONE { self.g.obj(x) } else { self.g.same_obj(x) };
+        self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else { self.g.obj(x) };
         self.mem[i].id
     }
 }

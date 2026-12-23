@@ -85,18 +85,6 @@ impl G {
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn obj(&self, o: Obj) -> u32 { if READ.get().0 == 0 { self.new_obj(o) } else { self.read_obj(o) } }
-    /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
-    pub fn same_obj(&self, o: Obj) -> u32 {
-        // Those of a body of an image have numbers by which they are found again.
-        if READ.get().0 != 0 && (self.old.making || !self.old.keys.is_empty()) { return self.read_obj(o); }
-        use std::hash::BuildHasher;
-        let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
-        let mut m = self.sames.lock().unwrap();
-        if let Some(&i) = m.get(&h) { let x = self.ob(i as usize); if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
-        let i = self.new_obj(o);
-        m.insert(h, i);
-        i
-    }
     #[cold]
     #[inline(never)]
     fn read_obj(&self, o: Obj) -> u32 {

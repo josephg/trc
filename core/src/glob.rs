@@ -441,8 +441,6 @@ pub struct G {
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
-    /// Of the values of constants, by hash: see `same_obj`.
-    pub sames: Mutex<HashMap<u64, u32, Bh>>,
     pub main: Phase<u32>,
     /// Room for the fn that calls `main` if that has a result, or `NONE`.
     pub start: Phase<u32>,
