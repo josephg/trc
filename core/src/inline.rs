@@ -1157,7 +1157,7 @@ impl Inl {
                         if l >= NONE - 1 { wrote |= l == NONE; continue; }
                         wrote |= self.s.locals[l as usize].flags & MEM != 0 && !self.is_split(mk(ADDR, l));
                         if self.s.locals[l as usize].flags & MEM == 0 { self.kill(l); self.s.inl[l as usize] = self.s.loops; }
-                        else if !self.s.locals[l as usize].esc { let end = if ty == NONE { u32::MAX } else { off + g.layout(ty).size }; let mut p = self.s.first[l as usize]; while p != 0 { let q = self.s.parts[p as usize - 1]; if q.off >= off && q.off < end { self.kill(q.loc); self.s.inl[q.loc as usize] = self.s.loops; } p = q.next; } }
+                        else if !self.s.locals[l as usize].esc { let end = if ty == NONE { u32::MAX } else { off + self.g.layout(ty).size }; let mut p = self.s.first[l as usize]; while p != 0 { let q = self.s.parts[p as usize - 1]; if q.off >= off && q.off < end { self.kill(q.loc); self.s.inl[q.loc as usize] = self.s.loops; } p = q.next; } }
                     }
                     self.put(MARK, 0, 0, 1, 0); self.s.block = self.s.ins.len() as u32;
                     // From here on memory may be as the loop leaves it.
