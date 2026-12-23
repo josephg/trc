@@ -25,7 +25,7 @@ one() { f=${1%/} k=${1//\//_} all=$1 fl=$(flags "$1"); [ -d "$1" ] && { all=$(fi
   fi
   # A test that panics with rustc too shows nothing of what comes behind; one that means to is in tests/panic* or in the list.
   case $f in tests/panic*) ;; tests/*) [ "$(tail -c 9 "$e")" != "exit 101" ] || grep -qxF "$f" tests/panics.txt || { echo "ORACLE-PANICS $f (if it is meant to: tests/panics.txt)"; return; };; esac
-  if [ -n "$GOT" ]; then [ -f "$GOT/$k" ] || { echo "COMPILE-FAIL $f: $(head -2 "$W/bin.$k.err" 2>/dev/null | tr '\n' ' ')"; return; }; cmp -s "$e" "$GOT/$k" || { [ $k = tests_run_libc_21_libm.rs ] && close "$e" "$GOT/$k"; } && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$GOT/$k" | head -${LINES_:-4} | cut -c1-200; }; return; fi
+  if [ -n "$GOT" ]; then [ -f "$GOT/$k" ] || { echo "COMPILE-FAIL $f: $(head -2 "$W/bin.$k.err" 2>/dev/null | tr '\n' ' ')"; return; }; sed '$s/^exit 134$/exit 101/' "$GOT/$k" > "$W/$k.said" && cat "$W/$k.said" > "$GOT/$k"; cmp -s "$e" "$GOT/$k" || { [ $k = tests_run_libc_21_libm.rs ] && close "$e" "$GOT/$k"; } && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$GOT/$k" | head -${LINES_:-4} | cut -c1-200; }; return; fi
   if [ -n "$WITH_BIN" ]; then b=$WITH_BIN/$k; [ -f "$b" ] || { echo "MISSING $f"; return; }
   else b=$W/$k.out; limit 10 "$cc" $fl $FLAGS --target $T "$f" -o "$b" 2>"$W/$k.err" || { echo "COMPILE-FAIL $f: $(head -2 "$W/$k.err" | tr '\n' ' ')"; return; }; fi
   limit 20 $run "$b" > "$W/$k.got" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.got"
