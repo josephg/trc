@@ -2192,7 +2192,7 @@ impl<'g> Fx<'g> {
     /// Does type `t` name an associated type of what a parameter stands for?
     fn asks(&self, t: Ty) -> bool {
         let g = self.g;
-        g.hasp(t) && match g.tys[(t & BASE) as usize] { Tk::Proj(it, _) => g.atys[it as usize].name != s::IMPL, Tk::App(_, a, n) | Tk::Tuple(a, n) => (a..a + n).any(|i| self.asks(g.tylist[i as usize])), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e), _ => false }
+        g.hasp(t) && match g.tys[(t & BASE) as usize] { Tk::Proj(it, _) => !g.opaque(it), Tk::App(_, a, n) | Tk::Tuple(a, n) => (a..a + n).any(|i| self.asks(g.tylist[i as usize])), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e), _ => false }
     }
     /// Is there what the type names that method `f` of an inherent impl returns, for `x`? If not, rustc does not see the method, and looks on in what `x` derefs to.
     #[cold]
