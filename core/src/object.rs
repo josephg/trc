@@ -175,8 +175,17 @@ impl G {
         self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
     }
     fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool { let t = t & BASE; f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f)) }
+    /// The numbers of the parameters in `t`, each as often as it is there.
+    pub fn params_in(&self, t: Ty, out: &mut Vec<u32>) {
+        let t = t & BASE;
+        if t.wrapping_sub(t::PARAM0) < t::NPARAM { out.push(t - t::PARAM0); return; }
+        if let Tk::Array(_, n) = self.tys[t as usize] { if n >= LEN { self.params_in(n & BASE, out); } }
+        for t in self.parts_of(t) { self.params_in(t, out); }
+    }
+    /// The type arguments of the applied struct or enum `t`.
+    pub fn app_list(&self, t: Ty) -> &[Ty] { let Tk::App(_, s, n) = self.tys[t as usize] else { return &[] }; self.tylist.slice(s as usize, n as usize) }
     /// The types that `t` is made of.
-    fn parts_of(&self, t: Ty) -> Vec<Ty> {
+    pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
         match self.tys[t as usize] {
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => vec![e],
             Tk::App(_, s, n) | Tk::Tuple(s, n) => self.tylist.slice(s as usize, n as usize).to_vec(),

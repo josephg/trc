@@ -2,7 +2,7 @@
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
 - numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; next: C string literals once `CStr` can be written (a last field without a size), `str`, slices, `char` and `ascii` from the real files.
-- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, `try {}`, specialization (not `default impl`), undefined behaviour in constants (E0080).
+- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, also by pointer, `try {}`, specialization (not `default impl`), undefined behaviour in constants (E0080), `where` at associated types, expected types of arguments. Left: bounds on lifetimes (E0276 for `'a: 'b`, E0195, required bounds of GATs), reading a part of a pointer in constants.
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
 - crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
