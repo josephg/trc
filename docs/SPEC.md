@@ -252,7 +252,7 @@ first segment uses the type namespace.
 1. Value namespace only: local bindings, innermost scope first.
 2. The enclosing module's own items and explicit `use` imports (a clash between these is an error).
 3. The module's glob imports. Two globs supplying *different* items: error only if the name is used (E0659), also in a longer path. (Not checked yet in `use` and for macros.) The same item by several ways is no clash.
-4. The prelude. 5. Primitive types, and other crates. Lookup does **not** continue into the parent module.
+4. The prelude, unless the module or one around it has `#![no_implicit_prelude]`; then no trait of the prelude is in scope there either, and of the macros of the library only those that are built in, but in edition 2015 all. 5. Primitive types, and other crates. Lookup does **not** continue into the parent module.
 
 ### 4.4 `use`
 Paths in `use` resolve like other paths, including through other imports, so resolution is a fixpoint over the crate. An
@@ -603,6 +603,7 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
 - Borrow rules and what lifetimes mean (that they are declared, and there where they cannot be left out, is checked, see `life.rs`, but not in macros in place of a type), use after move, `Copy`-ness, use before
   initialisation, mutability.
 - Reachability of patterns.
+- That a constant or `const fn` calls a type parameter only through a bound with `const` or `[const]`: it is asked if there is any such bound in the heads around the body. The rest shows when the call is evaluated.
 - Literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
   `&` to a cell in the final value of a const or static, if it is not a static's (E0492). What counts is the value: `&None` is fine, and so is a cell that was overwritten with `None`,
@@ -689,7 +690,7 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - **`where` at an associated type**, with or without parameters: must hold of the impl, which may say it again but not ask for more, and wherever the type is named. An item `where Self: Sized`, type or fn,
   is only there for types with a size: impls for others leave it out, and there nobody can name it.
 - **Well-formed items.** Outside of bodies too, a type that applies a struct or names `<X as Tr>::A` needs what these ask for, and a bound `T: Tr<U>` needs what `Tr` asks for besides its supertraits
-  and besides bounds on its own associated types (both follow from the bound). As in rustc, nothing is asked of a bound with `for<'a>`, written or implied by `Fn(&T)`. An impl must prove the supertraits
+  and besides bounds on its own associated types and on theirs, `<Self::A as B>::C: D` (both follow from the bound). As in rustc, nothing is asked of a bound with `for<'a>`, written or implied by `Fn(&T)`. An impl must prove the supertraits
   of its supertraits too, and an associated type's `where` clauses that do not name its own parameters. Bounds of type aliases are ignored. Not checked: anything about lifetimes (E0195, E0276 for `'a: 'b`,
   "missing required bound" on associated types with lifetimes: they need the regions of the borrow checker), and the type in a bound `X: Sized`.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those

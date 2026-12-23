@@ -1056,6 +1056,9 @@ and expected types say, in which order, was most of it. Of 14 first programs on 
 
 **A fn that knows what its `impl Trait` is**: `let x: u32 = f(n - 1)` inside `f` had been an honest error, as values of an opaque type are kept as those of a type parameter are, `u32` in a register. Now such a body is read twice: first with the opaque type, of which only the bounds are known, and if it is taken for another type there, again with one type variable for both. So most bodies cost nothing, and no value has to change its form.
 
+**Items in types.** The blocks of array lengths, const arguments and discriminants may hold items, like bodies. The heads of items are searched for a `{` after `;`, `=`, `<` or `,`, a pass over tokens that have just been skipped.
+**`no_implicit_prelude`** is a bit of the module and one like a feature of the crate: the prelude is only asked about modules if some module has it. **The real core** compiles in 198 runs of tools/realcore.py, nearly all that is taken out being f16 and f128.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 
