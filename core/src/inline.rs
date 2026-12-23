@@ -179,7 +179,9 @@ impl Inl {
     fn callee1(&mut self, f: u32, t: Ty) -> usize {
         let g = self.g;
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
-        if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() { return 2; }
+        if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || !k.hops.is_empty() { return 2; }
+        // What is behind an `impl Trait` is known once all bodies are done: those of a library are.
+        let done = f & CLOF == 0 && f < g.base.fns; if k.late && !done { return 2; }
         if self.path.len() > 300 { return 0; }
         let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
         loop { match slot.load(Acquire) {
@@ -197,7 +199,7 @@ impl Inl {
         let mut ok = true;
         if f != FSPREAD && t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t)) {
             match if f & CLOF != 0 { None } else { self.with(|_, fx| crate::wide_body(g, f, Some(t), fx)) } {
-                Some(w) if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t)))) && w.insts.len() <= 4 * self.limit(f) && w.stop == 0 && !w.late && w.hops.is_empty() => k = w,
+                Some(w) if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t)))) && w.insts.len() <= 4 * self.limit(f) && w.stop == 0 && (!w.late || done) && w.hops.is_empty() => k = w,
                 _ => ok = false,
             }
         }
@@ -487,9 +489,12 @@ impl Inl {
         let x = i.b as usize;
         let (na, gret, none) = ((b.extra[x] & NARGS) as usize, b.extra[x] & GRET != 0, (NOREF, 0));
         let gc = (i.a & GENF != 0).then(|| { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { res(g, b.ltres, s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| res(g, b.ltres, *t)).collect(); g.intern_tuple(&l) }) });
+        let mut meta = false; // its second argument is a vtable that is known
         let mut skip = None; // of a closure: how the environment is found
         let to = if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > LARGE { None } else { match gc {
             Some((f, t)) if f == FCALL => { let mut t = g.tuple_of(t)[0]; let mut d = 0; while mods(t) != 0 { t = g.deref(t).1; d += 1; } match g.tys[t as usize] { /* its future takes it along */ Tk::Closure(..) if d == 0 && g.lends(t) => None, Tk::Closure(c, a) => { skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE }); Some((CLOF | c, a)) } Tk::FnDef(f, a) => { skip = Some(NONE); self.target(f, a) } _ => None } }
+            // A `dyn Fn` whose vtable is known, as for a closure that a small fn gets as `&mut dyn FnMut`.
+            Some((FCALLM, t)) if na > 1 && b.extra[x + 3] != NOREF && (i.op == op::CALL || b.extra[x + 3 + na] == NONE) => { let v = self.at(b, w, b.extra[x + 3]).0; match self.behind(v, g.tuple_of(t)[0]) { Some((c, a)) => { meta = true; skip = Some(if g.clos[c as usize].ncaps != 0 { 0 } else { NONE }); Some((CLOF | c, a)) } None => None } }
             Some((f, _)) if f < NBF && f != FCLONE => None,
             Some((f, t)) => match self.target(f, t) {
                 None if g.fns[f as usize].tr == CLONE + 1 => { // `clone`
@@ -509,9 +514,19 @@ impl Inl {
         } };
         if b.extra[x] & CCALL != 0 { if let Some(d) = self.few(b, w, n) { return (d, none); } }
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
-            if k.cost as usize <= self.limit(f) && (k.at.is_empty() || if k.track { told.is_some() && !(gc.is_some_and(|c| c.0 == FCALL)) } else { !self.s.track }) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) { self.s.frame += k.frame; return self.take(b, w, n, f, t, k, skip, gret, depth, if k.track { told } else { None }); }
+            if k.cost as usize <= self.limit(f) && (k.at.is_empty() || if k.track { told.is_some() && !(gc.is_some_and(|c| c.0 == FCALL || c.0 == FCALLM)) } else { !self.s.track }) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) { self.s.frame += k.frame; return self.take(b, w, n, f, t, k, skip, meta, gret, depth, if k.track { told } else { None }); }
         } } }
         self.as_it_was(b, w, n, ty, gc, told)
+    }
+    /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
+    #[cold]
+    #[inline(never)]
+    fn behind(&self, v: Ref, d: Ty) -> Option<(u32, Ty)> {
+        let g = self.g;
+        if v == NOREF || rk(v) != TMP || !g.is_dyn(d) { return None; }
+        let i = self.s.ins[ri(v)]; if i.op != op::FNADDR || i.a != 1 { return None; }
+        let (t, o) = g.pair(i.b);
+        match g.tys[(t & BASE) as usize] { Tk::Closure(c, a) if mods(t) == 0 && o == d && !g.lends(t) => Some((c, a)), _ => None }
     }
     /// `memmove` of as many bytes as one register has, which are all read before the first is written.
     #[cold]
@@ -527,7 +542,7 @@ impl Inl {
         Some(d)
     }
     #[inline(never)]
-    fn take(&mut self, b: &Ir, w: &Walk, n: usize, f: u32, t: Ty, k: &'static Kept, skip: Option<u32>, gret: bool, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
+    fn take(&mut self, b: &Ir, w: &Walk, n: usize, f: u32, t: Ty, k: &'static Kept, skip: Option<u32>, meta: bool, gret: bool, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
         let i = b.insts[n];
         let (x, none) = (i.b as usize, (NOREF, 0));
@@ -537,7 +552,7 @@ impl Inl {
         for j in 0..na {
             let r = b.extra[x + 2 + j];
             let t = if i.op == op::CALLG { b.extra[x + 2 + na + j] } else { NONE };
-            if j == 0 && skip == Some(NONE) { continue; }
+            if j == 0 && skip == Some(NONE) || j == 1 && meta { continue; }
             let mut a = self.at(b, w, r);
             // The first argument of the call of a value is where that is.
             if j == 0 { if let Some(d) = skip { for _ in 0..d { a = (self.load(a, 0, t::USIZE), 0); } self.s.args.push(Arg::Val(a.0, a.1)); continue; } }
