@@ -471,10 +471,7 @@ impl G {
         let root = self.cut(self.base.tok).map_or(0, |c| c.base);
         for n in self.files.known.iter() { get(root, n); }
         if let Some(l) = &self.given { let have: Vec<&str> = self.files.all().iter().map(|c| &*c.file.path).collect(); let mut l: Vec<&String> = l.keys().filter(|n| !have.contains(&&***n) && (!n.starts_with('<') || n.starts_with(TEXT) || n.starts_with(ENV))).collect(); l.sort(); for n in l { get(root, n); } }
-        let names = [s::INCLUDE, s::INCLUDE_STR, s::INCLUDE_BYTES, s::ENV, s::OPTION_ENV];
-        let mut occurs = vec![false; s::OPTION_ENV as usize + 1];
-        self.syms.each(|_, i| if let Some(x) = occurs.get_mut(i as usize) { *x = true; });
-        if names.iter().any(|n| occurs[*n as usize]) {
+        if ["include", "include_str", "include_bytes", "env", "option_env"].iter().any(|n| self.syms.occurs(n)) {
             let look = |a: u32, b: u32| for q in a..b {
                 let t = self.tok(q);
                 if t & 63 != k::MACID || !(s::INCLUDE..=s::OPTION_ENV).contains(&(t >> 6)) || self.tok(q + 1) != k::BANG { continue; }
