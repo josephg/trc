@@ -1088,7 +1088,8 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
 /// Marks the names of core through which one gets at types that need drop: of these, and of fns and constants that have such a type somewhere in their
-/// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `gives`, and count when one is called, see `Fx::leads`.
+/// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`
+/// and the `to_owned` of `str`, which is called without a look at that of the trait, are often names of other methods too: these get `gives`, and count when one is called, see `Fx::leads`.
 /// A type with only a private pointer to one, as `Context` to a `Waker`, is not one: what its methods return is what counts.
 fn names_that_drop(g: &'static G) {
     fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
@@ -1168,7 +1169,7 @@ fn names_that_drop(g: &'static G) {
     for i in 0..g.consts.len() { let c = &g.consts[i]; if within(g, &own, &items, c.ty) && !(c.self_ty == NONE && hidden(c.module, c.name)) { mark(g.consts[i].name, "const", glob::DROPS); } }
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
-        if f.tr & IMPLF != 0 || within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block { continue; }
+        if within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block { continue; }
         let of = f.tr != 0 || f.self_ty != NONE;
         // One that takes such a value may be how the type of `x.into()` is known.
         if within(g, &own, &items, f.ret) || g.tylist.slice(f.params as usize, f.nparams as usize).iter().any(|t| keeps(g, &own, &carry, &items, *t)) {
