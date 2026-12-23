@@ -366,6 +366,7 @@ pub const OPQ: u32 = BIND | 1 << 29;
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
 const FUEL: u32 = 20000;
+pub fn prec(t: u32) -> u8 { PREC[t as usize] }
 const PREC: [u8; 64] = { let mut p = [0u8; 64];
     p[k::STAR as usize] = 9; p[k::SLASH as usize] = 9; p[k::PCT as usize] = 9; p[k::PLUS as usize] = 8; p[k::MINUS as usize] = 8; p[k::SHL as usize] = 7; p[k::SHR as usize] = 7;
     p[k::AND as usize] = 6; p[k::XOR as usize] = 5; p[k::OR as usize] = 4; let mut i = k::EQEQ; while i <= k::GE { p[i as usize] = 3; i += 1; } p[k::ANDAND as usize] = 2; p[k::OROR as usize] = 1; p };
@@ -3120,9 +3121,9 @@ impl<'g> Fx<'g> {
                     if DR && self.due() > m { l = self.rv(l); self.leave(m); }
                     let div = self.div;
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
-                    let tail = if DR { std::mem::replace(&mut self.d.tail, m as u32) } else { 0 };
+                    let old = if DR { (std::mem::replace(&mut self.d.tail, m as u32), self.term(NONE)) } else { Default::default() };
                     let mut r = self.binary1::<DR>(pr + 1, t::BOOL, ND);
-                    if DR { self.d.tail = tail; }
+                    if DR { (self.d.tail, self.d.term) = old; }
                     if DR && self.due() > m { r = self.rv(r); self.leave(m); }
                     let J(c, l1) = self.boolv(r) else { unreachable!() };
                     let (t, f) = self.jl[l1 as usize];
@@ -3176,10 +3177,13 @@ impl<'g> Fx<'g> {
                     self.learn(l.ty());
                     let own = self.on() && !self.prim(l.ty());
                     if own { l = self.over_left(l); }
+                    // Whatever ends the right side early drops the left one.
+                    let m0 = if DR && own { let m = self.due(); if let L(p, o) | M(p, o) = l.v() { self.part(l.ty(), p, o); if self.d.term.st != 0 && self.due() > m { self.left(st, pr); } } m } else { usize::MAX };
                     let (t0, hints) = (self.pos(), self.hinted);
                     let r = self.binary1::<DR>(pr + 1, if own || pr == 7 || self.strict || self.on() && self.is_blocklike(self.p) { NONE } else if self.sh(l.ty()) == t::NEVER { want } else { l.ty() }, ND);
                     if self.hinted != hints || r.ty() & LOCAL != 0 && self.is_var(r.ty()) { self.guess = true; }
                     let r = self.rv(r);
+                    if DR && own { self.land(m0); }
                     self.st = st;
                     l = if own || self.on() && !self.prim(r.ty()) { self.over_bin(t, l, r, t0) } else { self.arith(t, l, r, t0) };
                 }
@@ -5225,7 +5229,7 @@ impl<'g> Fx<'g> {
                 if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, self.d.scr)]) } else { f }
             }
         } else {
-            let m = self.due(); self.d.tail = m as u32; let mut e = self.expr(t::BOOL, ND); if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m;
+            let m = self.due(); self.d.tail = m as u32; let old = self.term(NONE); let mut e = self.expr(t::BOOL, ND); self.d.term = old; if self.due() > m { e = self.rv(e); self.leave(m); } self.d.scr = m;
             let f = self.unless(e);
             if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, m)]) } else { f }
         };
@@ -5277,7 +5281,7 @@ impl<'g> Fx<'g> {
         while self.eat(k::ANDAND) {
             if self.eat(kw(s::LET)) { if !guard && self.g.edition_of(self.p - 1) < "2024" { fail(self.p - 1, "let chains are only allowed in Rust 2024 or later"); } let f = self.let_cond(); l.push((f, self.d.scr)); } else {
                 let n = self.due(); self.d.tail = n as u32;
-                let mut e = self.binary(3, t::BOOL, ND);
+                let old = self.term(NONE); let mut e = self.binary(3, t::BOOL, ND); self.d.term = old;
                 if self.due() > n { e = self.rv(e); self.leave(n); }
                 l.push((self.unless(e), n));
             }
@@ -5531,7 +5535,7 @@ impl<'g> Fx<'g> {
     fn guard(&mut self) -> u32 {
         let start = self.p;
         if self.eat(kw(s::LET)) { return self.let_chain(start, true); }
-        let m = self.due(); self.d.tail = m as u32; let mut c = self.expr(t::BOOL, ND); if self.due() > m { c = self.rv(c); self.leave(m); }
+        let m = self.due(); self.d.tail = m as u32; let old = self.term(NONE); let mut c = self.expr(t::BOOL, ND); self.d.term = old; if self.due() > m { c = self.rv(c); self.leave(m); }
         let f = self.unless(c);
         if self.t() == k::ANDAND { self.let_chain_on(start, true, m, vec![(f, m)]) } else { f }
     }
@@ -5780,7 +5784,7 @@ impl<'g> Fx<'g> {
         let mut r = Self::unit();
         let (mut tail, mut tk) = (false, close);
         let div = std::mem::take(&mut self.div);
-        let (m, ext, under) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail) } else { (0, false, 0) };
+        let (m, ext, under, term) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail, self.d.term) } else { (0, false, 0, Default::default()) };
         let mut s0 = m;
         let y24 = DR && self.y24(open);
         loop {
@@ -5792,7 +5796,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
+            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; if last && y24 { self.term(end); } else { self.d.term.st = 0; } self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
@@ -5836,7 +5840,7 @@ impl<'g> Fx<'g> {
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { if want != NONE && self.convertible(want) { r = self.coerce(r, want); } self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
-        if DR { if y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; if !ext && self.due() > m { self.end_super(m); } }
+        if DR { if y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } (self.d.tail, self.d.term) = (under, term); if !ext && self.due() > m { self.end_super(m); } }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
