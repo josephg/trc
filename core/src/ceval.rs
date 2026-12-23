@@ -888,10 +888,12 @@ impl Vm<'_> {
             }
         }
         let mut second = Cv::default();
+        // The body of a constant always has the checks, a fn that it calls those of its crate. What does as the program does in the library checks here.
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP) && if self.depth == 0 { self.prom } else { b.lib & crate::pre::DEPENDS == 0 };
         let mut pc = 0;
         let r = loop {
             if pc == b.insts.len() { break [Cv::default(); 2]; }
-            let (mut i, nochk) = (b.insts[pc], b.lib & crate::pre::NOCHK != 0 || self.prom && self.depth == 0 && g.opt.has(crate::opt::WRAP));
+            let mut i = b.insts[pc];
             if self.depth == 0 { self.at = pc as u32; }
             let ty = rt(i.ty);
             if nochk && kd(ty) & FL == 0 { i.op = crate::cg::wraps(i.op); }
