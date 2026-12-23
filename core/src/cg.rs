@@ -282,7 +282,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
         } else { fields(self, &l); }
         if rows { self.wrote(g, kind::ROWS, start); }
     }
-    fn same(&mut self, g: &G, t: Ty) { if g.layout(t).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
+    fn same(&mut self, g: &G, t: Ty) { if g.layout(g.inner(t)).kind != 0 { self.mov(Self::R0, Self::arg(0)); } else { self.mem(true, KPTR, Self::arg(0), Self::SRET, 0); } self.ret(); }
     fn routine(&mut self, g: &G, n: u32) { self.unw.note(self.code.n as u32, crate::routines::FRAME[g.target.arch as usize][n as usize]); self.sites.routine(n, self.code.n as u32, crate::routines::UP[g.target.arch as usize][n as usize]); append(g, n, &mut self.code, &mut self.relocs, self.depth); }
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);

@@ -26,8 +26,8 @@ all=(tests/run*/*.rs tests/spec_{closures,drop,macros,traits}/*.rs tests/run_fil
 here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*|*tests/run_freebsd/*) ;; *) here+=("$f");; esac; done
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject*/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
 for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
-# Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
-own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind upstream realstd "
+# Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
+own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
 need rejects 2572 "${bad[@]}"; need tests 1026 "${here[@]}"; need wasm 1009 "${wasm[@]}"; need cuts 676 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
@@ -57,7 +57,7 @@ grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do c
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
 tests/unwind.sh $D || touch $T/bad
 # REALSTD=DIR: what tools/realstd.sh made with this compiler for this host.
-if [ "$REALSTD" ]; then FLAGS="--image $REALSTD/std/libstd" tests/unwind.sh $D tests/realstd/*.rs || touch $T/bad; else echo "tests/realstd: not run, there is no image of the real std (REALSTD=DIR)"; fi
+if [ "$REALSTD" ]; then tools/realtests.sh $D $REALSTD || touch $T/bad; FLAGS="--image $REALSTD/std/libstd" tests/unwind.sh $D || touch $T/bad; FLAGS="--image $REALSTD/std/libstd" tests/messages.sh $D || touch $T/bad; else echo "tests/realstd: not run, there is no image of the real std (REALSTD=DIR)"; fi
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 # Without messages, which name the files.
