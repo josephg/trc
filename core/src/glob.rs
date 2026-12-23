@@ -1344,8 +1344,19 @@ impl G {
     pub fn by_hand(&self, tr: u32, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.derive >> (HAND + tr) & 1 != 0) }
     /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
     fn derived(&self, tr: u32, t: Ty) -> bool { self.adt(t).unwrap().derive >> tr & 1 != 0 && if let Tk::App(_, a, n) = self.tys[t as usize] { self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x)) } else { true } }
+    /// `t` with the associated types replaced that `env` tells: `S::Stack: List<Item = u8>`.
+    #[cold]
+    fn told(&self, mut t: Ty, env: &[Bound]) -> Ty {
+        for _ in 0..8 {
+            let old = t;
+            for b in env.iter().filter(|b| b.tr & BIND != 0 && b.tr < crate::fx::OPQ && b.args & LOCAL == 0) { let l = self.tuple_of(b.args); t = self.swap(t, self.intern(Tk::Proj(b.tr & !BIND, l[0])), l[1]); }
+            if t == old || !self.hasj(t) { break; }
+        }
+        t
+    }
     /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
+        let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
         if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }

@@ -348,7 +348,7 @@ const NCB: u32 = 11;
 const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
 /// `Ob::tr` of an operator on operands not known yet: this plus the operation; the arguments are the types of both and of the result.
-const OPQ: u32 = BIND | 1 << 29;
+pub const OPQ: u32 = BIND | 1 << 29;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
@@ -4367,10 +4367,11 @@ impl<'g> Fx<'g> {
         E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax() { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
-    /// The lint can be allowed; where it is so in the crate is not looked at. For the library only what it says itself counts.
+    /// The lint can be allowed; where it is so in the crate is not looked at.
+    /// For the library only what it says itself counts.
     fn lax(&self) -> bool {
         let g = self.g;
-        g.syms.find("overflowing_literals").is_some_and(|n| if self.module < *g.root { !g.in_core(self.module) || n < g.old.nsym } else { *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
+        g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { self.module < *g.root || *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
     }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
@@ -6298,7 +6299,7 @@ impl<'g> Fx<'g> {
         let e = if block { self.primary(ty, d) } else if !one || std::mem::take(&mut self.whole) { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
         let e = if one { let e = self.behind(e); let e = if !self.prom && ty != NONE && ty & LOCAL == 0 && mods(ty) != 0 { self.coerce(e, ty) } else { e }; self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
         // What is borrowed is the place: its value is no move out of it.
-        self.within = match e.v() { L(p, o) | M(p, o) if one && rk(p) == OBJ && unsafe { &*self.g.objs[ri(p)] }.cst => Some((p, o)), _ => None };
+        self.within = match e.v() { L(p, o) | M(p, o) if one && rk(p) == OBJ && self.g.ob(ri(p)).cst => Some((p, o)), _ => None };
         let e = if self.prom && !self.nd(e.ty()) { self.pre0::<false>(e) } else { e };
         let e = self.rv(e);
         self.leave(0);
