@@ -489,7 +489,7 @@ def log(a, label, files, tests, count, rel, ok):
 # How `judge` decides, for the chart: with the same compiler, other rules give other numbers. 2: places of errors without one place (E0282.., recursion limit), codes for some
 # syntax errors, no files of `compiletest-ignore-dir`; 3: tests with `--test` run, and what a test prints is compared after its `normalize-stdout`.
 RULES = 'rules3'
-def options(a): return ','.join(['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
+def options(a): return ','.join(['std-real'] * ('--std real' in ' '.join(a.cc_args)) + ['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib) + [RULES])
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
@@ -545,7 +545,7 @@ def suite(a, s):
         greedy([t for t, _ in good_], miss, a.steps, 'The same, if the whole library were there', lib)
     if a.json: json.dump(dict(results=res, missing=why), open(a.json, 'w'))
     if a.mutate: return
-    p = os.path.join(a.baseline, label + '.txt')
+    p = os.path.join(a.baseline, label + ('-real' if '--std real' in ' '.join(a.cc_args) else '') + '.txt') # with the real library: a baseline of its own
     if a.update:
         baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""} {RULES}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
