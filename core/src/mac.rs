@@ -116,6 +116,7 @@ macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6
 macro_rules! vec { () => { $crate::vec::Vec::new() }; ($elem:expr; $n:expr) => { $crate::vec::from_elem_global($elem, $n) }; ($($x:expr),+ $(,)?) => { $crate::vec::from_array([$($x),+]) } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
+macro_rules! format { ($($t:tt)*) => { $crate::string::format(~[$($t)*]) } }
 macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
 macro_rules! println { ($($t:tt)*) => { $crate::stdio::_print(~[~ $($t)*]) } }
 macro_rules! eprint { ($($t:tt)*) => { $crate::stdio::_eprint(~[$($t)*]) } }
@@ -1444,6 +1445,8 @@ impl<'g> X<'g> {
                 if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, eq: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
             }
+            // Behind `&` and `*`, `dyn A + B` is no type by itself.
+            fr::TY if t == kw(s::DYN) => mode & WRAP != 0 || (s..e).any(|q| g.tok(q) == k::PLUS),
             fr::TY | fr::PATH => mode & WRAP != 0,
             fr::BLOCK => mode & (WRAP | STMT) == WRAP | STMT,
             fr::PAT | fr::PATP => mode & WRAP != 0 && { let mut q = s; loop { if q >= e { break false; } let t = g.tok(q); if t == k::OR { break true; } q += if opens(t) { t >> 6 } else { 0 } + 1; } },
@@ -1700,6 +1703,9 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
 }
 /// Room for the tokens of `PRELUDE`.
 pub const PTOKS: usize = 4096;
+/// Is `q` a token of `PRELUDE`? They lie behind those of all crates, but belong to core.
+#[inline]
+pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 
 // The word where `G::around` was last.
 thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }

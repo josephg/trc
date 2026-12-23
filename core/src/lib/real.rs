@@ -9296,6 +9296,7 @@ nonzero_integer! {
 }
 }
 pub mod fmt {
+pub use crate::string::format;
 use crate::cell::{Cell, Ref, RefCell, RefMut, SyncUnsafeCell, UnsafeCell};
 use crate::hint::assert_unchecked;
 use crate::marker::{PhantomData};
@@ -15408,6 +15409,107 @@ fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 impl<const N: usize> fmt::Debug for EscapeIterInner<N, MaybeEscaped> {
 fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("EscapeIterInner").field(&format_args!("'{}'", self)).finish()
+    }
+}
+}
+pub mod drop_guard {
+use crate::fmt::{self, Debug};
+use crate::marker::Destruct;
+use crate::mem::ManuallyDrop;
+use crate::ops::{Deref, DerefMut};
+pub struct DropGuard< T,  F>
+where
+    F: FnOnce(T),
+{
+    inner: ManuallyDrop<T>,
+    f: ManuallyDrop<F>,
+}
+impl<T, F> DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+pub const fn new(inner: T, f: F) -> Self {
+        Self { inner: ManuallyDrop::new(inner), f: ManuallyDrop::new(f) }
+    }
+#[inline]
+    pub const fn dismiss(guard: Self) -> T
+    where
+        F: Destruct,
+    {
+        let mut guard = ManuallyDrop::new(guard);
+        let value = unsafe { ManuallyDrop::take(&mut guard.inner) };
+        unsafe { ManuallyDrop::drop(&mut guard.f) };
+        value
+    }
+}
+impl<T, F> Deref for DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+type Target = T;
+fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+impl<T, F> DerefMut for DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+impl<T, F> Drop for DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+fn drop(&mut self) {
+        let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
+        let f = unsafe { ManuallyDrop::take(&mut self.f) };
+        f(inner);
+    }
+}
+impl<T, F> Debug for DropGuard<T, F>
+where
+    T: Debug,
+    F: FnOnce(T),
+{
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+}
+pub mod borrow {
+pub use crate::borrow_alloc::{Cow, ToOwned};
+pub trait Borrow<Borrowed: ?Sized> {
+    fn borrow(&self) -> &Borrowed;
+}
+pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> {
+    fn borrow_mut(&mut self) -> &mut Borrowed;
+}
+impl<T: ?Sized> Borrow<T> for T {
+fn borrow(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> BorrowMut<T> for T {
+fn borrow_mut(&mut self) -> &mut T {
+        self
+    }
+}
+impl<T: ?Sized> Borrow<T> for &T {
+fn borrow(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> Borrow<T> for &mut T {
+fn borrow(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> BorrowMut<T> for &mut T {
+fn borrow_mut(&mut self) -> &mut T {
+        self
     }
 }
 }
