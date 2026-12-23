@@ -445,7 +445,6 @@ impl Fx<'_> {
         let (p, o, n) = if let Some(n) = len {
             if rest.is_none() && k != n || k > n { fail(open, format!("pattern requires {}{k} element{} but array has {n}", if rest.is_some() { "at least " } else { "" }, if k == 1 { "" } else { "s" })); }
             let (p, o) = self.place(e);
-            if self.incl && k != 0 { self.note_all(p, o, ty); }
             (p, o, NOREF)
         } else {
             let F(p, n) = e.v() else { self.err("unsupported: this slice as a scrutinee") };
@@ -461,6 +460,7 @@ impl Fx<'_> {
             match size.map(|z| z * i as u64 + o as u64) { Some(x) if x < 1 << 30 => (p, x as u32), _ => { let i = s.imm(i as i64); (s.e2(op::ELEM, ne, p, i), o) } }
         };
         let own = self.dr && len.is_some() && self.nd(el);
+        let seen = if self.incl { self.accesses() } else { (0, 0) };
         for (i, &x) in l.iter().enumerate() {
             let after = rest.is_some_and(|r| r < i);
             if rest == Some(i) {
@@ -502,6 +502,8 @@ impl Fx<'_> {
             }
             if self.p != x.1 { self.err("unexpected token in pattern"); }
         }
+        // `[_, _]` reads nothing of an array.
+        if self.incl && len.is_some() && self.accesses() != seen { self.note_whole(seen.0, p, o, ty); }
         self.noted(nd);
         self.p = end + 1;
     }
