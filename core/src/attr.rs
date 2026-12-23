@@ -474,8 +474,9 @@ impl G {
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }
         // The crates of the library find each other's symbols only in a program.
-        if crate::inside() && !self.old.making { return true; }
-        for i in 0..self.fns.len() {
+        // But its last one has the code of those below, whose signatures are known by now.
+        let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
+        for i in 0..nf {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let n = self.link_name(x);
@@ -491,7 +492,7 @@ impl G {
             // Its code is not there yet: `Walk::far` sees to that, but on wasm.
             if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
-        for i in 0..self.consts.len() {
+        for i in 0..nc {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
             let Some(&f) = names.get(self.link_name_of(x)) else { continue };
