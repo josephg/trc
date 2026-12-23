@@ -37,11 +37,15 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 - Floats are folded with the same operations as at run time; not if the result is NaN, whose bits differ between machines.
 - Unions, transmutes, packed fields, payloads read at another type: two accesses that overlap without being the same part leave the whole local in memory.
 - `core/src/verify.rs` checks the result in debug builds and with `VERIFY` in the environment (the fuzzers).
+- Places of panics (`Ir::at`) go with the instructions. Those of a `#[track_caller]` fn that is taken in tell the token of the call, through any number of levels. All records of a `track_caller` fn mean the place of its caller, so it takes in only fns that say nothing or are `track_caller` too. `Location::caller`, `locate` and `attempt` are never taken in: they look at return addresses.
+- Checks for overflow belong to the body (`Body::lib`): what comes from the library has its operators replaced by those that wrap, and amounts of shifts by `n & (bits - 1)`, whose check code generation then leaves out (`Ir::below`).
+- Unwinding: a body with something due on the way of a panic (`Ir::nodes` whose type needs drop) is neither changed nor taken in, like one with drops. So an optimised body has no rows, only a frame.
+- Values travel as `G::inner` says: a parameter or result of a transparent type is that of its field.
+- Code of the library that is in the image is always made with the whole set, for programs without `-O` as well (`G::of_image`), also where `--no-precompiled` makes it again. If something with `DEPENDS` is taken in, the instance depends on the checks of the program too.
 
 - Bodies with opaque types stay calls: what they are is known only when all bodies are checked, and the result may not depend on the order.
 - `async`: the pass runs on the state machine. A temporary that is set again where the fn goes on becomes a variable.
 
 ## Open
 - Drops (`Box` and what follows): a body with drops is neither changed nor taken in yet. Next step.
-- `#[track_caller]`: panics name no place yet. An inlined callee must keep its own places, a `track_caller` one those of the caller.
 - `read_volatile` and `write_volatile` stay calls that the pass does not look into.

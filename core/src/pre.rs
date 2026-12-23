@@ -12,8 +12,8 @@ pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4;
 /// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something.
 pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4;
 
-/// Kinds of keys. `CODE`: `fn_obj`; `OBJ` and `CLO`: the n-th object or closure that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7;
+/// Kinds of keys. `CODE`: `fn_obj`; `OBJ`, `CLO` and `CON`: the n-th object, closure or constant with parameters that reading a body made.
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -30,7 +30,7 @@ pub struct Old {
     /// The instances that this program had to make in place of some of the image, and the way back.
     again: Mutex<(HashMap<u32, u32>, HashMap<u32, u32>)>, some: std::sync::atomic::AtomicBool,
     /// Is this image being made? What gets a key, and flags of instances.
-    pub making: bool, made: Mutex<Vec<(Key, u32)>>, notes: Mutex<Vec<(u32, u32)>>,
+    pub making: bool, made: Mutex<HashMap<Key, u32>>, notes: Mutex<Vec<(u32, u32)>>,
 }
 /// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
@@ -65,6 +65,8 @@ impl G {
         let mut i = hash(&k);
         loop { let e = &t[i & (t.len() - 1)]; if e[0] == 0 { return None; } if e[..4] == k { return Some(e[4]); } i += 1; }
     }
+    /// The same for an image being made: a body may be read more than once, for its own code and to be taken in.
+    fn made_now(&self, k: Key) -> Option<u32> { if self.old.making { self.old.made.lock().unwrap().get(&k).copied() } else { None } }
     pub fn keys_of(&self, tag: u32) -> impl Iterator<Item = &[u32; 5]> { self.old.keys.iter().filter(move |k| k[0] == tag) }
     /// Object `i`.
     #[inline]
@@ -89,22 +91,31 @@ impl G {
     #[inline(never)]
     fn read_obj(&self, o: Obj) -> u32 {
         let k = next(OBJ);
-        if let Some(i) = self.made(k) {
+        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
             let x = self.ob(i as usize);
             if x.bytes == o.bytes && x.relocs == o.relocs && x.align == o.align { return i; }
             // The text of a panic, which only says where it was.
             assert!(!self.loud, "a body of the library made another object than before");
         }
         let i = self.new_obj(o);
-        if self.old.making { self.old.made.lock().unwrap().push((k, i)); }
+        if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
     }
     pub fn new_clo(&self, c: Clo) -> u32 {
         if READ.get().0 == 0 { return self.clos.extend(&[c]); }
         let k = next(CLO);
-        if let Some(i) = self.made(k) { return i; }
+        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) { return i; }
         let i = self.clos.extend(&[c]);
-        if self.old.making { self.old.made.lock().unwrap().push((k, i)); }
+        if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
+        i
+    }
+    /// A constant in the body of a fn. The same one again has the same number, so that it has the same instances and values.
+    pub fn new_const(&self, c: Konst) -> u32 {
+        if READ.get().0 == 0 || c.np == 0 { return self.consts.extend(&[c]); }
+        let k = next(CON);
+        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) { *self.consts.at(i as usize) = c; return i; }
+        let i = self.consts.extend(&[c]);
+        if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
     }
     /// Can the program not use the code of instance `i` of the image?
@@ -125,13 +136,16 @@ impl G {
         j
     }
     pub fn again_of(&self, i: u32) -> Option<u32> { if !self.old.some.load(Acquire) { return None; } self.old.again.lock().unwrap().0.get(&i).copied() }
+    /// Is instance `i` one of the library, whose code is in the image or could be?
+    #[inline]
+    pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.contains_key(&i)) }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) { self.old.notes.lock().unwrap().push((i, flags)); }
     /// The parts for the image, in the order in which `take` gets them.
     pub fn to_image(&self) -> [Vec<u8>; 5] {
-        let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().clone();
+        let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().iter().map(|(k, i)| (*k, *i)).collect();
         l.extend(self.strs.lock().unwrap().iter().map(|(k, o)| ([STR, k.0, k.1 as u32, 0], *o)));
         l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
         l.extend(self.paths.lock().unwrap().iter().map(|(k, o)| ([PATH, (*k >> 32) as u32, *k as u32, 0], *o)));

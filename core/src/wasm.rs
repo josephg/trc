@@ -781,7 +781,7 @@ impl Wasm {
                         let m = self.dup(b, y, yt);
                         if !nochk && !b.below(y, bits as u32) { self.get(m); self.cons(yt, bits); self.num(GE + 1, yt); self.trap(g, b); }
                         self.take1(b, x, ty); self.get(m);
-                        if nochk && small { self.cons(yt, bits - 1); self.num(AND, yt); }
+                        if nochk && small && !b.below(y, bits as u32) { self.cons(yt, bits - 1); self.num(AND, yt); }
                         match (yt, ty) { (I32, I64) => self.op(EXT_U), (I64, I32) => self.op(WRAP), _ => {} }
                         self.num(o, ty);
                     }

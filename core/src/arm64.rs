@@ -448,7 +448,7 @@ impl Emit for Cg<Arm64> {
                 let mut m = self.reg(b, y, B);
                 // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
                 // Without the check the shift itself takes the amount modulo 32 or 64.
-                if !nochk && b.below(y, bits) {} else if !nochk { self.w(0xf100001f | m << 5 | bits << 10); self.trap_if(HS); } else if small { self.w(0x12000000 | B | m << 5 | logimm(bits as u64 - 1, false).unwrap()); m = B; }
+                if b.below(y, bits) {} else if !nochk { self.w(0xf100001f | m << 5 | bits << 10); self.trap_if(HS); } else if small { self.w(0x12000000 | B | m << 5 | logimm(bits as u64 - 1, false).unwrap()); m = B; }
                 let d = self.dst(b, i);
                 self.w(rrr(if ins.op == op::SHL { 0x1ac02000 } else if sg { 0x1ac02800 } else { 0x1ac02400 } | s, d, n, m));
                 if small && ins.op == op::SHL { self.ext(d, d, k); }

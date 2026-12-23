@@ -35,7 +35,7 @@ fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0
 /// A part of a value may have the type of a reference though it is 0 (`None`): as an integer that is copied.
 fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
-fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || g.unwind && b.nodes.iter().any(|n| n.x != N_TO && g.needs_drop(res(g, b.ltres, n.ty))) }
+fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x != N_TO && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// Not of `STORE` and `COPY`: may it write to memory?
 fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
@@ -104,13 +104,13 @@ impl Default for Fact { fn default() -> Self { Fact { r: NOREF, v: 0, not: false
 struct Alias { t: u32, slot: u32, next: u32 }
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
-pub struct Inl { g: &'static G, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
+pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
     seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { Inl { g, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), limit: g.opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -118,8 +118,8 @@ impl Inl {
         let g = self.g;
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
-            // With a global allocator others stand for these.
-            if g.galloc.load(Relaxed) != 0 && (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) { return None; }
+            // With a global allocator others stand for these, also in the code of the image, which knows nothing of it.
+            if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if matches!(x.intr, intr::CALLER | intr::LOCATE | intr::TRY) { return None; }
             if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 || x.inl & NEVER != 0 || self.volatile.contains(&x.name) { return None; }
@@ -1095,7 +1095,7 @@ impl Inl {
         let s = &mut self.s;
         s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear();
         (s.place, s.track, s.lib) = (0, b.track, b.lib);
-        s.base = 0; s.split = self.g.opt.has(crate::opt::SPLIT); s.known = self.g.opt.has(crate::opt::VALUES); s.cse = self.g.opt.has(crate::opt::CSE); s.jump = self.g.opt.has(crate::opt::JUMPS); s.lift = self.g.opt.has(crate::opt::LOOPS);
+        s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
         (s.dead, s.took, s.calls, s.frame) = (false, 0, 0, 0);
         s.subs.resize(b.locals.len(), Sub { r: NOREF, off: 0, ty: NONE, mem: false });
         // Locals of the fn itself keep their numbers, which `params` has.
@@ -1134,7 +1134,7 @@ impl Inl {
     }
     /// Is there anything in `b` that this could make better: a local in memory that could be split, a loop, or a call that could be taken in?
     fn worth(&mut self, b: &Ir) -> bool {
-        let o = self.g.opt;
+        let o = self.opt;
         if o.has(crate::opt::SPLIT) && b.locals.iter().skip(b.params.len()).any(|l| l.flags & (MEM | PAIR) != 0) || o.has(crate::opt::VALUES) && b.loops.len() > 1 { return true; }
         b.insts.iter().any(|i| match i.op {
             op::CALL if i.a & GENF == 0 && b.extra[i.b as usize] & CCALL == 0 => self.callee(i.a, t::UNIT).is_some_and(|k| k.cost as usize <= self.limit(i.a)),
@@ -1210,7 +1210,7 @@ impl Inl {
                     if o.insts[t].x & CROSS == 0 && ((t as u32) < block || (t as u32) < call) {
                         let l = o.locals.len() as u32;
                         let (d, y) = (s.deep[t] as u8, o.insts[t]);
-                        let ty = if !matches!(y.op, op::EQ..=op::GE | op::PADD | op::ELEM | op::FIELD | op::ACADDR | op::FNADDR | op::RET2) && y.ty != NONE && mods(y.ty) == 0 && g.opt.has(crate::opt::FLOATS) && g.layout(y.ty).kind & FL != 0 { y.ty } else { NONE };
+                        let ty = if !matches!(y.op, op::EQ..=op::GE | op::PADD | op::ELEM | op::FIELD | op::ACADDR | op::FNADDR | op::RET2) && y.ty != NONE && mods(y.ty) == 0 && self.opt.has(crate::opt::FLOATS) && g.layout(y.ty).kind & FL != 0 { y.ty } else { NONE };
                         o.locals.push(Local { ty, start: t as u32, end: 0, weight: 1 << (3 * d.min(5)), call_s: s.deep[t] >> 8, call_e: 0, last_mod: 0, loopid: 0, depth: d, flags: 0 });
                         if l >= HINT as u32 { o.bigcross.push((t as u32, l)); }
                         if y.x == FUSED { o.insts[t].x = 0; }
