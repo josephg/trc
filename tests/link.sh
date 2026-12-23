@@ -47,7 +47,8 @@ for o in "-O2" "-O0" "-Os -fcommon"; do
   $D s.rs -L native=$T -o s; ok "static, $o" "$(./s)" "three two"
 done
 grep -v 'fn main' s.rs > sl.rs; echo 'pub fn go() -> i32 { unsafe { work(2) } }' >> sl.rs; echo 'extern crate sl; fn main() { assert!(sl::go() == 5344); }' > sm.rs
-$D sl.rs --crate-type lib -o libsl.rlib && $D sm.rs --extern sl=libsl.rlib -L $T -o sm && ./sm; ok "static, of a library" $? 0
+$D sl.rs --crate-type lib -o libsl.rlib 2> /dev/null; ok "a library without its static one" $? 1
+$D sl.rs --crate-type lib -L $T -o libsl.rlib && $D sm.rs --extern sl=libsl.rlib -L $T -o sm && ./sm; ok "static, of a library" $? 0
 $D e.rs -lm -lc -lpthread -o e && ./e; ok "those of C" $? 0
 if [ $(uname) = Darwin ]; then
   echo '#[link(name = "CoreFoundation", kind = "framework")] extern "C" { fn CFStringGetTypeID() -> usize; }
