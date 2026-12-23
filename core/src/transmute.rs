@@ -46,7 +46,7 @@ impl G {
                 let (mut done, mut some) = (vec![], false);
                 for v in 0..=255u8 {
                     if s[v as usize >> 6] >> (v & 63) & 1 == 0 { continue; }
-                    let l = next(&|b| matches!(b, B::Set(s, _) if s[v as usize >> 6] >> (v & 63) & 1 != 0));
+                    let l = next(&|b| matches!(b, B::Set(s, un) if un || s[v as usize >> 6] >> (v & 63) & 1 != 0));
                     if done.contains(&l) { continue; }
                     let r = self.covers(w, i + 1, d, l.clone(), how, seen);
                     if r == how.valid { return r; }

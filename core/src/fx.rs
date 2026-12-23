@@ -1506,6 +1506,8 @@ impl<'g> Fx<'g> {
     fn select(&mut self, tr: u32, args: Ty, depth: u32) -> Pick {
         let r = self.select_any(tr, args, depth);
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { if let Some(l) = self.tail_pair(args) { return self.select(tr, l, depth + 1); } }
+        // `derive(PartialEq)` implements it.
+        if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && self.adt_of(args).is_some_and(|a| self.g.adts[a as usize].der & 1 != 0) { return Pick::Builtin; }
         if matches!(r, Pick::No) && self.g.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 { let a = self.norm(args, false); return if self.conc(a) && self.g.transmutes(a) { Pick::Builtin } else if a & LOCAL != 0 { Pick::Maybe } else { r }; }
         if self.coh && matches!(r, Pick::No) && !self.knowable(tr, args) { return Pick::Maybe; }
         r
@@ -2283,7 +2285,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn defaults(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
         let g = self.g;
-        let gt = gt & !GC;
+        let (all, gt) = (gt, gt & !GC);
         let (mut names, mut vals) = (vec![], vec![]);
         let end = g.skip_angles(gt);
         let (mut q, mut head, mut d) = (gt, true, 0);
@@ -2298,7 +2300,7 @@ impl<'g> Fx<'g> {
         let psc = std::mem::replace(&mut self.psc, psc);
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
-        while l.len() < names.len() && vals[l.len()] != 0 { self.p = vals[l.len()]; let (n, c) = names[l.len()]; let t = if c { self.carg(0, 0) } else if me.is_some() { self.ty_unsized() } else { self.ty() }; self.psc.push((n, t, c as Ty)); l.push(t); }
+        while l.len() < names.len() && vals[l.len()] != 0 { self.p = vals[l.len()]; let (n, c) = names[l.len()]; let i = l.len(); let t = if c { self.carg_as(|f| f.cpars(all, module).get(i).copied().filter(|t| *t != 0).unwrap_or(NONE)) } else if me.is_some() { self.ty_unsized() } else { self.ty() }; self.psc.push((n, t, c as Ty)); l.push(t); }
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
     }
@@ -6190,7 +6192,7 @@ impl<'g> Fx<'g> {
         self.newlocal(ty, MEM);
         let d = Dst { p: mk(ADDR, 0), off: 0 };
         let e = if block { self.primary(ty, d) } else if !one || std::mem::take(&mut self.whole) { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
-        let e = if one { let e = self.behind(e); self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
+        let e = if one { let e = self.behind(e); let e = if !self.prom && ty != NONE && ty & LOCAL == 0 && mods(ty) != 0 { self.coerce(e, ty) } else { e }; self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
         // What is borrowed is the place: its value is no move out of it.
         let e = if self.prom && !self.nd(e.ty()) { self.pre0::<false>(e) } else { e };
         let e = self.rv(e);

@@ -76,6 +76,8 @@ impl Fx<'_> {
         let lib = g.in_core(self.module) || !g.own(self.p);
         ty & LOCAL == 0 && (lib || g.feat(crate::mac::ADTC)) && (mods(ty) == 0 && g.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP)))
     }
+    /// The same where a parameter of this type is given.
+    fn as_tree(&self, ty: Ty) -> bool { mods(ty) == 0 && self.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, true) }
     fn in_tree(&self, ty: Ty, refs: bool) -> bool {
         let g = self.g;
         if mods(ty) != 0 { let (k, to) = g.deref(ty); return k == REF && refs && (to == t::STR || self.in_tree(match g.tys[(to & BASE) as usize] { Tk::Slice(e) if mods(to) == 0 => e, _ => to }, refs)); }
@@ -131,7 +133,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn at_carg(&self) -> bool {
         let t = self.t();
-        const M: u64 = 1 << k::INT | 1 << k::INTBIG | 1 << k::CHAR | 1 << k::BYTE | 1 << k::MINUS | 1 << k::LC;
+        const M: u64 = 1 << k::INT | 1 << k::INTBIG | 1 << k::CHAR | 1 << k::BYTE | 1 << k::MINUS | 1 << k::LC | 1 << k::STR | 1 << k::BSTR;
         M >> (t & 63) & 1 != 0 || t == kw(s::TRUE) || t == kw(s::FALSE)
     }
     /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
@@ -149,14 +151,16 @@ impl Fx<'_> {
     /// The constant argument at the cursor, number `i` of `of`.
     #[cold]
     #[inline(never)]
-    pub(super) fn carg(&mut self, of: Def, i: usize) -> Ty {
+    pub(super) fn carg(&mut self, of: Def, i: usize) -> Ty { self.carg_as(|f| f.carg_ty(of, i)) }
+    /// The same where `want` gives its type, which is asked for only if it is no parameter.
+    pub(super) fn carg_as(&mut self, want: impl FnOnce(&mut Self) -> Ty) -> Ty {
         self.cargs = true;
         if let Some((ty, _, end)) = self.bare(self.p) { self.p = end; return ty; }
         if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
-        let (p, want) = (self.p, self.carg_ty(of, i));
+        let (p, want) = (self.p, want(self));
         let (ty, v) = self.const_num(want, true);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
-        if !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
+        if !(t::BOOL..t::STR).contains(&ty) && !self.as_tree(ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
         if !self.plain(ty) { return v as Ty; }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
@@ -181,7 +185,7 @@ impl Fx<'_> {
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
         if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, self.self_ty, ty, one).0); }
-        if !int && !self.plain(ty) { return if ty == want && self.adt_const(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, self.self_ty, ty, one) as i128) } else { (t::UNIT, 0) }; }
+        if !int && !self.plain(ty) { return if ty == want && self.as_tree(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, self.self_ty, ty, one) as i128) } else { (t::UNIT, 0) }; }
         let r = self.s(e);
         // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);

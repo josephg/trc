@@ -16,11 +16,14 @@ fn tup<const P: (u8, bool)>() -> (u8, bool) { P }
 fn sl<const L: &'static [u8]>() -> u8 { let mut n = 0; for x in L { n += x; } n }
 struct D<const O: Opt = { Opt::Y }>;
 impl<const O: Opt> D<O> { fn o() -> Opt { O } }
+struct E<const O: u32 = { 1 + 2 }>;
+impl<const O: u32> E<O> { fn o() -> u32 { O } }
 fn main() {
     println!("{} {} {}", S::<{ Opt { a: true, b: 7, c: Kind::One(3) } }>.get(), S::<{ Opt { a: false, b: 7, c: Kind::No } }>.get(), S::<{ Opt { b: 41, ..Opt::Y } }>::N);
     println!("{} {}", S::<{ Opt { a: true, b: 7, c: Kind::One(3) } }>::kind(), S::<{ Opt { a: true, b: 7, c: Kind::Two { x: -9, y: 'a' } } }>::kind());
     println!("{} {}", <S<{ Opt::Y }> as T>::t(), <S<{ Opt { a: false, b: 1 - 1, c: Kind::No } }> as T>::t());
     println!("{} {} {:?} {}", name::<"hello">() + name::<"">(), arr::<{ [1, 2, 3] }>(), tup::<{ (4, true) }>(), sl::<{ &[1, 2, 3] }>());
     println!("{:?}", <D>::o());
+    println!("{}", <E>::o());
     let s: S<{ Opt { a: true, ..Opt::Z } }> = S::<{ Opt::Y }>; println!("{}", s.get());
 }
