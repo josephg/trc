@@ -41,7 +41,7 @@ Steps 1, 2 and 4 and the flags of section 2 are done, for all targets. Step 3 is
 - **IR of generic bodies**, of closures and of constants with parameters is in the image as `Ir::pack` writes it: the lists of `Kept` one behind the other, `Ir::unpack` points into them, which costs nothing per list element. Tables give the place for each number (`Old::irs`), and `G::old_ir` is asked before tokens are read. A body with `DEPENDS` is read from tokens if the program has other checks, and so are second bodies (`Fx::wide`) and what a constant calls. A new field of `Ir` has to go into both fns; the compiler points at each. The IR is 3.7 MB for our core.
 - **Places** that this IR names, for panics, are in the image with line and column (`Old::spots`): counting lines in the source of the library took up to 80 us for an instance, more than compiling it.
 - **Another core** (`--crate-type lib --crate-name core --no-core`) gets code as well. `PRE=1` in the environment lists the instances that could not be made, with the reason.
-- **Packing**: an image that is made for all programs takes text and tokens from pieces of 2 MB, not 256 KB, which is one mapping each; side words that are all zero are left out. `Info` is still unpacked, 0.06 ms for the real core and 0.02 for ours (measured before): a table would be more code than it wins.
+- **Packing**: in an image that is made for all programs text, tokens and marks of all crates lie side by side, without the gaps that pieces for several threads leave (`load::Room`, `lone`); what is left of gaps below 256 KB is in the file as zeros. Twelve crates with std have 45 sections so, and had 138 when each crate had a piece of 2 MB of its own; side words that are all zero are left out. `Info` is still unpacked, 0.06 ms for the real core and 0.02 for ours (measured before): a table would be more code than it wins.
 
 Two faults that comparing found, which had nothing to do with images: a body of the library was compiled otherwise if the program had a constant with the name of one of its parameters, or allowed `overflowing_literals`. What a body of the library becomes must depend on nothing in the program but the options.
 
@@ -179,10 +179,13 @@ Recommended here is thus: Go's time of building, rustc's split between code and 
 
 ## For tonight, on Linux
 1. Done, see "On Linux" above.
-2. Page faults and time of loading with pages of 4 KB: the 0.24 ms are of macOS, where a mapping costs 4 us or so; on Linux faults may count more.
+2. Done: faults are half the time of hello on Linux, spread over all tables; about half of them copy a page of the image that is then written. Linux also gives a huge page to the first byte of each large table, so these are off until 2 MB of source are read (`util::huge_pages`).
 3. The real core: empty program before and after packing.
 4. `library-seeds` against `library-ir`: seeds in or out.
 5. The effect of `-O` for the image on `print` and `format` in bench/runtime.
+
+## Threads that sleep
+After the parallel phase, linking and writing read what other cores made. On an AMD desktop with 8 cores these sleep by then, and each line from their caches wakes one: n100l with the real std at `-j8` writes in 9.5 ms, at `-j4` in 3.7. Helpers that wait 1 ms awake before they sleep make the whole 9 % faster (78.8 to 71.4 ms) for 12 % more processor time, 3 ms 12 % for 30 % [M]. With our core or at `-j4` nothing changes, and under a build with many compilers it would only cost: not built. Writing with all threads wins nothing.
 
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
