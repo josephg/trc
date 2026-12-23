@@ -3354,7 +3354,7 @@ impl<'g> Fx<'g> {
                 }
                 match self.lk(ty) {
                     Lt::Array(el, n) if self.on() && { let sl = self.mkslice(el); self.own_prim(sl, name) != NONE } => { let v = self.addr_of(e); let S(p) = v else { self.err("unsized value") }; if self.incl { self.note_all(p, 0, ty); } let ty = self.mkslice(el); e = E::new(ty, F(p, self.len_val(n))); continue; }
-                    Lt::Array(_, n) if name == s::LEN => { if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
+                    Lt::Array(_, n) if name == s::LEN => { /* a temporary has its `drop` */ if let M(..) = e.v() { self.addr_of(e); } if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
                     Lt::Link(t::STR) | Lt::Slice(_) => {
                         let u = ty;
                         self.p += 1;
