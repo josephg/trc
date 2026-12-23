@@ -159,6 +159,10 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - mir/mir_raw_fat_ptr of rustc's tests fails: it wants two equal promoted constants at one address, which rustc merges and we do not.
 - `alloc` is a name only after `extern crate alloc` (`G::alloc`).
 - E0382 is reported for a second move of a value, not for reads and borrows after one; that comes with the borrow checker. For `struct D(i32)` and `struct P { a: D, b: D }` with drops these are accepted, each after `let b = a`, `a.a` or `*a`: `&a`; `&a.a`; `&a` with `a.a` gone; `a.f()` through autoref; `a.0`; for a box `&*a`, `a.f()`, `a.0`, `&a`, `&*a` with `a.a` gone; `&a.b` after `drop(a)`. Right are `&a` after `*a = ..` has filled it again, and `a.b` with `a.a` gone.
+- `async`: core/src/coro.rs, docs/design/async.md, SPEC 11.7. Steps 1 to 3 of 5 are done; next: `async fn` in traits, `dyn Future` in rustc's tests, async closures. `tools/asyncfuzz.py --cc COMPILER -n N -s SEED -j J [--drops] [--edition 2024]
+  [--target wasm32-wasip1]` writes random programs, drops each future after every number of polls and compares with rustc. **When unwinding comes**, a saved future may need drop flags again that we leave out now, and a state for "panicked".
+  What a future holds at an `.await` must be all that is used after it: a pass that moves or merges locals must run before `states` or know of `YIELD`.
+- In an array that a pattern took some elements out of, where several exits share the drop, rustc drops the rest first and then the taken element, we in order; plain fns too.
 - Formatting: core/src/fmtc.rs, docs/design/core.md 4a, limits in SPEC 7.3; `tests/stdio.sh` compares order, buffering, exit, pipes and closed files with rustc. `#[track_caller]` is ignored.
 - **Images of libraries differ with `-j`** (the image of core does not: one thread makes it, and `tests/first.sh` checks it). All tables are equally long, but three kinds of numbers depend on the threads, and other tables refer to them. The plan, in this order:
   1. *Places of tokens*: a file is cut into as many pieces as there are threads, with gaps between them. For libraries cut by size alone.
