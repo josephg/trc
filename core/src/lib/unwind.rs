@@ -28,7 +28,7 @@ pub mod unwind_ {
             fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize); fn _Unwind_SetIP(c: *mut u8, v: usize);
         }
         fn fatal(m: &str) -> ! { crate::stdio::_eprint(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
-        pub fn raise(payload: Box<dyn Any + Send>) -> ! {
+        pub(super) fn raise(payload: Box<dyn Any + Send>) -> ! {
             unsafe {
                 let r = _Unwind_RaiseException(Box::into_raw(Box::new(Exception { class: CLASS, cleanup: Some(deleted), private: [0; 2], own: &OWN, payload })));
                 crate::stdio::_eprint(format_args!("fatal runtime error: failed to initiate panic, error {r}, aborting\n"));
@@ -37,7 +37,7 @@ pub mod unwind_ {
         }
         /// Somebody else has caught a panic of ours and drops it.
         unsafe extern "C" fn deleted(_: i32, e: *mut Exception) { unsafe { drop(Box::from_raw(e)); } fatal("Rust panics must be rethrown") }
-        pub unsafe fn payload(e: *mut u8) -> Box<dyn Any + Send> {
+        pub(super) unsafe fn payload(e: *mut u8) -> Box<dyn Any + Send> {
             unsafe {
                 let e = e as *mut Exception;
                 if (*e).class != CLASS { _Unwind_DeleteException(e); fatal("Rust cannot catch foreign exceptions"); }
@@ -119,7 +119,7 @@ pub mod unwind_ {
     }
     #[cfg(not(target_os = "macos"))] mod imp {
         use super::*;
-        pub fn raise(_: Box<dyn Any + Send>) -> ! { panic!() }
-        pub unsafe fn payload(_: *mut u8) -> Box<dyn Any + Send> { panic!() }
+        pub(super) fn raise(_: Box<dyn Any + Send>) -> ! { panic!() }
+        pub(super) unsafe fn payload(_: *mut u8) -> Box<dyn Any + Send> { panic!() }
     }
 }

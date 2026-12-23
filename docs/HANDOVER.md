@@ -78,7 +78,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 ## Files
 - `docs/SPEC.md` language (Tier 1 in section 11), `docs/research/*.md` compiler research, `docs/EXPERIMENTS.md` numbered log of
   every experiment with numbers and verdicts. Read the last one first.
-- `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `load.rs` files and chunks, positions of tokens; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names; `fx.rs` fused parse + check + IR
+- `core/src/`: `lex.rs` SIMD lexer (NEON, AVX-512, SSE2) and lock-free symbols; `load.rs` files and chunks, positions of tokens; `collect.rs`, `imports.rs` items and `use`, per chunk (docs/design/collect.md); `glob.rs` types, names, `crowd.rs` long lists of trait items and impls; `fx.rs` fused parse + check + IR
   pass, with `wide.rs` `i128` and `u128`, `intrin.rs` intrinsics, `clo.rs` closures, `drops.rs` moves and drops, `assign.rs` destructuring assignment; `ir.rs` IR and `Body::instantiate`; `cg.rs` arm64 codegen; `macho.rs`, `sha.rs` linker and signature; `ceval.rs` constants; `par.rs` worker threads;
   `image.rs` libraries and their images, `opts.rs` command line, `lib/core.rs` our core, `lib/real.rs` parts of the real one, made by `tools/takecore.py` (docs/design/core.md); `heap.rs` allocator for short lists; `util.rs` reserved memory, and how it gets its pages on Linux; `mac.rs`, `fxmac.rs` macros; `main.rs` driver.
 - `baseline/` control compiler (finished). `tools/gen` (minigen) and `tools/difftest` (see "In flight"). `experiments/` one-off measurements.
@@ -244,6 +244,8 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Diagnostics are minimal and there is no borrow checking.
 
 ## In flight
+- Programs that use much of the new language (EXPERIMENTS 44): method lookup by name and the impls of one trait are done (`crowd.rs`). Still more than linear, by programs written for it: impls of one generic type with items of the same names (`typestate`, x3.9 per doubling, 118 ms at 1,000), glob imports into one module (x6 to 7, 54 ms at 1,000), early returns past many live drops, `.await`s in one fn (both x3.6), supertraits 200 deep, `derive` on a struct of 4,000 fields (x2.5).
+  `Drop::drop` is in the list of its name twice, so an explicit `x.drop()` is refused with the wrong message.
 - No sub-agents are running. minigen and difftest are finished (sub-agent's own report, not re-verified here):
   - `minigen --lines N --seed S [--profile normal|real|traits|closures|huge_fn|tiny_fns|types|wide_match|imports|one_module] -o F`,
     `--profile real [--instances F]` (traits at real rates; F scales the instances per generic),
