@@ -2567,7 +2567,7 @@ type UnsafeBytesToStr = for<'a> fn(&'a [u8]) -> &'a str;
 const UnsafeBytesToStr: UnsafeBytesToStr = |s| unsafe { from_utf8_unchecked(s) };
 use self::pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher};
 use crate::hint::assert_unchecked;
-use crate::ops::Range;
+use crate::range::Range;
 use crate::slice::{self, SliceIndex};
 use crate::mem;
 pub use converts::{from_raw_parts, from_raw_parts_mut};
@@ -3056,6 +3056,9 @@ pub fn trim_right_matches<P: Pattern>(&self, pat: P) -> &str
 #[inline]
     pub const fn trim_ascii(&self) -> &str {
         unsafe { core::str::from_utf8_unchecked(self.as_bytes().trim_ascii()) }
+    }
+pub fn substr_range(&self, substr: &str) -> Option<Range<usize>> {
+        self.as_bytes().subslice_range(substr.as_bytes())
     }
 }
 impl AsRef<[u8]> for str {
@@ -5367,7 +5370,7 @@ mod traits {
 use super::ParseBoolError;
 use crate::intrinsics::unchecked_sub;
 use crate::slice::SliceIndex;
-use crate::{ops, ops as range};
+use crate::{ops, range};
 impl<I> ops::Index<I> for str
 where
     I: SliceIndex<str>,
@@ -5415,8 +5418,7 @@ type Output = str;
     }
 }
 #[inline]
-const fn check_range(slice: &str, range: crate::ops::Range<usize>) -> bool {
-    let crate::ops::Range { start, end } = range;
+const fn check_range(slice: &str, start: usize, end: usize) -> bool {
     let bytes = slice.as_bytes();
     if start > end || end > slice.len() {
         return false;
@@ -5433,7 +5435,7 @@ unsafe impl SliceIndex<str> for range::Range<usize> {
 type Output = str;
 #[inline]
     fn get(self, slice: &str) -> Option<&Self::Output> {
-        if check_range(slice, self) {
+        if check_range(slice, self.start, self.end) {
             Some(unsafe { &*self.get_unchecked(slice) })
         } else {
             None
@@ -5441,7 +5443,7 @@ type Output = str;
     }
 #[inline]
     fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
-        if check_range(slice, self) {
+        if check_range(slice, self.start, self.end) {
             Some(unsafe { &mut *self.get_unchecked_mut(slice) })
         } else {
             None
@@ -5493,7 +5495,7 @@ type Output = str;
     }
 #[inline]
     fn index_mut(self, slice: &mut str) -> &mut Self::Output {
-        if check_range(slice, self) {
+        if check_range(slice, self.start, self.end) {
             unsafe { &mut *self.get_unchecked_mut(slice) }
         } else {
             super::slice_error_fail(slice, self.start, self.end)
@@ -5617,6 +5619,51 @@ type Output = str;
         }
     }
 }
+unsafe impl SliceIndex<str> for range::RangeFrom<usize> {
+type Output = str;
+#[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        if slice.is_char_boundary(self.start) {
+            Some(unsafe { &*self.get_unchecked(slice) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        if slice.is_char_boundary(self.start) {
+            Some(unsafe { &mut *self.get_unchecked_mut(slice) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        let len = (slice as *const [u8]).len();
+        unsafe { (self.start..len).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        let len = (slice as *mut [u8]).len();
+        unsafe { (self.start..len).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        let (start, end) = (self.start, slice.len());
+        match self.get(slice) {
+            Some(s) => s,
+            None => super::slice_error_fail(slice, start, end),
+        }
+    }
+#[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        if slice.is_char_boundary(self.start) {
+            unsafe { &mut *self.get_unchecked_mut(slice) }
+        } else {
+            super::slice_error_fail(slice, self.start, slice.len())
+        }
+    }
+}
 unsafe impl SliceIndex<str> for ops::RangeInclusive<usize> {
 type Output = str;
 #[inline]
@@ -5662,6 +5709,33 @@ type Output = str;
         super::slice_error_fail(slice, start, end)
     }
 }
+unsafe impl SliceIndex<str> for range::RangeInclusive<usize> {
+type Output = str;
+#[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        ops::RangeInclusive::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        ops::RangeInclusive::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        ops::RangeInclusive::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        ops::RangeInclusive::from(self).index_mut(slice)
+    }
+}
 unsafe impl SliceIndex<str> for ops::RangeToInclusive<usize> {
 type Output = str;
 #[inline]
@@ -5689,6 +5763,33 @@ type Output = str;
         (0..=self.end).index_mut(slice)
     }
 }
+unsafe impl SliceIndex<str> for range::RangeToInclusive<usize> {
+type Output = str;
+#[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        (0..=self.last).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        (0..=self.last).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        unsafe { (0..=self.last).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        unsafe { (0..=self.last).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        (0..=self.last).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        (0..=self.last).index_mut(slice)
+    }
+}
 pub trait FromStr: Sized {
     type Err;
     fn from_str(s: &str) -> Result<Self, Self::Err>;
@@ -5701,6 +5802,77 @@ type Err = ParseBoolError;
             "true" => Ok(true),
             "false" => Ok(false),
             _ => Err(ParseBoolError),
+        }
+    }
+}
+unsafe impl SliceIndex<str> for ops::Range<usize> {
+    type Output = str;
+    #[inline]
+    fn get(self, slice: &str) -> Option<&Self::Output> {
+        if check_range(slice, self.start, self.end) {
+            Some(unsafe { &*self.get_unchecked(slice) })
+        } else {
+            None
+        }
+    }
+    #[inline]
+    fn get_mut(self, slice: &mut str) -> Option<&mut Self::Output> {
+        if check_range(slice, self.start, self.end) {
+            Some(unsafe { &mut *self.get_unchecked_mut(slice) })
+        } else {
+            None
+        }
+    }
+    #[inline]
+    #[track_caller]
+    unsafe fn get_unchecked(self, slice: *const str) -> *const Self::Output {
+        let slice = slice as *const [u8];
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "str::get_unchecked requires that the range is within the string slice",
+            (
+                start: usize = self.start,
+                end: usize = self.end,
+                len: usize = slice.len()
+            ) => end >= start && end <= len,
+        );
+        unsafe {
+            let new_len = unchecked_sub(self.end, self.start);
+            slice.as_ptr().add(self.start).cast_slice(new_len) as *const str
+        }
+    }
+    #[inline]
+    #[track_caller]
+    unsafe fn get_unchecked_mut(self, slice: *mut str) -> *mut Self::Output {
+        let slice = slice as *mut [u8];
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "str::get_unchecked_mut requires that the range is within the string slice",
+            (
+                start: usize = self.start,
+                end: usize = self.end,
+                len: usize = slice.len()
+            ) => end >= start && end <= len,
+        );
+        unsafe {
+            let new_len = unchecked_sub(self.end, self.start);
+            slice.as_mut_ptr().add(self.start).cast_slice(new_len) as *mut str
+        }
+    }
+    #[inline]
+    fn index(self, slice: &str) -> &Self::Output {
+        let (start, end) = (self.start, self.end);
+        match self.get(slice) {
+            Some(s) => s,
+            None => super::slice_error_fail(slice, start, end),
+        }
+    }
+    #[inline]
+    fn index_mut(self, slice: &mut str) -> &mut Self::Output {
+        if check_range(slice, self.start, self.end) {
+            unsafe { &mut *self.get_unchecked_mut(slice) }
+        } else {
+            super::slice_error_fail(slice, self.start, self.end)
         }
     }
 }
@@ -6486,6 +6658,808 @@ where
 fn bound(self) -> (OneSidedRangeBound, T) {
         (OneSidedRangeBound::EndInclusive, self.end)
     }
+}
+}
+pub mod range {
+use crate::fmt;
+use crate::hash::Hash;
+use crate::marker::Destruct;
+use core::ops::Bound::{self, Excluded, Included, Unbounded};
+pub use iter::RangeFromIter;
+pub use iter::RangeInclusiveIter;
+pub use iter::RangeIter;
+use crate::iter::Step;
+use crate::ops::{IntoBounds, OneSidedRange, OneSidedRangeBound, RangeBounds};
+pub use crate::ops::{RangeFull, RangeTo};
+#[lang = "RangeCopy"]
+#[derive(Copy, Hash)]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Range<Idx> {
+    pub start: Idx,
+    pub end: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for Range<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.start.fmt(fmt)?;
+        write!(fmt, "..")?;
+        self.end.fmt(fmt)?;
+        Ok(())
+    }
+}
+impl<Idx: Step> Range<Idx> {
+#[inline]
+    pub fn iter(&self) -> RangeIter<Idx> {
+        self.clone().into_iter()
+    }
+}
+impl<Idx: PartialOrd<Idx>> Range<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+#[inline]
+    pub const fn is_empty(&self) -> bool
+    where
+        Idx: PartialOrd,
+    {
+        !(self.start < self.end)
+    }
+}
+impl<T> RangeBounds<T> for Range<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(&self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Excluded(&self.end)
+    }
+}
+impl<T> RangeBounds<T> for Range<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Excluded(self.end)
+    }
+}
+impl<T> IntoBounds<T> for Range<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Included(self.start), Excluded(self.end))
+    }
+}
+impl<T> From<Range<T>> for legacy::Range<T> {
+#[inline]
+    fn from(value: Range<T>) -> Self {
+        Self { start: value.start, end: value.end }
+    }
+}
+impl<T> From<legacy::Range<T>> for Range<T> {
+#[inline]
+    fn from(value: legacy::Range<T>) -> Self {
+        Self { start: value.start, end: value.end }
+    }
+}
+#[lang = "RangeInclusiveCopy"]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RangeInclusive<Idx> {
+    pub start: Idx,
+    pub last: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for RangeInclusive<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.start.fmt(fmt)?;
+        write!(fmt, "..=")?;
+        self.last.fmt(fmt)?;
+        Ok(())
+    }
+}
+impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+#[inline]
+    pub const fn is_empty(&self) -> bool
+    where
+        Idx: PartialOrd,
+    {
+        !(self.start <= self.last)
+    }
+}
+impl<Idx: Step> RangeInclusive<Idx> {
+#[inline]
+    pub fn iter(&self) -> RangeInclusiveIter<Idx> {
+        self.clone().into_iter()
+    }
+}
+impl<T> RangeBounds<T> for RangeInclusive<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(&self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(&self.last)
+    }
+}
+impl<T> RangeBounds<T> for RangeInclusive<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(self.last)
+    }
+}
+impl<T> IntoBounds<T> for RangeInclusive<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Included(self.start), Included(self.last))
+    }
+}
+impl<T> From<RangeInclusive<T>> for legacy::RangeInclusive<T> {
+#[inline]
+    fn from(value: RangeInclusive<T>) -> Self {
+        Self::new(value.start, value.last)
+    }
+}
+impl<T> From<legacy::RangeInclusive<T>> for RangeInclusive<T> {
+#[inline]
+    fn from(value: legacy::RangeInclusive<T>) -> Self {
+        assert!(
+            !value.exhausted,
+            "attempted to convert from an exhausted `legacy::RangeInclusive`"
+        );
+        let (start, last) = value.into_inner();
+        RangeInclusive { start, last }
+    }
+}
+#[lang = "RangeFromCopy"]
+#[derive(Copy, Hash)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct RangeFrom<Idx> {
+    pub start: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for RangeFrom<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.start.fmt(fmt)?;
+        write!(fmt, "..")?;
+        Ok(())
+    }
+}
+impl<Idx: Step> RangeFrom<Idx> {
+#[inline]
+    pub fn iter(&self) -> RangeFromIter<Idx> {
+        self.clone().into_iter()
+    }
+}
+impl<Idx: PartialOrd<Idx>> RangeFrom<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+}
+impl<T> RangeBounds<T> for RangeFrom<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(&self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+}
+impl<T> RangeBounds<T> for RangeFrom<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Included(self.start)
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+}
+impl<T> IntoBounds<T> for RangeFrom<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Included(self.start), Unbounded)
+    }
+}
+impl<T> OneSidedRange<T> for RangeFrom<T>
+where
+    Self: RangeBounds<T>,
+{
+fn bound(self) -> (OneSidedRangeBound, T) {
+        (OneSidedRangeBound::StartInclusive, self.start)
+    }
+}
+impl<T> From<RangeFrom<T>> for legacy::RangeFrom<T> {
+#[inline]
+    fn from(value: RangeFrom<T>) -> Self {
+        Self { start: value.start }
+    }
+}
+impl<T> From<legacy::RangeFrom<T>> for RangeFrom<T> {
+#[inline]
+    fn from(value: legacy::RangeFrom<T>) -> Self {
+        Self { start: value.start }
+    }
+}
+#[lang = "RangeToInclusiveCopy"]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+pub struct RangeToInclusive<Idx> {
+    pub last: Idx,
+}
+impl<Idx: fmt::Debug> fmt::Debug for RangeToInclusive<Idx> {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(fmt, "..=")?;
+        self.last.fmt(fmt)?;
+        Ok(())
+    }
+}
+impl<Idx: PartialOrd<Idx>> RangeToInclusive<Idx> {
+#[inline]
+    pub const fn contains<U>(&self, item: &U) -> bool
+    where
+        Idx: PartialOrd<U>,
+        U: ?Sized + PartialOrd<Idx>,
+    {
+        <Self as RangeBounds<Idx>>::contains(self, item)
+    }
+}
+impl<T> From<legacy::RangeToInclusive<T>> for RangeToInclusive<T> {
+fn from(value: legacy::RangeToInclusive<T>) -> Self {
+        Self { last: value.end }
+    }
+}
+impl<T> From<RangeToInclusive<T>> for legacy::RangeToInclusive<T> {
+fn from(value: RangeToInclusive<T>) -> Self {
+        Self { end: value.last }
+    }
+}
+impl<T> RangeBounds<T> for RangeToInclusive<T> {
+fn start_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(&self.last)
+    }
+}
+impl<T> RangeBounds<T> for RangeToInclusive<&T> {
+fn start_bound(&self) -> Bound<&T> {
+        Unbounded
+    }
+fn end_bound(&self) -> Bound<&T> {
+        Included(self.last)
+    }
+}
+impl<T> IntoBounds<T> for RangeToInclusive<T> {
+fn into_bounds(self) -> (Bound<T>, Bound<T>) {
+        (Unbounded, Included(self.last))
+    }
+}
+impl<T> OneSidedRange<T> for RangeToInclusive<T>
+where
+    Self: RangeBounds<T>,
+{
+fn bound(self) -> (OneSidedRangeBound, T) {
+        (OneSidedRangeBound::EndInclusive, self.last)
+    }
+}
+pub trait RangeIntersect<Rhs = Self>: Sized {
+    type Intersection;
+    fn intersect(self, rhs: Rhs) -> Self::Intersection;
+}
+impl<T> RangeIntersect for (Bound<T>, Bound<T>)
+where
+    T: Ord,
+{
+type Intersection = Self;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        let (self_start, self_end) = self;
+        let (other_start, other_end) = rhs;
+        let start = match (self_start, other_start) {
+            (Included(a), Included(b)) => Included(Ord::max(a, b)),
+            (Excluded(a), Excluded(b)) => Excluded(Ord::max(a, b)),
+            (Unbounded, Unbounded) => Unbounded,
+            (x, Unbounded) | (Unbounded, x) => x,
+            (Included(i), Excluded(e)) | (Excluded(e), Included(i)) => {
+                if i > e {
+                    Included(i)
+                } else {
+                    Excluded(e)
+                }
+            }
+        };
+        let end = match (self_end, other_end) {
+            (Included(a), Included(b)) => Included(Ord::min(a, b)),
+            (Excluded(a), Excluded(b)) => Excluded(Ord::min(a, b)),
+            (Unbounded, Unbounded) => Unbounded,
+            (x, Unbounded) | (Unbounded, x) => x,
+            (Included(i), Excluded(e)) | (Excluded(e), Included(i)) => {
+                if i < e {
+                    Included(i)
+                } else {
+                    Excluded(e)
+                }
+            }
+        };
+        (start, end)
+    }
+}
+impl<T> RangeIntersect for Range<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        Range { start: Ord::max(self.start, rhs.start), end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for Range<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        Range { start: Ord::max(self.start, rhs.start), end: self.end }
+    }
+}
+impl<T> RangeIntersect<RangeTo<T>> for Range<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeTo<T>) -> Self::Intersection {
+        Range { start: self.start, end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for Range<T> {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<Range<T>> for RangeFrom<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Range<T>) -> Self::Intersection {
+        Range { start: Ord::max(self.start, rhs.start), end: rhs.end }
+    }
+}
+impl<T> RangeIntersect for RangeFrom<T>
+where
+    T: Ord,
+{
+type Intersection = RangeFrom<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeFrom { start: Ord::max(self.start, rhs.start) }
+    }
+}
+impl<T> RangeIntersect<RangeTo<T>> for RangeFrom<T> {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeTo<T>) -> Self::Intersection {
+        Range { start: self.start, end: rhs.end }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeFrom<T> {
+type Intersection = RangeFrom<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<RangeInclusive<T>> for RangeFrom<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: Ord::max(self.start, rhs.start), last: rhs.last }
+    }
+}
+impl<T> RangeIntersect<RangeToInclusive<T>> for RangeFrom<T> {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeToInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: self.start, last: rhs.last }
+    }
+}
+impl<T> RangeIntersect<Range<T>> for RangeTo<T>
+where
+    T: Ord,
+{
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Range<T>) -> Self::Intersection {
+        Range { start: rhs.start, end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeTo<T> {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        Range { start: rhs.start, end: self.end }
+    }
+}
+impl<T> RangeIntersect for RangeTo<T>
+where
+    T: Ord,
+{
+type Intersection = RangeTo<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeTo { end: Ord::min(self.end, rhs.end) }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeTo<T> {
+type Intersection = RangeTo<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<Range<T>> for RangeFull {
+type Intersection = Range<T>;
+#[inline]
+    fn intersect(self, rhs: Range<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeFull {
+type Intersection = RangeFrom<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeTo<T>> for RangeFull {
+type Intersection = RangeTo<T>;
+#[inline]
+    fn intersect(self, rhs: RangeTo<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl RangeIntersect for RangeFull {
+type Intersection = RangeFull;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        RangeFull
+    }
+}
+impl<T> RangeIntersect<RangeInclusive<T>> for RangeFull {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeInclusive<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeToInclusive<T>> for RangeFull {
+type Intersection = RangeToInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeToInclusive<T>) -> Self::Intersection {
+        rhs
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        RangeInclusive { start: Ord::max(self.start, rhs.start), last: self.last }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeInclusive<T> {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect for RangeInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeInclusive {
+            start: Ord::max(self.start, rhs.start),
+            last: Ord::min(self.last, rhs.last),
+        }
+    }
+}
+impl<T> RangeIntersect<RangeToInclusive<T>> for RangeInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeToInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: self.start, last: Ord::min(self.last, rhs.last) }
+    }
+}
+impl<T> RangeIntersect<RangeFrom<T>> for RangeToInclusive<T> {
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeFrom<T>) -> Self::Intersection {
+        RangeInclusive { start: rhs.start, last: self.last }
+    }
+}
+impl<T> RangeIntersect<RangeFull> for RangeToInclusive<T> {
+type Intersection = RangeToInclusive<T>;
+#[inline]
+    fn intersect(self, _rhs: RangeFull) -> Self::Intersection {
+        self
+    }
+}
+impl<T> RangeIntersect<RangeInclusive<T>> for RangeToInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: RangeInclusive<T>) -> Self::Intersection {
+        RangeInclusive { start: rhs.start, last: Ord::min(self.last, rhs.last) }
+    }
+}
+impl<T> RangeIntersect for RangeToInclusive<T>
+where
+    T: Ord,
+{
+type Intersection = RangeToInclusive<T>;
+#[inline]
+    fn intersect(self, rhs: Self) -> Self::Intersection {
+        RangeToInclusive { last: Ord::min(self.last, rhs.last) }
+    }
+}
+mod iter {
+use crate::iter::{FusedIterator, Step};
+use crate::num::NonZero;
+use crate::range::{Range, RangeFrom, RangeInclusive, legacy};
+use crate::{intrinsics, mem};
+#[derive(Debug, Clone)]
+pub struct RangeIter<A>(pub(crate) legacy::Range<A>);
+impl<A> RangeIter<A> {
+pub fn remainder(self) -> Range<A> {
+        Range { start: self.0.start, end: self.0.end }
+    }
+}
+impl<A: Step> Iterator for RangeIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        self.0.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.count()
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        self.0.nth(n)
+    }
+#[inline]
+    fn last(self) -> Option<A> {
+        self.0.last()
+    }
+#[inline]
+    fn min(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.min()
+    }
+#[inline]
+    fn max(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.max()
+    }
+#[inline]
+    fn is_sorted(self) -> bool {
+        true
+    }
+}
+impl<A: Step> DoubleEndedIterator for RangeIter<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.0.next_back()
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        self.0.nth_back(n)
+    }
+}
+impl<A: Step> FusedIterator for RangeIter<A> {
+
+}
+impl<A: Step> IntoIterator for Range<A> {
+type Item = A;
+type IntoIter = RangeIter<A>;
+fn into_iter(self) -> Self::IntoIter {
+        RangeIter(self.into())
+    }
+}
+#[derive(Debug, Clone)]
+pub struct RangeInclusiveIter<A>(legacy::RangeInclusive<A>);
+impl<A: Step> RangeInclusiveIter<A> {
+pub fn remainder(self) -> Option<RangeInclusive<A>> {
+        if self.0.is_empty() {
+            return None;
+        }
+        Some(RangeInclusive { start: self.0.start, last: self.0.end })
+    }
+}
+impl<A: Step> Iterator for RangeInclusiveIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        self.0.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.count()
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        self.0.nth(n)
+    }
+#[inline]
+    fn last(self) -> Option<A> {
+        self.0.last()
+    }
+#[inline]
+    fn min(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.min()
+    }
+#[inline]
+    fn max(self) -> Option<A>
+    where
+        A: Ord,
+    {
+        self.0.max()
+    }
+#[inline]
+    fn is_sorted(self) -> bool {
+        true
+    }
+}
+impl<A: Step> DoubleEndedIterator for RangeInclusiveIter<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.0.next_back()
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        self.0.nth_back(n)
+    }
+}
+impl<A: Step> FusedIterator for RangeInclusiveIter<A> {
+
+}
+impl<A: Step> IntoIterator for RangeInclusive<A> {
+type Item = A;
+type IntoIter = RangeInclusiveIter<A>;
+fn into_iter(self) -> Self::IntoIter {
+        RangeInclusiveIter(self.into())
+    }
+}
+macro_rules! range_exact_iter_impl {
+    ($($t:ty)*) => ($(
+        impl ExactSizeIterator for RangeIter<$t> { }
+    )*)
+}
+macro_rules! range_incl_exact_iter_impl {
+    ($($t:ty)*) => ($(
+        impl ExactSizeIterator for RangeInclusiveIter<$t> { }
+    )*)
+}
+range_exact_iter_impl! {
+    usize u8 u16
+    isize i8 i16
+}
+range_incl_exact_iter_impl! {
+    u8
+    i8
+}
+#[derive(Debug, Clone)]
+pub struct RangeFromIter<A> {
+    start: A,
+    exhausted: bool,
+}
+impl<A: Step> RangeFromIter<A> {
+#[inline]
+    pub fn remainder(self) -> RangeFrom<A> {
+        if self.exhausted {
+            return RangeFrom { start: Step::forward(self.start, 1) };
+        }
+        RangeFrom { start: self.start }
+    }
+}
+impl<A: Step> Iterator for RangeFromIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        if self.exhausted {
+            self.start = Step::forward(self.start.clone(), 1);
+            self.exhausted = false;
+        }
+        if intrinsics::overflow_checks() {
+            let Some(n) = Step::forward_checked(self.start.clone(), 1) else {
+                self.exhausted = true;
+                return Some(self.start.clone());
+            };
+            return Some(mem::replace(&mut self.start, n));
+        }
+        let n = Step::forward(self.start.clone(), 1);
+        Some(mem::replace(&mut self.start, n))
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        if self.exhausted {
+            self.start = Step::forward(self.start.clone(), 1);
+            self.exhausted = false;
+        }
+        if intrinsics::overflow_checks() {
+            let plus_n = Step::forward(self.start.clone(), n);
+            if let Some(plus_n1) = Step::forward_checked(plus_n.clone(), 1) {
+                self.start = plus_n1;
+            } else {
+                self.start = plus_n.clone();
+                self.exhausted = true;
+            }
+            return Some(plus_n);
+        }
+        let plus_n = Step::forward(self.start.clone(), n);
+        self.start = Step::forward(plus_n.clone(), 1);
+        Some(plus_n)
+    }
+}
+impl<A: Step> FusedIterator for RangeFromIter<A> {
+
+}
+impl<A: Step> IntoIterator for RangeFrom<A> {
+type Item = A;
+type IntoIter = RangeFromIter<A>;
+fn into_iter(self) -> Self::IntoIter {
+        RangeFromIter { start: self.start, exhausted: false }
+    }
+}
+}
+pub mod legacy {
+pub use crate::ops::{Range, RangeFrom, RangeInclusive, RangeToInclusive};
 }
 }
 mod num_more {
@@ -8213,6 +9187,8 @@ nonzero_integer! {
 }
 }
 pub mod fmt {
+pub use crate::string::format;
+use crate::cell::{Cell, Ref, RefCell, RefMut, SyncUnsafeCell, UnsafeCell};
 use crate::hint::assert_unchecked;
 use crate::marker::{PhantomData};
 use crate::num::imp::fmt as numfmt;
@@ -9231,13 +10207,37 @@ fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "PhantomData<{}>", crate::any::type_name::<T>())
     }
 }
+impl<T: Copy + Debug> Debug for Cell<T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_struct("Cell").field("value", &self.get()).finish()
+    }
+}
+impl<T: ?Sized + Debug> Debug for RefCell<T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let mut d = f.debug_struct("RefCell");
+        match self.try_borrow() {
+            Ok(borrow) => d.field("value", &borrow),
+            Err(_) => d.field("value", &format_args!("<borrowed>")),
+        };
+        d.finish()
+    }
+}
+impl<T: ?Sized + Debug> Debug for Ref<'_, T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Debug::fmt(&**self, f)
+    }
+}
+impl<T: ?Sized + Debug> Debug for RefMut<'_, T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Debug::fmt(self.deref(), f)
+    }
+}
 impl<T: ?Sized> Debug for UnsafeCell<T> {
 fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.debug_struct("UnsafeCell").finish_non_exhaustive()
     }
 }
-use crate::{cell::{Cell, UnsafeCell}, char::EscapeDebugExtArgs};
-impl<T: Copy + Debug> Debug for Cell<T> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }
+use crate::char::EscapeDebugExtArgs;
 mod builders {
 use crate::cell::Cell;
 use crate::fmt::{self, Debug, Formatter};
@@ -14303,6 +15303,2245 @@ fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     }
 }
 }
+pub mod drop_guard {
+use crate::fmt::{self, Debug};
+use crate::marker::Destruct;
+use crate::mem::ManuallyDrop;
+use crate::ops::{Deref, DerefMut};
+pub struct DropGuard< T,  F>
+where
+    F: FnOnce(T),
+{
+    inner: ManuallyDrop<T>,
+    f: ManuallyDrop<F>,
+}
+impl<T, F> DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+pub const fn new(inner: T, f: F) -> Self {
+        Self { inner: ManuallyDrop::new(inner), f: ManuallyDrop::new(f) }
+    }
+#[inline]
+    pub const fn dismiss(guard: Self) -> T
+    where
+        F: Destruct,
+    {
+        let mut guard = ManuallyDrop::new(guard);
+        let value = unsafe { ManuallyDrop::take(&mut guard.inner) };
+        unsafe { ManuallyDrop::drop(&mut guard.f) };
+        value
+    }
+}
+impl<T, F> Deref for DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+type Target = T;
+fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+impl<T, F> DerefMut for DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+impl<T, F> Drop for DropGuard<T, F>
+where
+    F: FnOnce(T),
+{
+fn drop(&mut self) {
+        let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
+        let f = unsafe { ManuallyDrop::take(&mut self.f) };
+        f(inner);
+    }
+}
+impl<T, F> Debug for DropGuard<T, F>
+where
+    T: Debug,
+    F: FnOnce(T),
+{
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+}
+pub mod borrow {
+pub use crate::borrow_alloc::{Cow, ToOwned};
+pub trait Borrow<Borrowed: ?Sized> {
+    fn borrow(&self) -> &Borrowed;
+}
+pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> {
+    fn borrow_mut(&mut self) -> &mut Borrowed;
+}
+impl<T: ?Sized> Borrow<T> for T {
+fn borrow(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> BorrowMut<T> for T {
+fn borrow_mut(&mut self) -> &mut T {
+        self
+    }
+}
+impl<T: ?Sized> Borrow<T> for &T {
+fn borrow(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> Borrow<T> for &mut T {
+fn borrow(&self) -> &T {
+        self
+    }
+}
+impl<T: ?Sized> BorrowMut<T> for &mut T {
+fn borrow_mut(&mut self) -> &mut T {
+        self
+    }
+}
+}
+mod option_ {
+use crate::option::Option;
+use crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, slice};
+impl<T> Option<T> {
+#[inline]
+    pub const fn as_slice(&self) -> &[T] {
+        match self { Some(x) => slice::from_ref(x), None => &[] }
+    }
+#[inline]
+    pub const fn as_mut_slice(&mut self) -> &mut [T] {
+        match self { Some(x) => slice::from_mut(x), None => &mut [] }
+    }
+#[inline]
+    pub fn inspect<F>(self, f: F) -> Self
+    where
+        F: FnOnce(&T),
+    {
+        if let Some(ref x) = self {
+            f(x);
+        }
+        self
+    }
+#[inline]
+    pub fn map_or_default<U, F>(self, f: F) -> U
+    where
+        U: Default,
+        F: FnOnce(T) -> U,
+    {
+        match self {
+            Some(t) => f(t),
+            None => U::default(),
+        }
+    }
+#[inline]
+    pub const fn as_deref(&self) -> Option<&T::Target>
+    where
+        T: Deref,
+    {
+        self.as_ref().map(Deref::deref)
+    }
+#[inline]
+    pub const fn as_deref_mut(&mut self) -> Option<&mut T::Target>
+    where
+        T: DerefMut,
+    {
+        self.as_mut().map(DerefMut::deref_mut)
+    }
+#[inline]
+    pub fn iter(&self) -> Iter<'_, T> {
+        Iter { inner: Item { opt: self.as_ref() } }
+    }
+#[inline]
+    pub fn iter_mut(&mut self) -> IterMut<'_, T> {
+        IterMut { inner: Item { opt: self.as_mut() } }
+    }
+#[inline]
+    pub const fn xor(self, optb: Option<T>) -> Option<T>
+    where
+        T: Destruct,
+    {
+        match (self, optb) {
+            (a @ Some(_), None) => a,
+            (None, b @ Some(_)) => b,
+            _ => None,
+        }
+    }
+#[inline]
+    pub const fn get_or_insert(&mut self, value: T) -> &mut T
+    where
+        T: Destruct,
+    {
+        self.get_or_insert_with(|| value)
+    }
+#[inline]
+    pub const fn get_or_insert_default(&mut self) -> &mut T
+    where
+        T: Default,
+    {
+        self.get_or_insert_with(T::default)
+    }
+#[inline]
+    pub fn get_or_try_insert_with<'a, R, F>(
+        &'a mut self,
+        f: F,
+    ) -> <R::Residual as Residual<&'a mut T>>::TryType
+    where
+        F: FnOnce() -> R,
+        R: Try<Output = T, Residual: Residual<&'a mut T>>,
+    {
+        if let None = self {
+            *self = Some(f()?);
+        }
+        Try::from_output(unsafe { self.as_mut().unwrap_unchecked() })
+    }
+#[inline]
+    pub fn take_if<P>(&mut self, predicate: P) -> Option<T>
+    where
+        P: FnOnce(&mut T) -> bool,
+    {
+        if self.as_mut().is_some_and(predicate) { self.take() } else { None }
+    }
+pub const fn zip<U>(self, other: Option<U>) -> Option<(T, U)>
+    where
+        T: Destruct,
+        U: Destruct,
+    {
+        match (self, other) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        }
+    }
+pub fn zip_with<U, F, R>(self, other: Option<U>, f: F) -> Option<R>
+    where
+        F: FnOnce(T, U) -> R,
+        T: Destruct,
+        U: Destruct,
+    {
+        match (self, other) {
+            (Some(a), Some(b)) => Some(f(a, b)),
+            _ => None,
+        }
+    }
+pub fn reduce<U, R, F>(self, other: Option<U>, f: F) -> Option<R>
+    where
+        T: Into<R>,
+        U: Into<R>,
+        F: FnOnce(T, U) -> R,
+    {
+        match (self, other) {
+            (Some(a), Some(b)) => Some(f(a, b)),
+            (Some(a), _) => Some(a.into()),
+            (_, Some(b)) => Some(b.into()),
+            _ => None,
+        }
+    }
+}
+impl<T: IntoIterator> Option<T> {
+
+}
+impl<T, U> Option<(T, U)> {
+#[inline]
+    pub fn unzip(self) -> (Option<T>, Option<U>) {
+        match self {
+            Some((a, b)) => (Some(a), Some(b)),
+            None => (None, None),
+        }
+    }
+}
+impl<T> Option<&mut T> {
+pub const fn copied(self) -> Option<T>
+    where
+        T: Copy,
+    {
+        match self {
+            Some(&mut t) => Some(t),
+            None => None,
+        }
+    }
+pub fn cloned(self) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.as_deref().cloned()
+    }
+}
+impl<T, E> Option<Result<T, E>> {
+#[inline]
+    pub const fn transpose(self) -> Result<Option<T>, E> {
+        match self {
+            Some(Ok(x)) => Ok(Some(x)),
+            Some(Err(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+}
+impl<T> IntoIterator for Option<T> {
+type Item = T;
+type IntoIter = IntoIter<T>;
+#[inline]
+    fn into_iter(self) -> IntoIter<T> {
+        IntoIter { inner: Item { opt: self } }
+    }
+}
+impl<'a, T> IntoIterator for &'a Option<T> {
+type Item = &'a T;
+type IntoIter = Iter<'a, T>;
+fn into_iter(self) -> Iter<'a, T> {
+        self.iter()
+    }
+}
+impl<'a, T> IntoIterator for &'a mut Option<T> {
+type Item = &'a mut T;
+type IntoIter = IterMut<'a, T>;
+fn into_iter(self) -> IterMut<'a, T> {
+        self.iter_mut()
+    }
+}
+impl<'a, T> From<&'a Option<T>> for Option<&'a T> {
+fn from(o: &'a Option<T>) -> Option<&'a T> {
+        o.as_ref()
+    }
+}
+impl<'a, T> From<&'a mut Option<T>> for Option<&'a mut T> {
+fn from(o: &'a mut Option<T>) -> Option<&'a mut T> {
+        o.as_mut()
+    }
+}
+#[derive(Clone, Debug)]
+struct Item<A> {
+    opt: Option<A>,
+}
+impl<A> Iterator for Item<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        self.opt.take()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.opt.len();
+        (len, Some(len))
+    }
+}
+impl<A> DoubleEndedIterator for Item<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.opt.take()
+    }
+}
+impl<A> ExactSizeIterator for Item<A> {
+
+}
+impl<A> FusedIterator for Item<A> {
+
+}
+#[derive(Debug)]
+pub struct Iter<'a, A: 'a> {
+    inner: Item<&'a A>,
+}
+impl<'a, A> Iterator for Iter<'a, A> {
+type Item = &'a A;
+#[inline]
+    fn next(&mut self) -> Option<&'a A> {
+        self.inner.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+impl<'a, A> DoubleEndedIterator for Iter<'a, A> {
+#[inline]
+    fn next_back(&mut self) -> Option<&'a A> {
+        self.inner.next_back()
+    }
+}
+impl<A> ExactSizeIterator for Iter<'_, A> {
+
+}
+impl<A> FusedIterator for Iter<'_, A> {
+
+}
+impl<A> Clone for Iter<'_, A> {
+#[inline]
+    fn clone(&self) -> Self {
+        Iter { inner: self.inner.clone() }
+    }
+}
+#[derive(Debug)]
+pub struct IterMut<'a, A: 'a> {
+    inner: Item<&'a mut A>,
+}
+impl<'a, A> Iterator for IterMut<'a, A> {
+type Item = &'a mut A;
+#[inline]
+    fn next(&mut self) -> Option<&'a mut A> {
+        self.inner.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+impl<'a, A> DoubleEndedIterator for IterMut<'a, A> {
+#[inline]
+    fn next_back(&mut self) -> Option<&'a mut A> {
+        self.inner.next_back()
+    }
+}
+impl<A> ExactSizeIterator for IterMut<'_, A> {
+
+}
+impl<A> FusedIterator for IterMut<'_, A> {
+
+}
+#[derive(Clone, Debug)]
+pub struct IntoIter<A> {
+    inner: Item<A>,
+}
+impl<A> Iterator for IntoIter<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        self.inner.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+impl<A> DoubleEndedIterator for IntoIter<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.inner.next_back()
+    }
+}
+impl<A> ExactSizeIterator for IntoIter<A> {
+
+}
+impl<A> FusedIterator for IntoIter<A> {
+
+}
+impl<T> ops::Try for Option<T> {
+type Output = T;
+type Residual = Option<!>;
+#[inline]
+    fn from_output(output: Self::Output) -> Self {
+        Some(output)
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            Some(v) => ControlFlow::Continue(v),
+            None => ControlFlow::Break(None),
+        }
+    }
+}
+impl<T> ops::FromResidual<Option<!>> for Option<T> {
+#[inline]
+    fn from_residual(residual: Option<!>) -> Self {
+        match residual {
+            None => None,
+        }
+    }
+}
+impl<T> ops::FromResidual<ops::Yeet<()>> for Option<T> {
+#[inline]
+    fn from_residual(ops::Yeet(()): ops::Yeet<()>) -> Self {
+        None
+    }
+}
+impl<T> ops::Residual<T> for Option<!> {
+type TryType = Option<T>;
+}
+impl<T> Option<Option<T>> {
+#[inline]
+    pub const fn flatten(self) -> Option<T> {
+        match self {
+            Some(inner) => inner,
+            None => None,
+        }
+    }
+}
+impl<'a, T> Option<&'a Option<T>> {
+#[inline]
+    pub const fn flatten_ref(self) -> Option<&'a T> {
+        match self {
+            Some(inner) => inner.as_ref(),
+            None => None,
+        }
+    }
+}
+impl<'a, T> Option<&'a mut Option<T>> {
+#[inline]
+    pub const fn flatten_ref(self) -> Option<&'a T> {
+        match self {
+            Some(inner) => inner.as_ref(),
+            None => None,
+        }
+    }
+#[inline]
+    pub const fn flatten_mut(self) -> Option<&'a mut T> {
+        match self {
+            Some(inner) => inner.as_mut(),
+            None => None,
+        }
+    }
+}
+}
+mod result_ {
+use crate::result::Result;
+use crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};
+impl<T, E> Result<T, E> {
+#[inline]
+    pub fn is_ok_and<F>(self, f: F) -> bool
+    where
+        F: FnOnce(T) -> bool,
+        T: Destruct,
+        E: Destruct,
+    {
+        match self {
+            Ok(x) => f(x),
+            Err(_) => false,
+        }
+    }
+#[inline]
+    pub fn is_ok_or<F>(self, f: F) -> bool
+    where
+        F: FnOnce(E) -> bool,
+        T: Destruct,
+        E: Destruct,
+    {
+        match self {
+            Ok(_) => true,
+            Err(e) => f(e),
+        }
+    }
+#[inline]
+    pub fn is_err_and<F>(self, f: F) -> bool
+    where
+        F: FnOnce(E) -> bool,
+        E: Destruct,
+        T: Destruct,
+    {
+        match self {
+            Ok(_) => false,
+            Err(e) => f(e),
+        }
+    }
+#[inline]
+    pub fn is_err_or<F>(self, f: F) -> bool
+    where
+        F: FnOnce(T) -> bool,
+        T: Destruct,
+        E: Destruct,
+    {
+        match self {
+            Ok(x) => f(x),
+            Err(_) => true,
+        }
+    }
+#[inline]
+    pub fn map_or_else<U, D, F>(self, default: D, f: F) -> U
+    where
+        D: FnOnce(E) -> U,
+        F: FnOnce(T) -> U,
+    {
+        match self {
+            Ok(t) => f(t),
+            Err(e) => default(e),
+        }
+    }
+#[inline]
+    pub fn map_or_default<U, F>(self, f: F) -> U
+    where
+        F: FnOnce(T) -> U,
+        U: Default,
+        T: Destruct,
+        E: Destruct,
+    {
+        match self {
+            Ok(t) => f(t),
+            Err(_) => U::default(),
+        }
+    }
+#[inline]
+    pub fn inspect<F>(self, f: F) -> Self
+    where
+        F: FnOnce(&T),
+    {
+        if let Ok(ref t) = self {
+            f(t);
+        }
+        self
+    }
+#[inline]
+    pub fn inspect_err<F>(self, f: F) -> Self
+    where
+        F: FnOnce(&E),
+    {
+        if let Err(ref e) = self {
+            f(e);
+        }
+        self
+    }
+#[inline]
+    pub const fn as_deref(&self) -> Result<&T::Target, &E>
+    where
+        T: Deref,
+    {
+        self.as_ref().map(Deref::deref)
+    }
+#[inline]
+    pub const fn as_deref_mut(&mut self) -> Result<&mut T::Target, &mut E>
+    where
+        T: DerefMut,
+    {
+        self.as_mut().map(DerefMut::deref_mut)
+    }
+#[inline]
+    pub const fn iter(&self) -> Iter<'_, T> {
+        Iter { inner: self.as_ref().ok() }
+    }
+#[inline]
+    pub const fn iter_mut(&mut self) -> IterMut<'_, T> {
+        IterMut { inner: self.as_mut().ok() }
+    }
+#[inline]
+    #[track_caller]
+    pub fn expect_err(self, msg: &str) -> E
+    where
+        T: fmt::Debug,
+    {
+        match self {
+            Ok(t) => panic!("{}", msg),
+            Err(e) => e,
+        }
+    }
+#[inline]
+    pub fn into_ok(self) -> T
+    where
+        E: Into<!>,
+    {
+        match self {
+            Ok(x) => x,
+            Err(e) => e.into(),
+        }
+    }
+#[inline]
+    pub fn into_err(self) -> E
+    where
+        T: Into<!>,
+    {
+        match self {
+            Ok(x) => x.into(),
+            Err(e) => e,
+        }
+    }
+#[inline]
+    pub const fn and<U>(self, res: Result<U, E>) -> Result<U, E>
+    where
+        T: Destruct,
+        E: Destruct,
+        U: Destruct,
+    {
+        match self {
+            Ok(_) => res,
+            Err(e) => Err(e),
+        }
+    }
+#[inline]
+    pub const fn or<F>(self, res: Result<T, F>) -> Result<T, F>
+    where
+        T: Destruct,
+        E: Destruct,
+        F: Destruct,
+    {
+        match self {
+            Ok(v) => Ok(v),
+            Err(_) => res,
+        }
+    }
+#[inline]
+    #[track_caller]
+    pub const unsafe fn unwrap_err_unchecked(self) -> E
+    where
+        T: Destruct,
+        E: Destruct,
+    {
+        match self {
+            Ok(_) => unsafe { hint::unreachable_unchecked() },
+            Err(e) => e,
+        }
+    }
+}
+impl<T, E> Result<&T, E> {
+#[inline]
+    pub const fn copied(self) -> Result<T, E>
+    where
+        T: Copy,
+    {
+        match self {
+            Ok(&v) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+#[inline]
+    pub fn cloned(self) -> Result<T, E>
+    where
+        T: Clone,
+    {
+        self.map(|t| t.clone())
+    }
+}
+impl<T, E> Result<&mut T, E> {
+#[inline]
+    pub const fn copied(self) -> Result<T, E>
+    where
+        T: Copy,
+    {
+        match self {
+            Ok(&mut v) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+#[inline]
+    pub fn cloned(self) -> Result<T, E>
+    where
+        T: Clone,
+    {
+        self.map(|t| t.clone())
+    }
+}
+impl<T, E> Result<Option<T>, E> {
+#[inline]
+    pub const fn transpose(self) -> Option<Result<T, E>> {
+        match self {
+            Ok(Some(x)) => Some(Ok(x)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+impl<T, E> Result<Result<T, E>, E> {
+#[inline]
+    pub const fn flatten(self) -> Result<T, E> {
+        match self {
+            Ok(inner) => inner,
+            Err(e) => Err(e),
+        }
+    }
+}
+impl<T, E> IntoIterator for Result<T, E> {
+type Item = T;
+type IntoIter = IntoIter<T>;
+#[inline]
+    fn into_iter(self) -> IntoIter<T> {
+        IntoIter { inner: self.ok() }
+    }
+}
+impl<'a, T, E> IntoIterator for &'a Result<T, E> {
+type Item = &'a T;
+type IntoIter = Iter<'a, T>;
+fn into_iter(self) -> Iter<'a, T> {
+        self.iter()
+    }
+}
+impl<'a, T, E> IntoIterator for &'a mut Result<T, E> {
+type Item = &'a mut T;
+type IntoIter = IterMut<'a, T>;
+fn into_iter(self) -> IterMut<'a, T> {
+        self.iter_mut()
+    }
+}
+#[derive(Debug)]
+pub struct Iter<'a, T: 'a> {
+    inner: Option<&'a T>,
+}
+impl<'a, T> Iterator for Iter<'a, T> {
+type Item = &'a T;
+#[inline]
+    fn next(&mut self) -> Option<&'a T> {
+        self.inner.take()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = if self.inner.is_some() { 1 } else { 0 };
+        (n, Some(n))
+    }
+}
+impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
+#[inline]
+    fn next_back(&mut self) -> Option<&'a T> {
+        self.inner.take()
+    }
+}
+impl<T> ExactSizeIterator for Iter<'_, T> {
+
+}
+impl<T> FusedIterator for Iter<'_, T> {
+
+}
+impl<T> Clone for Iter<'_, T> {
+#[inline]
+    fn clone(&self) -> Self {
+        Iter { inner: self.inner }
+    }
+}
+#[derive(Debug)]
+pub struct IterMut<'a, T: 'a> {
+    inner: Option<&'a mut T>,
+}
+impl<'a, T> Iterator for IterMut<'a, T> {
+type Item = &'a mut T;
+#[inline]
+    fn next(&mut self) -> Option<&'a mut T> {
+        self.inner.take()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = if self.inner.is_some() { 1 } else { 0 };
+        (n, Some(n))
+    }
+}
+impl<'a, T> DoubleEndedIterator for IterMut<'a, T> {
+#[inline]
+    fn next_back(&mut self) -> Option<&'a mut T> {
+        self.inner.take()
+    }
+}
+impl<T> ExactSizeIterator for IterMut<'_, T> {
+
+}
+impl<T> FusedIterator for IterMut<'_, T> {
+
+}
+#[derive(Clone, Debug)]
+pub struct IntoIter<T> {
+    inner: Option<T>,
+}
+impl<T> Iterator for IntoIter<T> {
+type Item = T;
+#[inline]
+    fn next(&mut self) -> Option<T> {
+        self.inner.take()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = if self.inner.is_some() { 1 } else { 0 };
+        (n, Some(n))
+    }
+}
+impl<T> DoubleEndedIterator for IntoIter<T> {
+#[inline]
+    fn next_back(&mut self) -> Option<T> {
+        self.inner.take()
+    }
+}
+impl<T> ExactSizeIterator for IntoIter<T> {
+
+}
+impl<T> FusedIterator for IntoIter<T> {
+
+}
+impl<T, E> ops::Try for Result<T, E> {
+type Output = T;
+type Residual = Result<!, E>;
+#[inline]
+    fn from_output(output: Self::Output) -> Self {
+        Ok(output)
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            Ok(v) => ControlFlow::Continue(v),
+            Err(e) => ControlFlow::Break(Err(e)),
+        }
+    }
+}
+impl<T, E, F: From<E>> ops::FromResidual<Result<!, E>> for Result<T, F> {
+#[inline]
+    #[track_caller]
+    fn from_residual(residual: Result<!, E>) -> Self {
+        match residual {
+            Err(e) => Err(From::from(e)),
+        }
+    }
+}
+impl<T, E, F: From<E>> ops::FromResidual<ops::Yeet<E>> for Result<T, F> {
+#[inline]
+    fn from_residual(ops::Yeet(e): ops::Yeet<E>) -> Self {
+        Err(From::from(e))
+    }
+}
+impl<T, E> ops::Residual<T> for Result<!, E> {
+type TryType = Result<T, E>;
+}
+}
+pub mod cell {
+use crate::ops;
+use crate::cmp::Ordering;
+use crate::mem::{self, ManuallyDrop};
+use crate::ptr::{self, NonNull};
+pub use lazy::LazyCell;
+pub use once::OnceCell;
+#[repr(transparent)]
+pub struct Cell< T: ?Sized> {
+    value: UnsafeCell<T>,
+}
+unsafe impl<T: ?Sized> Send for Cell<T> where T: Send {
+
+}
+impl<T: ?Sized> !Sync for Cell<T> {
+
+}
+impl<T: Copy> Clone for Cell<T> {
+#[inline]
+    fn clone(&self) -> Cell<T> {
+        Cell::new(self.get())
+    }
+}
+impl<T: Default> Default for Cell<T> {
+#[inline]
+    fn default() -> Cell<T> {
+        Cell::new(Default::default())
+    }
+}
+impl<T: PartialEq + Copy> PartialEq for Cell<T> {
+#[inline]
+    fn eq(&self, other: &Cell<T>) -> bool {
+        self.get() == other.get()
+    }
+}
+impl<T: Eq + Copy> Eq for Cell<T> {
+
+}
+impl<T: PartialOrd + Copy> PartialOrd for Cell<T> {
+#[inline]
+    fn partial_cmp(&self, other: &Cell<T>) -> Option<Ordering> {
+        self.get().partial_cmp(&other.get())
+    }
+#[inline]
+    fn lt(&self, other: &Cell<T>) -> bool {
+        self.get() < other.get()
+    }
+#[inline]
+    fn le(&self, other: &Cell<T>) -> bool {
+        self.get() <= other.get()
+    }
+#[inline]
+    fn gt(&self, other: &Cell<T>) -> bool {
+        self.get() > other.get()
+    }
+#[inline]
+    fn ge(&self, other: &Cell<T>) -> bool {
+        self.get() >= other.get()
+    }
+}
+impl<T: Ord + Copy> Ord for Cell<T> {
+#[inline]
+    fn cmp(&self, other: &Cell<T>) -> Ordering {
+        self.get().cmp(&other.get())
+    }
+}
+impl<T> From<T> for Cell<T> {
+fn from(t: T) -> Cell<T> {
+        Cell::new(t)
+    }
+}
+impl<T> Cell<T> {
+#[inline]
+    pub const fn new(value: T) -> Cell<T> {
+        Cell { value: UnsafeCell::new(value) }
+    }
+#[inline]
+    pub const fn set(&self, val: T)
+    where
+        T: Destruct,
+    {
+        self.replace(val);
+    }
+#[inline]
+    pub fn swap(&self, other: &Self) {
+        fn is_nonoverlapping<T>(src: *const T, dst: *const T) -> bool {
+            let src_usize = src.addr();
+            let dst_usize = dst.addr();
+            let diff = src_usize.abs_diff(dst_usize);
+            diff >= size_of::<T>()
+        }
+        if ptr::eq(self, other) {
+            return;
+        }
+        if !is_nonoverlapping(self, other) {
+            panic!("`Cell::swap` on overlapping non-identical `Cell`s");
+        }
+        unsafe {
+            mem::swap(&mut *self.value.get(), &mut *other.value.get());
+        }
+    }
+#[inline]
+    pub const fn replace(&self, val: T) -> T {
+        mem::replace(unsafe { &mut *self.value.get() }, val)
+    }
+pub const fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+}
+impl<T: Copy> Cell<T> {
+#[inline]
+    pub const fn get(&self) -> T {
+        unsafe { *self.value.get() }
+    }
+#[inline]
+    pub fn update(&self, f: impl FnOnce(T) -> T)
+    where
+        T: Destruct,
+    {
+        let old = self.get();
+        self.set(f(old));
+    }
+}
+impl<T: ?Sized> Cell<T> {
+#[inline]
+    pub const fn as_ptr(&self) -> *mut T {
+        self.value.get()
+    }
+#[inline]
+    pub const fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+#[inline]
+    pub const fn from_mut(t: &mut T) -> &Cell<T> {
+        unsafe { &*(t as *mut T as *const Cell<T>) }
+    }
+}
+impl<T: Default> Cell<T> {
+pub const fn take(&self) -> T
+    where
+        T: Default,
+    {
+        self.replace(Default::default())
+    }
+}
+impl<T: CoerceUnsized<U>, U> CoerceUnsized<Cell<U>> for Cell<T> {
+
+}
+impl<T: DispatchFromDyn<U>, U> DispatchFromDyn<Cell<U>> for Cell<T> {
+
+}
+impl<T, const N: usize> AsRef<[Cell<T>; N]> for Cell<[T; N]> {
+#[inline]
+    fn as_ref(&self) -> &[Cell<T>; N] {
+        self.as_array_of_cells()
+    }
+}
+impl<T, const N: usize> AsRef<[Cell<T>]> for Cell<[T; N]> {
+#[inline]
+    fn as_ref(&self) -> &[Cell<T>] {
+        self.as_array_of_cells()
+    }
+}
+impl<T> AsRef<[Cell<T>]> for Cell<[T]> {
+#[inline]
+    fn as_ref(&self) -> &[Cell<T>] {
+        self.as_slice_of_cells()
+    }
+}
+impl<T> Cell<[T]> {
+pub const fn as_slice_of_cells(&self) -> &[Cell<T>] {
+        unsafe { &*(self as *const Cell<[T]> as *const [Cell<T>]) }
+    }
+}
+impl<T, const N: usize> Cell<[T; N]> {
+pub const fn as_array_of_cells(&self) -> &[Cell<T>; N] {
+        unsafe { &*(self as *const Cell<[T; N]> as *const [Cell<T>; N]) }
+    }
+}
+pub struct RefCell< T: ?Sized> {
+    borrow: Cell<BorrowCounter>,
+    #[cfg(feature = "debug_refcell")]
+    borrowed_at: Cell<Option<&'static crate::panic::Location<'static>>>,
+    value: UnsafeCell<T>,
+}
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct BorrowError {
+    #[cfg(feature = "debug_refcell")]
+    location: &'static crate::panic::Location<'static>,
+}
+impl Display for BorrowError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(feature = "debug_refcell")]
+        let res = write!(
+            f,
+            "RefCell already mutably borrowed; a previous borrow was at {}",
+            self.location
+        );
+        #[cfg(not(feature = "debug_refcell"))]
+        let res = Display::fmt("RefCell already mutably borrowed", f);
+        res
+    }
+}
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct BorrowMutError {
+    #[cfg(feature = "debug_refcell")]
+    location: &'static crate::panic::Location<'static>,
+}
+impl Display for BorrowMutError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(feature = "debug_refcell")]
+        let res = write!(f, "RefCell already borrowed; a previous borrow was at {}", self.location);
+        #[cfg(not(feature = "debug_refcell"))]
+        let res = Display::fmt("RefCell already borrowed", f);
+        res
+    }
+}
+#[track_caller]
+const fn panic_already_borrowed(err: BorrowMutError) -> ! {
+    const_panic!(
+        "RefCell already borrowed",
+        "{err}",
+        err: BorrowMutError = err,
+    )
+}
+#[track_caller]
+const fn panic_already_mutably_borrowed(err: BorrowError) -> ! {
+    const_panic!(
+        "RefCell already mutably borrowed",
+        "{err}",
+        err: BorrowError = err,
+    )
+}
+type BorrowCounter = isize;
+const UNUSED: BorrowCounter = 0;
+#[inline]
+const fn is_writing(x: BorrowCounter) -> bool {
+    x < UNUSED
+}
+#[inline]
+const fn is_reading(x: BorrowCounter) -> bool {
+    x > UNUSED
+}
+impl<T> RefCell<T> {
+#[inline]
+    pub const fn new(value: T) -> RefCell<T> {
+        RefCell {
+            value: UnsafeCell::new(value),
+            borrow: Cell::new(UNUSED),
+            #[cfg(feature = "debug_refcell")]
+            borrowed_at: Cell::new(None),
+        }
+    }
+#[inline]
+    pub const fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+#[inline]
+    #[track_caller]
+    pub const fn replace(&self, t: T) -> T {
+        mem::replace(&mut self.borrow_mut(), t)
+    }
+#[inline]
+    #[track_caller]
+    pub fn replace_with<F: FnOnce(&mut T) -> T>(&self, f: F) -> T {
+        let mut_borrow = &mut *self.borrow_mut();
+        let replacement = f(mut_borrow);
+        mem::replace(mut_borrow, replacement)
+    }
+#[inline]
+    pub const fn swap(&self, other: &Self) {
+        mem::swap(&mut *self.borrow_mut(), &mut *other.borrow_mut())
+    }
+}
+impl<T: ?Sized> RefCell<T> {
+#[inline]
+    #[track_caller]
+    pub const fn borrow(&self) -> Ref<'_, T> {
+        match self.try_borrow() {
+            Ok(b) => b,
+            Err(err) => panic_already_mutably_borrowed(err),
+        }
+    }
+#[inline]
+    pub const fn try_borrow(&self) -> Result<Ref<'_, T>, BorrowError> {
+        match BorrowRef::new(&self.borrow) {
+            Some(b) => {
+                #[cfg(feature = "debug_refcell")]
+                {
+                    if b.borrow.get() == 1 {
+                        self.borrowed_at.replace(Some(crate::panic::Location::caller()));
+                    }
+                }
+                let value = unsafe { NonNull::new_unchecked(self.value.get()) };
+                Ok(Ref { value, borrow: b })
+            }
+            None => Err(BorrowError {
+                #[cfg(feature = "debug_refcell")]
+                location: self.borrowed_at.get().unwrap(),
+            }),
+        }
+    }
+#[inline]
+    #[track_caller]
+    pub const fn borrow_mut(&self) -> RefMut<'_, T> {
+        match self.try_borrow_mut() {
+            Ok(b) => b,
+            Err(err) => panic_already_borrowed(err),
+        }
+    }
+#[inline]
+    pub const fn try_borrow_mut(&self) -> Result<RefMut<'_, T>, BorrowMutError> {
+        match BorrowRefMut::new(&self.borrow) {
+            Some(b) => {
+                #[cfg(feature = "debug_refcell")]
+                {
+                    self.borrowed_at.replace(Some(crate::panic::Location::caller()));
+                }
+                let value = unsafe { NonNull::new_unchecked(self.value.get()) };
+                Ok(RefMut { value, borrow: b, marker: PhantomData })
+            }
+            None => Err(BorrowMutError {
+                #[cfg(feature = "debug_refcell")]
+                location: self.borrowed_at.get().unwrap(),
+            }),
+        }
+    }
+#[inline]
+    pub const fn as_ptr(&self) -> *mut T {
+        self.value.get()
+    }
+#[inline]
+    pub const fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+pub const fn undo_leak(&mut self) -> &mut T {
+        *self.borrow.get_mut() = UNUSED;
+        self.get_mut()
+    }
+#[inline]
+    pub const unsafe fn try_borrow_unguarded(&self) -> Result<&T, BorrowError> {
+        if !is_writing(self.borrow.get()) {
+            Ok(unsafe { &*self.value.get() })
+        } else {
+            Err(BorrowError {
+                #[cfg(feature = "debug_refcell")]
+                location: self.borrowed_at.get().unwrap(),
+            })
+        }
+    }
+}
+impl<T: Default> RefCell<T> {
+pub fn take(&self) -> T {
+        self.replace(Default::default())
+    }
+}
+unsafe impl<T: ?Sized> Send for RefCell<T> where T: Send {
+
+}
+impl<T: ?Sized> !Sync for RefCell<T> {
+
+}
+impl<T: Clone> Clone for RefCell<T> {
+#[inline]
+    #[track_caller]
+    fn clone(&self) -> RefCell<T> {
+        RefCell::new(self.borrow().clone())
+    }
+#[inline]
+    #[track_caller]
+    fn clone_from(&mut self, source: &Self) {
+        self.get_mut().clone_from(&source.borrow())
+    }
+}
+impl<T: Default> Default for RefCell<T> {
+#[inline]
+    fn default() -> RefCell<T> {
+        RefCell::new(Default::default())
+    }
+}
+impl<T: ?Sized + PartialEq> PartialEq for RefCell<T> {
+#[inline]
+    fn eq(&self, other: &RefCell<T>) -> bool {
+        *self.borrow() == *other.borrow()
+    }
+}
+impl<T: ?Sized + Eq> Eq for RefCell<T> {
+
+}
+impl<T: ?Sized + PartialOrd> PartialOrd for RefCell<T> {
+#[inline]
+    fn partial_cmp(&self, other: &RefCell<T>) -> Option<Ordering> {
+        self.borrow().partial_cmp(&*other.borrow())
+    }
+#[inline]
+    fn lt(&self, other: &RefCell<T>) -> bool {
+        *self.borrow() < *other.borrow()
+    }
+#[inline]
+    fn le(&self, other: &RefCell<T>) -> bool {
+        *self.borrow() <= *other.borrow()
+    }
+#[inline]
+    fn gt(&self, other: &RefCell<T>) -> bool {
+        *self.borrow() > *other.borrow()
+    }
+#[inline]
+    fn ge(&self, other: &RefCell<T>) -> bool {
+        *self.borrow() >= *other.borrow()
+    }
+}
+impl<T: ?Sized + Ord> Ord for RefCell<T> {
+#[inline]
+    fn cmp(&self, other: &RefCell<T>) -> Ordering {
+        self.borrow().cmp(&*other.borrow())
+    }
+}
+impl<T> From<T> for RefCell<T> {
+fn from(t: T) -> RefCell<T> {
+        RefCell::new(t)
+    }
+}
+impl<T: CoerceUnsized<U>, U> CoerceUnsized<RefCell<U>> for RefCell<T> {
+
+}
+struct BorrowRef<'b> {
+    borrow: &'b Cell<BorrowCounter>,
+}
+impl<'b> BorrowRef<'b> {
+#[inline]
+    const fn new(borrow: &'b Cell<BorrowCounter>) -> Option<BorrowRef<'b>> {
+        let b = borrow.get().wrapping_add(1);
+        if !is_reading(b) {
+            None
+        } else {
+            borrow.replace(b);
+            Some(BorrowRef { borrow })
+        }
+    }
+}
+impl Drop for BorrowRef<'_> {
+#[inline]
+    fn drop(&mut self) {
+        let borrow = self.borrow.get();
+        debug_assert!(is_reading(borrow));
+        self.borrow.replace(borrow - 1);
+    }
+}
+impl Clone for BorrowRef<'_> {
+#[inline]
+    fn clone(&self) -> Self {
+        let borrow = self.borrow.get();
+        debug_assert!(is_reading(borrow));
+        assert!(borrow != BorrowCounter::MAX);
+        self.borrow.replace(borrow + 1);
+        BorrowRef { borrow: self.borrow }
+    }
+}
+#[must_not_suspend = "holding a Ref across suspend points can cause BorrowErrors"]
+pub struct Ref<'b, T: ?Sized + 'b> {
+    value: NonNull<T>,
+    borrow: BorrowRef<'b>,
+}
+impl<T: ?Sized> Deref for Ref<'_, T> {
+type Target = T;
+#[inline]
+    fn deref(&self) -> &T {
+        unsafe { self.value.as_ref() }
+    }
+}
+impl<'b, T: ?Sized> Ref<'b, T> {
+#[inline]
+    pub const fn clone(orig: &Ref<'b, T>) -> Ref<'b, T> {
+        Ref { value: orig.value, borrow: orig.borrow.clone() }
+    }
+#[inline]
+    pub fn map<U: ?Sized, F>(orig: Ref<'b, T>, f: F) -> Ref<'b, U>
+    where
+        F: FnOnce(&T) -> &U,
+    {
+        Ref { value: NonNull::from(f(&*orig)), borrow: orig.borrow }
+    }
+#[inline]
+    pub fn filter_map<U: ?Sized, F>(orig: Ref<'b, T>, f: F) -> Result<Ref<'b, U>, Self>
+    where
+        F: FnOnce(&T) -> Option<&U>,
+    {
+        match f(&*orig) {
+            Some(value) => Ok(Ref { value: NonNull::from(value), borrow: orig.borrow }),
+            None => Err(orig),
+        }
+    }
+#[inline]
+    pub fn try_map<U: ?Sized, E>(
+        orig: Ref<'b, T>,
+        f: impl FnOnce(&T) -> Result<&U, E>,
+    ) -> Result<Ref<'b, U>, (Self, E)> {
+        match f(&*orig) {
+            Ok(value) => Ok(Ref { value: NonNull::from(value), borrow: orig.borrow }),
+            Err(e) => Err((orig, e)),
+        }
+    }
+#[inline]
+    pub fn map_split<U: ?Sized, V: ?Sized, F>(orig: Ref<'b, T>, f: F) -> (Ref<'b, U>, Ref<'b, V>)
+    where
+        F: FnOnce(&T) -> (&U, &V),
+    {
+        let (a, b) = f(&*orig);
+        let borrow = orig.borrow.clone();
+        (
+            Ref { value: NonNull::from(a), borrow },
+            Ref { value: NonNull::from(b), borrow: orig.borrow },
+        )
+    }
+pub const fn leak(orig: Ref<'b, T>) -> &'b T {
+        mem::forget(orig.borrow);
+        unsafe { orig.value.as_ref() }
+    }
+}
+impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<Ref<'b, U>> for Ref<'b, T> {
+
+}
+impl<T: ?Sized + fmt::Display> fmt::Display for Ref<'_, T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
+    }
+}
+impl<'b, T: ?Sized> RefMut<'b, T> {
+#[inline]
+    pub fn map<U: ?Sized, F>(mut orig: RefMut<'b, T>, f: F) -> RefMut<'b, U>
+    where
+        F: FnOnce(&mut T) -> &mut U,
+    {
+        let value = NonNull::from(f(&mut *orig));
+        RefMut { value, borrow: orig.borrow, marker: PhantomData }
+    }
+#[inline]
+    pub fn filter_map<U: ?Sized, F>(mut orig: RefMut<'b, T>, f: F) -> Result<RefMut<'b, U>, Self>
+    where
+        F: FnOnce(&mut T) -> Option<&mut U>,
+    {
+        match f(&mut *orig) {
+            Some(value) => {
+                Ok(RefMut { value: NonNull::from(value), borrow: orig.borrow, marker: PhantomData })
+            }
+            None => Err(orig),
+        }
+    }
+#[inline]
+    pub fn try_map<U: ?Sized, E>(
+        mut orig: RefMut<'b, T>,
+        f: impl FnOnce(&mut T) -> Result<&mut U, E>,
+    ) -> Result<RefMut<'b, U>, (Self, E)> {
+        match f(&mut *orig) {
+            Ok(value) => {
+                Ok(RefMut { value: NonNull::from(value), borrow: orig.borrow, marker: PhantomData })
+            }
+            Err(e) => Err((orig, e)),
+        }
+    }
+#[inline]
+    pub fn map_split<U: ?Sized, V: ?Sized, F>(
+        mut orig: RefMut<'b, T>,
+        f: F,
+    ) -> (RefMut<'b, U>, RefMut<'b, V>)
+    where
+        F: FnOnce(&mut T) -> (&mut U, &mut V),
+    {
+        let borrow = orig.borrow.clone();
+        let (a, b) = f(&mut *orig);
+        (
+            RefMut { value: NonNull::from(a), borrow, marker: PhantomData },
+            RefMut { value: NonNull::from(b), borrow: orig.borrow, marker: PhantomData },
+        )
+    }
+pub const fn leak(mut orig: RefMut<'b, T>) -> &'b mut T {
+        mem::forget(orig.borrow);
+        unsafe { orig.value.as_mut() }
+    }
+}
+struct BorrowRefMut<'b> {
+    borrow: &'b Cell<BorrowCounter>,
+}
+impl Drop for BorrowRefMut<'_> {
+#[inline]
+    fn drop(&mut self) {
+        let borrow = self.borrow.get();
+        debug_assert!(is_writing(borrow));
+        self.borrow.replace(borrow + 1);
+    }
+}
+impl<'b> BorrowRefMut<'b> {
+#[inline]
+    const fn new(borrow: &'b Cell<BorrowCounter>) -> Option<BorrowRefMut<'b>> {
+        match borrow.get() {
+            UNUSED => {
+                borrow.replace(UNUSED - 1);
+                Some(BorrowRefMut { borrow })
+            }
+            _ => None,
+        }
+    }
+#[inline]
+    fn clone(&self) -> BorrowRefMut<'b> {
+        let borrow = self.borrow.get();
+        debug_assert!(is_writing(borrow));
+        assert!(borrow != BorrowCounter::MIN);
+        self.borrow.set(borrow - 1);
+        BorrowRefMut { borrow: self.borrow }
+    }
+}
+#[must_not_suspend = "holding a RefMut across suspend points can cause BorrowErrors"]
+pub struct RefMut<'b, T: ?Sized + 'b> {
+    value: NonNull<T>,
+    borrow: BorrowRefMut<'b>,
+    marker: PhantomData<&'b mut T>,
+}
+impl<T: ?Sized> Deref for RefMut<'_, T> {
+type Target = T;
+#[inline]
+    fn deref(&self) -> &T {
+        unsafe { self.value.as_ref() }
+    }
+}
+impl<T: ?Sized> DerefMut for RefMut<'_, T> {
+#[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { self.value.as_mut() }
+    }
+}
+impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<RefMut<'b, U>> for RefMut<'b, T> {
+
+}
+impl<T: ?Sized + fmt::Display> fmt::Display for RefMut<'_, T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
+    }
+}
+#[lang = "unsafe_cell"]
+#[repr(transparent)]
+pub struct UnsafeCell< T: ?Sized> {
+    value: T,
+}
+impl<T: ?Sized> !Sync for UnsafeCell<T> {
+
+}
+impl<T> UnsafeCell<T> {
+#[inline]
+    pub const fn new(value: T) -> UnsafeCell<T> {
+        UnsafeCell { value }
+    }
+#[inline]
+    pub const fn into_inner(self) -> T {
+        self.value
+    }
+#[inline]
+    pub const unsafe fn replace(&self, value: T) -> T {
+        unsafe { ptr::replace(self.get(), value) }
+    }
+}
+impl<T: ?Sized> UnsafeCell<T> {
+#[inline]
+    pub const fn from_mut(value: &mut T) -> &mut UnsafeCell<T> {
+        unsafe { &mut *(value as *mut T as *mut UnsafeCell<T>) }
+    }
+#[inline]
+    pub const fn get(&self) -> *mut T {
+        self as *const UnsafeCell<T> as *const T as *mut T
+    }
+#[inline]
+    pub const fn get_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+#[inline]
+    pub const fn raw_get(this: *const Self) -> *mut T {
+        this as *const T as *mut T
+    }
+#[inline]
+    pub const unsafe fn as_ref_unchecked(&self) -> &T {
+        unsafe { self.get().as_ref_unchecked() }
+    }
+#[inline]
+    pub const unsafe fn as_mut_unchecked(&self) -> &mut T {
+        unsafe { self.get().as_mut_unchecked() }
+    }
+}
+impl<T: Default> Default for UnsafeCell<T> {
+fn default() -> UnsafeCell<T> {
+        UnsafeCell::new(Default::default())
+    }
+}
+impl<T> From<T> for UnsafeCell<T> {
+fn from(t: T) -> UnsafeCell<T> {
+        UnsafeCell::new(t)
+    }
+}
+impl<T: CoerceUnsized<U>, U> CoerceUnsized<UnsafeCell<U>> for UnsafeCell<T> {
+
+}
+impl<T: DispatchFromDyn<U>, U> DispatchFromDyn<UnsafeCell<U>> for UnsafeCell<T> {
+
+}
+#[repr(transparent)]
+pub struct SyncUnsafeCell< T: ?Sized> {
+    value: UnsafeCell<T>,
+}
+unsafe impl<T: ?Sized + Sync> Sync for SyncUnsafeCell<T> {
+
+}
+impl<T> SyncUnsafeCell<T> {
+#[inline]
+    pub const fn new(value: T) -> Self {
+        Self { value: UnsafeCell { value } }
+    }
+#[inline]
+    pub const fn into_inner(self) -> T {
+        self.value.into_inner()
+    }
+}
+impl<T: ?Sized> SyncUnsafeCell<T> {
+#[inline]
+    pub const fn get(&self) -> *mut T {
+        self.value.get()
+    }
+#[inline]
+    pub const fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+#[inline]
+    pub const fn raw_get(this: *const Self) -> *mut T {
+        this as *const T as *mut T
+    }
+}
+impl<T: Default> Default for SyncUnsafeCell<T> {
+fn default() -> SyncUnsafeCell<T> {
+        SyncUnsafeCell::new(Default::default())
+    }
+}
+impl<T> From<T> for SyncUnsafeCell<T> {
+fn from(t: T) -> SyncUnsafeCell<T> {
+        SyncUnsafeCell::new(t)
+    }
+}
+impl<T: CoerceUnsized<U>, U> CoerceUnsized<SyncUnsafeCell<U>> for SyncUnsafeCell<T> {
+
+}
+impl<T: DispatchFromDyn<U>, U> DispatchFromDyn<SyncUnsafeCell<U>> for SyncUnsafeCell<T> {
+
+}
+unsafe impl<'b, T: ?Sized> PinSafePointer for Ref<'b, T> {
+
+}
+unsafe impl<'b, T: ?Sized> PinSafePointer for RefMut<'b, T> {
+
+}
+use crate::{fmt::{self, Debug, Display}, marker::{Destruct, PhantomData, Unsize}, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn}, pin::PinSafePointer};
+mod once {
+use crate::cell::UnsafeCell;
+use crate::{fmt, mem};
+pub struct OnceCell< T> {
+    inner: UnsafeCell<Option<T>>,
+}
+impl<T> OnceCell<T> {
+#[inline]
+    pub const fn new() -> OnceCell<T> {
+        OnceCell { inner: UnsafeCell::new(None) }
+    }
+#[inline]
+    pub const fn new_init(init_value: T) -> OnceCell<T> {
+        OnceCell { inner: UnsafeCell::new(Some(init_value)) }
+    }
+#[inline]
+    pub fn get(&self) -> Option<&T> {
+        unsafe { &*self.inner.get() }.as_ref()
+    }
+#[inline]
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.inner.get_mut().as_mut()
+    }
+#[inline]
+    pub fn set(&self, value: T) -> Result<(), T> {
+        match self.try_insert(value) {
+            Ok(_) => Ok(()),
+            Err((_, value)) => Err(value),
+        }
+    }
+#[inline]
+    pub fn try_insert(&self, value: T) -> Result<&T, (&T, T)> {
+        if let Some(old) = self.get() {
+            return Err((old, value));
+        }
+        let slot = unsafe { &mut *self.inner.get() };
+        Ok(slot.insert(value))
+    }
+#[inline]
+    pub fn get_or_init<F>(&self, f: F) -> &T
+    where
+        F: FnOnce() -> T,
+    {
+        match self.get_or_try_init(|| Ok::<T, !>(f())) {
+            Ok(val) => val,
+        }
+    }
+#[inline]
+    pub fn get_mut_or_init<F>(&mut self, f: F) -> &mut T
+    where
+        F: FnOnce() -> T,
+    {
+        match self.get_mut_or_try_init(|| Ok::<T, !>(f())) {
+            Ok(val) => val,
+        }
+    }
+pub fn get_or_try_init<F, E>(&self, f: F) -> Result<&T, E>
+    where
+        F: FnOnce() -> Result<T, E>,
+    {
+        if let Some(val) = self.get() {
+            return Ok(val);
+        }
+        self.try_init(f)
+    }
+pub fn get_mut_or_try_init<F, E>(&mut self, f: F) -> Result<&mut T, E>
+    where
+        F: FnOnce() -> Result<T, E>,
+    {
+        if self.get().is_none() {
+            self.try_init(f)?;
+        }
+        Ok(self.get_mut().unwrap())
+    }
+fn try_init<F, E>(&self, f: F) -> Result<&T, E>
+    where
+        F: FnOnce() -> Result<T, E>,
+    {
+        let val = f()?;
+        if let Ok(val) = self.try_insert(val) { Ok(val) } else { panic!("reentrant init") }
+    }
+#[inline]
+    pub const fn into_inner(self) -> Option<T> {
+        self.inner.into_inner()
+    }
+#[inline]
+    pub fn take(&mut self) -> Option<T> {
+        mem::take(self).into_inner()
+    }
+}
+impl<T> Default for OnceCell<T> {
+#[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl<T: fmt::Debug> fmt::Debug for OnceCell<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_tuple("OnceCell");
+        match self.get() {
+            Some(v) => d.field(v),
+            None => d.field(&format_args!("<uninit>")),
+        };
+        d.finish()
+    }
+}
+impl<T: Clone> Clone for OnceCell<T> {
+#[inline]
+    fn clone(&self) -> OnceCell<T> {
+        match self.get() {
+            Some(value) => OnceCell::from(value.clone()),
+            None => OnceCell::new(),
+        }
+    }
+}
+impl<T: PartialEq> PartialEq for OnceCell<T> {
+#[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+impl<T: Eq> Eq for OnceCell<T> {
+
+}
+impl<T> From<T> for OnceCell<T> {
+#[inline]
+    fn from(value: T) -> Self {
+        OnceCell { inner: UnsafeCell::new(Some(value)) }
+    }
+}
+impl<T> !Sync for OnceCell<T> {
+
+}
+}
+mod lazy {
+use super::UnsafeCell;
+use crate::hint::unreachable_unchecked;
+use crate::ops::{Deref, DerefMut};
+use crate::{fmt, mem};
+enum State<T, F> {
+    Uninit(F),
+    Init(T),
+    Poisoned,
+}
+pub struct LazyCell<
+     T,
+     F = fn() -> T,
+> {
+    state: UnsafeCell<State<T, F>>,
+}
+impl<T, F: FnOnce() -> T> LazyCell<T, F> {
+#[inline]
+    pub const fn new(f: F) -> LazyCell<T, F> {
+        LazyCell { state: UnsafeCell::new(State::Uninit(f)) }
+    }
+pub const fn into_inner(this: Self) -> Result<T, F> {
+        match this.state.into_inner() {
+            State::Init(data) => Ok(data),
+            State::Uninit(f) => Err(f),
+            State::Poisoned => panic_poisoned(),
+        }
+    }
+#[inline]
+    pub fn force(this: &LazyCell<T, F>) -> &T {
+        let state = unsafe { &*this.state.get() };
+        match state {
+            State::Init(data) => data,
+            State::Uninit(_) => unsafe { LazyCell::really_init(this) },
+            State::Poisoned => panic_poisoned(),
+        }
+    }
+#[inline]
+    pub fn force_mut(this: &mut LazyCell<T, F>) -> &mut T {
+        unsafe fn really_init_mut<T, F: FnOnce() -> T>(state: &mut State<T, F>) -> &mut T {
+            struct PoisonOnPanic<T, F>(*mut State<T, F>);
+            impl<T, F> Drop for PoisonOnPanic<T, F> {
+                #[inline]
+                fn drop(&mut self) {
+                    unsafe {
+                        self.0.write(State::Poisoned);
+                    }
+                }
+            }
+            let State::Uninit(f) = state else {
+                unsafe { unreachable_unchecked() };
+            };
+            let f = unsafe { core::ptr::read(f) };
+            let guard = PoisonOnPanic(state);
+            let data = f();
+            unsafe {
+                core::ptr::write(guard.0, State::Init(data));
+            }
+            core::mem::forget(guard);
+            let State::Init(data) = state else { unreachable!() };
+            data
+        }
+        let state = this.state.get_mut();
+        match state {
+            State::Init(data) => data,
+            State::Uninit(_) => unsafe { really_init_mut(state) },
+            State::Poisoned => panic_poisoned(),
+        }
+    }
+unsafe fn really_init(this: &LazyCell<T, F>) -> &T {
+        let state = unsafe { &mut *this.state.get() };
+        let State::Uninit(f) = mem::replace(state, State::Poisoned) else { unreachable!() };
+        let data = f();
+        unsafe { this.state.get().write(State::Init(data)) };
+        let state = unsafe { &*this.state.get() };
+        let State::Init(data) = state else { unreachable!() };
+        data
+    }
+}
+impl<T, F> LazyCell<T, F> {
+#[inline]
+    pub fn get_mut(this: &mut LazyCell<T, F>) -> Option<&mut T> {
+        let state = this.state.get_mut();
+        match state {
+            State::Init(data) => Some(data),
+            _ => None,
+        }
+    }
+#[inline]
+    pub fn get(this: &LazyCell<T, F>) -> Option<&T> {
+        let state = unsafe { &*this.state.get() };
+        match state {
+            State::Init(data) => Some(data),
+            _ => None,
+        }
+    }
+}
+impl<T, F: FnOnce() -> T> Deref for LazyCell<T, F> {
+type Target = T;
+#[inline]
+    fn deref(&self) -> &T {
+        LazyCell::force(self)
+    }
+}
+impl<T, F: FnOnce() -> T> DerefMut for LazyCell<T, F> {
+#[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        LazyCell::force_mut(self)
+    }
+}
+impl<T: Default> Default for LazyCell<T> {
+#[inline]
+    fn default() -> LazyCell<T> {
+        LazyCell::new(T::default)
+    }
+}
+impl<T: fmt::Debug, F> fmt::Debug for LazyCell<T, F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_tuple("LazyCell");
+        match LazyCell::get(self) {
+            Some(data) => d.field(data),
+            None => d.field(&format_args!("<uninit>")),
+        };
+        d.finish()
+    }
+}
+impl<T, F> From<T> for LazyCell<T, F> {
+#[inline]
+    fn from(value: T) -> Self {
+        Self { state: UnsafeCell::new(State::Init(value)) }
+    }
+}
+const fn panic_poisoned() -> ! {
+    panic!("LazyCell instance has previously been poisoned")
+}
+}
+}
+mod iter_more {
+use crate::{fmt, iter::FusedIterator, marker, mem::MaybeUninit, num::NonZero};
+pub const fn empty<T>() -> Empty<T> {
+    Empty(marker::PhantomData)
+}
+pub struct Empty<T>(marker::PhantomData<fn() -> T>);
+impl<T> fmt::Debug for Empty<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Empty").finish()
+    }
+}
+impl<T> Iterator for Empty<T> {
+type Item = T;
+fn next(&mut self) -> Option<T> {
+        None
+    }
+fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(0))
+    }
+}
+impl<T> DoubleEndedIterator for Empty<T> {
+fn next_back(&mut self) -> Option<T> {
+        None
+    }
+}
+impl<T> ExactSizeIterator for Empty<T> {
+fn len(&self) -> usize {
+        0
+    }
+}
+impl<T> FusedIterator for Empty<T> {
+
+}
+impl<T> Clone for Empty<T> {
+fn clone(&self) -> Empty<T> {
+        Empty(marker::PhantomData)
+    }
+}
+impl<T> Default for Empty<T> {
+fn default() -> Empty<T> {
+        Empty(marker::PhantomData)
+    }
+}
+#[inline]
+pub fn from_fn<T, F>(f: F) -> FromFn<F>
+where
+    F: FnMut() -> Option<T>,
+{
+    FromFn(f)
+}
+#[derive(Clone)]
+pub struct FromFn<F>(F);
+impl<T, F> Iterator for FromFn<F>
+where
+    F: FnMut() -> Option<T>,
+{
+type Item = T;
+#[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        (self.0)()
+    }
+}
+impl<F> fmt::Debug for FromFn<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FromFn").finish()
+    }
+}
+pub fn once<T>(value: T) -> Once<T> {
+    Once { inner: Some(value).into_iter() }
+}
+#[derive(Clone, Debug)]
+pub struct Once<T> {
+    inner: crate::option::IntoIter<T>,
+}
+impl<T> Iterator for Once<T> {
+type Item = T;
+fn next(&mut self) -> Option<T> {
+        self.inner.next()
+    }
+fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+impl<T> DoubleEndedIterator for Once<T> {
+fn next_back(&mut self) -> Option<T> {
+        self.inner.next_back()
+    }
+}
+impl<T> ExactSizeIterator for Once<T> {
+fn len(&self) -> usize {
+        self.inner.len()
+    }
+}
+impl<T> FusedIterator for Once<T> {
+
+}
+#[inline]
+pub fn once_with<A, F: FnOnce() -> A>(make: F) -> OnceWith<F> {
+    OnceWith { make: Some(make) }
+}
+#[derive(Clone)]
+pub struct OnceWith<F> {
+    make: Option<F>,
+}
+impl<F> fmt::Debug for OnceWith<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.make.is_some() {
+            f.write_str("OnceWith(Some(_))")
+        } else {
+            f.write_str("OnceWith(None)")
+        }
+    }
+}
+impl<A, F: FnOnce() -> A> Iterator for OnceWith<F> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        let f = self.make.take()?;
+        Some(f())
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.make.iter().size_hint()
+    }
+}
+impl<A, F: FnOnce() -> A> DoubleEndedIterator for OnceWith<F> {
+fn next_back(&mut self) -> Option<A> {
+        self.next()
+    }
+}
+impl<A, F: FnOnce() -> A> ExactSizeIterator for OnceWith<F> {
+fn len(&self) -> usize {
+        self.make.iter().len()
+    }
+}
+impl<A, F: FnOnce() -> A> FusedIterator for OnceWith<F> {
+
+}
+#[inline]
+pub fn repeat<T: Clone>(elt: T) -> Repeat<T> {
+    Repeat { element: elt }
+}
+#[derive(Clone, Debug)]
+pub struct Repeat<A> {
+    element: A,
+}
+impl<A: Clone> Iterator for Repeat<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        Some(self.element.clone())
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        let _ = n;
+        Some(self.element.clone())
+    }
+#[track_caller]
+    fn last(self) -> Option<A> {
+        panic!("iterator is infinite");
+    }
+#[track_caller]
+    fn count(self) -> usize {
+        panic!("iterator is infinite");
+    }
+}
+impl<A: Clone> DoubleEndedIterator for Repeat<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        Some(self.element.clone())
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        let _ = n;
+        Some(self.element.clone())
+    }
+}
+impl<A: Clone> FusedIterator for Repeat<A> {
+
+}
+#[inline]
+pub fn repeat_n<T: Clone>(element: T, count: usize) -> RepeatN<T> {
+    RepeatN { inner: RepeatNInner::new(element, count) }
+}
+#[derive(Clone, Copy)]
+struct RepeatNInner<T> {
+    count: NonZero<usize>,
+    element: T,
+}
+impl<T> RepeatNInner<T> {
+fn new(element: T, count: usize) -> Option<Self> {
+        let count = NonZero::<usize>::new(count)?;
+        Some(Self { element, count })
+    }
+}
+#[derive(Clone)]
+pub struct RepeatN<A> {
+    inner: Option<RepeatNInner<A>>,
+}
+impl<A> RepeatN<A> {
+#[inline]
+    fn take_element(&mut self) -> Option<A> {
+        self.inner.take().map(|inner| inner.element)
+    }
+}
+impl<A: fmt::Debug> fmt::Debug for RepeatN<A> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (count, element) = match self.inner.as_ref() {
+            Some(inner) => (inner.count.get(), Some(&inner.element)),
+            None => (0, None),
+        };
+        f.debug_struct("RepeatN").field("count", &count).field("element", &element).finish()
+    }
+}
+impl<A> Default for RepeatN<A> {
+fn default() -> Self {
+        RepeatN { inner: None }
+    }
+}
+impl<A: Clone> Iterator for RepeatN<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        let inner = self.inner.as_mut()?;
+        let count = inner.count.get();
+        if let Some(decremented) = NonZero::<usize>::new(count - 1) {
+            let tmp = inner.element.clone();
+            inner.count = decremented;
+            return Some(tmp);
+        }
+        self.take_element()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+        (len, Some(len))
+    }
+#[inline]
+    fn last(mut self) -> Option<A> {
+        self.take_element()
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.len()
+    }
+}
+impl<A: Clone> ExactSizeIterator for RepeatN<A> {
+fn len(&self) -> usize {
+        self.inner.as_ref().map(|inner| inner.count.get()).unwrap_or(0)
+    }
+}
+impl<A: Clone> DoubleEndedIterator for RepeatN<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.next()
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        self.nth(n)
+    }
+}
+impl<A: Clone> FusedIterator for RepeatN<A> {
+
+}
+#[inline]
+pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> {
+    RepeatWith { repeater }
+}
+#[derive(Copy, Clone)]
+pub struct RepeatWith<F> {
+    repeater: F,
+}
+impl<F> fmt::Debug for RepeatWith<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RepeatWith").finish_non_exhaustive()
+    }
+}
+impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        Some((self.repeater)())
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+}
+impl<A, F: FnMut() -> A> FusedIterator for RepeatWith<F> {
+
+}
+pub fn successors<T, F>(first: Option<T>, succ: F) -> Successors<T, F>
+where
+    F: FnMut(&T) -> Option<T>,
+{
+    Successors { next: first, succ }
+}
+#[derive(Clone)]
+pub struct Successors<T, F> {
+    next: Option<T>,
+    succ: F,
+}
+impl<T, F> Iterator for Successors<T, F>
+where
+    F: FnMut(&T) -> Option<T>,
+{
+type Item = T;
+#[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.next.take()?;
+        self.next = (self.succ)(&item);
+        Some(item)
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.next.is_some() { (1, None) } else { (0, Some(0)) }
+    }
+}
+impl<T, F> FusedIterator for Successors<T, F> where F: FnMut(&T) -> Option<T> {
+
+}
+impl<T: fmt::Debug, F> fmt::Debug for Successors<T, F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Successors").field("next", &self.next).finish()
+    }
+}
+}
 pub mod slice {
 pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};
 use crate::cmp::Ordering::{self, Equal, Greater, Less};
@@ -14320,6 +17559,19 @@ pub use iter::{RChunks, RChunksExact, RChunksExactMut, RChunksMut};
 pub use iter::{RSplit, RSplitMut};
 pub use iter::{RSplitN, RSplitNMut, Split, SplitMut, SplitN, SplitNMut};
 pub use iter::{SplitInclusive, SplitInclusiveMut};
+#[inline]
+fn split_point_of(range: impl OneSidedRange<usize>) -> Option<(Direction, usize)> {
+    use OneSidedRangeBound::{End, EndInclusive, StartInclusive};
+    Some(match range.bound() {
+        (StartInclusive, i) => (Direction::Back, i),
+        (End, i) => (Direction::Front, i),
+        (EndInclusive, i) => (Direction::Front, i.checked_add(1)?),
+    })
+}
+enum Direction {
+    Front,
+    Back,
+}
 impl<T> [T] {
 #[inline]
     pub const fn first_mut(&mut self) -> Option<&mut T> {
@@ -14912,6 +18164,31 @@ pub const fn binary_search(&self, x: &T) -> Result<usize, usize>
         sort::unstable::sort(self, &mut |a, b| f(a).lt(&f(b)));
     }
 #[inline]
+    pub fn partial_sort_unstable<R>(&mut self, range: R)
+    where
+        T: Ord,
+        R: RangeBounds<usize>,
+    {
+        sort::unstable::partial_sort(self, range, T::lt);
+    }
+#[inline]
+    pub fn partial_sort_unstable_by<F, R>(&mut self, range: R, mut compare: F)
+    where
+        F: FnMut(&T, &T) -> Ordering,
+        R: RangeBounds<usize>,
+    {
+        sort::unstable::partial_sort(self, range, |a, b| compare(a, b) == Less);
+    }
+#[inline]
+    pub fn partial_sort_unstable_by_key<K, F, R>(&mut self, range: R, mut f: F)
+    where
+        F: FnMut(&T) -> K,
+        K: Ord,
+        R: RangeBounds<usize>,
+    {
+        sort::unstable::partial_sort(self, range, |a, b| f(a).lt(&f(b)));
+    }
+#[inline]
     pub fn select_nth_unstable(&mut self, index: usize) -> (&mut [T], &mut T, &mut [T])
     where
         T: Ord,
@@ -15198,6 +18475,72 @@ pub fn partition_point<P>(&self, mut pred: P) -> usize
             .unwrap_or_else(|i| i)
     }
 #[inline]
+    pub fn split_off<'a, R: OneSidedRange<usize>>(
+        self: &mut &'a Self,
+        range: R,
+    ) -> Option<&'a Self> {
+        let (direction, split_index) = split_point_of(range)?;
+        if split_index > self.len() {
+            return None;
+        }
+        let (front, back) = self.split_at(split_index);
+        match direction {
+            Direction::Front => {
+                *self = back;
+                Some(front)
+            }
+            Direction::Back => {
+                *self = front;
+                Some(back)
+            }
+        }
+    }
+#[inline]
+    pub fn split_off_mut<'a, R: OneSidedRange<usize>>(
+        self: &mut &'a mut Self,
+        range: R,
+    ) -> Option<&'a mut Self> {
+        let (direction, split_index) = split_point_of(range)?;
+        if split_index > self.len() {
+            return None;
+        }
+        let (front, back) = mem::take(self).split_at_mut(split_index);
+        match direction {
+            Direction::Front => {
+                *self = back;
+                Some(front)
+            }
+            Direction::Back => {
+                *self = front;
+                Some(back)
+            }
+        }
+    }
+#[inline]
+    pub const fn split_off_first<'a>(self: &mut &'a Self) -> Option<&'a T> {
+        let Some((first, rem)) = self.split_first() else { return None };
+        *self = rem;
+        Some(first)
+    }
+#[inline]
+    pub const fn split_off_first_mut<'a>(self: &mut &'a mut Self) -> Option<&'a mut T> {
+        let Some((first, rem)) = mem::replace(self, &mut []).split_first_mut() else { return None };
+        *self = rem;
+        Some(first)
+    }
+#[inline]
+    pub const fn split_off_last<'a>(self: &mut &'a Self) -> Option<&'a T> {
+        let Some((last, rem)) = self.split_last() else { return None };
+        *self = rem;
+        Some(last)
+    }
+#[inline]
+    pub const fn split_off_last_mut<'a>(self: &mut &'a mut Self) -> Option<&'a mut T> {
+        let Some((last, rem)) = mem::replace(self, &mut []).split_last_mut() else { return None };
+        *self = rem;
+        Some(last)
+    }
+#[inline]
     #[track_caller]
     pub unsafe fn get_disjoint_unchecked_mut<I, const N: usize>(
         &mut self,
@@ -15240,6 +18583,24 @@ pub fn element_offset(&self, element: &T) -> Option<usize> {
         }
         let offset = byte_offset / size_of::<T>();
         if offset < self.len() { Some(offset) } else { None }
+    }
+pub fn subslice_range(&self, subslice: &[T]) -> Option<core::range::Range<usize>> {
+        if T::IS_ZST {
+            panic!("elements are zero-sized");
+        }
+        let self_start = self.as_ptr().addr();
+        let subslice_start = subslice.as_ptr().addr();
+        let byte_start = subslice_start.wrapping_sub(self_start);
+        if !byte_start.is_multiple_of(size_of::<T>()) {
+            return None;
+        }
+        let start = byte_start / size_of::<T>();
+        let end = start.wrapping_add(subslice.len());
+        if start <= self.len() && end <= self.len() {
+            Some(core::range::Range { start, end })
+        } else {
+            None
+        }
     }
 }
 impl<T> [MaybeUninit<T>] {
@@ -15374,10 +18735,30 @@ unsafe impl GetDisjointMutIndex for RangeInclusive<usize> {
         (self.start <= other.end) & (other.start <= self.end)
     }
 }
-use crate::{fmt, hint, ops as range, ptr, slice};
+unsafe impl GetDisjointMutIndex for range::Range<usize> {
+#[inline]
+    fn is_in_bounds(&self, len: usize) -> bool {
+        Range::from(*self).is_in_bounds(len)
+    }
+#[inline]
+    fn is_overlapping(&self, other: &Self) -> bool {
+        Range::from(*self).is_overlapping(&Range::from(*other))
+    }
+}
+unsafe impl GetDisjointMutIndex for range::RangeInclusive<usize> {
+#[inline]
+    fn is_in_bounds(&self, len: usize) -> bool {
+        RangeInclusive::from(*self).is_in_bounds(len)
+    }
+#[inline]
+    fn is_overlapping(&self, other: &Self) -> bool {
+        RangeInclusive::from(*self).is_overlapping(&RangeInclusive::from(*other))
+    }
+}
+use crate::{fmt, hint, ptr, range, slice};
 pub(crate) mod index {
 use crate::slice_::slice_get_unchecked;
-use crate::ops;
+use crate::{ops, range};
 impl<T, I> ops::Index<I> for [T]
 where
     I: SliceIndex<[T]>,
@@ -15588,6 +18969,33 @@ type Output = [T];
         }
     }
 }
+unsafe impl<T> SliceIndex<[T]> for range::Range<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        ops::Range::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        ops::Range::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { ops::Range::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { ops::Range::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        ops::Range::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        ops::Range::from(self).index_mut(slice)
+    }
+}
 unsafe impl<T> SliceIndex<[T]> for ops::RangeTo<usize> {
 type Output = [T];
 #[inline]
@@ -15652,6 +19060,33 @@ type Output = [T];
             let new_len = crate::intrinsics::unchecked_sub(slice.len(), self.start);
             &mut *get_offset_len_mut_noubcheck(slice, self.start, new_len)
         }
+    }
+}
+unsafe impl<T> SliceIndex<[T]> for range::RangeFrom<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        ops::RangeFrom::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        ops::RangeFrom::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { ops::RangeFrom::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { ops::RangeFrom::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        ops::RangeFrom::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        ops::RangeFrom::from(self).index_mut(slice)
     }
 }
 unsafe impl<T> SliceIndex<[T]> for ops::RangeFull {
@@ -15726,6 +19161,33 @@ type Output = [T];
         slice_index_fail(start, end, slice.len())
     }
 }
+unsafe impl<T> SliceIndex<[T]> for range::RangeInclusive<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        ops::RangeInclusive::from(self).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        ops::RangeInclusive::from(self).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { ops::RangeInclusive::from(self).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        ops::RangeInclusive::from(self).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        ops::RangeInclusive::from(self).index_mut(slice)
+    }
+}
 unsafe impl<T> SliceIndex<[T]> for ops::RangeToInclusive<usize> {
 type Output = [T];
 #[inline]
@@ -15751,6 +19213,33 @@ type Output = [T];
 #[inline]
     fn index_mut(self, slice: &mut [T]) -> &mut [T] {
         (0..=self.end).index_mut(slice)
+    }
+}
+unsafe impl<T> SliceIndex<[T]> for range::RangeToInclusive<usize> {
+type Output = [T];
+#[inline]
+    fn get(self, slice: &[T]) -> Option<&[T]> {
+        (0..=self.last).get(slice)
+    }
+#[inline]
+    fn get_mut(self, slice: &mut [T]) -> Option<&mut [T]> {
+        (0..=self.last).get_mut(slice)
+    }
+#[inline]
+    unsafe fn get_unchecked(self, slice: *const [T]) -> *const [T] {
+        unsafe { (0..=self.last).get_unchecked(slice) }
+    }
+#[inline]
+    unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut [T] {
+        unsafe { (0..=self.last).get_unchecked_mut(slice) }
+    }
+#[inline]
+    fn index(self, slice: &[T]) -> &[T] {
+        (0..=self.last).index(slice)
+    }
+#[inline]
+    fn index_mut(self, slice: &mut [T]) -> &mut [T] {
+        (0..=self.last).index_mut(slice)
     }
 }
 #[track_caller]
@@ -19887,7 +23376,7 @@ use crate::iter::FusedIterator;
 use crate::marker::PhantomData;
 use crate::ptr::NonNull;
 use crate::slice::memchr;
-use crate::{fmt, ops, slice, str};
+use crate::{fmt, ops, range, slice, str};
 #[derive(Hash)]
 #[derive(PartialEq, Eq)]
 #[lang = "CStr"]
@@ -20052,6 +23541,13 @@ type Output = CStr;
                 index.start
             );
         }
+    }
+}
+impl ops::Index<range::RangeFrom<usize>> for CStr {
+type Output = CStr;
+#[inline]
+    fn index(&self, index: range::RangeFrom<usize>) -> &CStr {
+        ops::Index::index(self, ops::RangeFrom::from(index))
     }
 }
 impl AsRef<CStr> for CStr {
@@ -20325,59 +23821,6 @@ impl<R: ops::Try> ControlFlow<R, R::Output> {
         }
     }
 }
-}
-impl<T> ops::Try for Option<T> {
-type Output = T;
-type Residual = Option<!>;
-#[inline]
-    fn from_output(output: Self::Output) -> Self {
-        Some(output)
-    }
-#[inline]
-    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
-        match self {
-            Some(v) => ControlFlow::Continue(v),
-            None => ControlFlow::Break(None),
-        }
-    }
-}
-impl<T> ops::FromResidual<Option<!>> for Option<T> {
-#[inline]
-    fn from_residual(residual: Option<!>) -> Self {
-        match residual {
-            None => None,
-        }
-    }
-}
-impl<T> ops::Residual<T> for Option<!> {
-type TryType = Option<T>;
-}
-impl<T, E> ops::Try for Result<T, E> {
-type Output = T;
-type Residual = Result<!, E>;
-#[inline]
-    fn from_output(output: Self::Output) -> Self {
-        Ok(output)
-    }
-#[inline]
-    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
-        match self {
-            Ok(v) => ControlFlow::Continue(v),
-            Err(e) => ControlFlow::Break(Err(e)),
-        }
-    }
-}
-impl<T, E, F: From<E>> ops::FromResidual<Result<!, E>> for Result<T, F> {
-#[inline]
-    #[track_caller]
-    fn from_residual(residual: Result<!, E>) -> Self {
-        match residual {
-            Err(e) => Err(From::from(e)),
-        }
-    }
-}
-impl<T, E> ops::Residual<T> for Result<!, E> {
-type TryType = Result<T, E>;
 }
 }
 pub mod pin_ {

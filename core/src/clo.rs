@@ -450,7 +450,7 @@ impl Fx<'_> {
     // ------------------------------------------------------------ arguments
     /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
     #[inline]
-    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.at_clo() }
+    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::IF) || x == kw(s::MATCH)) || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) }
     fn const_clo(&self, q: u32) -> bool { matches!(self.g.tok(q + 1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) }
@@ -760,14 +760,14 @@ impl Fx<'_> {
                     let x = self.b.insts[i as usize];
                     if !matches!(x.op, op::PADD | op::FIELD | op::ELEM) && (x.op != op::LOAD || mods(x.ty) == 0) { return e; }
                     let t = if x.op == op::LOAD { self.box_at(i) } else { NONE };
-                    l.push((x, t)); r = x.a;
+                    l.push((x, t, self.dr && self.d.boxes.contains(&r))); r = x.a;
                 }
                 LOC => match self.b.insts.iter().rev().find(|x| x.op == op::SET && x.a == ri(r) as u32) { Some(x) => r = x.b, None => return e },
                 _ => return e,
             }
         };
         let L(mut r, _) = self.slow_var(var).v() else { return e };
-        for (x, t) in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; if *t != NONE { self.note_box(r, *t); } }
+        for (x, t, own) in l.iter().rev() { r = if x.op == op::ELEM { self.e2(x.op, x.ty, r, x.b) } else { self.e1(x.op, x.ty, r, x.b) }; if *t != NONE { self.note_box(r, *t); } if *own { self.d.boxes.push(r); } }
         let n = E::new(e.ty(), L(r, o));
         if self.dr { self.note_same(e, n); }
         n

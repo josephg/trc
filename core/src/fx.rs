@@ -2908,6 +2908,7 @@ impl<'g> Fx<'g> {
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
+                if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = self.addr_of(e);
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }
@@ -3505,7 +3506,12 @@ impl<'g> Fx<'g> {
                             if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
                             self.see_sig(di(x), nt);
                         }
-                        if !f.has_self { fail(nt, "associated function called as a method"); }
+                        if !f.has_self {
+                            // rustc looks on, in what the type derefs to.
+                            if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); }
+                            if let Some(x) = self.over_deref(e) { return self.method(x, name); }
+                            fail(nt, "associated function called as a method");
+                        }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
@@ -3643,7 +3649,7 @@ impl<'g> Fx<'g> {
                             if dk(it.def) != d::FN || it.tr.wrapping_sub(FNONCE) <= FN - FNONCE && !self.fn_methods() { continue; }
                             if *self.g.ready < 3 { crate::ceval::early_sig(self.g, di(it.def)); }
                             let f = &self.g.fns[di(it.def)];
-                            if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || !self.applies(it.tr, x, env) { continue; }
+                            if !f.has_self || mods(self.g.tylist[f.params as usize]) != rm || odd && self.g.odd_self(f) || adj | rm == 0 && it.tr == self.lang(La::INTO_ITER) && self.by_ref_before(x, nt) || !self.applies(it.tr, x, env) { continue; }
                             if hit.is_some() { fail(nt, format!("multiple applicable items in scope: `{}`", self.g.name(name))); }
                             hit = Some((di(it.def), x));
                         }
@@ -3674,6 +3680,12 @@ impl<'g> Fx<'g> {
             e = E::new(self.mkslice(el), F(p, self.len_val(n)));
         }
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
+    }
+    /// Does `.into_iter()` at `tk` not know that `x` is an iterator by value, as that came later: for arrays in 2021, for boxed slices in 2024?
+    #[cold]
+    fn by_ref_before(&self, x: Ty, tk: u32) -> bool {
+        let ed = self.g.edition_of(tk);
+        match self.lk_any(x) { Lt::Array(..) => ed < "2021", Lt::App(a, s, _) => a == self.lang(La::BOX) && ed < "2024" && { let t = self.telem(x, s, 0); mods(t) == 0 && matches!(self.lk_any(t), Lt::Slice(_)) }, _ => false }
     }
     /// The place `e` of type `c`, or if `adj` says so a reference to it.
     #[inline]
@@ -4669,7 +4681,7 @@ impl<'g> Fx<'g> {
         let ns = std::mem::replace(&mut self.nostruct, true);
         let start = self.p;
         let f = if self.eat(kw(s::LET)) {
-            if self.dr && self.d.y24 { self.let_chain(start, false) } else {
+            if self.dr && self.y24(start - 1) { self.let_chain(start, false) } else {
                 let m = self.due();
                 let f = self.let_cond();
                 if self.t() == k::ANDAND { self.let_chain_on(start, false, m, vec![(f, self.d.scr)]) } else { f }
@@ -5008,7 +5020,7 @@ impl<'g> Fx<'g> {
         let (due, tail, div) = (self.due(), self.d.tail, self.div);
         // Before edition 2024 the temporaries of its last expression live as long as those of the statement around it.
         let old = self.d.out;
-        if !self.dr || self.d.y24 { self.d.tail = due as u32; } else if tail != drops::LABT { (self.d.out, self.d.tail) = ((self.cx.len() as u32 + 1, tail.min(due as u32)), drops::LABT); }
+        if !self.dr || self.y24(self.p) { self.d.tail = due as u32; } else if tail != drops::LABT { (self.d.out, self.d.tail) = ((self.cx.len() as u32 + 1, tail.min(due as u32)), drops::LABT); }
         let lab = self.d.tail == drops::LABT;
         let brk = self.label();
         let m = self.merge(want, dst);
@@ -5178,6 +5190,7 @@ impl<'g> Fx<'g> {
     fn block1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         // `end`, `want` and `dst` change while the expansions of macros that are statements are read in place: `up` is their number.
         let mut end = self.p + (self.t() >> 6);
+        let open = self.p;
         let close = end; // `end` stops before statements at the end that a `cfg` cuts out
         let (mut want, mut dst, mut up) = (want, dst, 0);
         if self.t() & 63 != k::LC { self.err("expected `{`"); }
@@ -5189,6 +5202,7 @@ impl<'g> Fx<'g> {
         let div = std::mem::take(&mut self.div);
         let (m, ext, under) = if DR { (self.due(), std::mem::take(&mut self.d.ext), self.d.tail) } else { (0, false, 0) };
         let mut s0 = m;
+        let y24 = DR && self.y24(open);
         loop {
             if self.p >= end {
                 if up == 0 { break; }
@@ -5198,7 +5212,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             if self.cmode { let m = (self.pos(), self.p); self.marks.push(m); }
-            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || self.d.y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
+            if DR { self.end_stmt(s0); s0 = self.due(); let last = self.is_last(end) && (up == 0 || self.up.last().unwrap().last); self.d.ext = ext && last; self.d.tail = if !last || y24 { s0 as u32 } else if under == drops::LABT { under } else { under.min(m as u32) }; }
             let (t, at) = (self.t(), self.p);
             if matches!(t, k::SEMI | k::HASH) { if t == k::SEMI { self.p += 1; } else { end = self.attr_stmt(end); } continue; }
             if t == kw(s::LET) { self.let_::<DR>(); if DR { s0 = self.due(); } continue; }
@@ -5240,7 +5254,7 @@ impl<'g> Fx<'g> {
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
         } else if self.div { r = Self::never(); }
-        if DR { if self.d.y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
+        if DR { if y24 { self.leave(m); } else if s0 > m { self.leave_to(m, s0); } self.d.tail = under; }
         self.pop_scope(mark);
         self.nostruct = ns;
         self.div |= div;
