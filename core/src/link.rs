@@ -150,6 +150,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
                 let l = &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize];
                 let l = &l[l.partition_point(|r| r.at < from)..];
                 todo.extend(l.iter().take_while(|r| r.at < to).map(|r| r.target));
+                if o.unw { todo.extend(cgs[b.worker as usize].unw().refs_in(from.max(b.start), to.min(b.end))); }
             }
         }
     }
@@ -159,7 +160,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -178,7 +179,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
     let fnobjs = g.fnobjs.lock().unwrap().0.clone();
     let own = fnobjs.len();
-    let mut w = Walk { g, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, unw: false } };
+    let mut w = Walk { g, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, unw: false, tries: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { w.add(RINST | fnpos[f as usize].1); }
@@ -186,16 +187,19 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for i in 0..own { let x = w.o.fnobjs[i]; if (x.0 as usize) < lit { w.add(x.1); } }
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut w.seen, &mut w.o.lits); } } w.found(); }
     if base > 1 { for o in base..lit { for r in &g.ob(o).relocs { if (r.1 as usize) < base { reach(g, r.1 as usize, lit, &mut w.seen, &mut w.o.lits); } } } w.found(); }
+    let mut uws = false;
     let mut i = 0;
     while i < w.o.all.len() {
         let b = w.o.all[i];
         i += 1;
-        if g.unwind && !w.o.unw && (cgs[b.worker as usize].unw().any(&b) || cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize].iter().any(|r| r.target == RPANIC | 2)) { w.o.unw = true; for x in &g.uws { w.add(RINST | x.load(Relaxed)); } }
+        if g.unwind { let u = cgs[b.worker as usize].unw(); w.o.unw |= u.any(&b); for t in u.refs(&b) { w.add(t); } }
         for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] {
             if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if (o >= lit || o < base) && !w.seen[o] { reach(g, o, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
             else if r.target >> 30 != 2 { w.add(r.target); }
+            else if !w.o.tries && r.target == RPANIC | 2 && g.unwinds { w.o.tries = true; w.o.unw |= g.unwind; }
             else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); } }
         }
+        if w.o.unw && !uws { uws = true; for x in &g.uws { w.add(RINST | x.load(Relaxed)); } }
     }
     w.o
 }

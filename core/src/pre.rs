@@ -37,9 +37,9 @@ pub struct Old {
     /// Is this image being made? What gets a key, and flags of instances.
     pub making: bool, made: Mutex<Vec<(Key, u32)>>, notes: Mutex<Vec<(u32, u32)>>,
 }
-/// What a code generator had made. `sigs`, `isigs`: for wasm.
+/// What a code generator had made. `sigs`, `isigs`: for wasm; `unw`: the lists of `Unw`.
 #[derive(Clone, Copy)]
-pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8] }
+pub struct Raw { pub code: &'static [u8], pub relocs: &'static [u8], pub parts: &'static [u8], pub rec: &'static [u8], pub files: &'static [u32], pub sigs: &'static [u8], pub isigs: &'static [u8], pub unw: [&'static [u8]; 3] }
 /// A list that lies in an image. Never to be dropped or changed.
 pub fn lent<T>(b: &'static [T]) -> Vec<T> { if b.is_empty() { vec![] } else { unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) } } }
 pub fn bytes<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -217,7 +217,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();
-    g.old.get_mut().raw = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs });
+    g.old.get_mut().raw = Some(Raw { code: unsafe { std::slice::from_raw_parts(c.code().p, c.code().n) }, relocs: bytes::<Reloc>(c.relocs()), parts, rec, files: Box::leak(files.into_boxed_slice()), sigs, isigs, unw: { let u = c.unw(); [bytes(&u.frs), &u.rows, bytes(&u.rel)] } });
     *g.base.get_mut() = base; *g.direct.get_mut() = direct;
     errs
 }

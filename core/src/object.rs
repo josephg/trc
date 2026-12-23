@@ -803,6 +803,7 @@ impl Fx<'_> {
         self.pass_args(&l[1..], &pls[1..]);
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
+        if once && !eaten { self.owe_callee(t, me); }
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
         if lends { self.keep(held, u, d, ret); }
         if eaten { self.drop_eaten(t, u, me); } else if once { self.drop_callee(t, me); }
@@ -844,6 +845,7 @@ impl Fx<'_> {
         // By value: see `Cg::call_val`.
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1 + once as u32)); self.b.gargs.push(t); if once { self.b.gargs.push(t::UNIT); }
         let d = self.rdst;
+        if once { if let L(p, _) | M(p, _) = at.v() { self.owe_callee(t, p); } }
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
         if once { if let L(p, _) | M(p, _) = at.v() { self.drop_callee(t, p); } }
         if !self.dead { self.ret_(e); }
@@ -990,7 +992,10 @@ impl Fx<'_> {
             let top = self.enter_loop(NONE, t::UNIT, ND, true);
             self.u(p); self.u(mk(LOC, i));
             let q = self.raw(op::ELEM, 0, e, p, mk(LOC, i));
+            // One that panics does not keep the others.
+            if self.unw && self.nd(e) { let n = self.e2(op::WSUB, t::USIZE, m, mk(LOC, i)); self.d.more = vec![Node { ty: e, p: n, off: 0, x: N_TO, b: NONE, up: 0 }, Node { ty: e, p: q, off: 0, x: N_REST, b: NONE, up: 0 }]; }
             whole(self, e, q);
+            self.d.more.clear();
             let one = self.imm(1);
             let v = self.e2(op::WADD, t::USIZE, mk(LOC, i), one);
             self.set(i, v);
@@ -1011,7 +1016,10 @@ impl Fx<'_> {
                 self.b.gcalls.push((f, self.b.gargs.len() as u32, l.len() as u32)); self.b.gargs.extend_from_slice(l);
                 GENF | (self.b.gcalls.len() as u32 - 1)
             };
+            // Then the fields are due all the same, but for the last one, whose size is not known here.
+            if self.unw { let i = g.last_field(t).0; for x in g.drop_fields(t).iter().rev().filter(|x| x.1 != i) { let o = self.imm(g.field_off(t, x.1) as i64); let q = self.e2(op::WADD, t::USIZE, p, o); self.owe(x.2, q); } }
             self.emit_call(to, t::UNIT, base, ND, 0);
+            self.forget(0);
         }
         if g.adt(t).is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize])) { return; }
         let last = self.g.last_field(t);
