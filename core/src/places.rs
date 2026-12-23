@@ -36,6 +36,8 @@ pub const BY0: u32 = 1 << 31;
 struct Part { at: u32, rec: u32, file: u32, flags: u32 }
 /// The place is that of the caller | and the fn, which calls nothing, has pushed the address behind the call | a routine | one that only overflows.
 const TRACK: u32 = 1; const LEAF: u32 = 2; const ROUTINE: u32 = 4; const OVER: u32 = 8;
+/// Without records, so its file means nothing. Not in the table.
+const BARE: u32 = 16;
 /// The part of the table for what one thread compiles.
 #[derive(Default)]
 pub struct Sites { /** Of the fn being compiled. */ pub raw: Vec<Site>, rec: Vec<u8>, parts: Vec<Part>, files: Vec<(&'static File, u32)> }
@@ -73,17 +75,17 @@ impl Sites {
             }
         }
         // What is called from there may be a fn whose panics tell the place of the caller of this one.
-        if b.track && cur.is_none() { self.parts.push(Part { at: start, rec: self.rec.len() as u32, file: 0, flags: TRACK | if up.is_none() { LEAF } else { 0 } }); var(&mut self.rec, up.unwrap_or(0) as u64); }
+        if b.track && cur.is_none() { self.parts.push(Part { at: start, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | if up.is_none() { LEAF } else { 0 } }); var(&mut self.rec, up.unwrap_or(0) as u64); }
         raw.clear(); self.raw = raw;
     }
     /// Code that says nothing starts at `at`.
     #[inline]
-    pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: 0 }); } }
+    pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE }); } }
     /// `up` of the fn that starts at `at`.
     pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
     /// The code of routine `n` starts at `at`.
     pub fn routine(&mut self, n: u32, at: u32, up: u32) {
-        self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: TRACK | ROUTINE | if up == NONE { LEAF } else { 0 } | if matches!(n, crate::routines::PANIC | crate::routines::REMI) { OVER } else { 0 } });
+        self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | ROUTINE | if up == NONE { LEAF } else { 0 } | if matches!(n, crate::routines::PANIC | crate::routines::REMI) { OVER } else { 0 } });
         var(&mut self.rec, if up == NONE { 0 } else { up as u64 });
     }
 }
@@ -146,15 +148,17 @@ impl Table {
         let (mut parts, mut idx, mut rec, mut files): (Vec<(u32, u32)>, Vec<[u32; 3]>, Vec<u8>, Vec<(&'static File, u32)>) = (vec![], vec![], vec![], vec![]);
         for (i, b) in batches.iter().enumerate() {
             let s = cgs[b.worker as usize].sites();
-            let (from, to) = (s.parts.partition_point(|p| p.at < b.start), s.parts.partition_point(|p| p.at < b.end));
+            let (mut from, to) = (s.parts.partition_point(|p| p.at < b.start), s.parts.partition_point(|p| p.at < b.end));
+            // The end of what this thread compiled before says nothing here: which that was is chance.
+            if from < to && s.parts[from].at == b.start && s.parts[from].flags == BARE { from += 1; }
             if from == to { continue; }
             let (r0, end) = (s.parts[from].rec, s.parts.get(to).map_or(s.rec.len(), |p| p.rec as usize));
             // The other fns of the batch are not in the table. That one that tells the place of its caller has ended has to be there.
             if s.parts[from].at == b.start && i != 0 && parts.last().is_some_and(|p| *p == (i as u32 - 1, batches[i - 1].end - batches[i - 1].start)) { parts.pop(); idx.pop(); }
             for p in &s.parts[from..to] {
-                let file = if p.flags & ROUTINE != 0 { 0 } else { let f = s.files[p.file as usize]; files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| { files.push(f); files.len() - 1 }) };
+                let file = if p.flags & BARE != 0 { 0 } else { let f = s.files[p.file as usize]; files.iter().position(|x| std::ptr::eq(x.0, f.0)).unwrap_or_else(|| { files.push(f); files.len() - 1 }) };
                 parts.push((i as u32, p.at - b.start));
-                idx.push([0, p.rec - r0 + rec.len() as u32, (file as u32) << 4 | p.flags]);
+                idx.push([0, p.rec - r0 + rec.len() as u32, (file as u32) << 4 | p.flags & 15]);
             }
             rec.extend(&s.rec[r0 as usize..end]);
             if s.parts[to - 1].flags & TRACK != 0 { parts.push((i as u32, b.end - b.start)); idx.push([0, rec.len() as u32, 0]); }
