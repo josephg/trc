@@ -544,7 +544,11 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     self.mem(true, k, v, n, off + ins.x as i32);
                 }
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
-                op::FILL => self.fill(g, b, i),
+                op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
+                    let v = b.extra[ins.a as usize + 2];
+                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = unsafe { &*g.objs[o as usize] }; o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
+                    else { self.fill(g, b, i); }
+                }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}
                 op::DROP => self.drop_value(g, b, i),
                 op::DSET => self.set_flags(b, *ins),

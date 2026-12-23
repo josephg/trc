@@ -1463,6 +1463,8 @@ impl<'g> Fx<'g> {
             _ => NONE,
         }
     }
+    /// Can what a call of `f` requires tell more than one type?
+    fn tells(&self, f: &Func) -> bool { let two = |tr: u32| tr & BIND != 0 || self.g.traits[tr as usize].np > 1; f.of_trait().is_some_and(two) || self.g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| two(b.tr)) }
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
     fn oblige_call(&mut self, f: usize, gv: u32) {
@@ -3038,7 +3040,8 @@ impl<'g> Fx<'g> {
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
-            if early { self.rewatch(); self.poll(false); }
+            // An argument that has an expected type is made that, whatever the bounds say.
+            if early && self.hint(pt, h) == NONE { self.rewatch(); self.poll(false); }
             self.arg(pt, h);
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
@@ -3091,7 +3094,16 @@ impl<'g> Fx<'g> {
     fn call_fin(&mut self, f: usize, fun: &Func, mut ret: Ty, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
         if self.kctx && (!fun.konst || fun.tr != 0) && !self.g.in_core(self.module) { self.const_call(fun, gv); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
-        if fun.np != 0 { if want != NONE && self.is_var(ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } } ret = self.sh(ret); }
+        if fun.np != 0 {
+            let mut obliged = obliged;
+            if want != NONE && self.is_var(ret) && !self.is_var(want) {
+                // The bounds come before it: `T: A<u8>` of the fn around, though an impl of `A<u16>` for every type would fit.
+                if self.tells(fun) { if !obliged { self.oblige_call(f, gv); obliged = true; } self.rewatch(); self.poll(false); }
+                if self.is_var(ret) { self.hinted += 1; self.unify(ret, want); }
+            }
+            if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } }
+            ret = self.sh(ret);
+        }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
         if (f as u32) < NBF || fun.tr == DROP + 1 || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 { self.err(format!("unsupported: intrinsic `{}`", self.g.name(fun.name))); } }
@@ -4117,7 +4129,7 @@ impl<'g> Fx<'g> {
             let d = if n == 0 { Dst { p: ds.p, off: ds.off } } else if self.conc(ne) { Dst { p: ds.p, off: ds.off + n * self.g.layout(ne).size } } else { let q = self.addr(ds.p, ds.off); let i = self.imm(n as i64); Dst { p: self.e2(op::ELEM, ne, q, i), off: 0 } };
             let fwd = rk(d.p) != TMP && !(self.dr && n == 0 && !self.is_tail(end));
             self.d.ext = ext;
-            let e0 = self.p;
+            let (e0, t0) = (self.p, self.pos());
             let e = self.expr(if n < free { NONE } else { el }, if fwd { d } else { ND });
             if code { if n == 0 { code = self.is_code(e.ty()); } else { if let Some(t) = self.raised(el, e.ty()) { el = t; } code = false; } }
             let e = if n == 0 && self.is_var(el) && !matches!(self.t() & 63, k::SEMI) { self.decay(e) } else { e };
@@ -4146,7 +4158,7 @@ impl<'g> Fx<'g> {
                 if self.p != end { self.err("expected `]`"); }
                 if !anew && cnt > 1 && self.sh(el) >= t::NPRIM { if Self::ln_open(cnt) || self.norm(el, false) & LOCAL != 0 { self.reps.push((cnt, el, e0)); } else { self.oblige(COPY, el, e0); } }
                 let val = match e.v() { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
-                if e.v() != Unit { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
+                if e.v() != Unit && !self.uninit(t0) { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
                 if self.dr && cnt == 0 { self.drop_unused(e.typed(el)); }
                 n = cnt;
                 break;
@@ -4163,6 +4175,18 @@ impl<'g> Fx<'g> {
         let ty = if n >= LEN { self.mkarr(ne, n) } else if ne & LOCAL == 0 { self.intern(Tk::Array(ne, n)) } else { self.lt.push(Lt::Array(ne, n)); LOCAL | (self.lt.len() as u32 - 1) };
         if dst.p == NOREF { self.b.locals[ri(ds.p)].ty = ty; }
         E::new(ty, v)
+    }
+    /// Has all code from `t0` on only called `MaybeUninit::uninit`? Then it goes: there is nothing to write in `[MaybeUninit::uninit(); N]`, of which formatting has many.
+    fn uninit(&mut self, t0: u32) -> bool {
+        if self.cmode || self.incl || self.pos() != t0 + 1 { return false; }
+        let i = self.b.insts[t0 as usize];
+        if i.op != op::CALL || i.a & GENF == 0 { return false; }
+        let f = self.b.gcalls[(i.a & !GENF) as usize].0;
+        if f >> 31 != 0 { return false; }
+        let f = &self.g.fns[f as usize];
+        let is = f.nparams == 0 && self.adt_of(f.self_ty).is_some_and(|a| self.g.adts[a as usize].lang == La::MAYBE_UNINIT as u8 + 1) && self.g.name(f.name) == "uninit";
+        if is { self.b.insts[t0 as usize].op = op::NOP; }
+        is
     }
     // ---- control flow
     /// After fn items: is the next arm no closure? It may be `unsafe`, see `raise`.

@@ -5947,7 +5947,6 @@ macro_rules! from_str_float_impl {
         }
     };
 }
-#[cfg(target_has_reliable_f16)]
 from_str_float_impl!(f32);
 from_str_float_impl!(f64);
 #[derive(Debug, Clone, PartialEq, Eq)]

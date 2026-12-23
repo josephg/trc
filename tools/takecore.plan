@@ -87,7 +87,7 @@ PLAN = [
             impl SliceIndex<str> for range::RangeInclusive
             impl SliceIndex<str> for range::RangeToInclusive''', change=[('use crate::{ops, range};', 'use crate::{ops, ops as range};', 1)])))
         + write('validations', ('', file('str/validations.rs', INTERNAL + 'use crate::num::niche_types', change=[('NonAsciiCodePoint::new_unchecked(ch) }.as_inner()', 'ch }', 2)])))),
-    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + file('num/float_parse.rs', 'impl Error for ParseFloatError\nimpl ParseFloatError\nimpl FromStr for f16\nuse crate::error::Error\nuse crate::fmt', change=[('from_str_float_impl!(f16);\n', '', 1)]) + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
+    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + file('num/float_parse.rs', 'impl Error for ParseFloatError\nimpl ParseFloatError\nimpl FromStr for f16\nuse crate::error::Error\nuse crate::fmt', change=[('#[cfg(target_has_reliable_f16)]\nfrom_str_float_impl!(f16);\n', '', 1)]) + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
         from_str_int_impl!
         is_ascii to_ascii_uppercase to_ascii_lowercase ascii_change_case_unchecked eq_ignore_ascii_case make_ascii_uppercase make_ascii_lowercase
         is_ascii_alphabetic is_ascii_uppercase is_ascii_lowercase is_ascii_alphanumeric is_ascii_digit is_ascii_octdigit is_ascii_hexdigit is_ascii_punctuation is_ascii_graphic is_ascii_whitespace is_ascii_control
