@@ -1,4 +1,4 @@
-mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod pm; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod arrays; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opt; mod opts; mod order; mod par; mod places; mod pm; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -30,7 +30,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
         let e = (b.f0..b.f1).filter(|x| g.fns[*x as usize].body != 0).map(|x| fnpos[x as usize].1).filter(|x| *x > s).min().unwrap_or(b.end);
         let hex: String = unsafe { std::slice::from_raw_parts(c.code().p.add(s as usize), (e - s) as usize) }.iter().map(|x| format!("{x:02x}")).collect();
         let rel: Vec<String> = c.relocs()[b.r0 as usize..b.r1 as usize].iter().filter(|r| (s..e).contains(&r.at)).map(|r| format!("{}:{}", r.at - s, if r.target == cg::RPANIC { NONE } else { { let t = if r.target & RINST != 0 { g.insts[(r.target & (RINST - 1)) as usize].f - FRT } else { NONE }; l.iter().position(|x| if t != NONE { g.name(g.fns[*x].name)[3..] == *routines::NAMES[t as usize] } else { *x == r.target as usize }) }.unwrap_or_else(|| panic!("a routine may only call others: {:x} in {}", r.target, g.name(g.fns[f].name))) as u32 })).collect();
-        println!("{} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","));
+        println!("{} {} {} {} {}", g.name(g.fns[f].name), hex, c.sig_at(s), rel.join(","), c.sites().up_of(s));
     }
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
@@ -70,7 +70,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
     for p in places(&dir, &name) {
         let p = p.to_string_lossy();
         if let Ok(m) = image::open(&p, target) { return Ok(m); }
-        let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/vec.rs")).as_bytes())]);
+        let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/coll.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/vec.rs")).as_bytes())]);
         // A library works only with the image that it was made with. One thread always makes the same one; and if several compilers start at once, the first file stays.
         let new = format!("{p}.{}", std::process::id());
         let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(true), rlib: new.clone(), threads: 1, ..opts::Opts::none(target) };
@@ -151,7 +151,7 @@ fn lang_items(g: &G) {
         if f.intr != 0 { continue; }
         f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
             ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
-            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+            ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("panic", "caller") => intr::CALLER, ("panic", "locate") => intr::LOCATE, ("panic", "stop") => intr::STOP, ("panic", "panic_fmt") => intr::PANICF, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
         };
     }
     let l = g.lang.get_mut();
@@ -196,7 +196,7 @@ fn derives(g: &'static G) {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), La::DEBUG => (vec![r, lt(La::FORMATTER) | MUTREF << 24], g.intern_app(g.lang[La::RESULT as usize], &[t::UNIT, lt(La::FMT_ERROR)])), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
-                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 };
+                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, track: false, vari: false, asyn: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 };
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
@@ -393,7 +393,7 @@ fn builtin(g: &G) {
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
     let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
-    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 }));
+    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: false, track: false, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
@@ -435,7 +435,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
     mark!("read");
     // Typically 0.53 bytes of tokens per byte of source. Several threads leave gaps, and would wait for each other on one huge page.
     // Behind those of the root file is room for other files, the macros of `core` and expansions.
-    let (own, room) = (len * 4, (2 * lex::XMAX - len) * 4);
+    let (own, room) = (len * 4, (2 * lex::XMAX - len + (X0 as usize + mac::TEXT >> 6)) * 4);
     let toks = if threads > 1 { reserve(own + room) } else { reserve_more(at.toks * 4, own, len / 2, room) } as *mut u32;
     let nsym = base.as_ref().map_or(0, |b| b.nsym());
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
@@ -446,11 +446,11 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, paths: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, report: NONE.into(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
-        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
+        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015"; g.syms.get_mut().blocks = unsafe { toks.add(2 * lex::XMAX) };
         // Before any name is seen: these have fixed numbers.
         match &base { Some(b) => b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))), None => g.syms.known() }
     });
@@ -501,6 +501,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         }
         *g.nsym.get_mut() = g.syms.count();
         collect::collect(g, chunks, threads);
+        #[cfg(debug_assertions)] g.check_places();
         if g.core.0 == *g.root { lang_items(g); subt("lang items"); }
         else if let Some(t) = (g.base.traits as usize..g.traits.len()).map(|i| &g.traits[i]).filter(|t| t.lang != 0).map(|t| t.tok).chain((g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.lang != 0).map(|a| a.tok)).next() { fail(t, "the attribute `lang` is for the library only"); }
         // Files that macros name may have added some.
@@ -666,7 +667,8 @@ fn sig_batch(g: &'static G, fx: &mut fx::Fx, fs: impl Iterator<Item = usize> + C
     for f in fs.clone() {
         fx.reset_sig(); fx.nolazy = lazy; fx.deferred = false;
         fx.signature(f, &mut out);
-        if fx.deferred { late.push(f); }
+        // It is read again, from the bounds that it had.
+        if fx.deferred { late.push(f); if fx.sigf.last().is_some_and(|x| x.0 == f as u32) { fx.sigf.pop(); } }
     }
     fx.nolazy = false;
     let base = g.tylist.extend(&out);
@@ -859,7 +861,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
         let tx = { let e = g.names.get(TROWN | tr, n); if dk(x) == d::ATYPE { e.ty } else { e.val } };
         if tx == 0 || dk(tx) != dk(x) { fail(im.ty_tok, format!("`{}` is not a member of trait `{}`", g.name(n), g.name(t.name))); }
         match dk(x) {
-            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(im.ty_tok, format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let f = g.fns.at(di(x)); (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
+            d::FN => { if own && g.feat(mac::FINALF) && collect::is_final(g, g.fns[di(tx)].sig) { fail(im.ty_tok, format!("cannot override `{}` because it already has a `final` definition in the trait", g.name(n))); } let track = g.fns[di(tx)].track; let f = g.fns.at(di(x)); f.track |= track; (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, l.len() as u16, IMPLF | id); }
             d::CONST => { let c = g.consts.at(di(x)); (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, l.len() as u32, IMPLF | id, np); }
             _ => {}
         }
@@ -1087,7 +1089,7 @@ fn unions(g: &'static G, fx: &mut fx::Fx) {
         if a.repr & attr::UNION == 0 { continue; }
         if a.nf == 0 { fail(a.tok - 1, "unions cannot have zero fields"); }
         fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); if !fits(g, fx, t) { fail(a.tok, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } }
+        for f in g.fields.slice(a.f0 as usize, a.nf as usize) { let t = fx.nz(f.ty); if !fits(g, fx, t) { let q = (a.tok..a.tok + (g.tok(a.tok) >> 6)).find(|q| g.tok(*q) >> 6 == f.name && g.tok(*q) & 63 == lex::k::IDENT && g.tok(q + 1) == lex::k::COLON).unwrap_or(a.tok); fail(q, format!("the field `{}` of a union must implement `Copy` or be wrapped in `ManuallyDrop<...>`", g.name(f.name))); } }
         // What `derive(Clone)` makes for a union is a copy.
         if a.derive & 3 == 1 << CLONE {
             let l: Vec<Ty> = (0..a.np).map(|i| t::PARAM0 + i).collect();
@@ -1550,6 +1552,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for (q, b) in flats { fx.reset(); let a = fx.nz(b.args); if !g.holds(b.tr, a, 0) { fail(q, if b.tr & BIND != 0 { "type mismatch resolving an associated type in a bound".into() } else { g.unmet(b.tr, a) }); } }
     if !lib && *g.main != u32::MAX { let mf = g.fns[*g.main as usize]; 
         if mf.asyn { fail(mf.sig, "`main` function is not allowed to be `async`"); }
+        if mf.track { fail(mf.sig, "`main` function is not allowed to be `#[track_caller]`"); }
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }

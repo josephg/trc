@@ -19,7 +19,7 @@ def close(m, i):
         i += 1
 ATTR = re.compile(r'\s*#!?\[')
 # Of these attributes derust needs nothing.
-IDLE = re.compile(r'\s*((un)?stable|rustc_(?!layout)\w+|must_use|doc|lint::|track_caller|diagnostic::|allow|deny|warn|expect|cfg_attr|rustfmt::|deprecated|cold|optimize|inline\(never|coverage|unstable_feature_bound)')
+IDLE = re.compile(r'\s*((un)?stable|rustc_(?!layout)\w+|must_use|doc|lint::|diagnostic::|allow|deny|warn|expect|cfg_attr|rustfmt::|deprecated|cold|optimize|inline\(never|coverage|unstable_feature_bound)')
 def attributes(t):
     m, out, at = mask(t), [], 0
     for x in re.finditer(r'#!?\[', m):
@@ -69,7 +69,7 @@ def pick(t, keep, inner=False, some=False):
     return '\n'.join(out) + '\n'
 def tidy(t):
     t = attributes(TOK.sub(lambda m: '' if m.group('c') is not None else m.group(0), t))
-    for a, b in ((r'\bconst (unsafe )?impl\b', r'\1impl'), (r'\bconst (unsafe )?trait\b', r'\1trait'), (r'\bconst ((?:unsafe )?fn [^{;]*\[const\] (?:Fn|SliceIndex|AsRef|Into|From|PartialEq|Clone))', r'\1'), (r'\[const\] ', ''), (r'\bconst (?=(move )?\|)', ''), (r' \+ (crate::marker::)?Destruct\b', ''), (r'\binline\(always\)', 'inline'), (r', PointeeSized(?=\})', ''), (r': PointeeSized\b', ': ?Sized'), (r'\bpub impl\(\w+\) ', 'pub '), (r'\bderive_const\(', 'derive('), (r'\bcrate::range::(?=Range)', 'crate::ops::'), (r', TrustedLen, TrustedRandomAccess, TrustedRandomAccessNoCoerce(?=\})', '')): t = re.sub(a, b, t)
+    for a, b in ((r'\bconst (unsafe )?impl\b', r'\1impl'), (r'\bconst (unsafe )?trait\b', r'\1trait'), (r'\bconst ((?:unsafe )?fn [^{;]*\[const\] (?:Fn|SliceIndex|AsRef|Into|From|PartialEq|Clone))', r'\1'), (r'\[const\] ', ''), (r'\bconst (?=(move )?\|)', ''), (r' \+ (crate::marker::)?Destruct\b', ''), (r'\binline\(always\)', 'inline'), (r', PointeeSized(?=\})', ''), (r': PointeeSized\b', ': ?Sized'), (r'\bpub impl\(\w+\) ', 'pub '), (r'\bderive_const\(', 'derive('), (r', TrustedLen, TrustedRandomAccess, TrustedRandomAccessNoCoerce(?=\})', '')): t = re.sub(a, b, t)
     return re.sub(r'\n\s*\n+', '\n', re.sub(r'[ \t]+\n', '\n', t)).strip('\n') + '\n'
 def file(path, drop='', only='', change=()):
     """`drop`: what is left out; `only`: if given, what is taken, and impls are looked into whatever they are of. Names, or how titles begin (`impl Error for`), one to a line or, names, several; with a `?` behind it need not be there; with a `*`, a type with its impls. `change`: (from, to, how often or None)."""

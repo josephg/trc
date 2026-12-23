@@ -250,6 +250,8 @@ def judge(t, src, args, shim=False):
             return 'pass', msg
         # Found where an instance is compiled, far from the line that rustc names: the same error.
         if 'the recursion limit while instantiating' in msg and any(c in ('E0275', 'E0320') or 'the recursion limit while' in m for _, c, m in ex or []): return 'pass', msg
+        # The only thing wrong is a type that nothing tells; which of the places without it is named differs.
+        if msg.startswith('type annotations needed') and ex and all(c in ('E0282', 'E0283', 'E0284') for k, c, _ in ex if k == 'error' and not _.startswith('aborting')) and any(k == 'error' for k, _, _ in ex): return 'pass', msg
         if free or not lines: return 'weak', msg
         return 'gap', msg
     if kind == 'error': return 'gap', msg

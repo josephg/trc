@@ -13,5 +13,5 @@ fn main() {
     assert!(tick(true));
     println!("{} {} {}", which(), cfg!(debug_assertions), n.get());
     let (a, s) = (std::hint::black_box(250u8), std::hint::black_box(9u32));
-    println!("{} {}", a + 10, a << s);
+    println!("{} {}", a + 11, a << s);
 }

@@ -1,5 +1,6 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
 use crate::{attr::OWN, cg::*, glob::*, util::*};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
@@ -77,6 +78,18 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
+/// Code that a program has if it can panic, and the table behind it. See `Table`.
+pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32 }
+impl Panics {
+    pub fn new<C: Gen>(g: &G, cgs: &[C], o: &Order, names: &mut Vec<&str>) -> Option<Panics> {
+        if o.report == NONE { return None; }
+        let t = crate::places::Table::new(g, cgs, &o.all)?;
+        let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
+        Some(Panics { t, write: import("write"), abort: import("abort"), report: o.report })
+    }
+    /// How much room it needs with `code` bytes of code.
+    pub fn size(&self, code: usize) -> usize { (code + self.t.b.len()).next_multiple_of(16) }
+}
 /// The slots of statics from `extern` blocks that code or data refer to, as (object, import), in the order of the references. Puts the names among the imports.
 #[inline]
 pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str>) -> Vec<(usize, usize)> {
@@ -145,7 +158,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
+pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32 }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -174,6 +187,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut seen, &mut lits); } } for o in &lits { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } }
+    let mut report = NONE;
     let mut i = 0;
     while i < all.len() {
         let b = all[i];
@@ -181,9 +195,10 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
         for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] {
             if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if o >= lit { let n = lits.len(); reach(g, o, lit, &mut seen, &mut lits); if !code.is_empty() { for o in &lits[n..] { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } } } }
             else if r.target >> 30 != 2 { add(r.target, &mut all); }
+            else if report == NONE { let r = g.report.load(Relaxed); if r != NONE { report = RINST | r; add(report, &mut all); } }
         }
     }
-    Order { all, lits, ipos, ext }
+    Order { all, lits, ipos, ext, report }
 }
 /// Lists object `o`, made while bodies were compiled, and all it points to.
 fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) {
