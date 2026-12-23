@@ -220,7 +220,7 @@ impl Cg<X64> {
     /// Bytes below the saved registers: keeps the stack aligned for calls.
     fn adj(&self) -> u32 { if self.leaf && self.aligns < 16 { self.frame } else { self.frame + if self.saved.count_ones() & 1 == 0 { 8 } else { 0 } } }
     /// Does something still need register `r`, though the operands of this instruction are read?
-    fn used(&self, r: u32) -> bool { if self.leaf { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
+    fn used(&self, r: u32) -> bool { if self.leaf && self.extra >> r & 1 == 0 { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
     fn push(&mut self, r: u32) { if r > 7 { self.e((0x5041 | (r & 7) << 8) as u64, 2) } else { self.e((0x50 | r) as u64, 1) } }
     fn pop(&mut self, r: u32) { if r > 7 { self.e((0x5841 | (r & 7) << 8) as u64, 2) } else { self.e((0x58 | r) as u64, 1) } }
     /// Shifts the whole register: 4 left, 5 right, 7 right with the sign.
@@ -320,7 +320,7 @@ impl Cg<X64> {
 }
 impl Emit for Cg<X64> {
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, insts, threads) }
-    const TEMPS: u64 = 0b111 << 8;
+    const TEMPS: u64 = 0b111 << 8; const EXTRA: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX; const LAST: u64 = 1 << RDX;
     const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0;
     const CALLEE: u64 = 1 << 3 | 1 << 5 | 0xf << 12; // rbx, rbp, r12-r15

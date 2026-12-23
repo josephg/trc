@@ -72,6 +72,7 @@ pub fn append(g: &G, n: u32, code: &mut Code, relocs: &mut Vec<Reloc>, depth: u3
 pub trait Emit: Sized {
     /// Scratch registers that hold temporaries; argument registers, also as a list; registers for locals: in a leaf those
     /// and the argument registers, in other fns those if no call is in their life, or else `CALLEE`.
+    /** Argument registers that hold temporaries when `TEMPS` are taken; those of them that come last, and last for locals. */ const EXTRA: u64; const LAST: u64;
     const TEMPS: u64; const ARGS: u64; const NARG: usize; const LEAF: u64; const LOCALS: u64; const CALLEE: u64;
     /// The same for floats, and two operand scratch registers.
     const FTEMPS: u64; const FLOCALS: u64; const FCALLEE: u64; const FA: u32; const FB: u32;
@@ -176,6 +177,8 @@ pub struct Cg<I> {
     pub aligns: u32, // of the locals in the frame, or-ed
     pub uses: Vec<u8>, // uses left of each temporary
     pub live_lazy: Vec<u32>,
+    /// What of `EXTRA` this fn has.
+    pub extra: u64, /** How many registers it saves for them. */ pub more: u32,
     pub ix: Option<(u32, u32)>, // index register and shift for the load or store that comes next
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
@@ -189,7 +192,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
@@ -199,13 +202,15 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.cap { fail(0, "program too large"); }
-        let mut cap = 0; self.out = 0;
+        let mut cap = 0; self.out = 0; self.more = 0;
         loop {
             self.overflow = false;
             self.spill_cap = cap;
             self.go(g, b, is_main);
             if !self.overflow { break; }
             cap = self.nspill + 8;
+            // This time in registers, if some are left.
+            self.more = if self.more == 0 && g.opt.has(crate::opt::MODES) { self.nspill } else { 0 };
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         self.stats.insts += b.insts.len(); self.stats.bytes += self.code.n - n0;
@@ -309,7 +314,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
 }
 impl<I> Cg<I> where Cg<I>: Emit {
     // ---- operand access
-    pub fn alloc(&mut self, id: u32) -> u32 { let ts = self.temps(); self.take(ts, id) }
+    pub fn alloc(&mut self, id: u32) -> u32 {
+        let mut ts = self.temps();
+        if self.free & ts == 0 { let x = self.free & self.extra; if x != 0 { ts = if x & !Self::LAST != 0 { x & !Self::LAST } else { x }; } }
+        self.take(ts, id)
+    }
     /// One of the registers `ts` for temporary `id`.
     #[inline]
     pub fn take(&mut self, ts: u64, id: u32) -> u32 {
@@ -332,7 +341,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     }
     pub fn slot(&mut self) -> i32 { let n = self.slots_free.pop().unwrap_or_else(|| { self.nspill += 1; self.nspill - 1 }); if n >= self.spill_cap { self.overflow = true; } (self.spill_base + n * 8) as i32 }
     #[inline]
-    pub fn release(&mut self, r: u32) { if 1 << r & (self.temps() | Self::FTEMPS | Self::ARGS) != 0 { self.free |= 1 << r; } }
+    pub fn release(&mut self, r: u32) { if 1 << r & (self.temps() | Self::FTEMPS | Self::ARGS | self.extra) != 0 { self.free |= 1 << r; } }
     /// Consumes one use of temporary `t`.
     #[inline]
     pub fn done(&mut self, t: usize) {
@@ -467,7 +476,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             let crosses = l.call_s != l.call_e && !quiet;
             let mut got = 64;
             let (avail, callee) = if self.kinds[i as usize] & FL == 0 { (avail, Self::CALLEE & !held) } else { (Self::FLOCALS, Self::FCALLEE) };
-            if !crosses { let mut m = avail; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
+            if !crosses { for mut m in [avail & !Self::LAST, avail & Self::LAST] { while m != 0 && got == 64 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; } m &= m - 1; } } }
             if got == 64 { let mut m = callee; while m != 0 { let r = m.trailing_zeros(); if act[r as usize].0 <= start { got = r; break; } m &= m - 1; } }
             if got == 64 {
                 // All taken: the lightest value goes to the frame.
@@ -490,7 +499,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mem = self.homes(g, b);
         self.spill_base = mem; self.nspill = 0; self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
-        self.free = self.temps() | Self::FTEMPS | if b.ncalls != 0 { Self::ARGS } else { 0 };
+        self.extra = if !g.opt.has(crate::opt::MODES) || b.cabi { 0 } else if self.leaf { Self::EXTRA & !self.busy } else { Self::EXTRA };
+        for _ in 0..self.more { let m = Self::CALLEE & !self.saved & !self.busy; if m == 0 { break; } let r = 1 << m.trailing_zeros(); self.saved |= r; self.extra |= r; }
+        self.free = self.temps() | Self::FTEMPS | self.extra | if b.ncalls != 0 { Self::ARGS } else { 0 };
         self.owner = [u32::MAX; 64];
         self.lazy = 0;
         self.fix.clear(); self.cold.clear(); self.rets.clear();
@@ -606,7 +617,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         }
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.
-    pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
+    pub fn skip(&mut self, b: &Ir, i: usize) -> usize { self.free |= self.temps() | Self::FTEMPS | self.extra; self.lazy = 0; let mut j = i + 1; while j < b.insts.len() && b.insts[j].op != op::LABEL { j += 1; } j }
     /// Incoming register `r` of a parameter whose class was unknown in the generic body: spill to its local.
     pub fn param_mem(&mut self, g: &G, b: &Ir, p: u32, r: u32) {
         let l = (p & 0x3fff_ffff) as usize;
