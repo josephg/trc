@@ -42,7 +42,7 @@ fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
     let held = hold(g);
     let r = f();
     // Before that is known, types are being laid out that they may need. `all` comes later.
-    if held.is_some() && *g.ready == 3 { settle(g); }
+    if held.is_some() && *g.ready == 3 { if ACTIVE.with(|a| a.borrow().is_empty()) { settle(g); } else { DUE.set(true); } }
     r
 }
 /// Gives a value to all statics that were only declared so far.
@@ -577,18 +577,23 @@ thread_local! { static ACTIVE: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Ve
 pub const CPAR: u32 = NONE;
 /// The same for the halves of an `i128` or `u128`.
 pub const CPAR_LO: u32 = NONE - 1; pub const CPAR_HI: u32 = NONE - 2;
-/// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask; one at a time evaluates.
+// Statics are to get their values when this thread evaluates nothing any more.
+thread_local! { static DUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask, and evaluates it without waiting for others that do the same:
+/// the first value is taken.
 pub fn inst(g: &G, c: u32, args: Ty) -> u32 {
     let h = crate::util::mix((c as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
     let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
     if let Some(i) = g.kmap.find(h, eq) { return i; }
     let depth = ACTIVE.with(|a| a.borrow().len());
-    outer(g, || inst1(g, c, args, h, depth))
+    let i = inst1(g, c, args, h, depth);
+    if depth == 0 && DUE.replace(false) { later(g); }
+    i
 }
 fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     let _none = crate::pre::Reading::none();
     let eq = |i: u32| { let x = &g.kinsts[i as usize]; (x.c, x.args) == (c, args) };
-    if let Some(i) = g.kmap.find(h, eq) { return i; }
+    let add = |r: KInst| g.kmap.get(h, eq, || g.kinsts.extend(&[r]));
     if depth > 128 || ACTIVE.with(|a| a.borrow().contains(&(c, args))) { cycle(g, c); }
     struct Pop;
     impl Drop for Pop { fn drop(&mut self) { ACTIVE.with(|a| a.borrow_mut().pop()); } }
@@ -596,19 +601,22 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     let _pop = Pop;
     let mut r = KInst { c, args, scalar: false, over: false, holds: 0, val: 0, obj: 0 };
     if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
-        let g: &'static G = unsafe { &*(g as *const G) };
-        let mut fx = evaluator(g);
-        let _none = crate::pre::Reading::none();
-        fx.whole_tree(ty, args);
-        fx.finish();
-        r.obj = run(g, &fx.b.ir(), &fx.marks, 0, false, NONE);
-        done(fx);
-        return g.kmap.get(h, eq, || g.kinsts.push(r));
+        return outer(g, || {
+            if let Some(i) = g.kmap.find(h, eq) { return i; }
+            let g: &'static G = unsafe { &*(g as *const G) };
+            let mut fx = evaluator(g);
+            let _none = crate::pre::Reading::none();
+            fx.whole_tree(ty, args);
+            fx.finish();
+            r.obj = run(g, &fx.b.ir(), &fx.marks, 0, false, NONE);
+            done(fx);
+            add(r)
+        });
     } }
     if c >= CPAR_HI {
         let half = match g.tys[args as usize] { Tk::Val(_, lo, _) if c == CPAR_LO => lo, Tk::Val(_, _, hi) if c == CPAR_HI => hi, _ => args };
         (r.scalar, r.val) = (true, g.num(half));
-        return g.kmap.get(h, eq, || g.kinsts.push(r)); }
+        return add(r); }
     let (c2, a2) = g.resolve_const(c, args);
     let k2 = &g.consts[c2 as usize];
     if k2.np == 0 { need(g, c2 as usize); let k2 = &g.consts[c2 as usize]; (r.scalar, r.val, r.obj, r.holds, r.over) = (k2.scalar, k2.val, k2.obj, k2.holds, k2.name == s::REF && k2.vis != 0); }
@@ -622,18 +630,18 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         let b = unsafe { &*g.kbodies.raw_get(c) }.instance(g, args, &mut own);
         let ty = g.subst(g.consts[c as usize].ty, l);
         let same = if ty == g.consts[c as usize].ty { depends(g, &b).map(|n| (c, n)) } else { None };
-        let known = same.as_ref().and_then(|n| g.cnums.lock().unwrap().get(n).copied());
-        if let Some(i) = known { r = KInst { c, args, ..g.kinsts[i as usize] }; } else {
-            (r.obj, r.over) = run1(g, &b, &[], k2.tok, true, NONE, promoted(g, c));
-            valid(g, ty, r.obj, k2.tok);
-            (r.scalar, r.val) = scalar(g, r.obj, ty);
-            r.holds = holds(g, ty, r.obj, 0);
-        }
-        let i = g.kmap.get(h, eq, || g.kinsts.push(r));
-        if let (Some(n), None) = (same, known) { g.cnums.lock().unwrap().insert(n, i); }
-        return i;
+        // The first with these numbers has the object for all.
+        if let Some(n) = &same { if let Some(i) = g.cnums.lock().unwrap().get(n) { return add(KInst { c, args, ..g.kinsts[*i as usize] }); } }
+        DUE.set(true);
+        (r.obj, r.over) = run1(g, &b, &[], k2.tok, true, NONE, promoted(g, c));
+        valid(g, ty, r.obj, k2.tok);
+        (r.scalar, r.val) = scalar(g, r.obj, ty);
+        r.holds = holds(g, ty, r.obj, 0);
+        let Some(n) = same else { return add(r) };
+        use std::collections::hash_map::Entry;
+        return match g.cnums.lock().unwrap().entry(n) { Entry::Occupied(e) => add(KInst { c, args, ..g.kinsts[*e.get() as usize] }), Entry::Vacant(e) => *e.insert(add(r)) };
     }
-    g.kmap.get(h, eq, || g.kinsts.push(r))
+    add(r)
 }
 /// The numbers that this instance of a constant's body depends on, if its parameters reach it in no other way: sizes and the like of types, other constants.
 /// The library has a `Layout` for each type: it is evaluated once for each size and alignment.
@@ -654,10 +662,11 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
     }
     Some(r)
 }
-/// Runs the body of const `c`, a block in a fn without type parameters.
+/// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the lock only for what it refers to.
 pub fn settle_value(g: &G, c: usize, b: &Body, cmut: bool) {
     let k = g.consts.at(c);
-    let (obj, over) = outer(g, || run1(g, &b.ir(), &[], k.tok, true, NONE, promoted(g, c as u32)));
+    let (obj, over) = run1(g, &b.ir(), &[], k.tok, true, NONE, promoted(g, c as u32));
+    later(g);
     if over { k.vis = 1; }
     valid(g, k.ty, obj, k.tok);
     if cmut { legit(g, 0, k.ty, obj, k.tok); }
@@ -828,7 +837,10 @@ impl Vm<'_> {
         }
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
-        let body = |wide: bool| { let known = g.cbodies.lock().unwrap().get(&(f, wide)).copied(); known.unwrap_or_else(|| {
+        let known = |wide: bool| g.cbodies.lock().unwrap().get(&(f, wide)).copied();
+        let body = |wide: bool| known(wide).unwrap_or_else(|| {
+            let _held = hold(g);
+            if let Some(k) = known(wide) { return k; }
             if !*g.sigs { early_sig(g, f as usize); }
             let mut fx = evaluator(g);
             (fx.wide, fx.cread) = (wide, true);
@@ -840,7 +852,7 @@ impl Vm<'_> {
             done(fx);
             g.cbodies.lock().unwrap().insert((f, wide), k);
             k
-        }) };
+        });
         // One where pointers to parameters may be fat, see `Fx::wide`.
         let mut k = body(false);
         if fun.np != 0 && (g.tuple_of(args).iter().any(|t| g.no_size(*t)) || crate::is_open(g, unsafe { &*(k as *const Kept) }, args)) { k = body(true); }
@@ -888,10 +900,12 @@ impl Vm<'_> {
             }
         }
         let mut second = Cv::default();
+        // The body of a constant always has the checks, a fn that it calls those of its crate. What does as the program does in the library checks here.
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP) && if self.depth == 0 { self.prom } else { b.lib & crate::pre::DEPENDS == 0 };
         let mut pc = 0;
         let r = loop {
             if pc == b.insts.len() { break [Cv::default(); 2]; }
-            let (mut i, nochk) = (b.insts[pc], b.lib & crate::pre::NOCHK != 0 || self.prom && self.depth == 0 && g.opt.has(crate::opt::WRAP));
+            let mut i = b.insts[pc];
             if self.depth == 0 { self.at = pc as u32; }
             let ty = rt(i.ty);
             if nochk && kd(ty) & FL == 0 { i.op = crate::cg::wraps(i.op); }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """layfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--sizes] [--words] [-t TARGET]
 Random structs, enums, tuples and arrays. A program prints size, alignment and offsets of all of them, then sends values of each through locals, statics, constants, generic fns, `==`, `clone`,
-matches by value and by `ref mut`, and prints what it finds. The output must be that of the same program built by rustc. `--sizes`: only the first part.
+matches by value and by `ref mut`, and prints what it finds. The output must be that of the same program built by rustc. `--sizes`: only the first part. `--simd`: with vectors too.
 `--words`: another program: values with a niche (`Option` of a reference, `Box`, `NonNull`, `NonZero`, `bool`, .., in structs too) go through small fns that are inlined and are
 read again through a union or `transmute` as integers and raw pointers, in between as what they are: what a type says of one value may not be believed of the word."""
 import argparse, os, random, subprocess, sys, tempfile
@@ -41,14 +41,21 @@ NICHE = [BOOL, BOOL, T('char', lambda r: r.choice(["'a'", "'\\0'", "'\\u{10ffff}
 ODD = [T('()', lambda r: '()', lambda e: ''), T('One', lambda r: 'One::A', lambda e: f'h = mix(h, {e} as u64);'), T('Void', lambda r: None, lambda e: '', un=True), T('f64', lambda r: r.choice(['0.0', '1.5', '-2.0']), lambda e: f'h = mix(h, ({e} * 4.0) as i64 as u64);'), T('f32', lambda r: '0.25', lambda e: f'h = mix(h, ({e} * 4.0) as u64);')]
 NZ = [T(f'NonZero<{n}>', lambda r, n=n, b=b: f'NonZero::<{n}>::new({r.choice([1, 2, 1 << b - 2, 1 << b // 2, r.getrandbits(b - 2) + 1])}).unwrap()', lambda e, b=b: f'h = mix(mix(h, {e}.get() as u64), ({e}.get() >> {b // 2}) as u64);')
     for n, b in (('u8', 8), ('i32', 32), ('u64', 64), ('u128', 128), ('i128', 128), ('u128', 128))]
+# With `--simd`: vectors, on their own and in all that is made of types.
+VEC = [T(f'V<{e}, {n}>', lambda r, e=e, n=n: 'V([' + ', '.join(str(r.randrange(100)) + '.0' * (e[0] == 'f') for _ in range(n)) + '])', lambda q, e=e, n=n: f'for x in unsafe {{ *(&{q} as *const _ as *const [{e}; {n}]) }} {{ h = mix(h, x as u64); }}')
+    for e, n in (('u8', 16), ('i8', 8), ('u16', 4), ('u32', 4), ('u32', 2), ('f32', 4), ('f32', 8), ('f64', 2), ('u64', 4), ('u64', 1), ('i32', 3), ('u8', 5), ('usize', 2), ('i64', 8))]
+VPRE = """#[repr(simd)] struct V<T, const N: usize>([T; N]); impl<T: Copy, const N: usize> Copy for V<T, N> {} impl<T: Copy, const N: usize> Clone for V<T, N> { fn clone(&self) -> Self { *self } }
+impl<T: Copy + PartialEq, const N: usize> PartialEq for V<T, N> { fn eq(&self, o: &Self) -> bool { unsafe { *(self as *const _ as *const [T; N]) == *(o as *const _ as *const [T; N]) } } }
+"""
 class Gen:
-    def __init__(s, seed):
-        s.r = random.Random(seed); s.defs, s.named, s.anon = [], [], []; s.n = 0
+    def __init__(s, seed, simd=False):
+        s.r = random.Random(seed); s.simd = simd; s.defs, s.named, s.anon = [], [], []; s.n = 0
         for _ in range(26): s.item()
         for _ in range(12): s.anon.append(s.ty(2))
         s.tails = [s.tail(i) for i in range(8)]
     def ty(s, d=2):
         r, x = s.r, s.r.random()
+        if s.simd and r.random() < .15: return r.choice(VEC)
         if d == 0 or x < .30: return r.choice(PRIM)
         if x < .55: return r.choice(NICHE if r.random() < .8 else NZ)
         if x < .60: return r.choice(ODD)
@@ -126,7 +133,7 @@ class Gen:
             if unit: t.h0 = t.h; t.h = lambda q: t.h0(q) + f' h = mix(h, unsafe {{ std::mem::transmute_copy::<{n}, [u8; size_of::<{n}>()]>(&{q}) }}.len() as u64);' 
         s.named.append(t)
     def program(s, sizes):
-        o, b, r = [PRE] + s.defs, [], s.r
+        o, b, r = ['#![feature(repr_simd)]\n' * s.simd + PRE + VPRE * s.simd] + s.defs, [], s.r
         for d, f, c in s.tails: o += [d, f]; b.append(c)
         l = s.named + s.anon
         for i, t in enumerate(l):
@@ -204,12 +211,13 @@ fn dup<T>(t: &T) -> T { unsafe { std::ptr::read(t) } }
         return '\n'.join(o) + '\nfn main() { ' + '\n '.join(b) + ' }\n'
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true'); a.add_argument('--words', action='store_true'); a.add_argument('-t')
+    a.add_argument('--cc', required=True); a.add_argument('-n', type=int, default=20); a.add_argument('-s', type=int, default=0); a.add_argument('-j', type=int, default=3); a.add_argument('--tmp'); a.add_argument('--keep', action='store_true'); a.add_argument('--sizes', action='store_true'); a.add_argument('--words', action='store_true'); a.add_argument('-t'); a.add_argument('--simd', action='store_true')
     a = a.parse_args(); tmp = a.tmp or tempfile.mkdtemp(); os.makedirs(tmp, exist_ok=True)
     tg, wt = ['--target', a.t] if a.t else [], ['wasmtime', 'run'] if a.t and 'wasm' in a.t else []
-    def run(cmd): p = subprocess.run(['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace'); return p.returncode, p.stdout, p.stderr
+    env = dict(os.environ, RUSTC_BOOTSTRAP='1') if a.simd else None
+    def run(cmd): p = subprocess.run(env=env, args=['bash', '-c', 'ulimit -t 60; exec "$@"', 'x'] + cmd, capture_output=True, text=True, errors='replace'); return p.returncode, p.stdout, p.stderr
     def one(seed):
-        f = f'{tmp}/l{seed}'; g = Words(seed) if a.words else Gen(seed); src = g.program(a.sizes); open(f + '.rs', 'w').write(src)
+        f = f'{tmp}/l{seed}'; g = Words(seed) if a.words else Gen(seed, a.simd); src = g.program(a.sizes); open(f + '.rs', 'w').write(src)
         c, _, e = run(['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-C', 'debuginfo=0'] + tg + [f + '.rs', '-o', f + '.r'])
         if c: return seed, 'rustc: ' + next((l for l in e.splitlines() if l.startswith('error')), '?')
         c, _, e = run([a.cc] + tg + [f + '.rs', '-o', f + '.d'])

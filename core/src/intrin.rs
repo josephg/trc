@@ -53,11 +53,13 @@ impl Fx<'_> {
         match fun.intr {
             // In a fn that tells the place of its caller its body finds out.
             intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
-            intr::STOP => { let x = (self.g.name(fun.name) == "nowhere") as u16; self.raw(op::TRAP, x, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
+            // 1: no panic, the end at once.
+            intr::STOP | intr::HALT | intr::NOWHERE => { self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, 0, 0, (fun.intr != intr::STOP) as u32); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             // `fn<T>(b: Box<MaybeUninit<T>>, x: T)` as `fn<B, T>(b: B, x: T)`: core does not know a box.
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
+            intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
             intr::CHOOSE => return self.choice(ret, base, gv),
             intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
@@ -135,7 +137,9 @@ impl Fx<'_> {
                 self.args.truncate(base);
                 if self.dead { return Some(E::new(ret, self.poison(ret))); }
                 self.hz(p, t0);
-                self.e1(op::DISC, ty, p, 0)
+                let r = self.e1(op::DISC, ty, p, 0);
+                // That has 64 bits, which only matters where registers are typed.
+                if self.g.pw == 4 { self.e1(op::CAST, ret, r, t::I8 + 3) } else { r }
             }
             what if what <= intr::NEEDS_DROP => if what != intr::NEEDS_DROP && self.conc(ty) { let n = self.g.about(what as u32, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, what as u32, 0) },
             intr::FENCE | intr::CFENCE => {
@@ -146,24 +150,10 @@ impl Fx<'_> {
                 return Some(Self::unit());
             }
             what if what >= intr::ALOAD => return self.atomic(what, ty, base, gv + fun.np as u32 - 1 - (what <= intr::ASTORE) as u32),
-            // A thin pointer as a `NonNull`, or back.
-            intr::TRANSMUTE if self.cls(ty) != self.cls(self.ltl[gv as usize + 1]) => {
-                let to = self.sh(self.ltl[gv as usize + 1]);
-                let (from, back) = (self.cls(ty) == Cls::Scalar, self.cls(to) == Cls::Scalar);
-                let ptr = self.word_of(if from { to } else { ty })?;
-                if !from && !back || self.dead || self.kind(if from { ty } else { to }) != self.g.pk { return None; }
-                if self.due() != 0 { self.take_args(base); }
-                let (a, t0) = self.args[base];
-                if t0 < ARGT { self.hz(a, t0); }
-                self.args.truncate(base);
-                if back { return Some(E::new(to, S(self.load(to, a, 0)))); }
-                let d = self.memlocal(to);
-                self.store(ptr, d.p, 0, a);
-                return Some(E::new(to, M(d.p, 0)));
-            }
             what => {
+                let mut to = ret;
+                if what == intr::TRANSMUTE { to = self.sh(self.ltl[gv as usize + 1]); if !self.conc(to) || self.cls(to) != Cls::Scalar || !self.conc(ty) || self.cls(ty) != Cls::Scalar || self.g.layout(to).size != self.g.layout(ty).size { return self.transmute(ty, to, base); } }
                 if !self.conc(ty) || self.cls(ty) != Cls::Scalar || self.g.layout(ty).kind == 0 { return None; }
-                let to = if what == intr::TRANSMUTE { let to = self.sh(self.ltl[gv as usize + 1]); if !self.conc(to) || self.cls(to) != Cls::Scalar || self.g.layout(to).size != self.g.layout(ty).size { return None; } to } else { ret };
                 if self.due() != 0 { self.take_args(base); }
                 let mut a = [NOREF; 2];
                 for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
@@ -178,6 +168,22 @@ impl Fx<'_> {
             }
         };
         Some(E::new(ret, S(v)))
+    }
+    /// `transmute` by way of memory: the argument is read as the other type. The real core does nothing more often, and mostly in fns that others call for one access.
+    fn transmute(&mut self, ty: Ty, to: Ty, base: usize) -> Option<E> {
+        if self.dead || (ty | to) & LOCAL != 0 || self.args.len() == base || self.args.len() > base + 2 || matches!(self.cls(to), Cls::Unit) { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let (a, b) = (self.args[base], self.args.get(base + 1).copied());
+        self.args.truncate(base);
+        if a.1 < ARGT { self.hz(a.0, a.1); }
+        if let Some(b) = b { self.hz(b.0, b.1); }
+        let p = if a.1 >= ARGT { a.0 } else {
+            let d = self.memlocal(ty);
+            match b { None => self.store(ty, d.p, 0, a.0), Some(b) => { self.store(t::USIZE, d.p, 0, a.0); self.store(t::USIZE, d.p, self.g.pw, b.0); } }
+            d.p
+        };
+        let e = self.pre0::<false>(E::new(to, L(p, 0)));
+        Some(if let M(..) = e.v() { let d = self.memlocal(to); self.put(d, e); E::new(to, M(d.p, 0)) } else { e })
     }
     /// The pointer in a `NonNull<T>`, if that is one word.
     pub(super) fn word_of(&self, t: Ty) -> Option<Ty> {
@@ -268,6 +274,7 @@ impl Fx<'_> {
     }
     /// wasm has no threads: there core says what they do, as also where a loop is needed.
     fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
+        if !self.of_lib() && (ty == t::BOOL || ty == t::CHAR || mods(ty) != 0 && self.is_fat(ty) || mods(ty) == 0 && ty & LOCAL == 0 && !self.is_param(ty) && matches!(self.g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..))) { let m = format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{}`", self.tn(ty)); self.err(m); }
         let arch = self.g.target.arch;
         if !self.g.in_core(self.module) && self.conc(ty) && !(is_int(ty) || mods(ty) != 0 && matches!(self.g.deref(ty).0, CPTR | MPTR)) { let n = self.tn(ty); self.err(format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{n}`")); }
         if arch == Arch::Wasm32 || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what) || !self.conc(ty) || self.cls(ty) != Cls::Scalar { return None; }

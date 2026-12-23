@@ -107,7 +107,7 @@ impl Gen for Wasm {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
         let r0 = self.relocs.len();
-        self.says = g.loud && g.target.name == "wasm32-wasip1";
+        self.says = g.loud && (g.target.name == "wasm32-wasip1" || crate::inside() || g.crates.iter().any(|c| c.name == "std"));
         self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));
         if self.tmp.len() < b.insts.len() { self.tmp.resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 }); }
         let rt = res(g, b.ltres, b.ret);
@@ -150,7 +150,7 @@ impl Gen for Wasm {
                     self.br(BR_IF, l);
                     self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
                 }
-                op::TRAP => { if self.says { self.fail(g, b, false, None); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
+                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.op(0); } else if self.says { self.fail(g, b, false, None); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
                 op::RET | op::RETG => {
                     if ins.op == op::RETG {
                         let r = result(g, rt);
@@ -432,7 +432,7 @@ impl Wasm {
                 op::BRT | op::BRF => { jump(self, ins.b, p, bb); bb = 2 * p as u32 + 2; }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
                     if ins.op == op::JMP && !self.falls(b, p, root(b, ins.a)) { jump(self, ins.a, p, bb); }
-                    if ins.op == op::TRAP { self.cold = !self.says; }
+                    if ins.op == op::TRAP && (ins.a, ins.b) != (0, 1) { self.cold = !self.says; }
                     p = self.after(b, p);
                     continue;
                 }

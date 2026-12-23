@@ -18,6 +18,7 @@ and whether derust compiles it. No text of a crate is kept in the repository. Cr
 """
 import collections, glob, os, re, resource, shutil, subprocess, sys, tempfile, tomllib
 from concurrent.futures import ThreadPoolExecutor
+os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, 'tests/realcrates.txt')
 HEAD = '# Real crates that rustc compiles alone, and whether derust does: see tools/realcrates.py.\n'

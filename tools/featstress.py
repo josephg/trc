@@ -364,6 +364,12 @@ fn g@(s: &str, x: u64) -> Result<u64, Box<dyn std::error::Error>> {
     Ok(n.checked_add(#3).ok_or_else(|| format!("no {n}"))?)
 }
 fn f@(x: u64) -> u64 { let a = match g@("#4", x) { Ok(n) => n, Err(e) => e.to_string().len() as u64 }; a ^ match g@("z", x) { Err(e) if e.is::<E@>() => 1, Err(_) => 2, Ok(n) => n } }'''),
+# One long fn each: LINE stands in it as often as the number of copies says. What a panic has to drop was once worked out again at each call.
+'long_moved': (1000, ('LINE', 'let b = Box::new(D(@)); let v: Vec<D> = Vec::new(); drop((b, v));')),
+'long_alive': (1500, ('LINE', 'let a@ = own(@);')),
+'long_boxes': (1500, ('LINE', 'let a@ = Box::new(@u64); hide(@);')),
+'long_maybe': (1000, ('LINE', 'let a@ = own(@); if hide(x) == @ { drop(a@); }')),
+'long_loops': (1000, ('LINE', 'let a@ = own(@); while n < @ { let q = own(n); n += q.0; }')),
 }
 HEAD = '''#![feature(decl_macro)]
 #![allow(warnings)]
@@ -376,6 +382,7 @@ fn block<F: std::future::Future>(f: F) -> F::Output { let mut f = std::pin::pin!
 '''
 def make(name, factor):
     n, t = F[name]; n = max(1, int(n * factor)); out = [HEAD]; seed = 12345
+    if t[0] == 'LINE': return HEAD + 'struct D(u64); impl Drop for D { fn drop(&mut self) { hide(self.0); } }\n#[inline(never)] fn own(x: u64) -> D { if x > 1 << 40 { panic!(); } D(x) }\nfn main() { let (x, mut n) = (hide(1), 1);\n' + '\n'.join(t[1].replace('@', str(i)) for i in range(n)) + '\nprintln!("{n}"); }'
     for m in range(0, n, 100): # modules of a hundred, as many files have
         k = min(100, n - m); out.append(f'mod m{m // 100} {{ use super::*;')
         for i in range(m, m + k):

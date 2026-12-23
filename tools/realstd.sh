@@ -2,7 +2,7 @@
 # tools/realstd.sh COMPILER OUT [--src RUST] [OPTIONS OF THE COMPILER..] : the real core, alloc and std as images, for programs with `--image OUT/std/libstd`. Experimental.
 # From the component rust-src of the installed rustc, or RUST, a directory with library/ (and library/vendor). core, alloc and std go through tools/realcore.py: it rewrites a copy
 # and blanks what does not compile; OUT/{core,alloc,std}.log tell what. OUT/dep has the crates that std needs. OUT must be new. About half a minute.
-cd "$(dirname "$0")/.." || exit 2; [ $# -ge 2 ] || { sed -n 2,4p tools/realstd.sh; exit 2; }
+export RUSTUP_AUTO_INSTALL=0; cd "$(dirname "$0")/.." || exit 2; [ $# -ge 2 ] || { sed -n 2,4p tools/realstd.sh; exit 2; }
 D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); mkdir -p "$(dirname "$2")"; O=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2
 rust=; [ "$1" != --src ] || { rust=$(cd "$2" && pwd); shift 2; }
 rust=${rust:-$(rustc --print sysroot)/lib/rustlib/src/rust}; L=$rust/library V=$rust/library/vendor
@@ -16,14 +16,19 @@ real alloc --on "$O/core" --flags "${opts[*]}"
 im=$O/alloc/liballoc x=()
 # With metadata of their own: a program may use another cfg_if or libc.
 one() { local n=$1 e=$2 f=$3; shift 3; "$D" --library --crate-type lib --crate-name $n -C metadata=std --edition $e --image "$im" "${x[@]}" "${opts[@]}" "$@" $f -o "$O/dep/lib$n" || exit 1; im=$O/dep/lib$n; x+=(--extern "$n=$im"); }
+# What it would do in assembler it also has in Rust. f16 and f128 are missing.
+one compiler_builtins 2024 "$L"/compiler-builtins/compiler-builtins/src/lib.rs --cfg 'feature="compiler-builtins"' --cfg 'feature="unmangled-names"' --cfg intrinsics_enabled --cfg optimizations_enabled --cfg mem_unaligned $([ "$t" != wasm32-wasip1 ] || echo '--cfg target_os="unknown"')
 one cfg_if 2018 "$V"/cfg-if-*/src/lib.rs
 one libc 2021 "$V"/libc-0.2*/src/lib.rs --cfg 'feature="extra_traits"'
-# `miri`: its groups without core::arch, which we do not have yet.
-one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"' --cfg miri
+one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"'
 one rustc_demangle 2018 "$V"/rustc-demangle-*/src/lib.rs
 one unwind 2024 "$L"/unwind/src/lib.rs
-one std_detect 2024 "$L"/std_detect/src/lib.rs --cfg miri # that has no core::arch, and says that the CPU has nothing special
+one std_detect 2024 "$L"/std_detect/src/lib.rs
 x+=(--extern "alloc=$O/alloc/liballoc")
+case $t in
+    wasm32-wasip1) one wasip1 2021 "$V"/wasip1-1*/src/lib.rs --cfg 'feature="rustc-dep-of-std"';;
+    wasm32-unknown-unknown) one dlmalloc 2021 "$V"/dlmalloc-*/src/lib.rs --cfg 'feature="rustc-dep-of-std"';;
+esac
 one panic_abort 2024 "$L"/panic_abort/src/lib.rs
 # Which of the two a program gets is told by its `-C panic`.
 one panic_unwind 2024 "$L"/panic_unwind/src/lib.rs

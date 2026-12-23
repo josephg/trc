@@ -162,8 +162,19 @@ impl Fx<'_> {
         self.cargs = true;
         if let Some((ty, _, end)) = self.bare(self.p) { self.p = end; return ty; }
         if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
-        let (p, want) = (self.p, want(self));
-        let (ty, v) = self.const_num(want, true);
+        let w = want(self);
+        self.carg1(w, true)
+    }
+    /// The same for an expression, as an argument of a call.
+    pub(super) fn carg_expr(&mut self, of: Def, i: usize) -> Ty {
+        self.cargs = true;
+        if let Some((ty, _, end)) = self.bare(self.p) { if matches!(self.g.tok(end) & 63, k::COMMA | k::RP) { self.p = end; return ty; } }
+        let w = self.carg_ty(of, i);
+        self.carg1(w, false)
+    }
+    fn carg1(&mut self, want: Ty, one: bool) -> Ty {
+        let p = self.p;
+        let (ty, v) = self.const_num(want, one);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
         if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
         if !self.plain(ty) { return v as Ty; }
@@ -175,6 +186,8 @@ impl Fx<'_> {
         // An `unsafe` around it does not reach into it.
         let uns = std::mem::replace(&mut self.uns, false);
         let inner = std::mem::replace(&mut self.inner, true);
+        // In a borrowed constant a length is still a constant of its own: what fails there is an error.
+        let prom = std::mem::replace(&mut self.prom, false);
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         // What a path around it has so far.
@@ -185,7 +198,7 @@ impl Fx<'_> {
         self.psc = psc;
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
-        (self.uns, self.inner) = (uns, inner);
+        (self.uns, self.inner, self.prom) = (uns, inner, prom);
         let ty = self.norm(e.ty(), false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }

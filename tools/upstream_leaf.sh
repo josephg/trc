@@ -10,7 +10,7 @@ ssh $host "test -x ~/$U/bin/derust-$sha" || git archive --prefix="src-$sha/" "$s
 info="$(git rev-parse "$sha" | cut -c1-12) $(git log -1 --format=%cI "$sha") $(git rev-parse --abbrev-ref HEAD)"
 ssh $host "bash -s -- $sha $tool $(printf '%q ' "$info" "$@")" <<'R'
 set -e; cd ~/src/derust/target/upstream; sha=$1 tool=$2; export UPSTREAM_COMMIT=$3 UPSTREAM_LOG=~/src/derust/upstream-runs.tsv; shift 3
-export PYTHONDONTWRITEBYTECODE=1 CARGO_HOME=$PWD/../cargo-home TMPDIR=$PWD/tmp; cores=$HOME/src/derust/busy
+export RUSTUP_AUTO_INSTALL=0 PYTHONDONTWRITEBYTECODE=1 CARGO_HOME=$PWD/../cargo-home TMPDIR=$PWD/tmp; cores=$HOME/src/derust/busy
 if [ ! -x bin/derust-$sha ]; then
   (cd bin/src-$sha/core; $cores cargo build --release --offline 2>&1 | tail -1)
   cp bin/src-$sha/core/target/release/derust bin/derust-$sha; rm -r bin/src-$sha

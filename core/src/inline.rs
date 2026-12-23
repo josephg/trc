@@ -133,7 +133,8 @@ impl Inl {
             let p = g.gbodies.raw_get(f);
             if (p as usize) < 3 { if let Some(k) = g.old_ir(crate::pre::FNIR, f) { g.gbodies.set(f as usize, k); return Some(unsafe { &*k }); } if f >= g.base.fns && f < *g.dfn0 { return None; } let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g)); crate::dep_body(g, f, fx) } else { p }
         };
-        if p.is_null() { None } else { Some(unsafe { &*p }) }
+        // The text of a naked fn is all of its code.
+        if p.is_null() || unsafe { &*p }.lib & crate::pre::NAKED != 0 { None } else { Some(unsafe { &*p }) }
     }
     /// The place of a body in the order: its length, and where it is in the source. In the real library the longest way of calls down from it counts, too:
     /// it has many short fns that only call a longer one, and those would keep that call.
@@ -601,7 +602,7 @@ impl Inl {
         let (na, gret, none) = ((b.extra[x] & NARGS) as usize, b.extra[x] & GRET != 0, (NOREF, 0));
         let gc = (i.a & GENF != 0).then(|| { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { res(g, b.ltres, s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| res(g, b.ltres, *t)).collect(); g.intern_tuple(&l) }) });
         let mut skip = None; // of a closure: how the environment is found
-        let to = if b.extra[x] & CCALL != 0 || depth >= DEEP || self.s.ins.len() > LARGE { None } else { match gc {
+        let to = if b.extra[x] & (CCALL | SIMDC) != 0 || depth >= DEEP || self.s.ins.len() > LARGE { None } else { match gc {
             Some((f, t)) if f == FCALL => { let mut t = g.tuple_of(t)[0]; let mut d = 0; while mods(t) != 0 { t = g.deref(t).1; d += 1; } match g.tys[t as usize] { /* its future takes it along */ Tk::Closure(..) if d == 0 && g.lends(t) => None, Tk::Closure(c, a) => { skip = Some(if g.clos[c as usize].ncaps != 0 { d } else { NONE }); Some((CLOF | c, a)) } Tk::FnDef(f, a) => { skip = Some(NONE); self.target(f, a) } _ => None } }
             Some((f, _)) if f < NBF && f != FCLONE => None,
             Some((f, t)) => match self.target(f, t) {
@@ -1388,7 +1389,7 @@ impl Inl {
         let o = self.opt;
         if o.has(crate::opt::SPLIT) && b.locals.iter().skip(b.params.len()).any(|l| l.flags & (MEM | PAIR) != 0) || o.has(crate::opt::VALUES) && b.loops.len() > 1 { return true; }
         b.insts.iter().any(|i| match i.op {
-            op::CALL if i.a & GENF == 0 && b.extra[i.b as usize] & CCALL == 0 => self.callee(i.a, t::UNIT).is_some_and(|k| k.cost as usize <= self.limit(i.a)),
+            op::CALL if i.a & GENF == 0 && b.extra[i.b as usize] & (CCALL | SIMDC) == 0 => self.callee(i.a, t::UNIT).is_some_and(|k| k.cost as usize <= self.limit(i.a)),
             op::CALL | op::CALLG if i.a & GENF != 0 => { let f = b.gcalls[(i.a & !GENF) as usize].0; f == FCALL || f == FCLONE || f >= NBF }
             _ => false,
         })
