@@ -2,7 +2,8 @@
 """fuzzall.py --cc COMPILER [-t SECONDS] [-j JOBS] [--dir DIR] [--run NAME] [--report] [--only WORD,..] [--commit C]
 Every fuzzer in every mode for SECONDS, each always with seeds that were not used before (DIR/seeds.json), the mode with the least time spent first, on wasm a tenth of it. All that is found is kept in
 DIR/found. --run NAME: several calls add up to one table, which --report prints. Usually called by tools/fuzzall.sh. A new fuzzer or a new option of one gets a line in MODES;
---native leaves wasm out. A third of the portions is compiled with -O, if the compiler knows that; --opt="FLAGS": all of them with these.
+--native leaves wasm out. A third of the portions, and the first of each mode with --unwind, is compiled with -O, if the compiler knows that: half of them as it is, against
+a rustc without debug assertions and checks for overflow too, half with them. --opt="FLAGS": all of them with these.
 --list compares that with the files that are there."""
 import argparse, ast, fcntl, glob, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
@@ -27,7 +28,7 @@ DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p +
 MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros', '--unwind', '--unwind --box --rc', '--unwind --half')] \
   + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros', '--drops --unwind', '--drops --closures --unwind')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])), ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD), ('loopfuzz', 'P/loopfuzz.py --cc CC -j 1 -n N -s S', 20, LOOP)] \
-  + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes')] \
+  + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes', '--words')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
   + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
@@ -42,6 +43,7 @@ out= a=(); while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift 2; else a
 "$CC" --target {W} "${{a[@]}}" -o "$out.wasm" || exit
 printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $r\\n' > "$out"; chmod +x "$out"
 """
+OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
 NO_O = 'lexfuzz', 'pmfuzz', 'damage'
@@ -82,13 +84,16 @@ def main():
     todo = [m for m in MODES if not missing(m[0]) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
     hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
     if not has_o: print('no -O in this compiler')
+    # `o`: with the checks, which find more; `r`: as a user has it, against a rustc without them too.
+    O = a.opt or '-O'; FL = {'o': O}
+    if re.search(r'-O|opt-level=[123sz]', O) and 'debug-assertions' not in O and 'overflow-checks' not in O: FL = {'o': O + ' -C debug-assertions=on', 'r': O}
     def one(m, n, s, opt):
-        cc, wasmcc = (tmp + '/occ', tmp + '/owasmcc') if opt else (a.cc, tmp + '/wasmcc'); name, cmd, _, read = m; d = f'{tmp}/{re.sub(r"[^a-z0-9]+", "-", name)}-{s}'; os.makedirs(d); t0 = time.time()
+        cc, wasmcc = (f'{tmp}/{opt}cc', f'{tmp}/{opt}wasmcc') if opt else (a.cc, tmp + '/wasmcc'); name, cmd, _, read = m; d = f'{tmp}/{re.sub(r"[^a-z0-9]+", "-", name)}-{s}'; os.makedirs(d); t0 = time.time()
         sub = {'P': T, 'CC': cc, 'WASMCC': wasmcc, 'N': str(n), 'S': str(s), 'TMP': d, 'MINIGEN': a.gen, 'DIFFTEST': a.difftest}
         c = [sub.get(x) or (sub['P'] + x[1:] if x.startswith('P/') else x.replace('TMP', d) if x.startswith('TMP') else x) for x in cmd.split()]
         if c[0].endswith('.py'): c.insert(0, sys.executable)
         with open(d + '.log', 'w+', errors='replace') as o:
-            q = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=o, stderr=subprocess.STDOUT, env={**os.environ, 'PATH': (tmp + '/w:' if wasmcc in c else '') + os.environ['PATH'], 'TMPDIR': d, 'CC': a.cc, 'PYTHONDONTWRITEBYTECODE': '1'}, start_new_session=True); procs.add(q)
+            q = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=o, stderr=subprocess.STDOUT, env={**os.environ, 'PATH': f'{tmp}/{"r" if opt == "r" else ""}{"w" if wasmcc in c else ""}:' + os.environ['PATH'], 'TMPDIR': d, 'CC': a.cc, 'PYTHONDONTWRITEBYTECODE': '1'}, start_new_session=True); procs.add(q)
             try: code = q.wait(400)
             except subprocess.TimeoutExpired: code = 'not done after 400 s'
             try: os.killpg(q.pid, signal.SIGKILL)
@@ -97,7 +102,7 @@ def main():
         try: r = read(out, n); odd = code not in (0, 1) or code == 1 and not r[2] and r[1] > 0 and r[1] == r[0] # invalid programs may be an error too
         except (IndexError, ValueError, SyntaxError): r, odd = (0, 0, 0, {}), True
         if r[2] or odd:
-            f = f'{a.dir}/found/{os.path.basename(d)}-{a.run}'; os.makedirs(f, exist_ok=True); how = f', compiled with {a.opt or "-O"}' if opt else ''
+            f = f'{a.dir}/found/{os.path.basename(d)}-{a.run}'; os.makedirs(f, exist_ok=True); how = f', compiled with {FL[opt]}' if opt else ''
             open(f + '/log', 'w').write(f'commit {a.commit}, exit {code}{how}\n{" ".join(c)}\n\n{out[:400000]}'); k = 0
             for x, _, l in os.walk(d):
                 for y in l:
@@ -112,7 +117,8 @@ def main():
                     l = [m for m in todo if m[0] not in busy] or todo; m = min(l, key=lambda m: d.get(m[0], {}).get('time', 0) / share(m[0])); busy.add(m[0]); x = d.get(m[0], {})
                 n = x.get('next', m[2])
                 with Json(a.dir + '/seeds.json') as d: s = d.get(m[0], 1000000); d[m[0]] = s + n; k = d.get('#' + m[0], 0); d['#' + m[0]] = k + 1
-            opt = has_o and m[0] not in NO_O and (a.opt != '' or (k + MODES.index(m)) % 3 == 0)
+            opt = has_o and m[0] not in NO_O and (a.opt != '' or (k + MODES.index(m)) % 3 == 0 or '--unwind' in m[0] and 'all' not in x)
+            if opt: opt = 'or'[(k // (1 if a.opt or '--unwind' in m[0] else 3) + MODES.index(m)) % 2] if 'r' in FL and m[0].split()[0] != 'loopfuzz' else 'o' # its pointers are valid only behind the checks
             try: r, odd, t = one(m, n, s, opt)
             except Exception as e: r, odd, t = (0, 0, 0, {}), True, 1; print(f'{m[0]}: {e!r}', flush=True)
             with lock:
@@ -120,11 +126,12 @@ def main():
                 with Json(a.state) as d:
                     x = d.setdefault(m[0], {'all': 0, 'good': 0, 'bad': 0, 'odd': 0, 'time': 0, 'from': s, 'to': 0, 'note': {}})
                     x['all'] += r[0]; x['good'] += r[1]; x['bad'] += r[2]; x['odd'] += odd; x['time'] += t; x['to'] = s + n
-                    for k, v in [*r[3].items()] + [('with -O:', r[0])] * opt: x['note'][k] = x['note'].get(k, 0) + v
+                    for k, v in [*r[3].items()] + ([(f'with {FL[opt]}:', r[0])] if opt else []): x['note'][k] = x['note'].get(k, 0) + v
                     x['next'] = max(1, min(int(n * 12 / max(t, .1)), 4 * n))
-                if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with -O" if opt else ""}', flush=True)
-    O = a.opt or '-O'; os.makedirs(tmp, exist_ok=True); sh = {'wasmcc': WASMCC.replace('$CC', a.cc), 'owasmcc': WASMCC.replace('$CC', a.cc).replace('--target', O + ' --target'), 'w/rustc': WASMCC.replace('$CC', shutil.which('rustc') or 'rustc'), 'occ': f'#!/bin/sh\nexec "{a.cc}" {O} "$@"\n'}
-    os.makedirs(tmp + '/w')
+                if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with " + FL[opt] if opt else ""}', flush=True)
+    os.makedirs(tmp, exist_ok=True); rustc = shutil.which('rustc') or 'rustc'; W_ = WASMCC.replace('$CC', a.cc); sh = {'wasmcc': W_, 'w/rustc': WASMCC.replace('$CC', rustc), 'r/rustc': f'#!/bin/sh\nexec "{rustc}" "$@" {OFF}\n', 'rw/rustc': WASMCC.replace('$CC', rustc).replace(' -o "$out.wasm"', f' {OFF} -o "$out.wasm"')}
+    for v, x in FL.items(): sh[v + 'cc'] = f'#!/bin/sh\nexec "{a.cc}" {x} "$@"\n'; sh[v + 'wasmcc'] = W_.replace('--target', x + ' --target')
+    for d in 'w', 'r', 'rw': os.makedirs(f'{tmp}/{d}')
     for f, x in sh.items(): open(f'{tmp}/{f}', 'w').write(x); os.chmod(f'{tmp}/{f}', 0o755)
     th = [threading.Thread(target=work) for _ in range(a.j)]
     try: [t.start() for t in th]; [t.join() for t in th]
