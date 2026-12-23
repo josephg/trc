@@ -162,7 +162,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
         let l = [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2));
         let at = over + versym.len();
-        let (t, hdr) = Tables::new(cgs, batches, bases, &l, own_end as u32).eh_frame(maddr + at, part_of(2), &code);
+        let (t, hdr) = Tables::new(cgs, batches).place(bases, &l, own_end as u32).eh_frame(maddr + at, part_of(2), &code);
         versym.extend(t); ehf = at..at + hdr;
     }
     let msize = over + versym.len();

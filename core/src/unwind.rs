@@ -91,19 +91,20 @@ impl Unw {
 }
 
 /// What the unwinder reads: `__unwind_info` of Mach-O, `.eh_frame` of ELF. Addresses are offsets from the start of the image.
-pub struct Tables { /** First address, `Emit::word` and offset of the rows or 0; without neighbours that say the same. */ l: Vec<(u32, u32, u32)>, rows: Vec<u8>, /** Per entry of `rows` to fill in: its place, the target. */ rel: Vec<(usize, u32)>, end: u32 }
+pub struct Tables { /** First address, `Emit::word` and offset of the rows or 0; without neighbours that say the same. */ l: Vec<(u32, u32, u32)>, rows: Vec<u8>, /** Per entry of `rows` to fill in: its place, the target. */ rel: Vec<(usize, u32)>, /** Per batch its first entry in `l`, until `place`. */ first: Vec<u32>, end: u32 }
 const LSDA: u32 = 0x4000_0000; const PERS: u32 = 1 << 28;
 const PAGE: usize = 1021;
 impl Tables {
-    /// `extra`: frames of code that the linker makes: address, word, rows or nothing.
-    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], bases: &[usize], extra: &[(u32, u32, Vec<u8>)], end: u32) -> Tables {
-        let mut c = Tables { l: vec![], rows: vec![], rel: vec![], end };
-        for (b, base) in batches.iter().zip(bases) {
+    /// The addresses count from the start of each batch: `place` is to follow.
+    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch]) -> Tables {
+        let mut c = Tables { l: vec![], rows: vec![], rel: vec![], first: Vec::with_capacity(batches.len()), end: 0 };
+        for b in batches {
+            c.first.push(c.l.len() as u32);
             let u = cgs[b.worker as usize].unw();
-            let (l, base) = (u.of(b), *base as u32);
+            let l = u.of(b);
             for f in l {
                 let next = |x: Option<&Fr>, n: usize| x.map_or(n, |x| x.rel as usize);
-                let at = f.at - b.start + base;
+                let at = f.at - b.start;
                 if f.rows == NONE { c.push(at, f.word, 0); continue; }
                 let k = (f as *const Fr as usize - u.frs.as_ptr() as usize) / std::mem::size_of::<Fr>();
                 let to = u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize);
@@ -113,18 +114,24 @@ impl Tables {
                 for &(p, t) in &u.rel[f.rel as usize..next(u.frs.get(k + 1), u.rel.len())] { c.rel.push((o + (p - f.rows) as usize, t)); }
             }
         }
-        for (at, w, r) in extra { if r.is_empty() { c.push(*at, *w, 0); } else { let o = c.rows.len() as u32; c.push(*at, *w, 1 + o); c.rows.extend(r); } }
         c
+    }
+    /// `bases`: where the batches are; `extra`: frames of code that the linker makes, behind them: address, word, rows or nothing.
+    pub fn place(mut self, bases: &[usize], extra: &[(u32, u32, Vec<u8>)], end: u32) -> Tables {
+        let c = &mut self;
+        c.end = end;
+        for (i, base) in bases.iter().enumerate() { let to = c.first.get(i + 1).map_or(c.l.len(), |x| *x as usize); for x in &mut c.l[c.first[i] as usize..to] { x.0 += *base as u32; } }
+        for (at, w, r) in extra { if r.is_empty() { c.push(*at, *w, 0); } else { let o = c.rows.len() as u32; c.push(*at, *w, 1 + o); c.rows.extend(r); } }
+        self
     }
     fn push(&mut self, at: u32, enc: u32, rows: u32) { if rows != 0 || self.l.last().is_none_or(|x| x.1 != enc || x.2 != 0) { self.l.push((at, enc, rows)); } }
     fn pages(&self) -> usize { self.l.len().div_ceil(PAGE) }
     fn nrows(&self) -> usize { self.l.iter().filter(|x| x.2 != 0).count() }
-    /// Bytes that `compact` takes, at most, before it is known where things are.
-    pub fn room<C: Gen>(cgs: &[C], batches: &[Batch], extra: usize) -> usize {
-        let (mut n, mut r) = (extra, 64);
-        for b in batches { let u = cgs[b.worker as usize].unw(); let l = u.of(b); n += l.len(); if let (Some(f), Some(e)) = (l.iter().find(|f| f.rows != NONE), l.iter().rev().find(|f| f.rows != NONE)) { r += (e.rows - f.rows) as usize; let k = (e as *const Fr as usize - u.frs.as_ptr() as usize) / std::mem::size_of::<Fr>(); r += u.frs[k + 1..].iter().find(|x| x.rows != NONE).map_or(u.rows.len(), |x| x.rows as usize) - e.rows as usize; } }
+    /// Bytes that `compact` takes, at most, with `extra` more entries.
+    pub fn room(&self, extra: usize) -> usize {
+        let n = self.l.len() + extra;
         // Per entry at most itself, an encoding and a row; per page three words of the index and three of its own.
-        28 + 4 + n * (4 + 4 + 8) + (n.div_ceil(PAGE) + 2) * 24 + r
+        28 + 4 + n * (4 + 4 + 8) + (n.div_ceil(PAGE) + 2) * 24 + self.rows.len() + 64
     }
     /// `__unwind_info`, which is to begin at `at`. `pers`: where the address of the personality fn is; `code`: the address of a target.
     pub fn compact(&self, at: usize, pers: u32, code: &dyn Fn(u32) -> usize) -> Vec<u8> {
