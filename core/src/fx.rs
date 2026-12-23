@@ -222,6 +222,7 @@ pub struct Fx<'g> {
     cold: u32,
     pool: Vec<Body>,
     later: Vec<(Ty, u32, u8)>, // cast to an integer: (type, token, 1: or a float, 2 or 3: that is what it is cast to), checked at the end
+    trans: Vec<(Ty, Ty, u32)>, // transmute: (from, to, token), checked at the end
     divs: Vec<Ty>, // types given to values of type `!`: what they are if nothing else settles them (rustc before 1.100: `()`)
     cinit: V,
     /// Generic parameters in scope: name -> parameter type.
@@ -358,7 +359,7 @@ impl<'g> Fx<'g> {
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
             scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![],
-            pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
+            pool: vec![], later: vec![], trans: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
             targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
             fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
     }
@@ -3468,8 +3469,8 @@ impl<'g> Fx<'g> {
                     return self.close(end, E::new(ty, S(v)));
                 }
                 match self.lk(ty) {
-                    Lt::Array(el, n) if self.on() && { let sl = self.mkslice(el); self.own_prim(sl, name) != NONE } => { let v = self.addr_of(e); let S(p) = v else { self.err("unsized value") }; let ty = self.mkslice(el); e = E::new(ty, F(p, self.len_val(n))); continue; }
-                    Lt::Array(_, n) if name == s::LEN => { self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
+                    Lt::Array(el, n) if self.on() && { let sl = self.mkslice(el); self.own_prim(sl, name) != NONE } => { let v = self.addr_of(e); let S(p) = v else { self.err("unsized value") }; if self.incl { self.note_all(p, 0, ty); } let ty = self.mkslice(el); e = E::new(ty, F(p, self.len_val(n))); continue; }
+                    Lt::Array(_, n) if name == s::LEN => { if self.incl { if let L(r, o) = e.v() { self.note_all(r, o, ty); } } self.p += 1; let v = S(self.len_val(n)); return self.close(end, E::new(t::USIZE, v)); }
                     Lt::Link(t::STR) | Lt::Slice(_) => {
                         let u = ty;
                         self.p += 1;
@@ -3568,6 +3569,7 @@ impl<'g> Fx<'g> {
             if let Some(x) = self.over_deref(e) { e = x; continue; }
             let Lt::Array(el, n) = self.lk(c) else { break };
             let S(p) = self.addr_of(e) else { break };
+            if self.incl { self.note_all(p, 0, c); }
             e = E::new(self.mkslice(el), F(p, self.len_val(n)));
         }
         fail(nt, format!("no method named `{}` found for type `{}` in the current scope", self.g.name(name), self.tn(e0.ty())))
@@ -5129,7 +5131,7 @@ impl<'g> Fx<'g> {
         if DR && !tail { self.end_stmt(s0); s0 = self.due(); }
         if tail {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.
-            let place = matches!(r.v(), L(..)) || matches!(r.v(), M(p, _) if rk(p) == OBJ);
+            let place = matches!(r.v(), L(..)) || matches!(r.v(), M(p, _) if rk(p) == OBJ || DR && self.due() > m && self.through(p));
             r = self.pre(r);
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }
@@ -5545,15 +5547,16 @@ impl<'g> Fx<'g> {
         (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
         // What is left out in the result needs a look at the parameters, but mostly `&self` says what it is.
         self.lf &= 1;
+        let mut own = t::UNIT;
         fun.ret = if self.eat(k::ARROW) {
             let at = self.p;
             if tr { self.impls = opaque::TRET; }
             let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() };
             // The body defines an opaque type as that of any fn does.
-            if tr && fun.body != 0 && self.impls & opaque::MET != 0 { (self.p, self.impls) = (at, opaque::RET); self.ty(); }
+            if tr && fun.body != 0 && self.impls & opaque::MET != 0 { (self.p, self.impls) = (at, opaque::RET); own = self.ty(); } else { own = t; }
             t
         } else { t::UNIT };
-        if fun.asyn { if tr || fun.tr & IMPLF != 0 && g.timpls[(fun.tr & !IMPLF) as usize].tr != NONE { fail(fun.sig, "unsupported: `async fn` in a trait"); } fun.ret = self.future_of(fun.ret, fun.sig); }
+        if fun.asyn { fun.ret = self.future_of(fun.ret, fun.sig, tr, if fun.body == 0 { NONE } else { own }); }
         (self.impls, fun.opaques) = (0, self.chain.1);
         if fun.opaques != 0 && fun.cabi { fail(fun.sig, "unsupported: `impl Trait` in the signature of an extern fn"); }
         fun.nparams = n as u32;
@@ -5768,6 +5771,7 @@ impl<'g> Fx<'g> {
         if !self.chk.is_empty() { self.check_matches(); }
         if self.dr { self.elab(); }
         if !self.later.is_empty() { self.check_later(); }
+        if !self.trans.is_empty() { self.check_trans(); }
         if !self.pclos.is_empty() { self.finish_closures(); }
         if !self.iconsts.is_empty() { self.finish_consts(); }
         if !self.hid.is_empty() { self.settled_hid(); }

@@ -905,10 +905,12 @@ impl G {
             intr::NAME => self.name_obj(t).1 as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
-            intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(l[0]), self.tyname(l[1]))); } 0 }
+            intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }
             _ => self.layout(t).size as i64,
         }
     }
+    #[cold]
+    pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
     #[cold]
     pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
@@ -1335,7 +1337,7 @@ impl G {
     fn auto_held(&self, tr: u32, t: Ty) -> bool {
         let h = mix((tr as u64) << 32 | t as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| { let x = &self.sels[i as usize]; (x.tr, x.args) == (tr, t) };
-        let i = self.selmap.find(h, eq).unwrap_or_else(|| { let im = (self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2) as u32; self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 })) });
+        let i = self.selmap.find(h, eq).unwrap_or_else(|| { let was = GRANTED.replace(false); let im = (self.auto(tr, t, &[], &|_| None, &mut vec![]) == 2) as u32; if im != 0 && GRANTED.get() { self.leaks.lock().unwrap().push((0, tr, t, vec![])); } GRANTED.set(was); self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 })) });
         self.sels[i as usize].im != 0
     }
     /// Is `args: tr` true for concrete types?

@@ -800,9 +800,10 @@ Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fn
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
 ### 11.7 `async`
-Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn` (free and inherent), `e.await`. Not yet: `async fn` in traits, async closures, `AsyncFn*`.
+Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn`, `e.await`. Not yet: async closures, `AsyncFn*`.
 - A block has a type of its own that implements `Future`, never `Unpin`, `Copy` or `Clone`. It captures as a closure does (11.4), by reference without `move`; the body runs from the first `poll` on. An `async fn` returns
   `impl Future<Output = T>` whose body owns all arguments, also those that it does not name.
+- In a trait an `async fn` is a fn `-> impl Future<Output = T>`: an impl may write it either way, or name another type that is such a future; the trait is then not dyn compatible, and generic code cannot know if the future is `Send`.
 - `e.await` is `IntoFuture::into_future(e)` in a temporary, polled until it is ready, and allowed only in an `async` body, not in a closure within one (E0728). `return` and `?` leave the block; `break` and `continue` cannot (E0267).
   No `async` in constants, no `async fn main`; `async` stands before `unsafe`. Polling a future again that is done traps.
 - A future dropped before its first `poll` drops its captures in their order; one that waits drops what is alive there as a `return` would, the awaited future first; one that is done nothing.
