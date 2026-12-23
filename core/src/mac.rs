@@ -107,7 +107,7 @@ macro_rules! panic { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! todo { ($($t:tt)*) => { ~($($t)*) } }
 macro_rules! unimplemented { ($($t:tt)*) => { ~($($t)*) } }
-macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
+macro_rules! assert { ($c:expr $(,)?) => { if !$c { ~() } }; ($c:expr, $($t:tt)+) => { if !$c { ~($($t)+) } } }
 macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~() } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~($($t)+) } } }
 macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
 macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
