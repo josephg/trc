@@ -17,6 +17,32 @@ pub enum Own {
 /// of the last expression of a block, which began at that height: a jump drops it before what is below, after what is above. `cond`: such a one that may not come to be.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: Own, cond: bool, out: u32 /* label + 1 in `cx` of the outermost labelled block around, if it is a temporary of the statement around that */ }
+/// What is due. The first `same` are as `note_due` last saw them: whatever changes one says so here.
+#[derive(Default)]
+struct Stack { l: Vec<Sch>, same: usize }
+impl std::ops::Deref for Stack { type Target = [Sch]; #[inline] fn deref(&self) -> &[Sch] { &self.l } }
+impl Stack {
+    #[inline]
+    fn push(&mut self, s: Sch) { self.l.push(s); }
+    #[inline]
+    fn at(&mut self, i: usize) -> &mut Sch { self.same = self.same.min(i); &mut self.l[i] }
+    #[inline]
+    fn from(&mut self, i: usize) -> &mut [Sch] { self.same = self.same.min(i); &mut self.l[i..] }
+    fn truncate(&mut self, n: usize) { self.same = self.same.min(n); self.l.truncate(n); }
+    fn remove(&mut self, i: usize) -> Sch { self.same = self.same.min(i); self.l.remove(i) }
+    /// Keeps of those from `m` on what `f` says.
+    fn retain(&mut self, m: usize, f: impl Fn(usize, &Sch) -> bool) {
+        let Some(k) = (m..self.l.len()).find(|&i| !f(i, &self.l[i])) else { return };
+        let mut n = k;
+        for i in k + 1..self.l.len() { if f(i, &self.l[i]) { self.l[n] = self.l[i]; n += 1; } }
+        self.truncate(k.max(n)); self.same = self.same.min(k);
+    }
+    /// `l` instead; returns what was there.
+    fn put(&mut self, l: Vec<Sch>) -> Vec<Sch> {
+        self.same = self.l.iter().zip(&l).take(self.same).take_while(|(a, b)| a == b).count();
+        std::mem::replace(&mut self.l, l)
+    }
+}
 /// A binding by value of a pattern not known to match yet: moves path `src` to `p`. `sel`: only if each of these locals has the
 /// value given, innermost first.
 #[derive(Clone)]
@@ -25,7 +51,7 @@ struct Pend { src: u32, p: Ref, ty: Ty, sel: Vec<(u32, u32)>, done: bool }
 pub struct Drops {
     /// Edition 2024: what the condition of an `if let` leaves is dropped before `else`, what the tail of a block leaves before its variables.
     pub y24: bool,
-    sch: Vec<Sch>,
+    sch: Stack,
     /// Places that are not a whole local: (address, offset, type, path). Of the statement being read and those around it.
     recs: Vec<(Ref, u32, Ty, u32)>,
     /// Pointers of boxes that this body owns: what they lead to can be moved.
@@ -49,8 +75,9 @@ pub struct Drops {
     /// The nodes of what was due last, the lowest first; what else is due in the next call, on top.
     /// `low`: what a pattern has bound goes below what is due from this height on.
     chain: Vec<(Node, u32)>, low: usize, /** The variable of a `let`, whose temporaries are being dropped. */ newest: Option<Node>, /** For `note_due`. */ bufs: (Vec<(u32, u32)>, Vec<Node>), pub more: Vec<Node>,
-    /// `sch` when `chain` was made, if nothing else was due then; the last instruction that `note_due` saw; has a path changed since?
-    seen: Vec<Sch>, /** The locals that say where what is in `chain` is: a panic reads them. */ keep: Vec<u32>, plain: bool, noted: u32, moved: bool,
+    /// `sch` when `chain` was made; how many of `chain` and `keep` there are up to each of its entries, if they are in that order; was nothing else due then?
+    /// The last instruction that `note_due` saw; has a path changed since?
+    seen: Vec<Sch>, tops: Vec<(u32, u32)>, /** The locals that say where what is in `chain` is: a panic reads them. */ keep: Vec<u32>, plain: bool, noted: u32, moved: bool,
     /// `Sch::out` and `Sch::tail` for `LABT`.
     pub out: (u32, u32),
     labs: u32,
@@ -79,7 +106,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.truncate(0); d.seen.clear(); d.tops.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
     /// May a value of this type need drop?
@@ -219,38 +246,62 @@ impl Fx<'_> {
         let i = self.pos() - 1;
         let plain = self.d.pend.is_empty() && self.d.newest.is_none() && self.d.more.is_empty() && self.d.low == usize::MAX;
         let (last, moved) = (std::mem::replace(&mut self.d.noted, i), std::mem::replace(&mut self.d.moved, drop) || drop);
-        if plain && self.d.plain && self.d.sch == self.d.seen {
+        let same = self.d.sch.same.min(self.d.seen.len());
+        let equal = self.d.seen[same..] == self.d.sch[same..];
+        if plain && self.d.plain && equal {
             // The same, and it is not another way that leads here: what `last` has found counts on.
             for k in 0..self.d.keep.len() { let l = self.d.keep[k]; self.stays(l); }
             if moved || self.block_start > last { let top = self.d.chain.last().map_or(NONE, |x| x.1); self.due_at(i, top); }
             return;
         }
         self.d.plain = plain;
-        if plain { self.d.seen.clone_from(&self.d.sch); }
+        if !equal { self.d.seen.truncate(same); self.d.seen.extend_from_slice(&self.d.sch[same..]); }
+        let n = self.due();
+        self.d.sch.same = n;
+        // The first `c` have their nodes.
+        let c = if equal { n } else { same }.min(self.d.tops.len());
         let (mut l, mut ns) = std::mem::take(&mut self.d.bufs);
-        l.clear(); ns.clear();
-        l.extend((0..self.due() as u32).map(|i| { let x = &self.d.sch[i as usize]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i + 2 }, i) }));
-        if l.windows(2).any(|w| w[0].0 > w[1].0) { l.sort_unstable(); }
+        l.truncate(c); ns.clear();
+        l.extend((c as u32..n as u32).map(|i| { let x = &self.d.sch[i as usize]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i + 2 }, i) }));
+        let mut tops = std::mem::take(&mut self.d.tops);
         let node = |s: Sch| (s.own == Own::Env || self.nd(s.ty)).then_some(Node { ty: s.ty, p: s.p, off: s.off, x: 0, b: s.path, up: 0 });
+        let sorted = l[c.saturating_sub(1)..].windows(2).all(|w| w[0].0 <= w[1].0);
+        let (mut base, mut kept) = (0, 0);
         // Temporaries that live as long as the variables are below them.
-        let k = l.iter().position(|x| x.1 as usize >= self.d.low && self.d.sch[x.1 as usize].lim != self.d.low as u32).unwrap_or(l.len());
-        ns.extend(l[..k].iter().filter_map(|x| node(self.d.sch[x.1 as usize])));
+        let k = if sorted && self.d.low == usize::MAX {
+            tops.truncate(c);
+            if let Some(t) = tops.last() { (base, kept) = (t.0 as usize, t.1 as usize); }
+            for x in &l[c..] { ns.extend(node(self.d.sch[x.1 as usize])); tops.push(((base + ns.len()) as u32, 0)); }
+            n
+        } else {
+            tops.clear();
+            if !sorted { l.sort_unstable(); }
+            let k = l.iter().position(|x| x.1 as usize >= self.d.low && self.d.sch[x.1 as usize].lim != self.d.low as u32).unwrap_or(n);
+            ns.extend(l[..k].iter().filter_map(|x| node(self.d.sch[x.1 as usize])));
+            k
+        };
         // Bound by a pattern, but not variables yet.
         for (i, x) in self.d.pend.iter().enumerate() { if x.done && !self.d.pend[..i].iter().any(|y| y.p == x.p) && self.nd(x.ty) { ns.push(Node { ty: x.ty, p: x.p, off: 0, x: 0, b: self.b.lroot.get(ri(x.p)).map_or(NONE, |q| q.wrapping_sub(1)), up: 0 }); } }
         ns.extend(self.d.newest);
         ns.extend(l[k..].iter().filter_map(|x| node(self.d.sch[x.1 as usize])));
         ns.extend_from_slice(&self.d.more);
         let mut keep = std::mem::take(&mut self.d.keep);
-        keep.clear();
-        for n in &ns { keep.extend(self.findable(n.p)); }
-        self.d.keep = keep;
-        let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, 0, &ns);
+        keep.truncate(kept);
+        for l in &keep { self.stays(*l); }
+        let mut t = c.min(tops.len());
+        for (i, x) in ns.iter().enumerate() {
+            while t < tops.len() && tops[t].0 as usize <= base + i { tops[t].1 = keep.len() as u32; t += 1; }
+            keep.extend(self.findable(x.p));
+        }
+        for t in &mut tops[t..] { t.1 = keep.len() as u32; }
+        (self.d.keep, self.d.tops) = (keep, tops);
+        let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, base, &ns);
         self.due_at(i, top);
         self.d.bufs = (l, ns);
     }
     /// Instructions are gone.
     #[inline]
-    pub(super) fn again_due(&mut self) { self.d.plain = false; }
+    pub(super) fn again_due(&mut self) { self.d.plain = false; self.d.tops.clear(); }
     fn due_at(&mut self, i: u32, top: u32) { if top != NONE || self.b.due.last().is_some_and(|d| d.1 != NONE) || !self.b.paths.is_empty() && !self.b.due.is_empty() { self.b.due.push((i, top)); } }
     /// The node for `ns`, the lowest first, where `last` are those of the one made before.
     /// The first `base` of `last` stay, `ns` are those above.
@@ -260,8 +311,11 @@ impl Fx<'_> {
         for n in &ns[same..] { let up = last.last().map_or(NONE, |x| x.1); nodes.push(Node { up, ..*n }); last.push((*n, nodes.len() as u32 - 1)); }
         last.last().map_or(NONE, |x| x.1)
     }
-    /// Takes entry `i` out before its drop, if somebody asks for what is due then. Puts nothing back: see `restore`.
-    fn popped(&mut self, i: usize) { if self.unw { (self.d.sch[i].own, self.d.sch[i].ty) = (Own::Value, t::UNIT); } }
+    /// Takes entry `i` out before its drop, if somebody asks for what is due then. Puts nothing back: see `restore`. In the middle something stays for it, so that the others keep their places.
+    fn popped(&mut self, i: usize) {
+        if !self.unw { return; }
+        if i + 1 == self.due() { self.d.sch.truncate(i); } else { let s = self.d.sch.at(i); (s.own, s.ty) = (Own::Value, t::UNIT); }
+    }
     /// Emits the drop of the value at `p + off`. It counts as a call.
     pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
         if self.dead { return; }
@@ -287,13 +341,12 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn leave_to(&mut self, m: usize, n: usize) {
         for i in (m..n).rev() { let s = self.d.sch[i]; if s.lim > m as u32 { self.popped(i); self.drop_due(s); if self.coro.out != NONE { self.out_of_scope(L(s.p, 0)); } } }
-        let mut i = 0;
-        self.d.sch.retain(|s| { i += 1; i <= m || i > n || s.lim <= m as u32 });
+        self.d.sch.retain(m, |i, s| i >= n || s.lim <= m as u32);
     }
     /// Those due since `n` go below those from `m` to `n`.
-    pub(super) fn under(&mut self, m: usize, n: usize) { self.d.sch[m..].rotate_left(n - m); }
+    pub(super) fn under(&mut self, m: usize, n: usize) { self.d.sch.from(m).rotate_left(n - m); }
     /// The values due between these heights are dropped here, on one way of several.
-    pub(super) fn drop_run(&mut self, m: usize, n: usize) { let old = self.unw.then(|| self.d.sch.clone()); for i in (m..n).rev() { let s = self.d.sch[i]; self.popped(i); self.drop_due(s); } if let Some(l) = old { self.d.sch = l; } }
+    pub(super) fn drop_run(&mut self, m: usize, n: usize) { let old = self.unw.then(|| self.d.sch.to_vec()); for i in (m..n).rev() { let s = self.d.sch[i]; self.popped(i); self.drop_due(s); } if let Some(l) = old { self.d.sch.put(l); } }
     /// A jump out of all scopes since the stack was `m` high.
     #[inline]
     pub(super) fn exit_to(&mut self, m: usize) { if self.due() > m { self.exit_far(m, 0); } }
@@ -301,19 +354,19 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn exit_cx(&mut self, m: usize, i: usize) { if self.due() > m { self.exit_far(m, i as u32 + 1); } }
     /// The labelled block that is entry `i` of `cx` is over: its temporaries belong to the statement around it.
-    pub(super) fn outlive(&mut self, i: usize) { for s in &mut self.d.sch { if s.out == i as u32 + 1 { s.out = 0; } } }
+    pub(super) fn outlive(&mut self, i: usize) { for k in 0..self.due() { if self.d.sch[k].out == i as u32 + 1 { self.d.sch.at(k).out = 0; } } }
     #[inline(never)]
     fn exit_far(&mut self, m: usize, to: u32) {
         if self.dead { return; }
         let mut l: Vec<(u32, usize)> = (m..self.due()).filter(|&i| { let s = &self.d.sch[i]; s.lim > m as u32 && s.out.wrapping_sub(1) >= to }).map(|i| { let x = self.d.sch[i]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i as u32 + 2 }, i) }).collect();
         l.sort_unstable();
-        let old = self.unw.then(|| self.d.sch.clone());
+        let old = self.unw.then(|| self.d.sch.to_vec());
         for (_, i) in l.into_iter().rev() { let s = self.d.sch[i]; self.popped(i); self.drop_due(s); }
-        if let Some(l) = old { self.d.sch = l; }
+        if let Some(l) = old { self.d.sch.put(l); }
     }
     /// Forgets what is due since then: all ways on have dropped it.
     #[inline]
-    pub(super) fn forget(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.lim <= m as u32 }); } }
+    pub(super) fn forget(&mut self, m: usize) { if self.due() > m { self.d.sch.retain(m, |_, s| s.lim <= m as u32); } }
     /// A variable or parameter at `v`; without a value yet unless `init`.
     #[inline]
     pub(super) fn declare(&mut self, ty: Ty, v: V, init: bool) { if ty >= t::NPRIM && mods(ty) == 0 { self.declare1(ty, v, init); } }
@@ -333,7 +386,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) || self.coro.out != NONE { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
     #[inline]
-    pub(super) fn land(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.own != Own::Part }); } }
+    pub(super) fn land(&mut self, m: usize) { if self.due() > m { self.d.sch.retain(m, |_, s| s.own != Own::Part); } }
     #[inline(never)]
     pub(super) fn take_args(&mut self, base: usize) {
         for i in base..self.args.len() { let a = self.args[i].0; if let Some(k) = self.d.sch.iter().rposition(|s| s.own == Own::Part && s.p == a && s.off == 0) { self.d.sch.remove(k); } }
@@ -406,15 +459,15 @@ impl Fx<'_> {
     pub(super) fn end_stmt(&mut self, m: usize) { self.leave(m); (self.d.ext, self.d.under, self.d.extm) = (false, false, false); }
     /// An operator follows, so what its left operand borrows does not live on after all. Never true.
     #[inline(never)]
-    pub(super) fn unextend(&mut self, m: usize) -> bool { let lim = self.d.lim; if m as u32 >= lim { for s in &mut self.d.sch[m..] { if s.lim == lim { s.lim = u32::MAX; } } } false }
+    pub(super) fn unextend(&mut self, m: usize) -> bool { let lim = self.d.lim; if m as u32 >= lim { for s in self.d.sch.from(m) { if s.lim == lim { s.lim = u32::MAX; } } } false }
     /// `return e`, where building the result would overwrite something an exit has to drop first.
     pub(super) fn ret_first(&mut self, e: E) {
         let e = self.temp(e);
         self.exit_to(0);
-        let l = std::mem::take(&mut self.d.sch);
+        let l = self.d.sch.put(vec![]);
         let e = self.pre0::<false>(e);
         self.ret1(e);
-        self.d.sch = l;
+        self.d.sch.put(l);
     }
 
     // ------------------------------------------------------------ let
@@ -425,7 +478,7 @@ impl Fx<'_> {
         self.d.low = m;
         self.leave(m);
         self.d.low = usize::MAX;
-        for s in &mut self.d.sch[m..] { if s.lim == m as u32 { (s.lim, s.tail) = (u32::MAX, u32::MAX); } }
+        for s in self.d.sch.from(m) { if s.lim == m as u32 { (s.lim, s.tail) = (u32::MAX, u32::MAX); } }
         (self.d.lim, self.d.labs) = old;
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
@@ -448,21 +501,21 @@ impl Fx<'_> {
             }
             s.lim = if ext { self.d.lim } else { m as u32 };
             if !ext { (s.tail, s.out) = if lab { (self.d.out.1, self.d.out.0) } else { (under, 0) }; }
-            self.d.sch[i] = s;
+            *self.d.sch.at(i) = s;
         }
     }
     /// The block is over.
     #[inline(never)]
-    pub(super) fn end_super(&mut self, m: usize) { for s in &mut self.d.sch[m..] { if s.lim == m as u32 { s.lim = u32::MAX; } } }
-    pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.clone() }
+    pub(super) fn end_super(&mut self, m: usize) { for s in self.d.sch.from(m) { if s.lim == m as u32 { s.lim = u32::MAX; } } }
+    pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.to_vec() }
     /// Goes back to where `sch` was due and drops all of it since `m`, last what was to live as long as the variables; returns what was due instead.
     pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
-        let new = std::mem::replace(&mut self.d.sch, sch);
+        let new = self.d.sch.put(sch);
         self.leave(m);
-        if self.due() > m { for s in &mut self.d.sch[m..] { s.lim = u32::MAX; } self.leave(m); }
+        if self.due() > m { for s in self.d.sch.from(m) { s.lim = u32::MAX; } self.leave(m); }
         new
     }
-    pub(super) fn due_again(&mut self, sch: Vec<Sch>) { self.d.sch = sch; }
+    pub(super) fn due_again(&mut self, sch: Vec<Sch>) { self.d.sch.put(sch); }
     /// The value a pattern of a `let` takes apart. With a binding by `ref` in it, it lives as long as the variables.
     pub(super) fn let_scrut(&mut self, e: E, by_ref: bool) -> E { self.d.extm = by_ref; let e = self.own_temp(e, true); self.d.extm = false; e }
 
@@ -577,7 +630,7 @@ impl Fx<'_> {
     /// The value of type `ty` in local `p` is there up to the end of the scope.
     pub(super) fn owe(&mut self, ty: Ty, p: Ref) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off: 0, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Value, cond: false, out: 0 }); } }
     /// `f`, for which nothing is due.
-    pub(super) fn unowing(&mut self, f: impl FnOnce(&mut Self)) { let l = std::mem::take(&mut self.d.sch); f(self); self.d.sch = l; }
+    pub(super) fn unowing(&mut self, f: impl FnOnce(&mut Self)) { let l = self.d.sch.put(vec![]); f(self); self.d.sch.put(l); }
     /// After a call by value of the callable at `p`: only an instance knows if the closure has dropped what it holds.
     /// `end_let` for a value that is already at `v`.
     pub(super) fn end_let_of(&mut self, m: usize, old: (u32, u32), ty: Ty, v: V) {
@@ -674,15 +727,18 @@ impl Fx<'_> {
                     let cur = &mut then;
                     if x.op == op::DROP && x.b != NONE { let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
                     let cut = |run: &mut Vec<(u32, u32, u32)>, lowest: &mut Vec<u32>, k: usize| for (i, r) in run.drain(k..).enumerate() { if r.1 != NONE && lowest[r.1 as usize] == (k + i) as u32 { lowest[r.1 as usize] = NONE; } };
-                    // Parameters of an `async fn` are parts of what the future holds, which is due below them.
+                    // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more or less of them is a change there.
                     let asy = self.coro.out != NONE;
-                    if asy { cut(&mut run, &mut lowest, 0); }
+                    let around = |q: u32, lowest: &[u32]| { let (mut q, mut k) = (q, usize::MAX); while q != NONE { q = b.paths[q as usize].par; if q != NONE { k = k.min(lowest[q as usize] as usize); } } k };
                     fresh.clear();
                     let mut top = b.due[nd].1;
                     while top != NONE && run.get(place[top as usize] as usize).is_none_or(|r| r.0 != top) { fresh.push(top); top = b.nodes[top as usize].up; }
+                    let mut k0 = usize::MAX;
                     let mut k = if top == NONE { 0 } else { place[top as usize] as usize + 1 };
+                    if asy { for r in run[k..].iter().map(|r| r.1).chain(fresh.iter().map(|n| b.nodes[*n as usize].b)) { k0 = k0.min(around(r, &lowest)); } }
                     cut(&mut run, &mut lowest, k);
                     while tos.last().is_some_and(|t| *t >= k) { tos.pop(); }
+                    k = k.min(k0);
                     for n in tos.iter().map(|t| run[*t].0).chain(fresh.iter().copied()) { let n = b.nodes[n as usize]; if n.x & N_TO != 0 && n.b != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, true); set(u, q, false); }); } }
                     for (i, (a, c)) in was.iter().zip(&*cur).enumerate() {
                         let mut d = a ^ c;
