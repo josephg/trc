@@ -837,6 +837,7 @@ impl Wasm {
         let virt = if target & !(SLOT | AGGR) != RVIRT { None } else if target & AGGR == 0 { Some(ops.remove(1)) } else { let o = ops[0]; if Self::is_tmp(b, o.r) && self.uses[ri(o.r)] != 255 { self.uses[ri(o.r)] += 1; } Some(Opd { load: g.pk, off: o.off + g.pw as i32, ..o }) };
         let mut s = (result(g, rt), vec![]);
         let (mut c, mut one) = (self.csig.take(), None);
+        if let (true, Some(c)) = (virt.is_some(), &mut c) { c.0[0] = t::USIZE; ops[0].load = if target & AGGR != 0 { g.pk } else { ops[0].load }; }
         if let Some(c) = &mut c { if c.2 != NONE { self.c_rest(g, b, c, &mut ops); } }
         if let Some((ps, r, _)) = &c {
             let cs = classify(g, ps, *r);
