@@ -96,8 +96,6 @@ def lang(m, f):
     if n in LANGS: return None
     langs[n] += 1; return ''
 A2 = r'\[(?:[^\[\]]|\[[^\[\]]*\])*\]'
-def formats(m, f):
-    s = f.mask.index('{', m.start('n')); return m.start(), f.pair[s] + 1, '#[macro_export] macro_rules! ' + m['n'] + ' { ($($t:tt)*) => { { let x: $crate::fmt::Arguments<\'_> = loop {}; x } } }'
 MD = 'crate::mem::ManuallyDrop'
 BODIES = dict(transmute=f'{{ union U<A, B> {{ a: {MD}<A>, b: {MD}<B> }} unsafe {{ {MD}::into_inner(U::<Src, Dst> {{ a: {MD}::new(src) }}.b) }} }}')
 def bits(f, hi, lo): return '{ unsafe { let p = &raw const x as *const u8; match size_of::<T>() { ' + ' '.join(f'{n} => {f}::<u{8 * n}>(*(p as *const u{8 * n})),' for n in (1, 2, 4, 8)) + f' _ => {{ let v = *(p as *const u128); let (h, l) = ((v >> 64) as u64, v as u64); if {hi} != 0 {{ {f}::<u64>({hi}) }} else {{ 64 + {f}::<u64>({lo}) }} }} }} }} }}'
@@ -180,7 +178,6 @@ RULES = [
     ('lang items that derust does not know', attr('lang'), lang),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
     ('`const_eval_select!` calls the one for constants', r'\bconst_eval_select\(\(\$\(\$val,\)\*\), compiletime, runtime\)', 'compiletime($($val),*)'),
-    ('`format_args!`, `const_format_args!`: no value', r'#\[rustc_builtin_macro\]\s*(?:#'+A2+r'\s*)*macro_rules!\s*(?P<n>(?:const_)?format_args(?:_nl)?)\s*\{(?P<b>[^;]*(?:;[^;]*)?;?\s*)\}', formats),
     ('intrinsics: a body', attr('rustc_intrinsic'), intrinsic),
     ('`panic!`, `unreachable!`: which one the edition says', r'#\[rustc_builtin_macro\((?:core_panic|unreachable)\)\]', ''),
     ('`panic!`, `unreachable!`: which one the edition says', r'\bmacro_rules!\s*(?P<n>panic|unreachable)\s*\{\s*\(\$\(\$arg:tt\)\*\)\s*=>\s*\{(?P<x>\s*)\}', lambda m, f: f' $crate::panic::{m["n"]}_2021!($($arg)*) '),
