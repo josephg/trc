@@ -103,8 +103,8 @@ struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms 
 /// `Mac`: the path names a macro; the cursor is back at its start.
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
-/// `Fx::tagc`: a place with an enum, a local with what tells its variant, and whether that is the discriminant.
-const NOTAG: (Ref, u32, Ref, bool) = (NOREF, 0, NOREF, false);
+/// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the type: another enum may begin there too.
+const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
 pub struct Fx<'g> {
     pub g: &'g G,
     /// The crate it was made for: it knows no names of later ones.
@@ -172,7 +172,7 @@ pub struct Fx<'g> {
     /// Labels of pending bools, see `V::J`. The first is of those without any.
     jl: Vec<(u32, u32)>,
     ncache: Vec<std::cell::Cell<(u64, [Def; 2])>>,
-    tagc: (Ref, u32, Ref, bool),
+    tagc: (Ref, u32, Ref, bool, Ty),
     bind_base: usize,
     negs: Vec<(Ty, u32)>,
     /// See `wide`: type variables that are, and are next, known to be wide; the halves of the last value; variables that must not be.
@@ -3756,7 +3756,7 @@ impl<'g> Fx<'g> {
     pub(super) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: u32) -> Ref {
         let t = self.norm(ty, false);
         let c = self.tagc;
-        let c = if (c.0, c.1) == (p, o) { Some((c.2, c.3)) } else { None };
+        let c = if (c.0, c.1, c.4) == (p, o, t) { Some((c.2, c.3)) } else { None };
         if let Some((r, true)) = c { let v = self.imm(self.g.disc(x as usize)); return self.bin(op::EQ, self.discty(x), r, v); }
         // For the captures of closures it is a use of the whole.
         if self.incl || !self.conc(t) { let q = self.addr(p, o); return self.e1(op::ISVAR, t, q, x); }
@@ -4296,7 +4296,7 @@ impl<'g> Fx<'g> {
             (self.load(Self::kty(x.kind), p, o + x.off), Self::kty(x.kind), false)
         } else if a.nvariants > 2 { let (r, tt) = self.disc_at(t, p, o); (r, tt, true) } else { return e };
         let l = self.newlocal(tt, 0); self.set(l, r);
-        self.tagc = (p, o, mk(LOC, l), disc);
+        self.tagc = (p, o, mk(LOC, l), disc, t);
         e
     }
     /// Are `true => .., false => ..` all arms of the `match` at whose `{` the cursor is? 1, or 2 if `false` is first; else 0.
