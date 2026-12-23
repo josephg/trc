@@ -127,13 +127,15 @@ RULES = [
     ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128|avx512fp16|avxneconvert)\s*;)|\buse self::(?=(?:avx512fp16|avxneconvert)::)', whole),
     ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
-    ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
+    ('code for processors, which needs `core::arch`', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('names in backtraces: they need gimli and object, and these memchr with `core::arch`', r'\bany\(not\(backtrace_in_libstd\), feature = ~+\)', lambda m, f: 'not(backtrace_in_libstd)' if f.path.endswith('symbolize/mod.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'(?s)\A.*\Z', lambda m, f: ASYNC if f.path.endswith('/core/src/ops/async_function.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'\bimpl<[^{;]*>\s+(?=AsyncFn(?:Once|Mut)?<\w+>\s+for\s+(?:Box|SyncView)<)', lambda m, f: (m.start(), f.pair[f.mask.index('{', m.end())] + 1, '')),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
+# Without vectors on wasm there is no `core::arch` yet.
+if not any('wasm' in x for x in more): RULES = [r for r in RULES if r[0] != 'stdarch' and not r[0].startswith('code for processors')]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):

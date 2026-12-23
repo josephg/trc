@@ -1990,7 +1990,7 @@ impl G {
     fn lay_vector(&self, ad: &Adt, ty: Ty, size: u64) {
         let name = || self.tyname(ty);
         let Some((e, n)) = self.vector(ty) else { fail(ad.tok, format!("SIMD vector's only field must be an array: `{}`", name())) };
-        if n == 0 { fail(ad.tok, format!("the SIMD type `{}` has zero elements", name())); }
+        if n == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
         if n > 1 << 15 { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit 32768", name())); }
         if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
         if size > 128 && !crate::inside() && self.own(ad.tok) { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
@@ -2002,7 +2002,7 @@ impl G {
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
-            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { self.lay_vector(ad, ty, p[0].size); l.size = p[0].size.next_power_of_two(); l.lg = l.size.min(128).trailing_zeros() as u8; }
+            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { self.lay_vector(ad, ty, p[0].size); let n = p[0].size; l.size = if ad.repr & attr::PACKED != 0 { n } else { n.next_power_of_two() }; l.lg = l.size.trailing_zeros().min(7) as u8; }
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };

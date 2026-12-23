@@ -399,14 +399,14 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     r
 }
 /// The fns that an `extern` block calls `llvm.*` are the compiler's own: nothing for the linker, and an error or a trap where one is called that we do not know.
-pub fn llvm(g: &G, l: &[(u32, u32)], b: u32) {
-    for &(f, n) in l {
-        if f & OWN != 0 || n >= HANDLER || !str_bytes(g.lit(n), 0).starts_with(b"llvm.") { continue; }
-        let x = g.fns.at((f + b) as usize);
-        if x.body != 0 { continue; }
-        g.needs(x.sig, crate::mac::LLVMI);
-        (x.intr, x.cabi, x.import) = (intr::OTHER, false, OWN | LINK | n);
-    }
+/// This one, the fn after `b` with the name `n`?
+pub fn llvm(g: &G, (f, n): (u32, u32), b: u32) -> bool {
+    if f & OWN != 0 || n >= HANDLER || !str_bytes(g.lit(n), 0).starts_with(b"llvm.") { return false; }
+    let x = g.fns.at((f + b) as usize);
+    if x.body != 0 { return false; }
+    g.needs(x.sig, crate::mac::LLVMI);
+    (x.intr, x.cabi, x.import) = (intr::OTHER, false, OWN | LINK | n);
+    true
 }
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
@@ -500,7 +500,7 @@ impl G {
                 continue;
             }
             let x = self.fns.at(f as usize);
-            if x.body == 0 { if self.llvm_name(x).is_none() { x.import = lit | LINK; } continue; }
+            if x.body == 0 { x.import = lit | LINK; continue; }
             // The real std has two crates for that, with the same names.
             if f < self.base.fns && others.contains(&self.crate_of(x.module)) { continue; }
             let n = self.linked(x.name, lit);
@@ -510,7 +510,7 @@ impl G {
         if crate::inside() { return true; }
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
-            if x.body != 0 || x.tr != 0 { continue; }
+            if x.body != 0 || x.tr != 0 || x.intr == intr::OTHER { continue; }
             let n = self.link_name(x);
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
             if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
