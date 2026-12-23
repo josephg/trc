@@ -99,9 +99,6 @@ impl<'g> Fx<'g> {
     pub(super) fn over_un(&mut self, l: La, e: E) -> E { let base = self.args.len(); self.push_val(e); let t = self.sh(e.ty()); self.call_tr(self.lang(l), 0, &[t], base, ND, NONE) }
     /// Enums without fields that derive the comparison: registers are compared.
     fn cmp_tag(&self, o: u8, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && t >= t::NPRIM && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0) && self.is_cenum(t) }
-    /// A comparison with a left operand that is not builtin; the cursor is after the operator.
-    #[cold]
-    #[inline(never)]
     /// `l` was read from `place`: again, if calls or stores have come since `t0`.
     pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
         if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
@@ -110,6 +107,9 @@ impl<'g> Fx<'g> {
     }
     /// The value of a scalar that stays where it is.
     fn look(&mut self, e: E) -> E { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let e = self.rv(e); if self.incl { if let S(a) = e.v() { self.peek_at(Some(a)); } } e }
+    /// A comparison with a left operand that is not builtin; the cursor is after the operator.
+    #[cold]
+    #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
         self.gated("this comparison");
         let o = (tk - k::EQEQ) as u8 + op::EQ;
