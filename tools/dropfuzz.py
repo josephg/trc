@@ -55,10 +55,11 @@ READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), (
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
-# With --box: out of a box its content can be moved, whole or in parts.
+# With --box, and `Vec`: out of a box its content can be moved, whole or in parts.
 BOX_HEAD = '''impl<T: Val> Val for Box<T> { fn v(&self) -> i32 { (**self).v() } fn me(self) -> Box<T> { if self.v() > 60 { return Box::new((*self).me()); } self } }
 trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
 impl<T: Val> Any_ for T { fn w(&self) -> i32 { self.v() } fn eaten(self: Box<Self>) -> i32 { let x = *self; x.v() } }
+impl Val for Vec<D> { fn v(&self) -> i32 { let mut n = self.len() as i32; for x in self { n += x.0; } n } fn me(mut self) -> Vec<D> { if self.len() > 1 { let x = self.remove(0); self.push(x); } if c() { self.pop(); } if c() { self.insert(0, mk(800)); } if c() { return self.into_iter().rev().collect(); } self } fn eat(self) { for x in self { if x.0 % 2 == 0 { break; } } } }
 fn dy<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Any_ + 'a> = b; if c() { d.eaten() } else { d.w() } }
 '''
 BOXED = ['P', '(D, P)', 'G<D>']
@@ -138,6 +139,7 @@ class Gen:
         if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
         if ty[:6] in ('Result', 'Option'): t = ty[7:-1] if ty[0] == 'O' else ty[7:-4]; return ('Some(%s)' if ty[0] == 'O' else 'Ok(%s)') % e(t)
         if ty[:4] == 'Box<': return 'Box::new(%s)' % e(ty[4:-1])
+        if ty == 'Vec<D>': return s.pick(['Vec::new()', 'vec![%s]' % s.leaf('D')]) if s.p(.3) else 'vec![%s, %s, %s]' % (e('D'), e('D'), e('D'))
         if ty == '()': return '()'
         if ty == 'i32': return str(n)
         raise Exception(ty)
@@ -197,6 +199,7 @@ class Gen:
     def leaf(s, ty):
         n = s.fresh()
         if ty[:4] == 'Box<': return 'Box::new(%s)' % s.leaf(ty[4:-1])
+        if ty == 'Vec<D>': return f'vec![mk({n})]'
         if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
         if ty[:6] == 'Result': return s.pick(['Err(D(%d)%s)' % (n, '.into()' if ty[-2] == 'W' else ''), 'Ok(%s)' % s.leaf(ty[7:-4])])
         return {'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
@@ -493,11 +496,11 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
-    p.add_argument('--box', action='store_true', help='with `Box`'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
+    p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
     a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box
     if BOX:
-        TYPES += [f'Box<{t}>' for t in BOXED]
+        TYPES += [f'Box<{t}>' for t in BOXED] + ['Vec<D>', 'Vec<D>']
         for l in (READS, PARTS): l.update({f'Box<{t}>': l[t] for t in BOXED})
     os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}

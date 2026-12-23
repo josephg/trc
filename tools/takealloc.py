@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""takealloc.py RUST_CHECKOUT [OUT] : writes core/src/lib/vec.rs: Vec, Cow, ToOwned and what they need of library/alloc of the real one, over our Layout, allocator and Box.
+It makes the changes in the text that our core and compiler need; one that does not apply is an error, so that another version of rust is noticed."""
+import os, re, sys
+A = os.path.expanduser(sys.argv[1]) + '/library/alloc/src/'
+ind=lambda s: ''.join('    '+l if l.strip() else l for l in s.splitlines(True))
+def item(s,a,to=''):  # replaces the item that begins at a, up to the end of its braces
+    i=s.index(a); j=i; d=0
+    while s[j]!='{': j+=1
+    while True:
+        d+={'{':1,'}':-1}.get(s[j],0); j+=1
+        if not d: break
+    if s[j:j+1]=='\n': j+=1
+    return s[:i]+to+s[j:]
+def attr(s,names):
+    out=[];k=0
+    for m in re.finditer(r'^[ \t]*#!?\[(?:'+names+r')\b',s,re.M):
+        if m.start()<k: continue
+        out.append(s[k:m.start()]); j=s.index('[',m.start()); d=0;q=False
+        while True:
+            c=s[j]
+            if c=='"' and s[j-1]!='\\': q=not q
+            if not q: d+={'[':1,']':-1}.get(c,0)
+            j+=1
+            if not d: break
+        while s[j] in ' \n': j+=1
+        # keep the indentation of what follows
+        t=s.rfind('\n',0,j)+1; k=t if s[t:j].strip()=='' else j
+    out.append(s[k:]); return ''.join(out)
+def clean(s):
+    s=re.sub(r'^[ \t]*//.*\n','',s,flags=re.M); s=re.sub(r'(?<=[;,{}) ]) //[^"\n]*$','',s,flags=re.M)
+    s=attr(s,'stable|unstable|must_use|doc|cfg_attr|unstable_feature_bound|rustc_\\w+|optimize|rustfmt::skip|allow|deny|track_caller|diagnostic::\\w+')
+    s=re.sub(r'[ \t]*#\[cfg\(not\((any\()?no_global_oom_handling(, test\))?\)\)\]\n?','',s)
+    s=re.sub(r'\bconst ((?:unsafe )?(?:impl|trait)\b)',r'\1',s); s=re.sub(r' \+ \[const\] Destruct\b','',s); s=re.sub(r'\[const\] Destruct \+ ','',s); s=re.sub(r'\[const\] ','',s); s=re.sub(r'#\[may_dangle\] ','',s); s=s.replace('const |','|')
+    s=re.sub(r'\bcore::','crate::',s); s=re.sub(r'\n{2,}','\n',s); return s
+def mod(name,s,vis=''): return vis+'mod '+name+' {\n'+ind(s)+'}\n'
+rd=lambda f: clean(open(A+f).read())
+def sub(s,a,b,n=1):
+    assert s.count(a)>=1,a; return s.replace(a,b)
+def nouse(s): return re.sub(r'^(pub(\(crate\))? )?use [^;]*;\n','',s,flags=re.M)
+def comments(s): s=re.sub(r'\n[ \t]*/\*.*?\*/(?=\n)','',s,flags=re.S); s=re.sub(r'^[ \t]*//.*\n','',s,flags=re.M); return s
+def dbg(s):  # Debug and Display have no methods yet
+    out=''; 
+    while True:
+        m=re.search(r'^(?:unsafe )?impl[^{;]*?fmt::(Debug|Display) for [^{]*\{',s,re.M)
+        if not m: return out+s
+        t=item(s[m.start():],'impl'); body=m[0][:-1].rstrip()
+        out+=s[:m.start()]+(body+' {}\n' if m[1]=='Debug' else ''); s=t
+nodef='#[stable(feature = "allocator_api", since = "1.100.0")] '
+FMT = 'fmt' in sys.argv
+def fin(s): return comments((lambda s: s if FMT else dbg(s))(re.sub(r'#\[stable\([^\]]*\)\] ?','',s)))
+# --- raw_vec
+r=rd('raw_vec/mod.rs'); r=re.sub(r'#\[cfg\(test\)\]\nmod tests;\n','',r); r=nouse(r)
+r=sub(r,'type Cap = crate::num::niche_types::UsizeNoHighBit;\nconst ZERO_CAP: Cap = unsafe { Cap::new_unchecked(0) };\n','type Cap = usize;\nconst ZERO_CAP: Cap = 0;\n')
+r=sub(r,'if T::IS_ZST { ZERO_CAP } else { unsafe { Cap::new_unchecked(cap) } }','if T::IS_ZST { ZERO_CAP } else { cap }')
+r=re.sub(r'unsafe \{ Cap::new_unchecked\((\w+)\) \}',r'\1',r); r=r.replace('self.cap.as_inner()','self.cap')
+r=sub(r,'    ptr: NonNull<u8>,\n    cap: Cap,','    pub(crate) ptr: NonNull<u8>,\n    pub(crate) cap: Cap,'); r=sub(r,'    inner: RawVecInner<A>,\n    _marker','    pub(crate) inner: RawVecInner<A>,\n    _marker'); r=sub(r,'\nstruct RawVecInner','\npub(crate) struct RawVecInner')
+r=re.sub(r'impl<A: Allocator \+ UnwindSafe> UnwindSafe for RawVecInner<A> \{\}\n','',r)
+r=r.replace('NonNull::without_provenance(align.as_nonzero_usize())','unsafe { NonNull::new_unchecked(align.as_usize() as *mut u8) }').replace('NonNull::without_provenance(elem_layout.alignment().as_nonzero_usize())','unsafe { NonNull::new_unchecked(elem_layout.align() as *mut u8) }')
+r='use crate::{alloc::{handle_alloc_error, Allocator, Global, Layout}, boxed::Box, cmp, collections::{TryReserveError, TryReserveErrorKind::*}, hint, marker::PhantomData, mem::{Alignment, ManuallyDrop, MaybeUninit, SizedTypeProperties}, ptr::{self, NonNull}};\n'+r
+r=sub(r,'self.inner.non_null()','self.inner.ptr.cast()'); r=sub(r,'        self.inner.ptr()\n','        self.inner.ptr.as_ptr() as *mut T\n'); r=sub(r,'self.inner.capacity(size_of::<T>())','if T::IS_ZST { usize::MAX } else { self.inner.cap }'); r=sub(r,'self.inner.allocator()','&self.inner.alloc')
+i=r.index('    #[inline]\n    const fn ptr<T>(&self)'); j=r.index('    #[inline]\n    const fn capacity(&self, elem'); r=r[:i]+r[j:]
+r=item(r,'    #[inline]\n    const fn allocator(&self) -> &A'); r=fin(r)
+# --- vec
+v=rd('vec/mod.rs'); v=nouse(v); v=re.sub(r'^mod \w+;\n','',v,flags=re.M); v=re.sub(r'^#\[cfg\(all\(target_arch = "aarch64", target_feature = "sve"\)\)\]\n','',v,flags=re.M)
+v=re.sub(r'#\[lint::\w+\]\n\s*','',v); v=re.sub(r'        ub_checks::assert_unsafe_precondition!\(.*?\n        \);\n','',v,flags=re.S)
+v=item(v,'        #[cfg(all(target_arch = "aarch64", target_feature = "sve"))]')
+v=item(v,'    pub const fn const_make_global'); v=item(v,'    #[expect(private_bounds)]\n    pub fn recycle')
+v=v.replace(v[v.index('unsafe trait Recyclable'):v.index('impl<T: Clone> Vec<T, Global>')],'')
+v=item(v,'const fn dedup_simd_chunk_size'); v=item(v,'fn find_first_duplicate'); i=v.index('        if let Some(chunk_size) = dedup_simd'); j=v.index('            self.dedup_by(|a, b| a == b);\n        }\n',i); v=v[:i]+'        self.dedup_by(|a, b| a == b);\n'+v[j+len('            self.dedup_by(|a, b| a == b);\n        }\n'):]
+v=v.replace('crate::intrinsics::aggregate_raw_ptr::<*const [T], _, _>(self.as_ptr(), self.len)','ptr::slice_from_raw_parts(self.buf.inner.ptr.as_ptr() as *const T, self.len)').replace('crate::intrinsics::aggregate_raw_ptr::<*mut [T], _, _>(self.as_mut_ptr(), self.len)','ptr::slice_from_raw_parts_mut(self.buf.inner.ptr.as_ptr() as *mut T, self.len)')
+v=sub(v,'        let len = self.len;\n        unsafe { intrinsics::assume(len <= T::MAX_SLICE_LEN) };\n        len\n','        self.len\n')
+v=sub(v,'self.buf.ptr()','self.buf.inner.ptr.as_ptr() as *mut T')
+v=sub(v,'        let _ = self.push_mut(value);\n','        let len = self.len;\n        if len == self.buf.capacity() {\n            self.buf.grow_one();\n        }\n        unsafe {\n            ptr::write((self.buf.inner.ptr.as_ptr() as *mut T).add(len), value);\n        }\n        self.len = len + 1;\n')
+v=sub(v,'                crate::hint::assert_unchecked(self.len < self.capacity());\n                Some(ptr::read(self.as_ptr().add(self.len())))','                Some(ptr::read((self.buf.inner.ptr.as_ptr() as *const T).add(self.len)))')
+v=sub(v,'pub const fn with_capacity(','pub fn with_capacity(')
+v=sub(v,'Vec { buf: RawVec::new(), len: 0 }','Vec { buf: RawVec::new(), len: 0 }')
+i=v.index('#[deprecated'); v=v[:i]+item(v[i:],'#[deprecated')
+v=sub(v,'unsafe impl<T: Destruct, A: Allocator> Drop\n    for Vec<T, A>\n','unsafe impl<T, A: Allocator> Drop for Vec<T, A>\n'); v=v.replace('impl<T: Destruct, A: Allocator, const N: usize>\n    TryFrom','impl<T, A: Allocator, const N: usize> TryFrom')
+v=re.sub(r'\n            debug_assert_eq!\(\n\s*low,.*?\n            \);','',v,flags=re.S)
+v=v.replace('begin.wrapping_byte_add(me.len())','(begin as *const u8).wrapping_add(me.len()) as *const T')
+sm=''
+for f in 'set_len_on_drop spec_extend_with spec_extend spec_from_elem spec_from_iter_nested spec_from_iter peek_mut extract_if drain splice cow into_iter partial_eq'.split():
+    t=nouse(rd('vec/'+f+'.rs')); t=t.replace('pub(super) ',''); t=re.sub(r'#\[derive\(Debug\)\]\n','',t)
+    if f=='spec_from_elem': t=t[:t.index('impl<T: Clone + IsZero>')]+'''/// Memory full of zeros does for these.
+macro_rules! zeroed { ($($t:ty)*) => { $(impl SpecFromElem for $t {
+    fn from_elem<A: Allocator>(elem: $t, n: usize, alloc: A) -> Vec<$t, A> {
+        if elem == (0 as $t) { return Vec { buf: RawVec::with_capacity_zeroed_in(n, alloc), len: n }; }
+        let mut v = Vec::with_capacity_in(n, alloc);
+        v.extend_with(n, elem);
+        v
+    }
+})* } }
+zeroed! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
+'''
+    if f=='into_iter':
+        i=t.index('macro non_null'); j=t.index('pub struct IntoIter'); t=t[:i]+t[j:]
+        t=re.sub(r'non_null!\((\w+(?:\.\w+)*), T\)',r'\1',t)
+        t=t.replace('impl<T: UnwindSafe, A: Allocator + UnwindSafe> UnwindSafe for IntoIter<T, A> {}\n','')
+        t=item(t,'    #[inline]\n    pub(crate) fn into_vecdeque')
+        for n in ('advance_by','next_chunk<','next_chunk_back<','advance_back_by','try_fold<'): t=item(t,re.search(r'    #\[inline\]\n    fn '+n,t)[0])
+        t=item(t,'    unsafe fn __iterator_get_unchecked'); t=t[:t.index('#[unsafe(rustc_allow')]+t[t.index('impl<T: Clone, A: Allocator + Clone> Clone for IntoIter'):t.index('unsafe impl<T, A: Allocator> InPlaceIterable')]
+        t=t.replace('unsafe impl<T, A: Allocator> TrustedFused for IntoIter<T, A> {}\n','')
+        t=t.replace('self.end = self.end.wrapping_byte_sub(1);','self.end = (self.end as *const u8).wrapping_sub(1) as *const T;').replace('self.end.cast_mut()','self.end as *mut T')
+        t=t.replace('self.end.addr().wrapping_sub(self.ptr.as_ptr().addr())','(self.end as usize).wrapping_sub(self.ptr.as_ptr() as usize)')
+        t=t.replace('self.end.offset_from_unsigned(self.ptr)','self.end.offset_from(self.ptr.as_ptr()) as usize').replace('self.ptr == self.end {','self.ptr.as_ptr() as *const T == self.end {').replace('self.ptr != self.end {','self.ptr.as_ptr() as *const T != self.end {').replace('self.ptr == self.end\n','self.ptr.as_ptr() as *const T == self.end\n')
+        t=t.replace('''            let old = self.ptr;
+            self.ptr = unsafe { old.add(1) };
+            old
+        };
+        Some(unsafe { ptr.read() })''','''            let old = self.ptr;
+            self.ptr = unsafe { NonNull::new_unchecked(old.as_ptr().add(1)) };
+            old
+        };
+        Some(unsafe { ptr::read(ptr.as_ptr()) })''').replace('self.ptr.read()','ptr::read(self.ptr.as_ptr())').replace('self.ptr = unsafe { self.ptr.add(1) };','self.ptr = unsafe { NonNull::new_unchecked(self.ptr.as_ptr().add(1)) };')
+    if f=='partial_eq':
+        t=re.sub(r'\$\(#\[\$stability:meta\]\)\+ ','',t); t=re.sub(r'        \$\(#\[\$stability\]\)\+\n','',t); t=t.replace('($($const:ident, )? [$','([$').replace('$($const)? impl','impl').replace('$([$const])? ','').replace('{ const, [','{ ['); t=re.sub(r',? #\[(rustc|stable).*\] \}',' }',t); t=t.replace(')?, ) =>',')?) =>')
+        t=re.sub(r'// .*\n','',t)
+    sm+=t
+v+=sm
+v='use crate::{alloc::{Allocator, AllocatorNightly, Global}, borrow::{Cow, ToOwned}, boxed::Box, clone::TrivialClone, cmp::{self, Ordering}, collections::{retain::retain_raw, TryReserveError}, fmt, hash::{Hash, Hasher}, hint, iter::{self, Extend, FusedIterator, TrustedLen}, marker::PhantomData, mem::{self, ManuallyDrop, MaybeUninit, SizedTypeProperties}, ops::{self, Deref, DerefMut, Index, IndexMut, Range, RangeBounds}, ptr::{self, NonNull}, raw_vec::RawVec, slice::{self, SliceIndex}};\n'+v
+v=fin(v)
+v=v.replace('unsafe impl<T, A: Allocator> ops::DerefPure for Vec<T, A> {}\n','')
+v=re.sub(r'(ExactSizeIterator for \w+<[^{]*\{)\n    fn is_empty\(&self\) -> bool \{\n.*?\n    \}\n',r'\1\n',v,flags=re.S)
+v=sub(v,'spare_ptr.cast_uninit()','spare_ptr.cast::<MaybeUninit<T>>()'); v=sub(v,'crate::slice::SpecCloneIntoVec::','crate::slice_alloc::SpecCloneIntoVec::')
+v=v.replace('super::Vec','Vec'); v=sub(v,'self.spec_extend(iterator.cloned())','<Self as SpecExtend<T, iter::Cloned<I>>>::spec_extend(self, iterator.cloned())')
+v+='''/// `vec![a, b]`
+pub fn from_array<T, const N: usize>(a: [T; N]) -> Vec<T> { let mut v = Vec::with_capacity(N); unsafe { ptr::write(v.as_mut_ptr() as *mut [T; N], a); v.set_len(N); } v }
+'''
+# --- collections
+c=rd('collections/mod.rs'); c=c[c.index('#[derive(Clone, PartialEq, Eq, Debug)]'):c.index('trait SpecExtend<I')]; c=re.sub(r'#\[cfg\(test\)\]\npub use .*\n','',c); c=c.replace('#[cfg(not(test))]\n','')
+c=re.sub(r'^impl Display for','impl fmt::Display for',c,flags=re.M); c=fin(c)
+rt=nouse(rd('collections/retain.rs'))
+c='use crate::{alloc::{Layout, LayoutError}, fmt};\n'+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
+# --- borrow
+b=nouse(rd('borrow.rs')); b=b[:b.index("impl<'a> Add<&'a str>")]; b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
+b='''use crate::{cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::Deref};
+use Cow::*;
+pub trait Borrow<Borrowed: ?Sized> { fn borrow(&self) -> &Borrowed; }
+pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> { fn borrow_mut(&mut self) -> &mut Borrowed; }
+impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
+impl<T: ?Sized> BorrowMut<T> for T { fn borrow_mut(&mut self) -> &mut T { self } }
+impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { &**self } }
+impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { &**self } }
+impl<T: ?Sized> BorrowMut<T> for &mut T { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
+impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } }
+impl<T, const N: usize> BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
+'''+b
+if not FMT: b=b.replace(' + ToOwned<Owned: fmt::Debug>',' + ToOwned')
+# --- slice
+s=nouse(rd('slice.rs')); s=re.sub(r'#\[deprecated[^\n]*\]\n','',s)
+s='use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, clone::TrivialClone, cmp::Ordering::{self, Less}, iter::Extend, mem::{self, MaybeUninit}, ptr, slice::sort, vec::Vec};\n'+s
+s=s.replace('for (i, b) in s.iter().enumerate().take(slots.len()) {','for (i, b) in s.iter().enumerate() {').replace('vec![]','Vec::new()'); s=fin(s)
+fix=lambda s: re.sub(r'unsafe (impl<[^{]*?\bDrop\b)',r'\1',s)
+out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.\n'
+out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')
+open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)
