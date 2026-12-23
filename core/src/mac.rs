@@ -1820,7 +1820,7 @@ impl G {
         &self.crate_at(q).edition
     }
     /// The token that a macro copied to `q`: in its own text or in its arguments.
-    fn written(&self, mut q: u32) -> u32 {
+    pub fn written(&self, mut q: u32) -> u32 {
         while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
         q
     }
