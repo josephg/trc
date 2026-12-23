@@ -26,7 +26,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
     if mods(t) != 0 { f(off, g.pk); return f(off + g.pw, g.pk); }
     if is_wide(t) { f(off, HALF); return f(off + 8, HALF); }
     match g.tys[t as usize] {
-        Tk::Array(e, n) => { let z = g.layout(e).size; for i in 0..n { leaves(g, e, off + i * z, f); } }
+        Tk::Array(e, n) => { let z = g.layout(e).size; for i in 0..if z == 0 { n.min(1) } else { n } { leaves(g, e, off + i * z, f); } }
         Tk::Tuple(a, n) => for i in 0..n { leaves(g, g.tylist[(a + i) as usize], off + g.field_off(t, i) as u32, f); },
         Tk::Closure(c, a) => { let c = &g.clos[c as usize]; for i in 0..c.ncaps { leaves(g, g.subst(g.tylist[(c.caps + i) as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f); } }
         _ => {

@@ -138,7 +138,7 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
             continue;
         }
         if t < t::NPRIM || ob.relocs.is_empty() || g.is_union(t) { continue; }
-        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..n { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
+        if let Tk::Array(el, n) = g.tys[t as usize] { for i in 0..if g.layout(el).size == 0 { n.min(1) } else { n } { todo.push((el, o, off + i * g.layout(el).size, false)); } continue; }
         for (ft, at) in live(g, t, ob, off) { todo.push((ft, o, at, false)); }
     }
 }
@@ -804,8 +804,8 @@ impl Vm<'_> {
                     d.v += x[1] as i64;
                     let mut src = val!(x[2]);
                     if i.op == op::COPY { src.v += x[3] as i64; self.copy(d, src, ty, 1); }
-                    else if l.kind != 0 && i.x == 0 { let n = g.flen(b.ltres, x[3]); if src.v != 0 || src.obj != 0 || src.un != 0 { for _ in 0..n { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } else if n != 0 { self.zero(d, n as usize * l.size as usize); } }
-                    else { self.copy(d, src, ty, g.flen(b.ltres, x[3])); }
+                    else if l.kind != 0 && i.x == 0 { let n = g.flen(b.ltres, x[3], l.size); if src.v != 0 || src.obj != 0 || src.un != 0 { for _ in 0..n { self.put(d, 0, l.size as usize, src); d.v += l.size as i64; } } else if n != 0 { self.zero(d, n as usize * l.size as usize); } }
+                    else { self.copy(d, src, ty, g.flen(b.ltres, x[3], l.size)); }
                 }
                 op::CHKIDX => if num!(i.a).v as u64 >= num!(i.b).v as u64 { self.bad("index out of bounds in constant"); },
                 op::CHKLE => if num!(i.a).v as u64 > num!(i.b).v as u64 { if self.prom && self.depth == 0 { self.over = true; } else { self.bad("slice out of bounds, or overflow, in constant"); } },
@@ -831,7 +831,7 @@ impl Vm<'_> {
                     while let Some((t, p)) = todo.pop() {
                         if !g.needs_drop(t) { continue; }
                         let bad = || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..n { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
+                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..if n >> 31 != 0 { 0 } else { n } { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
                         let a = g.adt(t);
                         if a.is_some_and(|a| a.drop != 0) { bad() }
                         let is = if a.is_some_and(|a| a.kind == 3) { Some(self.variant(p, t)) } else { None };

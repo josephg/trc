@@ -1698,6 +1698,7 @@ pub mod process {
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);
         /// What is left to do after a `main` with a result.
+        pub(crate) fn code(self) -> i32 { self.0 as i32 }
         fn end<T: Termination>(x: T) { let c = x.report(); if c.0 != 0 { exit(c.0 as i32) } }
     }
     impl From<u8> for ExitCode { fn from(code: u8) -> Self { ExitCode(code) } }
@@ -1732,8 +1733,8 @@ pub mod stdio {
     mod sys { pub fn put(_: i32, _: &[u8]) -> bool { true } pub fn at_exit(_: extern "C" fn(*mut u8)) {} }
 
     /// Once there are threads, it needs a lock.
-    struct Stdout { n: usize, open: bool, buf: [u8; 1024] }
-    static mut OUT: Stdout = Stdout { n: 0, open: false, buf: [0; 1024] };
+    struct Stdout { n: usize, /* 2: nothing is kept back */ open: u8, buf: [u8; 1024] }
+    static mut OUT: Stdout = Stdout { n: 0, open: 0, buf: [0; 1024] };
     impl Stdout {
         fn flush(&mut self) -> bool { let n = self.n; self.n = 0; n == 0 || sys::put(1, &self.buf[..n]) }
         fn push(&mut self, s: &[u8]) -> bool {
@@ -1745,14 +1746,17 @@ pub mod stdio {
         }
         /// Up to the last line feed in `s` it is written.
         fn put(&mut self, s: &[u8]) -> bool {
-            if !self.open { self.open = true; sys::at_exit(end); }
+            if self.open != 1 { if self.open == 2 { return sys::put(1, s); } self.open = 1; sys::at_exit(end); }
             let mut i = s.len();
             while i > 0 && s[i - 1] != b'\n' { i -= 1; }
             if i == 0 { return (self.n == 0 || self.buf[self.n - 1] != b'\n' || self.flush()) && self.push(s); }
             if self.n == 0 { sys::put(1, &s[..i]) && self.push(&s[i..]) } else { self.push(&s[..i]) && self.flush() && self.push(&s[i..]) }
         }
     }
-    extern "C" fn end(_: *mut u8) { unsafe { (*&raw mut OUT).flush(); } }
+    extern "C" fn end(_: *mut u8) { flush(); }
+    pub(crate) fn at_once() { unsafe { (*&raw mut OUT).open = 2; } }
+    pub(crate) fn flush() { unsafe { (*&raw mut OUT).flush(); } }
+    pub(crate) fn raw(fd: i32, s: &[u8]) { sys::put(fd, s); }
     struct Out;
     struct Err;
     impl Write for Out { fn write_str(&mut self, s: &str) -> fmt::Result { unsafe { let o = &raw mut OUT; if (*o).put(s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } } }

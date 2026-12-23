@@ -1106,28 +1106,6 @@ impl<'g> Fx<'g> {
         }
         r
     }
-    /// `prim` for the left operand of an operator.
-    #[inline]
-    fn prim_left(&mut self, t: Ty) -> bool { self.prim(t) && !(t & LOCAL != 0 && !self.pending.is_empty() && !self.env.is_empty() && self.is_var(t) && self.agree(t)) }
-    /// Does `v`, the type of the left operand of an operator, turn out to be known by that?
-    #[cold]
-    fn agree(&mut self, v: Ty) -> bool {
-        let v = self.sh(v);
-        let hit = self.pending.iter().find_map(|o| if o.tr & BIND != 0 && o.tr < OPQ { let (a, x) = self.pair(o.args); let it = o.tr & !BIND; let y = &self.g.atys[it as usize]; if self.sh(x) == v && y.np == 0 { self.said(it, y.tr, a) } else { None } } else { None });
-        hit.is_some_and(|t| self.unify(v, t))
-    }
-    /// The associated type `it`, if several of the bounds here may be meant which all say the same of it, as of `T: Shl<i32, Output = T> + Shl<u32, Output = T>`.
-    #[cold]
-    fn said(&self, it: u32, tr: u32, ta: Ty) -> Option<Ty> {
-        if self.is_var(self.trself(tr, ta)) { return None; }
-        let mut r = NONE;
-        for b in self.env.iter().filter(|b| b.tr == tr && self.same(b.args, ta) != 0) {
-            let t = self.env.iter().find_map(|x| if x.tr == BIND | it { let (x, t) = self.pair(x.args); (x == b.args).then_some(t) } else { None })?;
-            if t & LOCAL != 0 || r != NONE && r != t { return None; }
-            r = t;
-        }
-        (r != NONE).then_some(r)
-    }
     #[cold]
     fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
@@ -2833,7 +2811,7 @@ impl<'g> Fx<'g> {
         let clean = self.pos() == n0;
         self.p += 1;
         let at = self.p;
-        if t != k::EQ && self.on() && !self.prim_left(lty) { return self.over_assign(t, e); }
+        if t != k::EQ && self.on() && !self.prim(lty) { return self.over_assign(t, e); }
         let mut path = if DR { self.path_at(e) } else { NONE };
         if !clean && DR { self.forget(d0.0); self.trim_recs(d0.1); self.trim_paths(n0); let n = self.b.ndrops - d0.2; self.b.ndrops -= n; self.b.ncalls -= n; }
         if !clean { self.whalf.0 = NOREF; self.b.cut(n0); self.b.extra.truncate(x0); self.block_start = bs; self.dead = dead; self.last_call = self.last_call.min(n0); self.last_side = self.last_side.min(n0); if self.incl { self.trim(n0); } }
@@ -2929,7 +2907,7 @@ impl<'g> Fx<'g> {
                     // See `mac::PRELUDE`.
                     let late = self.t() == odd::TRAP && self.peek(1) == odd::TRAP;
                     let how = if late { self.p += 3; self.g.tok(self.p - 1) >> 6 } else { 0 };
-                    if self.on() && !self.prim_left(l.ty()) { self.st = st; l = self.over_cmp(t, l, how); continue; }
+                    if self.on() && !self.prim(l.ty()) { self.st = st; l = self.over_cmp(t, l, how); continue; }
                     let place = l;
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
@@ -2964,7 +2942,7 @@ impl<'g> Fx<'g> {
                     l = self.rv(l);
                     if let M(..) = l.v() { l = self.known(l); }
                     self.learn(l.ty());
-                    let own = self.on() && !self.prim_left(l.ty());
+                    let own = self.on() && !self.prim(l.ty());
                     if own { l = self.over_left(l); }
                     let (t0, hints) = (self.pos(), self.hinted);
                     let r = self.binary1::<DR>(pr + 1, if own || pr == 7 || self.strict || self.on() && self.is_blocklike(self.p) { NONE } else if self.sh(l.ty()) == t::NEVER { want } else { l.ty() }, ND);
@@ -2991,7 +2969,7 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(want, ND);
                 let e = if self.sh(e.ty()) == t::NEVER { self.coerce(e, want) } else { e };
                 self.st = tk - 1;
-                if self.on() && !self.prim_left(e.ty()) { return self.over_un(La::NEG, e); }
+                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NEG, e); }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
                 if self.wide(e.ty()) { let e = self.rv(e); return self.wneg(e, lit); }
@@ -3014,7 +2992,7 @@ impl<'g> Fx<'g> {
                 let e = self.pre(e);
                 if self.sh(e.ty()) == t::NEVER { return e; }
                 if self.sh(e.ty()) == t::BOOL { let J(c, l) = self.boolv(e) else { unreachable!() }; let (t, f) = self.jl[l as usize]; let c = self.not(c); return E::new(t::BOOL, if l == 0 { S(c) } else { self.pend(c, f, t) }); }
-                if self.on() && !self.prim_left(e.ty()) { return self.over_un(La::NOT, e); }
+                if self.on() && !self.prim(e.ty()) { return self.over_un(La::NOT, e); }
                 self.need_num(e.ty(), false);
                 if self.wide(e.ty()) { return self.wnot(e); }
                 let a = self.s(e);
@@ -4351,7 +4329,7 @@ impl<'g> Fx<'g> {
         let mut def = match self.path() {
             P::Var(i) => { if self.fast == 0 { return self.slow_var(i); } return self.vars[i as usize]; }
             P::Mac => { self.d.ext = ext; return self.mac_path(want, dst); }
-            P::SizeOf(ty) => { if self.t() & 63 != k::LP || self.peek(1) != k::RP { self.err("expected `()`"); } self.p += 2; let v = if self.conc(ty) { let n = self.g.layout(ty).size; self.imm(n as i64) } else { self.raw(op::SIZEOF, 0, ty, 0, 0) }; return E::new(t::USIZE, S(v)); }
+            P::SizeOf(ty) => { if self.t() & 63 != k::LP || self.peek(1) != k::RP { self.err("expected `()`"); } self.p += 2; let v = if self.conc(ty) { let n = self.g.about(0, ty); self.imm(n) } else { self.raw(op::SIZEOF, 0, ty, 0, 0) }; return E::new(t::USIZE, S(v)); }
             P::MinMax(ty, max) if is_wide(ty) => return self.wlit(ty, match (ty == t::I128, max) { (true, true) => i128::MAX as u128, (true, _) => i128::MIN as u128, (_, true) => u128::MAX, _ => 0 }),
             P::MinMax(ty, max) => { let kd = self.g.layout(ty).kind; let bits = 8 << (kd & 3); let v = if kd & 4 != 0 { let m = i64::MIN >> (64 - bits); if max { !m } else { m } } else if max { (u64::MAX >> (64 - bits)) as i64 } else { 0 }; return E::new(ty, S(self.imm(v))); }
             P::Def(a, b) => (a, b),
@@ -6061,7 +6039,7 @@ impl<'g> Fx<'g> {
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track;
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
-        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { self.start(); } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
+        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { if *g.testing { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); self.tests(&l); } else { self.start(); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
         if fun.asyn {
             let v0 = self.vars.len();
             for (ty, v) in ptys.iter().zip(&pls) { if self.dr { self.declare(*ty, *v, true); } self.vars.push(E::new(*ty, *v)); }
