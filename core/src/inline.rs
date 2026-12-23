@@ -160,7 +160,8 @@ impl Inl {
             let lib = k.or_else(|| self.first(f)).map_or(0, |k| k.lib) & crate::pre::DEPENDS; self.s.lib |= lib;
             if lib != 0 && self.path.is_empty() && self.inst != NONE { self.g.note_inst(self.inst, crate::pre::CHECKS); self.inst = NONE; }
         }
-        k
+        // Only a body with checks of its own can take in others that have them.
+        k.filter(|k| k.lib & crate::pre::CHECKED & !self.s.lib == 0)
     }
     fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
@@ -448,7 +449,7 @@ impl Inl {
                     let x = if m & 1 != 0 { self.m(b, &w, i.a) } else { i.a }; let mut y = if m & 2 != 0 { self.m(b, &w, i.b) } else { i.b };
                     let mut o = o;
                     // The checks of a fn go with it.
-                    if b.lib & crate::pre::NOCHK != 0 && kind(g, ty) & FL == 0 { o = crate::cg::wraps(o); if matches!(o, op::SHL | op::SHR) { y = self.within(y, 8 << (kind(g, ty) & 3)); } }
+                    if (b.lib & crate::pre::NOCHK != 0 || self.s.lib & !b.lib & crate::pre::CHECKED != 0) && kind(g, ty) & FL == 0 { o = crate::cg::wraps(o); if matches!(o, op::SHL | op::SHR) { y = self.within(y, 8 << (kind(g, ty) & 3)); } }
                     if o <= op::GE { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { let k = kind(g, ty); if let Some(v) = fold(o, p, q, k).filter(|v| k & FL == 0 || o >= op::EQ || !nan(*v, k)) { let v = self.imm(v); self.s.map[w.m0 + n] = (v, 0); continue; } } }
                     if (op::CHKIDX..=op::CHKNE).contains(&o) { if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(o, p, q) { continue; } } }
                     if m & 1 != 0 { self.u(x); } if m & 2 != 0 { self.u(y); }
@@ -1463,7 +1464,7 @@ impl Inl {
         }
         let o = &mut s.out;
         o.clear();
-        (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS));
+        (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS | crate::pre::CHECKED));
         o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
         o.ret = if b.ret == NONE { NONE } else { word(g, res(g, b.ltres, b.ret)) };
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });

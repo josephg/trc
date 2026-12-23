@@ -355,7 +355,7 @@ impl Emit for Cg<Arm64> {
         let s = sf(k);
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
+        let nochk = b.nochk(g);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::EQ..=op::GE => { self.cmp(b, k, x, y); let d = self.dst(b, i); self.w(0x1a9f07e0 | d | (Self::cc(ins.op, k) ^ 1) << 12); self.fin(b, i, d); }

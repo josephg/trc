@@ -170,7 +170,7 @@ fn known(l: Place) -> &'static Location<'static> {
     pub(crate) fn stuck(c: bool) -> ! { use crate::panicking::*; if c { panic_nounwind("panic in a function that cannot unwind") } else { panic_nounwind_nobacktrace("panic in a destructor during cleanup") } }
     /// `lang_start` catches what `main` lets out; without std nothing does.
     unsafe fn __unwind_main(e: *mut u8) { stop() }
-    /// `rt_report` has found the place and the text, `len` bytes that are always the same if `text` is not null; `fixed`: also what it has said is always the same.
+    /// `rt_report` has found the place and the text, `len` bytes that are always the same if `text` is not null; `fixed`: 1 if also what it has said is always the same, 2 more if nobody can catch it.
     #[repr(C)] #[derive(Clone, Copy)] struct Found { at: Place, text: *const u8, len: usize, fixed: usize }
     /// More than that is cut off.
     const TEXT: usize = 4096;
@@ -210,7 +210,7 @@ fn known(l: Place) -> &'static Location<'static> {
             let fixed = if f.fixed == 0 { None } else if f.text.is_null() { keep(said) } else { Some(text(f.text, f.len)) };
             BUSY.store(0, Release);
             let at = known(f.at);
-            match fixed { Some(t) => panic_impl(&PanicInfo::new(&Arguments::from_str(t), at, true, false)), None => panic_impl(&PanicInfo::new(&crate::format_args!("{}", said), at, true, false)) }
+            match fixed { Some(t) => panic_impl(&PanicInfo::new(&Arguments::from_str(t), at, f.fixed & 2 == 0, false)), None => panic_impl(&PanicInfo::new(&crate::format_args!("{}", said), at, f.fixed & 2 == 0, false)) }
         }
     }
 }

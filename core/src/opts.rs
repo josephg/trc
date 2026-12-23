@@ -260,7 +260,7 @@ pub fn parse(args: &[String]) -> Opts {
 }
 fn print(what: &str, target: &'static Target, asserts: bool, unwind: bool, types: &[&str], stem: &str, features: &[String]) {
     match what {
-        "cfg" => for c in target.cfgs(asserts, unwind, features) { println!("{c}"); },
+        "cfg" => for c in target.cfgs(asserts, false, false, unwind, features) { println!("{c}"); },
         "crate-name" => println!("{stem}"),
         "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), "cdylib" if target.arch == target::Arch::Wasm32 => println!("{stem}.wasm"), "staticlib" => println!("lib{stem}.a"), _ => println!("lib{stem}.{}", if target.name.contains("apple") { "dylib" } else { "so" }) } }, // cargo wants a line for each
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),

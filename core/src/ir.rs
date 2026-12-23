@@ -179,6 +179,9 @@ fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
+    /// Without checks for overflow?
+    #[inline]
+    pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on;
     /// loops stay as empty ones, for the locals that name them.
     pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); while self.at.last().is_some_and(|a| a.i >= n) { self.at.pop(); } while self.due.last().is_some_and(|d| d.0 >= n) { self.due.pop(); } while self.arrs.last().is_some_and(|x| x.b > n) { self.arrs.pop(); } if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } for l in self.loops.iter_mut().rev() { if l.start >= n && l.start != 0 { *l = LoopRange { start: 0, end: 0, calls: 0 }; } else if l.start != 0 { break; } } }
@@ -266,6 +269,9 @@ impl Body {
 #[derive(Clone, Copy, Default)]
 struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32 }
 impl Ir<'_> {
+    /// Without checks for overflow?
+    #[inline]
+    pub fn nochk(&self, g: &crate::glob::G) -> bool { use crate::pre::*; self.lib & NOCHK != 0 || g.opt.has(crate::opt::WRAP) && self.lib & CHECKED == 0 }
     /// Appends it to `out`, for an image. The place where it is.
     pub fn pack(&self, out: &mut Vec<u64>, flat: u32) -> u32 {
         fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {

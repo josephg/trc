@@ -13,16 +13,22 @@ pub mod pn {
     pub const EQ: u32 = 16; pub const NE: u32 = 17;
     /// The text stands there: all of it | what `assert!` was given.
     pub const TEXT: u32 = 18; pub const COND: u32 = 19;
+    /// See `ubchk.rs`: these end the program, and nobody can catch them. The operands of `ALIGN` are the address, rotated right by the lowest bits, which have
+    /// to be 0, and 1 less, which makes the largest number of null; and the largest that it may be: this is even, or 1 more and odd if it was to be a reference.
+    pub const NULL: u32 = 20; pub const NULLREF: u32 = 21; pub const ALIGN: u32 = 22; pub const ENUM: u32 = 23;
     /// No panic: a call of a fn with `#[track_caller]`, whose panics tell this place.
-    pub const CALL: u32 = 21; /// The same if that is what the fn turns out to be: it is known by its trait. Not in the table.
-    pub const MAY: u32 = 22;
+    pub const CALL: u32 = 24; /// The same if that is what the fn turns out to be: it is known by its trait. Not in the table.
+    pub const MAY: u32 = 25;
+    /// In place of a type: the operand is told in hexadecimal | those of `ALIGN`.
+    pub const HEX: u32 = 64; pub const ROT: u32 = 65;
 }
 /// By kind: with the operands in place of the bytes 1 and 2; then the other parts of the message.
-const TEXTS: [&str; 26] = ["", "attempt to add with overflow", "attempt to subtract with overflow", "attempt to multiply with overflow", "attempt to negate with overflow", "attempt to shift left with overflow", "attempt to shift right with overflow",
+const TEXTS: [&str; 31] = ["", "attempt to add with overflow", "attempt to subtract with overflow", "attempt to multiply with overflow", "attempt to negate with overflow", "attempt to shift left with overflow", "attempt to shift right with overflow",
     "attempt to divide with overflow", "attempt to calculate the remainder with overflow", "attempt to divide by zero", "attempt to calculate the remainder with a divisor of zero", "explicit panic",
     "index out of bounds: the len is \x02 but the index is \x01", "range end index \x01 out of range for slice of length \x02", "range start index \x01 out of range for slice of length \x02", "slice index starts at \x01 but ends at \x02",
-    "assertion `left == right` failed\n  left: \x01\n right: \x02", "assertion `left != right` failed\n  left: \x01\n right: \x02", "", "assertion failed: ", "", "",
-    "\nthread 'main' panicked at ", ":\n", "\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n", "\nthread panicked while processing panic. aborting.\n"];
+    "assertion `left == right` failed\n  left: \x01\n right: \x02", "assertion `left != right` failed\n  left: \x01\n right: \x02", "", "assertion failed: ",
+    "null pointer dereference occurred", "null reference produced", "misaligned pointer dereference: address must be a multiple of 0x\x02 but is 0x\x01", "trying to construct an enum from an invalid value 0x\x01", "", "",
+    "\nthread 'main' panicked at ", ":\n", "\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n", "\nthread panicked while processing panic. aborting.\n", "thread caused non-unwinding panic. aborting.\n"];
 
 /// Where an operand of a check is when it fails.
 #[derive(Clone, Copy, PartialEq)]
@@ -69,6 +75,7 @@ impl Sites {
             (line, at) = (l as i64, s.at);
             match kind {
                 pn::INDEX..=pn::NE => { if kind >= pn::EQ { self.rec.push(res(g, b.ltres, ins.ty) as u8); } opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
+                pn::ALIGN | pn::ENUM => { opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
                 pn::TEXT => { let t = &g.ob(ins.a as usize).bytes; var(&mut self.rec, t.len() as u64); self.rec.extend(t); }
                 pn::COND => { let mut t = String::new(); g.write_text(ins.a, ins.b, &mut t); var(&mut self.rec, t.len() as u64); self.rec.extend(t.as_bytes()); }
                 _ => {}
@@ -131,7 +138,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     if g.cut(q).is_some_and(|c| c.file.rank.load(std::sync::atomic::Ordering::Relaxed) == crate::load::RUNTIME) { return None; }
     let call = a.kind >= pn::CALL;
     let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
-    let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else { 0 };
+    let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else if kind == pn::ALIGN { pn::ROT } else if (pn::NULL..=pn::ENUM).contains(&kind) { pn::HEX } else { 0 };
     let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
     if let Some(o) = g.recs.lock().unwrap().get(&(q, kind << 8 | ty, own)) { return Some(*o); }
     if let Some(o) = g.made([crate::pre::REC, q, kind << 8 | ty, own]) { return Some(o); }

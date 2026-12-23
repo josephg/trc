@@ -331,13 +331,14 @@ impl Fx<'_> {
             k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
+            k::BANG => self.err("`!` patterns are experimental"),
             _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
         }
     }
     /// The value of a scrutinee, in a register that all tests can use.
     fn held(&mut self, e: E) -> Ref {
         let e = if self.incl { self.leaf(e) } else { e };
-        let v = self.s(e);
+        let e = self.pre0::<false>(e); let v = self.s(e);
         if rk(v) == TMP { let l = self.newlocal(e.ty(), 0); self.set(l, v); mk(LOC, l) } else { v }
     }
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
