@@ -354,28 +354,62 @@ pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos
 }
 /// Where the token is that comes `n` after the one at `p`, if there is nothing but names, punctuation, and simple numbers and strings in between: what `lex` says, only sooner.
 /// `line`: the number of the line and where it begins.
-pub fn nth(src: &[u8], mut p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<usize> {
+pub fn nth(src: &[u8], p: usize, mut n: u32, line: &mut (u32, usize)) -> Option<usize> {
     let at = |i: usize| unsafe { *src.get_unchecked(i) }; // behind the last token are 128 NUL bytes, and those end it
+    let (mut base, mut prev, mut skip) = (p, 0, 0);
     loop {
-        while CLASS[at(p) as usize] & 8 != 0 { p += 1; if at(p - 1) == b'\n' { *line = (line.0 + 1, p); } }
-        let (c, d) = (at(p), at(p + 1));
-        if n == 0 { return if c == b'/' && (c == d || d == b'*') || c > 127 || c == 0 { None } else { Some(p) }; }
-        n -= 1;
-        if CLASS[c as usize] & 1 != 0 {
-            while CLASS[at(p) as usize] & 1 != 0 { p += 1; }
-            if matches!(at(p), b'"' | b'\'' | b'#' | 128..) || c <= b'9' && matches!(at(p), b'.' | b'+' | b'-') { return None; }
-            continue;
+        let (id, ws, nl) = classify(unsafe { src.as_ptr().add(base) });
+        let mut start = !ws & !(id & (id << 1 | prev)) & !0 << skip;
+        prev = id >> 63; skip = 0;
+        let mut next = base + 64;
+        // A line that begins in here before bit `to`.
+        let mut lines = |to: u32| { let m = nl & ((1u64 << (to & 63)).wrapping_sub(1) | (to > 63) as u64 * !0); if m != 0 { *line = (line.0 + m.count_ones(), base + 64 - m.leading_zeros() as usize); } };
+        while start != 0 {
+            let off = start.trailing_zeros() as usize;
+            let p = base + off;
+            let (c, d) = (at(p), at(p + 1));
+            if n == 0 { if c == b'/' && (c == d || d == b'*') || c > 127 || c == 0 { return None; } lines(off as u32); return Some(p); }
+            n -= 1;
+            start &= start - 1;
+            if id >> off & 1 != 0 {
+                let mut e = p + (!(id >> off)).trailing_zeros() as usize;
+                if e >= base + 64 { e = base + 64; while CLASS[at(e) as usize] & 1 != 0 { e += 1; } }
+                if matches!(at(e), b'"' | b'\'' | b'#' | 128..) || c <= b'9' && matches!(at(e), b'.' | b'+' | b'-') { return None; }
+                continue;
+            }
+            let t = if c < 128 { PUNCT[c as usize] } else { return None };
+            let e = p + if t[0] == 0 { match c {
+                b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'#' | b'$' | b'?' | b'~' => 1,
+                b'!' | b'/' if d != b'*' && (c, d) != (b'/', b'/') || c == b'!' => 1 + (d == b'=') as usize,
+                // Most strings are short and simple.
+                b'"' => { let mut e = p + 1; while at(e) != b'"' { if matches!(at(e), b'\\' | b'\n' | 0) { return None; } e += 1; } e += 1; if CLASS[at(e) as usize] & 1 != 0 || at(e) > 127 { return None; } e - p }
+                _ => return None,
+            } } else { { if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 } } };
+            if e == p + 1 { continue; }
+            if e - base < 64 { start &= !0 << (e - base); } else { (next, prev) = (e, 0); break; }
         }
-        let t = if c < 128 { PUNCT[c as usize] } else { return None };
-        if t[0] == 0 { match c {
-            b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'#' | b'$' | b'?' | b'~' => p += 1,
-            b'!' | b'/' if d != b'*' && (c, d) != (b'/', b'/') || c == b'!' => p += 1 + (d == b'=') as usize,
-            // Most strings are short and simple.
-            b'"' => { p += 1; while at(p) != b'"' { if matches!(at(p), b'\\' | b'\n' | 0) { return None; } p += 1; } p += 1; if CLASS[at(p) as usize] & 1 != 0 || at(p) > 127 { return None; } }
-            _ => return None,
-        } continue; }
-        p += if d == b'=' && t[1] != 0 { 2 } else if d == c && t[2] != 0 { 2 + (at(p + 2) == b'=' && matches!(c, b'<' | b'>' | b'.')) as usize } else if d == b'>' && (c == b'-' || c == b'=') { 2 } else { 1 };
+        lines(64);
+        base = next;
     }
+}
+/// Where the last line up to `p` begins, but not before `s`; and how many end in the at most 128 bytes from `from` on to `p`.
+pub fn line_at(src: &[u8], s: usize, from: usize, p: usize) -> (usize, u32) {
+    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let up_to = |i: usize, n: usize| { let m = nl(i); if n > 63 { m } else { m & ((1 << n) - 1) } };
+    let n = up_to(from, p - from).count_ones() + if p - from > 64 { up_to(from + 64, p - from - 64).count_ones() } else { 0 };
+    let mut e = p;
+    while e >= s + 64 { let m = nl(e - 64); if m != 0 { return (e - m.leading_zeros() as usize, n); } e -= 64; }
+    (src[s..e].iter().rposition(|c| *c == b'\n').map_or(s, |a| s + a + 1), n)
+}
+/// How many lines end before each 128 bytes of `src[s..e]`, and in all of it.
+pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
+    let mut o = Vec::with_capacity((e - s) / 128 + 2);
+    let nl = |i: usize| classify(unsafe { src.as_ptr().add(i) }).2;
+    let (mut n, mut p) = (0, s);
+    while p + 128 <= e { o.push(n); n += nl(p).count_ones() + nl(p + 64).count_ones(); p += 128; }
+    if p < e { o.push(n); n += src[p..e].iter().filter(|c| **c == b'\n').count() as u32; }
+    o.push(n);
+    o
 }
 /// See `Syms::e15`.
 fn unkey(l: &mut [u32], syms: &Syms) {
