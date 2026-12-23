@@ -749,6 +749,7 @@ impl Fx<'_> {
     fn shim_body(&mut self, once: bool, t: Ty) {
         let g = self.g;
         self.reset();
+        if *g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, ps, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
@@ -856,6 +857,7 @@ impl Fx<'_> {
     fn meta_body(&mut self, f: u32, t: Ty) {
         let g = self.g;
         self.reset();
+        if *self.g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };

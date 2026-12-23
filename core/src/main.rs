@@ -34,11 +34,11 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
     }
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
-/// `assets`: see `G::assets`.
+/// `assets`: see `G::assets`. `drops`: a method of core was called that gives a value that needs drop, see `names_that_drop`.
 #[derive(Clone)]
-struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String> }
+struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String>, drops: bool }
 fn drive(o: &opts::Opts) -> i32 {
-    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None, assets: vec![] }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
+    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None, assets: vec![], drops: false }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
 }
 fn run(mut j: Job) -> i32 {
     loop {
@@ -46,10 +46,13 @@ fn run(mut j: Job) -> i32 {
         let l = std::mem::take(&mut *load::WANTED.lock().unwrap());
         // Each go knows more, so there is an end.
         if r != AGAIN { return r; }
+        j.drops |= DROPS.swap(false, Relaxed);
         j.assets.extend(l);
     }
 }
-/// What `compile` returns if bodies needed files that were not read before.
+/// Did a body turn out to need `Job::drops`?
+pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
 const AGAIN: i32 = -1;
 fn once(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
@@ -68,7 +71,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         if let Ok(m) = image::open(&p, target) { return Ok(m); }
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/vec.rs")).as_bytes())]);
         let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(), rlib: p.to_string(), ..opts::Opts::none(target) };
-        if run(Job { o: &o, base: None, externs: vec![], given: Some(given), assets: vec![] }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
+        if run(Job { o: &o, base: None, externs: vec![], given: Some(given), assets: vec![], drops: false }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
     }
     Err("cannot write the image of the library".into())
 }
@@ -114,7 +117,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
             if found.is_some() { break; }
             let (input, given) = m.sources();
             let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), libs: c.libs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
-            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given), assets: vec![] }) == 0 { found = good(&p); }
+            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given), assets: vec![], drops: false }) == 0 { found = good(&p); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
@@ -405,7 +408,7 @@ fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
-fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
+fn compile<C: Gen>(Job { o, base, externs, given, assets, drops }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
     let t0 = Instant::now();
@@ -433,7 +436,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), galloc: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
@@ -498,7 +501,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
     mark!("collect");
-    let again = || !load::WANTED.lock().unwrap().is_empty();
+    let again = || DROPS.load(Relaxed) || !load::WANTED.lock().unwrap().is_empty();
     let r = guard(|| signatures(g, threads, o.lib));
     if again() { return AGAIN; }
     if let Err(e) = r { report(g, &e); return 1; }
@@ -510,6 +513,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
             let files = g.files.list(g.base.cuts);
             let c = g.crates.get_mut().last_mut().unwrap();
             c.id = crate_id(g, c, &files);
+            if g.core.0 == *g.root { names_that_drop(g); }
             lib = image::save(g, base.as_ref(), threads);
         }) { report(g, &e); return 1; }
         mark!("image");
@@ -895,6 +899,53 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
+/// Marks the names of core through which one gets at types that need drop: of these, and of fns and constants that have such a type somewhere in their
+/// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `DROPM`, and count when one is called, see `Fx::leads`.
+fn names_that_drop(g: &'static G) {
+    fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
+        let t = if mods(t) != 0 { t & glob::BASE } else { t };
+        if t == NONE || t < t::NPRIM { return false; }
+        let any = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize).iter().any(|t| within(g, own, items, *t));
+        match g.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => own[a as usize],
+            Tk::App(a, s, n) => own[a as usize] || any(s, n),
+            Tk::Tuple(s, n) => any(s, n),
+            Tk::Proj(i, e) => items[i as usize] || within(g, own, items, e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => within(g, own, items, e),
+            _ => false,
+        }
+    }
+    let (mut own, mut items) = (vec![false; g.adts.len()], vec![false; g.atys.len()]);
+    for a in g.noisy.lock().unwrap().iter() { own[*a as usize] = true; }
+    if g.lang[La::BOX as usize] != 0 { own[g.lang[La::BOX as usize] as usize] = true; }
+    loop {
+        let mut more = false;
+        for i in 0..g.adts.len() {
+            let a = &g.adts[i];
+            if !own[i] && a.state == 2 && a.name != 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| within(g, &own, &items, f.ty)) { own[i] = true; more = true; }
+        }
+        for m in g.timpls.slice(0, g.timpls.len()) {
+            let t = &g.traits[m.tr as usize];
+            if m.neg || t.nt == 0 || g.trargs(m.tr, &m.args).iter().any(|t| within(g, &own, &items, *t)) { continue; }
+            for (k, v) in g.iitems.slice((m.items + t.nf + t.nc) as usize, t.nt as usize).iter().enumerate() {
+                let i = t.t0 as usize + k;
+                if *v != 0 && !items[i] && within(g, &own, &items, *v - 1) { items[i] = true; more = true; }
+            }
+        }
+        if !more { break; }
+    }
+    let show = std::env::var("DERUST_DROPS").is_ok();
+    let mark = |n: u32, what: &str, bit: u8| { if show { eprintln!("{what} {}", g.name(n)); } g.mark(n, bit); };
+    for i in 0..g.adts.len() { if own[i] && !g.modules[g.adts[i].module as usize].block { mark(g.adts[i].name, "type", glob::DROPS); } }
+    for i in 0..g.consts.len() { if within(g, &own, &items, g.consts[i].ty) { mark(g.consts[i].name, "const", glob::DROPS); } }
+    for i in 0..g.fns.len() {
+        let f = &g.fns[i];
+        if f.tr & IMPLF != 0 || within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block { continue; }
+        if g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| within(g, &own, &items, *t)) { let of = f.tr != 0 || f.self_ty != NONE; mark(f.name, if of { "method" } else { "fn" }, if of { glob::DROPM } else { glob::DROPS }); }
+    }
+    // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
+    for n in ["vec", "format", "drop_in_place", "ToOwned"] { if let Some(n) = g.syms.find(n) { mark(n, "", glob::DROPS); } }
+}
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
@@ -903,7 +954,7 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
-    if !im.inert { *g.dr.get_mut() = true; }
+    if !im.inert { *g.dr.get_mut() = true; *g.mayd.get_mut() = true; if g.core.0 == *g.root { g.noisy.lock().unwrap().push(a); } }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
@@ -1225,7 +1276,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
             fx.wf_bounds(t.b0, t.nb, t.tok - 1);
             for x in g.atys.slice(t.t0 as usize, t.nt as usize) {
                 // One that stands for `impl Trait` in a fn names the parameters of that.
-                if x.name == lex::s::IMPL { let f = &g.fns[g.fn_around(t, x) as usize]; fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); }
+                if let Some(f) = Some(x.name).filter(|n| *n == lex::s::IMPL).and_then(|_| g.fn_around(t, x)) { let f = &g.fns[f as usize]; fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); }
                 fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize)); fx.wf_bounds(x.b0, x.nb, x.tok - 1);
             }
         }
@@ -1243,7 +1294,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
             if g.atys[it as usize].np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); fx.gat_impl(i as u32, &m, it); }
             if *v == 0 { continue; } // inherited, or not needed
             let x = &g.atys[it as usize];
-            let own = if x.name == lex::s::IMPL { g.iitems[(m.items + g.fn_around(&t, x) - t.f0) as usize] } else { 0 };
+            let own = if x.name == lex::s::IMPL { g.fn_around(&t, x).map_or(0, |f| g.iitems[(m.items + f - t.f0) as usize]) } else { 0 };
             if own != 0 { let f = &g.fns[di(own)]; fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); }
             let t = fx.nz(*v - 1); fx.wf(t, m.tok);
             if own != 0 || x.np != 0 { fx.enter_wf(m.b0, m.nb, None, m.tok); }
@@ -1352,9 +1403,9 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
     // What core has to drop only matters to those who use it.
-    if g.core.0 != 0 && g.core.0 != *g.root && g.syms.occurs("Box") { *g.dr.get_mut() = true; }
+    if !g.syms.drops.lock().unwrap().is_empty() { *g.mayd.get_mut() = true; }
     if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
-    let tr = tr || *g.dr || *g.hc;
+    let tr = tr || *g.mayd || *g.hc;
     *g.ready.get_mut() = 1;
     if tr {
         for (i, im) in impls.iter().enumerate() { if im.for_tok != 0 { fx.lf = 0; impl_types(g, &mut fx, im, im.id as usize); if fx.lf != 0 { g.note_life(0, i); } } }
@@ -1407,7 +1458,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     if g.packed.load(Relaxed) { for a in g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize) { if a.repr & attr::PACKED != 0 && a.tail != t::UNIT { packed_tail(g, a); } } }
     // For core alone it is hardly ever needed; an alias of another crate may hide one.
     if tr { well_formed(g, &mut fx, *g.adtb && (g.wfs.load(Relaxed) || g.crates.len() > 2)); }
-    if *g.dr { drop_bounds(g, &mut fx); }
+    if *g.mayd { drop_bounds(g, &mut fx); }
     if g.lang[La::COERCE as usize] != 0 { coercions(g, &mut fx); }
     copy_fields(g, &mut fx);
     if g.unions.load(Relaxed) { unions(g, &mut fx); }

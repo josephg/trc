@@ -74,11 +74,11 @@ pub mod boxed {
     impl Default for Box<str> { fn default() -> Self { Box::from("") } }
     impl<T: Clone, A: AllocatorClone> Clone for Box<T, A> { fn clone(&self) -> Self { Box::new_in((**self).clone(), self.1.clone()) } fn clone_from(&mut self, source: &Self) { (**self).clone_from(&**source); } }
     impl<T: Clone, A: AllocatorClone> Clone for Box<[T], A> {
-        fn clone(&self) -> Self { copied(&**self, self.1.clone()) }
+        fn clone(&self) -> Self { copy_in(&**self, self.1.clone()) }
         fn clone_from(&mut self, source: &Self) { if self.len() == source.len() { let mut i = 0; while i < source.len() { self[i].clone_from(&source[i]); i += 1; } } else { *self = source.clone(); } }
     }
     impl Clone for Box<str> { fn clone(&self) -> Self { Box::from(&**self) } }
-    fn copied<T: Clone, A: Allocator>(s: &[T], alloc: A) -> Box<[T], A> {
+    fn copy_in<T: Clone, A: Allocator>(s: &[T], alloc: A) -> Box<[T], A> {
         /// What there is so far, if a `clone` panics.
         struct Part<'a, T, A: Allocator> { to: &'a mut Box<[MaybeUninit<T>], A>, n: usize }
         impl<T, A: Allocator> Drop for Part<'_, T, A> { fn drop(&mut self) { let mut i = 0; while i < self.n { unsafe { self.to[i].assume_init_drop(); } i += 1; } } }
@@ -97,8 +97,8 @@ pub mod boxed {
     impl<T: ?Sized, A: Allocator> crate::fmt::Debug for Box<T, A> {}
     impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
     impl<T: ?Sized, A: StaticAllocator> From<Box<T, A>> for Pin<Box<T, A>> { fn from(boxed: Box<T, A>) -> Self { Box::into_pin(boxed) } }
-    impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { copied(s, Global) } }
-    impl<T: Clone> From<&mut [T]> for Box<[T]> { fn from(s: &mut [T]) -> Self { copied(s, Global) } }
+    impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { copy_in(s, Global) } }
+    impl<T: Clone> From<&mut [T]> for Box<[T]> { fn from(s: &mut [T]) -> Self { copy_in(s, Global) } }
     impl From<&str> for Box<str> { fn from(s: &str) -> Self { let b: Box<[u8]> = Box::from(s.as_bytes()); unsafe { from_boxed_utf8_unchecked(b) } } }
     impl From<&mut str> for Box<str> { fn from(s: &mut str) -> Self { Self::from(&*s) } }
     impl<A: Allocator> From<Box<str, A>> for Box<[u8], A> { fn from(s: Box<str, A>) -> Self { let (p, a) = Box::into_raw_with_allocator(s); unsafe { Box::from_raw_in(p as *mut [u8], a) } } }

@@ -482,7 +482,7 @@ def run(cmd, timeout=None):
     """Output and CPU time are limited: some programs never end."""
     with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
         r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout)
-        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: raise subprocess.TimeoutExpired(cmd, 20)
+        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: o.seek(0); raise subprocess.TimeoutExpired(cmd, 20, o.read(1 << 20))
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
@@ -500,9 +500,14 @@ def one(a, seed):
         m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
-            try: x, y = run(a.ref + [b + '.ref'], timeout=20), run(a.run + [b + '.out'], timeout=20); res = ('ok', '') if same(a, (x.returncode, x.stdout), (y.returncode, y.stdout)) else ('DIFF', '')
-            except subprocess.TimeoutExpired as e: res = 'timeout', ''
-    if res[0] in ('ok', 'rejected') and not a.keep:
+            def end(cmd):
+                try: x = run(cmd, timeout=20); return x.returncode, x.stdout
+                except subprocess.TimeoutExpired as e: return None, e.output or b''
+            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'])
+            # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
+            if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if n and x[1][:n] == y[1][:n] else ('DIFF', '')
+            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
+    if res[0] in ('ok', 'rejected', 'endless') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
             if os.path.exists(b + e): os.remove(b + e)
     return seed, res
@@ -521,5 +526,5 @@ if __name__ == '__main__':
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):
             count[k] = count.get(k, 0) + 1
-            if k not in ('ok', 'rejected') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
-    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE')))
+            if k not in ('ok', 'rejected', 'endless') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
+    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE', 'HANG')))

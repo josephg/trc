@@ -191,6 +191,8 @@ pub struct Fx<'g> {
     npool: Vec<clo::Notes>,
     /// Does anything in the crate implement `Drop`? If not, `d` stays empty.
     dr: bool,
+    /// The same of the body as a whole: in some constants `dr` is off.
+    bdr: bool,
     /// Nodes of patterns, see `pat::Pn`; what the next one is part of. Matches to check at the end of the body.
     pn: Vec<pat::Pn>, pfi: u32, chk: Vec<exh::Chk>,
     /// Is any struct packed? Then: the places found in such, with their types, and how much they are aligned at least (log2).
@@ -339,7 +341,7 @@ impl<'g> Fx<'g> {
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
             rewide: false, late: vec![], incl: false, vbase: 0, fast: 0, notes: Default::default(),
-            scratch: Default::default(), npool: vec![], dr: false, d: Default::default(), pclos: vec![],
+            scratch: Default::default(), npool: vec![], dr: false, bdr: false, d: Default::default(), pclos: vec![],
             pool: vec![], later: vec![], divs: vec![], cinit: Unit, psc: vec![], half: false, pty: NONE,
             targs: vec![], rdst: ND, gret: NOREF, opent: Default::default(), env: vec![], pending: vec![],
             fuel: 0, plain: false, tq: vec![], sigb: vec![], sigf: vec![] }
@@ -368,6 +370,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn around(&self, mut m: u32, sym: u32, ns: usize) -> Def {
         while self.g.modules[m as usize].block { m = self.g.modules[m as usize].parent; let r = self.lookup(m, sym, ns); if r != 0 { return r; } }
+        if ns == 0 && self.g.crates.len() > 2 { let r = self.g.other_crate(m, sym); if r != 0 { return r; } }
         if *self.g.prel != 0 { self.lookup(*self.g.prel, sym, ns) } else { 0 }
     }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
@@ -448,11 +451,13 @@ impl<'g> Fx<'g> {
     fn untrait(&mut self) { self.unscope(); (self.used, self.spec, self.coh, self.missed, self.projd, self.scand) = (false, false, false, 0, 0, 0); self.env.clear(); self.seenp.clear(); self.goals.clear(); self.proofs.clear(); self.waits = 0; self.binds.clear(); self.pending.clear(); self.tq.clear(); }
     fn unscope(&mut self) { (self.own, self.trown, self.kb, self.pl, self.wh, self.supq) = (NONE, NONE, (0, 0), 0, 0, 0); }
     pub fn reset(&mut self) {
-        self.dr = *self.g.dr;
+        // Bodies of core may have used `d` before one of a crate that does not.
+        let used = std::mem::replace(&mut self.bdr, *self.g.mayd);
+        self.dr = self.bdr;
         self.opqs = false; self.hid.clear(); self.hidt.clear();
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
-        self.d.el.0 = NOREF; if self.dr { self.reset_drops(); }
+        self.d.el.0 = NOREF; if self.dr || used { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.cut = (0, NOREF); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.reps.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
@@ -703,7 +708,11 @@ impl<'g> Fx<'g> {
     }
     fn newlt(&mut self, l: Lt) -> Ty { self.lt.push(l); LOCAL | (self.lt.len() as u32 - 1) }
     fn mkfnptr(&mut self, e: Ty) -> Ty { let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::FnPtr(e)) } else { self.newlt(Lt::FnPtr(e)) } }
-    fn mkfndef(&mut self, f: u32, e: Ty) -> Ty { let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::FnDef(f, e)) } else { self.newlt(Lt::FnDef(f, e)) } }
+    /// Fn `f` of core is used. If it gives values that need drop, and nothing in this crate looked like that before, all begins again, see `names_that_drop`.
+    fn leads(&self, f: usize) {
+        if !self.bdr && self.g.patsym.raw_get(self.g.fns[f].name) & DROPM != 0 { crate::DROPS.store(true, std::sync::atomic::Ordering::Relaxed); fail(self.p, "drops"); }
+    }
+    fn mkfndef(&mut self, f: u32, e: Ty) -> Ty { if f < self.g.base.fns { self.leads(f as usize); } let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::FnDef(f, e)) } else { self.newlt(Lt::FnDef(f, e)) } }
     fn mkslice(&mut self, e: Ty) -> Ty { let e = self.norm(e, false); if e & LOCAL == 0 { self.intern(Tk::Slice(e)) } else { self.newlt(Lt::Slice(e)) } }
     // ---- traits
     /// Trait reference with the arguments at `ltl[gv..]`, see `Bound::args`.
@@ -1625,7 +1634,7 @@ impl<'g> Fx<'g> {
             let x = g.atys[it as usize];
             let (e, s) = (self.env.len(), self.seenp.len());
             if g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] == 0 && g.skips(im, t.nf + t.nc + it - t.t0) { continue; }
-            if x.name == s::IMPL { let f = g.iitems[(im.items + g.fn_around(&t, &x) - t.f0) as usize]; if f != 0 { let f = &g.fns[di(f)]; self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); } }
+            if x.name == s::IMPL { let f = g.fn_around(&t, &x).map_or(0, |f| g.iitems[(im.items + f - t.f0) as usize]); if f != 0 { let f = &g.fns[di(f)]; self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize)); } }
             let l = if x.np | x.nw != 0 || x.gt != 0 || x.sized || says { self.gat_impl(id, im, it) } else { g.trargs(im.tr, &im.args).to_vec() };
             for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { self.prove_item(b.tr, g.subst(b.args, &l), im, it); }
             if x.np != 0 { self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1); }
@@ -3120,6 +3129,7 @@ impl<'g> Fx<'g> {
     /// `gv`: the callee's type arguments in `ltl`, if it is generic.
     fn call(&mut self, f: usize, base: usize, skip: u32, dst: Dst, gv: u32, want: Ty) -> E {
         let g = self.g;
+        if f < g.base.fns as usize { self.leads(f); }
         let fun = &g.fns[f];
         let ret = if fun.np != 0 || fun.opaques != 0 { self.inst(fun.ret, gv) } else { fun.ret };
         let ns = std::mem::replace(&mut self.nostruct, false);
@@ -4263,7 +4273,7 @@ impl<'g> Fx<'g> {
                 if !anew && cnt > 1 && self.sh(el) >= t::NPRIM { if Self::ln_open(cnt) || self.norm(el, false) & LOCAL != 0 { self.reps.push((cnt, el, e0)); } else { self.oblige(COPY, el, e0); } }
                 let val = match e.v() { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v() != Unit { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
-                if self.dr && cnt == 0 { self.drop_unused(e.typed(el)); }
+                if self.dr && cnt == 0 && !anew { self.drop_unused(e.typed(el)); }
                 n = cnt;
                 break;
             }
@@ -5444,6 +5454,7 @@ impl<'g> Fx<'g> {
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf);
         self.gener = fun.np != 0;
         self.cur = f as u32;
+        if f < g.base.fns as usize { self.drops_on(); }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
         if fun.np != 0 && !fun.derived() { self.module = fun.module; self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); if fun.anon { for i in self.psc.len() as u32..fun.np as u32 { self.psc.push((opaque::NONAME, t::PARAM0 + i, 0)); } } }
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(fun); } self.assume_fn(fun); }
