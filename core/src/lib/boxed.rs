@@ -94,7 +94,10 @@ pub mod boxed {
     impl<T: ?Sized + Eq, A: Allocator> Eq for Box<T, A> {}
     impl<T: ?Sized + Hash, A: Allocator> Hash for Box<T, A> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state); } }
     impl<T: ?Sized + Hasher, A: Allocator> Hasher for Box<T, A> { fn finish(&self) -> u64 { (**self).finish() } fn write(&mut self, bytes: &[u8]) { (**self).write(bytes) } }
-    impl<T: ?Sized, A: Allocator> crate::fmt::Debug for Box<T, A> {}
+    use crate::fmt;
+    impl<T: fmt::Debug + ?Sized, A: Allocator> fmt::Debug for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, f) } }
+    impl<T: fmt::Display + ?Sized, A: Allocator> fmt::Display for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&**self, f) } }
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let ptr: *const T = &**self; fmt::Pointer::fmt(&ptr, f) } }
     impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
     impl<T: ?Sized, A: StaticAllocator> From<Box<T, A>> for Pin<Box<T, A>> { fn from(boxed: Box<T, A>) -> Self { Box::into_pin(boxed) } }
     impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { copied(s, Global) } }

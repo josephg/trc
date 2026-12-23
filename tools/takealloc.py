@@ -151,7 +151,29 @@ if not FMT: b=b.replace(' + ToOwned<Owned: fmt::Debug>',' + ToOwned')
 s=nouse(rd('slice.rs')); s=re.sub(r'#\[deprecated[^\n]*\]\n','',s)
 s='use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, clone::TrivialClone, cmp::Ordering::{self, Less}, iter::Extend, mem::{self, MaybeUninit}, ptr, slice::sort, vec::Vec};\n'+s
 s=s.replace('for (i, b) in s.iter().enumerate().take(slots.len()) {','for (i, b) in s.iter().enumerate() {').replace('vec![]','Vec::new()'); s=fin(s)
+# --- string
+t=nouse(rd('string.rs')); t=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',t); t=re.sub(r'impl Error for[^\n]*\{\}\n','',t)
+t=sub(t,'let additional: Saturating<usize> = slice.iter().map(|x| Saturating(x.len())).sum();\n        self.reserve(additional.0);','let additional = slice.iter().fold(0usize, |n, x| n.saturating_add(x.len()));\n        self.reserve(additional);'); t=sub(t,'len + additional.0','len + additional')
+for n in ('FromCharIterSpec','SpecExtendChars','SpecToString'): t=item(t,f'impl {n} for crate::str::EscapeDefault')
+t=item(t,'impl SpecExtendStr for [&str] {'); t=item(t,'#[inline]\nfn escape_unicode_into'); t=item(t,'impl String {\n    #[inline]\n    fn extend_from_escape_default')
+t='use crate::{alloc::Allocator, ascii, borrow::{Cow, ToOwned}, boxed::Box, collections::TryReserveError, fmt, hash, iter::{from_fn, FusedIterator}, mem::MaybeUninit, ops::{self, Add, AddAssign, Range, RangeBounds}, ptr, slice, str::{self, from_utf8_unchecked_mut, pattern::{Pattern, Utf8Pattern}, CharIndices, Chars, FromStr, Utf8Error}, str_alloc::from_boxed_utf8_unchecked, vec::{self, Vec}};\n'+t; t=fin(t)
+t=sub(t,'chain(crate::iter::once((front, self.len())))','chain(Some((front, self.len())))')
+t=sub(t,'let _ = self.bytes.advance_by(offset);','self.bytes.nth(offset - 1);'); t=sub(t,'let _ = self.bytes.advance_back_by(len - idx);','self.bytes.nth_back(len - idx - 1);')
+t+='''pub fn format(args: fmt::Arguments<'_>) -> String {
+    #[cold]
+    fn format_inner(args: fmt::Arguments<'_>) -> String {
+        let capacity = args.estimated_capacity();
+        let mut output = String::with_capacity(capacity);
+        fmt::Write::write_fmt(&mut output, args).expect("a formatting trait implementation returned an error when the underlying stream did not");
+        output
+    }
+    args.as_str().map_or_else(|| format_inner(args), ToOwned::to_owned)
+}
+'''
+# --- str
+e=nouse(rd('str.rs')); e='use crate::{borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, iter::FusedIterator, mem::{self, MaybeUninit}, ptr, slice::SliceIndex, slice_alloc::{Concat, Join}, str::{self, *, pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher, Utf8Pattern}}, string::String, unicode::conversions, vec::Vec};\n'+e; e=fin(e)
+e=sub(e,'.try_fold(n, usize::checked_add)','.fold(Some(n), |n, x| n?.checked_add(x))'); e=sub(e,'match iter.skip_while(|&c| c.is_case_ignorable()).next() {','let mut iter = iter;\n        match iter.find(|c| !c.is_case_ignorable()) {')
 fix=lambda s: re.sub(r'unsafe (impl<[^{]*?\bDrop\b)',r'\1',s)
 out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.\n'
-out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')
+out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')+mod('string',fix(t),'pub ')+mod('str_alloc',e,'pub(crate) ')
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)

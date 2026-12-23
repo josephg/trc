@@ -26,6 +26,27 @@ pub mod ops {
         "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
+    // Shifts by an integer of another type.
+    macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $($(
+        impl Shl<$r> for $t { type Output = $t; #[inline] fn shl(self, rhs: $r) -> $t { self << rhs } }
+        impl Shr<$r> for $t { type Output = $t; #[inline] fn shr(self, rhs: $r) -> $t { self >> rhs } }
+        impl ShlAssign<$r> for $t { #[inline] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
+        impl ShrAssign<$r> for $t { #[inline] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
+    )*)* } }
+    shifts! {
+        i8 [i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i16 [i8 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i32 [i8 i16 i64 i128 isize u8 u16 u32 u64 u128 usize]
+        i64 [i8 i16 i32 i128 isize u8 u16 u32 u64 u128 usize]
+        i128 [i8 i16 i32 i64 isize u8 u16 u32 u64 u128 usize]
+        isize [i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 usize]
+        u8 [i8 i16 i32 i64 i128 isize u16 u32 u64 u128 usize]
+        u16 [i8 i16 i32 i64 i128 isize u8 u32 u64 u128 usize]
+        u32 [i8 i16 i32 i64 i128 isize u8 u16 u64 u128 usize]
+        u64 [i8 i16 i32 i64 i128 isize u8 u16 u32 u128 usize]
+        u128 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize]
+        usize [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128]
+    }
     // Their methods are not there yet: calls are made by the compiler.
     #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
     #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
@@ -57,12 +78,19 @@ pub mod ops {
     impl<T: ?Sized> Deref for &mut T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> DerefMut for &mut T { #[inline] fn deref_mut(&mut self) -> &mut T { *self } }
 
-    #[lang = "RangeFull"] #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeFull;
-    #[lang = "Range"] #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
-    #[lang = "RangeFrom"] #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct RangeFrom<Idx> { pub start: Idx }
-    #[lang = "RangeTo"] #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeTo<Idx> { pub end: Idx }
-    #[lang = "RangeInclusive"] #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct RangeInclusive<Idx> { pub start: Idx, pub end: Idx, pub exhausted: bool }
-    #[lang = "RangeToInclusive"] #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeToInclusive<Idx> { pub end: Idx }
+    #[lang = "RangeFull"] #[derive(Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeFull;
+    #[lang = "Range"] #[derive(Clone, PartialEq, Eq, Hash)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
+    #[lang = "RangeFrom"] #[derive(Clone, PartialEq, Eq, Hash)] pub struct RangeFrom<Idx> { pub start: Idx }
+    #[lang = "RangeTo"] #[derive(Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeTo<Idx> { pub end: Idx }
+    #[lang = "RangeInclusive"] #[derive(Clone, PartialEq, Eq, Hash)] pub struct RangeInclusive<Idx> { pub start: Idx, pub end: Idx, pub exhausted: bool }
+    #[lang = "RangeToInclusive"] #[derive(Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeToInclusive<Idx> { pub end: Idx }
+    use super::fmt::{Debug, Formatter};
+    impl Debug for RangeFull { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { f.write_str("..") } }
+    impl<Idx: Debug> Debug for Range<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { self.start.fmt(f)?; f.write_str("..")?; self.end.fmt(f) } }
+    impl<Idx: Debug> Debug for RangeFrom<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { self.start.fmt(f)?; f.write_str("..") } }
+    impl<Idx: Debug> Debug for RangeTo<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { f.write_str("..")?; self.end.fmt(f) } }
+    impl<Idx: Debug> Debug for RangeInclusive<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { self.start.fmt(f)?; f.write_str("..=")?; self.end.fmt(f)?; if self.exhausted { f.write_str(" (exhausted)")?; } Ok(()) } }
+    impl<Idx: Debug> Debug for RangeToInclusive<Idx> { fn fmt(&self, f: &mut Formatter<'_>) -> super::fmt::Result { f.write_str("..=")?; self.end.fmt(f) } }
     impl<Idx: PartialOrd> Range<Idx> {
         pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x < self.end }
         pub fn is_empty(&self) -> bool { !(self.start < self.end) }
@@ -187,13 +215,6 @@ pub mod convert {
     widen! { bool => u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize; u8 => u16 u32 u64 u128 usize i16 i32 i64 i128 isize f32 f64; u16 => u32 u64 u128 usize i32 i64 i128 f32 f64; u32 => u64 u128 i64 i128 f64; u64 => u128 i128; i8 => i16 i32 i64 i128 isize f32 f64; i16 => i32 i64 i128 isize f32 f64; i32 => i64 i128 f64; i64 => i128; f32 => f64; }
     macro_rules! bools { ($($t:ty)*) => { $( impl From<bool> for $t { #[inline] fn from(x: bool) -> $t { x as u8 as $t } } )* } }
     bools! { f32 f64 }
-}
-// Only who has it: there is no formatting yet, so it can neither be called nor implemented by hand.
-pub mod fmt {
-    #[lang = "Debug"] pub trait Debug {}
-    macro_rules! debug { ($($t:ty)*) => { $( impl Debug for $t {} )* } }
-    debug! { () i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool char str f32 f64 }
-    impl<T: ?Sized + Debug> Debug for &T {} impl<T: ?Sized + Debug> Debug for &mut T {} impl<T: Debug> Debug for [T] {} impl<T: ?Sized> Debug for *const T {} impl<T: ?Sized> Debug for *mut T {}
 }
 pub mod default {
     #[lang = "Default"] pub const trait Default: Sized { fn default() -> Self; }
@@ -446,6 +467,7 @@ pub mod intrinsics {
     #[rustc_intrinsic] pub unsafe fn atomic_singlethreadfence<const ORD: AtomicOrdering>() { atomic_singlethreadfence::<ORD>() }
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
+    #[rustc_intrinsic] pub const fn type_name<T: ?Sized>() -> &'static str;
     #[rustc_intrinsic] pub const fn needs_drop<T>() -> bool { needs_drop::<T>() }
     // The rest is not of rustc's: an error unless both types have the same size; a value that is not there yet.
     #[rustc_intrinsic] pub const fn same_size<A, B>() { same_size::<A, B>() }
@@ -484,7 +506,6 @@ pub mod marker {
     impl<T: ?Sized> Ord for PhantomData<T> { #[inline] fn cmp(&self, _: &PhantomData<T>) -> super::cmp::Ordering { super::cmp::Ordering::Equal } }
     impl<T: ?Sized> super::hash::Hash for PhantomData<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, _: &mut H) {} }
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
-    impl<T: ?Sized> super::fmt::Debug for PhantomData<T> {}
 }
 pub mod clone { /// Its `clone` copies the bytes: of all that is `Copy`, with us.
     #[rustc_unsafe_specialization_marker] pub trait TrivialClone: Clone {} impl<T: Copy> TrivialClone for T {}
@@ -546,6 +567,11 @@ pub mod mem {
         #[inline] pub const unsafe fn assume_init_ref(&self) -> &T { &*self.as_ptr() }
         #[inline] pub const unsafe fn assume_init_mut(&mut self) -> &mut T { &mut *self.as_mut_ptr() }
     }
+    impl<T> [MaybeUninit<T>] {
+        #[inline] pub const unsafe fn assume_init_ref(&self) -> &[T] { &*(self as *const [MaybeUninit<T>] as *const [T]) }
+        #[inline] pub const unsafe fn assume_init_mut(&mut self) -> &mut [T] { &mut *(self as *mut [MaybeUninit<T>] as *mut [T]) }
+        pub const fn write_copy_of_slice(&mut self, src: &[T]) -> &mut [T] where T: Copy { unsafe { self.copy_from_slice(&*(src as *const [T] as *const [MaybeUninit<T>])); self.assume_init_mut() } }
+    }
 }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
 #[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _>::__of(&mut { $value }) } }
@@ -553,6 +579,8 @@ pub mod mem {
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
     use super::{cmp::Ordering, intrinsics, ops::FnPtr};
+    impl<F: FnPtr> super::fmt::Debug for F { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::pointer_fmt_inner(self.addr(), f) } }
+    impl<F: FnPtr> super::fmt::Pointer for F { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::pointer_fmt_inner(self.addr(), f) } }
     #[inline] pub fn fn_addr_eq<T: FnPtr, U: FnPtr>(f: T, g: U) -> bool { f.addr() == g.addr() }
     #[inline] pub const fn null<T>() -> *const T { 0 as *const T }
     #[inline] pub const fn null_mut<T>() -> *mut T { 0 as *mut T }
@@ -662,7 +690,9 @@ pub mod ptr {
     impl<T: ?Sized> PartialOrd for NonNull<T> { #[inline] fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self.pointer.partial_cmp(&o.pointer) } }
     impl<T: ?Sized> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
     impl<T: ?Sized> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
-    impl<T: ?Sized> super::fmt::Debug for NonNull<T> {}
+    impl<T: ?Sized> super::fmt::Debug for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
+    impl<T: ?Sized> super::fmt::Pointer for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
+    impl<T> NonNull<T> { #[inline] pub const fn cast_array<const N: usize>(self) -> NonNull<[T; N]> { self.cast() } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
@@ -700,6 +730,14 @@ pub mod ptr {
     impl<T: ?Sized> From<&T> for NonNull<T> { #[inline] fn from(r: &T) -> Self { NonNull::from_ref(r) } }
 }
 pub mod panic {
+    /// Of a call of `panic!` and the like. There is no `Location::caller` yet.
+    #[lang = "Location"] #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)] pub struct Location<'a> { file: &'a str, line: u32, col: u32 }
+    impl<'a> Location<'a> {
+        pub const fn file(&self) -> &'a str { self.file } pub const fn line(&self) -> u32 { self.line } pub const fn column(&self) -> u32 { self.col }
+        /// All panics with a message come here, before they stop the program. Only with `--panic-messages`.
+        #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>, at: &'static Location<'static>) { super::stdio::_eprint(format_args!("\nthread 'main' panicked at {at}:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n")); }
+    }
+    impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
         use crate::{cell::UnsafeCell, ops::{Deref, DerefMut}, ptr::NonNull};
@@ -750,7 +788,6 @@ pub mod cell {
     impl<T: Copy + Eq> Eq for Cell<T> {}
     impl<T: Copy + PartialOrd> PartialOrd for Cell<T> { fn partial_cmp(&self, o: &Self) -> Option<super::cmp::Ordering> { self.get().partial_cmp(&o.get()) } }
     impl<T: Copy + Ord> Ord for Cell<T> { fn cmp(&self, o: &Self) -> super::cmp::Ordering { self.get().cmp(&o.get()) } }
-    impl<T: Copy + super::fmt::Debug> super::fmt::Debug for Cell<T> {}
     impl<T> From<T> for Cell<T> { fn from(t: T) -> Self { Cell::new(t) } }
 }
 pub mod pin {
@@ -887,7 +924,7 @@ mod slice_ {
     pub struct Iter<'a, T> { p: *const T, n: usize }
     pub struct IterMut<'a, T> { p: *mut T, n: usize }
     impl<'a, T> Iter<'a, T> { pub const fn as_slice(&self) -> &'a [T] { if self.n == 0 { &[] } else { unsafe { from_raw_parts(self.p, self.n) } } } }
-    impl<'a, T> IterMut<'a, T> { pub fn into_slice(self) -> &'a mut [T] { if self.n == 0 { &mut [] } else { unsafe { from_raw_parts_mut(self.p, self.n) } } } }
+    impl<'a, T> IterMut<'a, T> { pub(crate) fn rest(&self) -> &[T] { unsafe { from_raw_parts(self.p, self.n) } } pub fn into_slice(self) -> &'a mut [T] { if self.n == 0 { &mut [] } else { unsafe { from_raw_parts_mut(self.p, self.n) } } } }
     impl<'a, T> Clone for Iter<'a, T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n } } }
     impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T;
         #[inline] fn next(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&*p) } } }
@@ -903,6 +940,7 @@ mod slice_ {
     impl<'a, T> IntoIterator for &'a mut [T] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
 }
 pub mod iter {
+    use super::fmt::Debug;
     /// Those that go on giving `None`.
     pub trait FusedIterator: Iterator {}
     #[lang = "iterator"] pub const trait Iterator {
@@ -975,6 +1013,9 @@ pub mod iter {
     pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); fn extend_one(&mut self, item: A) { self.extend(Some(item)); } fn extend_reserve(&mut self, additional: usize) { let _ = additional; } unsafe fn extend_one_unchecked(&mut self, item: A) where Self: Sized { self.extend_one(item); } }
     pub struct RepeatWith<F> { repeater: F }
     pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> { RepeatWith { repeater } }
+    #[derive(Clone)] pub struct FromFn<F>(F);
+    #[inline] pub fn from_fn<T, F: FnMut() -> Option<T>>(f: F) -> FromFn<F> { FromFn(f) }
+    impl<T, F: FnMut() -> Option<T>> Iterator for FromFn<F> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { (self.0)() } }
     impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { Some((self.repeater)()) } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } }
     /// Its `size_hint` is exact, or there are more than `usize::MAX`.
     #[unsafe(rustc_allow_lifetime_dependent_specialization)] pub unsafe trait TrustedLen: Iterator {}
@@ -1021,6 +1062,11 @@ pub mod iter {
         #[inline] fn nth(&mut self, n: usize) -> Option<A> { if self.exhausted || !(self.start <= self.end) { return None; } if n <= self.start.gap(self.end).unwrap_or(usize::MAX) { self.start = self.start.on(n); return self.next(); } self.start = self.end; self.exhausted = true; None }
         #[inline] fn next(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { self.exhausted = true; if x == self.end { Some(x) } else { None } } } }
     impl<A: Step> DoubleEndedIterator for super::ops::RangeInclusive<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.end; if self.start < x { self.end = x.down(); Some(x) } else { self.exhausted = true; if x == self.start { Some(x) } else { None } } } }
+    macro_rules! by_iter { ($($T:ident $n:literal)*) => { $( impl<I: Debug, F> Debug for $T<I, F> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { f.debug_struct($n).field("iter", &self.iter).finish() } } )* } }
+    by_iter! { Map "Map" Filter "Filter" FilterMap "FilterMap" }
+    impl<A: Debug, B: Debug> Debug for Zip<A, B> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { f.debug_struct("Zip").field("a", &self.a).field("b", &self.b).finish() } }
+    impl<I: Debug, P> Debug for TakeWhile<I, P> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { f.debug_struct("TakeWhile").field("iter", &self.iter).field("flag", &self.done).finish() } }
+    impl<I: Iterator + Debug> Debug for Peekable<I> where I::Item: Debug { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { f.debug_struct("Peekable").field("iter", &self.iter).field("peeked", &self.peeked).finish() } }
     #[derive(Clone)] pub struct Map<I, F> { pub(crate) iter: I, f: F }
     impl<B, I: Iterator, F: FnMut(I::Item) -> B> Iterator for Map<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { match self.iter.next() { Some(x) => Some((self.f)(x)), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
     impl<B, I: ExactSizeIterator, F: FnMut(I::Item) -> B> ExactSizeIterator for Map<I, F> { #[inline] fn len(&self) -> usize { self.iter.len() } }
@@ -1093,7 +1139,7 @@ pub mod array {
     impl<T: Eq, const N: usize> Eq for [T; N] {}
     impl<T: PartialOrd, const N: usize> PartialOrd for [T; N] { #[inline] fn partial_cmp(&self, o: &[T; N]) -> Option<Ordering> { let a: &[T] = self; let b: &[T] = o; a.partial_cmp(b) } }
     impl<T: Ord, const N: usize> Ord for [T; N] { #[inline] fn cmp(&self, o: &[T; N]) -> Ordering { let a: &[T] = self; a.cmp(o) } }
-    impl<T: Debug, const N: usize> Debug for [T; N] {}
+    impl<T: Debug, const N: usize> Debug for [T; N] { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { Debug::fmt(&self[..], f) } }
     #[derive(Debug, Copy, Clone)] pub struct TryFromSliceError(());
     impl From<super::convert::Infallible> for TryFromSliceError { fn from(x: super::convert::Infallible) -> TryFromSliceError { match x {} } }
     impl<T: Copy, const N: usize> TryFrom<&[T]> for [T; N] { type Error = TryFromSliceError; #[inline] fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> { if slice.len() == N { Ok(unsafe { *(slice.as_ptr() as *const [T; N]) }) } else { Err(TryFromSliceError(())) } } }
@@ -1133,6 +1179,8 @@ pub mod array {
         let mut r = IntoIter { data: unsafe { super::mem::MaybeUninit::uninit().assume_init() }, start: 0, end: 0 };
         let mut i = self.start; while i < self.end { unsafe { (r.at(r.end) as *mut T).write((*self.at(i)).clone()); } r.end += 1; i += 1; }
         r } }
+    impl<T, const N: usize> IntoIter<T, N> { pub fn as_slice(&self) -> &[T] { unsafe { super::slice::from_raw_parts(self.at(self.start), self.end - self.start) } } pub fn as_mut_slice(&mut self) -> &mut [T] { unsafe { super::slice::from_raw_parts_mut(self.at(self.start) as *mut T, self.end - self.start) } } }
+    impl<T: Debug, const N: usize> Debug for IntoIter<T, N> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { f.debug_tuple("IntoIter").field(&self.as_slice()).finish() } }
     #[rustc_drops_only_contents] impl<T, const N: usize> Drop for IntoIter<T, N> { #[inline] fn drop(&mut self) { while let Some(_) = self.next() {} } }
 }
 // Modules of the numbers' names, and what the types themselves have.
@@ -1156,8 +1204,8 @@ macro_rules! floats { ($($t:ident [$($i:tt)*])*) => { $( float! { $t [
     LN_2 0.693147180559945309417232121458176568 LN_10 2.30258509299404568401799145468436421]
     [RADIX u32 = 2; NAN $t = 0.0 / 0.0; INFINITY $t = 1.0 / 0.0; NEG_INFINITY $t = -1.0 / 0.0; $($i)*] } )* } }
 floats! {
-    f32 [MANTISSA_DIGITS u32 = 24; DIGITS u32 = 6; EPSILON f32 = 1.19209290e-07; MIN f32 = -3.40282347e+38; MIN_POSITIVE f32 = 1.17549435e-38; MAX f32 = 3.40282347e+38; MIN_EXP i32 = -125; MAX_EXP i32 = 128; MIN_10_EXP i32 = -37; MAX_10_EXP i32 = 38;]
-    f64 [MANTISSA_DIGITS u32 = 53; DIGITS u32 = 15; EPSILON f64 = 2.2204460492503131e-16; MIN f64 = -1.7976931348623157e+308; MIN_POSITIVE f64 = 2.2250738585072014e-308; MAX f64 = 1.7976931348623157e+308; MIN_EXP i32 = -1021; MAX_EXP i32 = 1024; MIN_10_EXP i32 = -307; MAX_10_EXP i32 = 308;]
+    f32 [SIGN_MASK u32 = 0x8000_0000; EXPONENT_MASK u32 = 0x7f80_0000; MANTISSA_MASK u32 = 0x007f_ffff; MANTISSA_DIGITS u32 = 24; DIGITS u32 = 6; EPSILON f32 = 1.19209290e-07; MIN f32 = -3.40282347e+38; MIN_POSITIVE f32 = 1.17549435e-38; MAX f32 = 3.40282347e+38; MIN_EXP i32 = -125; MAX_EXP i32 = 128; MIN_10_EXP i32 = -37; MAX_10_EXP i32 = 38;]
+    f64 [SIGN_MASK u64 = 0x8000_0000_0000_0000; EXPONENT_MASK u64 = 0x7ff0_0000_0000_0000; MANTISSA_MASK u64 = 0x000f_ffff_ffff_ffff; MANTISSA_DIGITS u32 = 53; DIGITS u32 = 15; EPSILON f64 = 2.2204460492503131e-16; MIN f64 = -1.7976931348623157e+308; MIN_POSITIVE f64 = 2.2250738585072014e-308; MAX f64 = 1.7976931348623157e+308; MIN_EXP i32 = -1021; MAX_EXP i32 = 1024; MIN_10_EXP i32 = -307; MAX_10_EXP i32 = 308;]
 }
 /// Functions on floats that the target has in its libm, or that are in here where it has none.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1172,8 +1220,10 @@ mod cmath {
 mod cmath { pub use crate::libm::*; }
 pub mod num {
     pub use crate::nonzero::*;
+    pub(crate) use crate::imp_ as imp;
     use super::{cmp::Ordering, intrinsics, mem::transmute};
-    pub use crate::num_::{IntErrorKind, ParseIntError, TryFromIntError};
+    pub use crate::num_::{IntErrorKind, ParseFloatError, ParseIntError, TryFromIntError};
+    pub(crate) use crate::num_::FloatErrorKind;
     impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
     macro_rules! tries { ($($k:ident: $s:ident => $($d:ident)*;)*) => { $($( impl TryFrom<$s> for $d { type Error = TryFromIntError; #[inline] fn try_from(u: $s) -> Result<$d, TryFromIntError> { tries!(@ $k u $s $d) } } )*)* };
         (@ all $u:ident $s:ident $d:ident) => { Ok($u as $d) };
@@ -1427,7 +1477,7 @@ pub mod sync { pub mod atomic {
             #[inline] pub fn fetch_min(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$min::<$t, { AO::SeqCst }>(self.v.get(), val) } }
         }
         unsafe impl Sync for $A {}
-        impl Default for $A { fn default() -> $A { $A::new(0) } } impl From<$t> for $A { fn from(v: $t) -> $A { $A::new(v) } } impl super::super::fmt::Debug for $A {}
+        impl Default for $A { fn default() -> $A { $A::new(0) } } impl From<$t> for $A { fn from(v: $t) -> $A { $A::new(v) } } impl super::super::fmt::Debug for $A { fn fmt(&self, f: &mut super::super::fmt::Formatter<'_>) -> super::super::fmt::Result { super::super::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f) } }
     )* } }
     ints! { AtomicI8 i8 1 i8_ atomic_max atomic_min AtomicU8 u8 1 u8_ atomic_umax atomic_umin AtomicI16 i16 2 i16_ atomic_max atomic_min AtomicU16 u16 2 u16_ atomic_umax atomic_umin
         AtomicI32 i32 4 i32_ atomic_max atomic_min AtomicU32 u32 4 u32_ atomic_umax atomic_umin AtomicI64 i64 8 i64_ atomic_max atomic_min AtomicU64 u64 8 u64_ atomic_umax atomic_umin }
@@ -1448,7 +1498,7 @@ pub mod sync { pub mod atomic {
         #[inline] pub fn fetch_not(&self, order: Ordering) -> bool { self.fetch_xor(true, order) }
     }
     unsafe impl Sync for AtomicBool {}
-    impl Default for AtomicBool { fn default() -> AtomicBool { AtomicBool::new(false) } } impl From<bool> for AtomicBool { fn from(v: bool) -> AtomicBool { AtomicBool::new(v) } } impl super::super::fmt::Debug for AtomicBool {}
+    impl Default for AtomicBool { fn default() -> AtomicBool { AtomicBool::new(false) } } impl From<bool> for AtomicBool { fn from(v: bool) -> AtomicBool { AtomicBool::new(v) } } impl super::super::fmt::Debug for AtomicBool { fn fmt(&self, f: &mut super::super::fmt::Formatter<'_>) -> super::super::fmt::Result { super::super::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f) } }
     #[repr(transparent)] pub struct AtomicPtr<T> { v: UnsafeCell<*mut T> }
     impl<T> AtomicPtr<T> {
         common! { *mut T, usize }
@@ -1467,7 +1517,7 @@ pub mod sync { pub mod atomic {
         #[inline] pub fn fetch_xor(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_xor(val, order) as *mut T }
     }
     unsafe impl<T> Send for AtomicPtr<T> {} unsafe impl<T> Sync for AtomicPtr<T> {}
-    impl<T> Default for AtomicPtr<T> { fn default() -> AtomicPtr<T> { AtomicPtr::null() } } impl<T> From<*mut T> for AtomicPtr<T> { fn from(p: *mut T) -> AtomicPtr<T> { AtomicPtr::new(p) } } impl<T> super::super::fmt::Debug for AtomicPtr<T> {}
+    impl<T> Default for AtomicPtr<T> { fn default() -> AtomicPtr<T> { AtomicPtr::null() } } impl<T> From<*mut T> for AtomicPtr<T> { fn from(p: *mut T) -> AtomicPtr<T> { AtomicPtr::new(p) } } impl<T> super::super::fmt::Debug for AtomicPtr<T> { fn fmt(&self, f: &mut super::super::fmt::Formatter<'_>) -> super::super::fmt::Result { super::super::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f) } }
 } }
 mod tuple {
     use super::{cmp::Ordering::{self, Equal}, default::Default, fmt::Debug, hash::{Hash, Hasher}};
@@ -1481,15 +1531,90 @@ mod tuple {
             impl<$($T: Ord),*> Ord for ($($T,)*) { #[inline] fn cmp(&self, o: &Self) -> Ordering { $(match self.$i.cmp(&o.$i) { Equal => {} x => return x })* Equal } }
             impl<$($T: Default),*> Default for ($($T,)*) { #[inline] fn default() -> Self { ($($T::default(),)*) } }
             impl<$($T: Hash),*> Hash for ($($T,)*) { #[inline] fn hash<S: Hasher>(&self, state: &mut S) { $( self.$i.hash(state); )* } }
-            impl<$($T: Debug),*> Debug for ($($T,)*) {}
         }
     }
     tuples! { [] A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11 }
 }
 // The one of a crate is that of its edition.
+pub mod any {
+    pub const fn type_name<T: ?Sized>() -> &'static str { super::intrinsics::type_name::<T>() }
+    pub const fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str { type_name::<T>() }
+}
+// Of `std`.
+pub mod process {
+    #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
+    #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
+    pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] panic!() }
+    pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] panic!() }
+    #[lang = "ExitCode"] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct ExitCode(u8);
+    impl ExitCode {
+        pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);
+        /// What is left to do after a `main` with a result.
+        fn end<T: Termination>(x: T) { let c = x.report(); if c.0 != 0 { exit(c.0 as i32) } }
+    }
+    impl From<u8> for ExitCode { fn from(code: u8) -> Self { ExitCode(code) } }
+    #[lang = "termination"] pub trait Termination { fn report(self) -> ExitCode; }
+    impl Termination for () { fn report(self) -> ExitCode { ExitCode::SUCCESS } }
+    impl Termination for ! { fn report(self) -> ExitCode { self } }
+    impl Termination for ExitCode { fn report(self) -> ExitCode { self } }
+    impl<T: Termination, E: super::fmt::Debug> Termination for Result<T, E> { fn report(self) -> ExitCode { match self { Ok(val) => val.report(), Err(err) => { eprintln!("Error: {err:?}"); ExitCode::FAILURE } } } }
+}
+// What `print!` and `eprint!` call, until there is `std::io`: standard output is line buffered, also if it is a pipe, and standard error is not buffered.
+#[doc(hidden)]
+pub mod stdio {
+    use super::fmt::{self, Arguments, Write};
+    #[cfg(any(unix, target_os = "wasi"))]
+    mod sys {
+        unsafe extern "C" { fn write(fd: i32, p: *const u8, n: usize) -> isize; fn __cxa_atexit(f: extern "C" fn(*mut u8), p: *mut u8, d: *mut u8) -> i32; }
+        #[cfg(unix)] unsafe extern "C" { #[cfg_attr(target_os = "linux", link_name = "__errno_location")] #[cfg_attr(any(target_vendor = "apple", target_os = "freebsd"), link_name = "__error")] fn errno() -> *mut i32; fn signal(n: i32, f: usize) -> usize; }
+        /// All of it, or false. Who has closed the file wants nothing of it.
+        pub fn put(fd: i32, mut s: &[u8]) -> bool {
+            while !s.is_empty() {
+                let n = unsafe { write(fd, s.as_ptr(), if s.len() < 0x7fff_f000 { s.len() } else { 0x7fff_f000 }) };
+                if n > 0 { s = &s[n as usize..]; continue; }
+                #[cfg(unix)] if n < 0 { match unsafe { *errno() } { 4 => continue, 9 => return true, _ => {} } }
+                return false;
+            }
+            true
+        }
+        /// `f` is to run at the end of the program: when `main` returns or something calls `exit`. A pipe that nobody reads is an error, not a signal.
+        pub fn at_exit(f: extern "C" fn(*mut u8)) { unsafe { __cxa_atexit(f, 0 as *mut u8, 0 as *mut u8); #[cfg(unix)] signal(13, 1); } }
+    }
+    #[cfg(not(any(unix, target_os = "wasi")))]
+    mod sys { pub fn put(_: i32, _: &[u8]) -> bool { true } pub fn at_exit(_: extern "C" fn(*mut u8)) {} }
+
+    /// Once there are threads, it needs a lock.
+    struct Stdout { n: usize, open: bool, buf: [u8; 1024] }
+    static mut OUT: Stdout = Stdout { n: 0, open: false, buf: [0; 1024] };
+    impl Stdout {
+        fn flush(&mut self) -> bool { let n = self.n; self.n = 0; n == 0 || sys::put(1, &self.buf[..n]) }
+        fn push(&mut self, s: &[u8]) -> bool {
+            if s.len() > 1024 - self.n && !self.flush() { return false; }
+            if s.len() >= 1024 { return sys::put(1, s); }
+            self.buf[self.n..self.n + s.len()].copy_from_slice(s);
+            self.n += s.len();
+            true
+        }
+        /// Up to the last line feed in `s` it is written.
+        fn put(&mut self, s: &[u8]) -> bool {
+            if !self.open { self.open = true; sys::at_exit(end); }
+            let mut i = s.len();
+            while i > 0 && s[i - 1] != b'\n' { i -= 1; }
+            if i == 0 { return (self.n == 0 || self.buf[self.n - 1] != b'\n' || self.flush()) && self.push(s); }
+            if self.n == 0 { sys::put(1, &s[..i]) && self.push(&s[i..]) } else { self.push(&s[..i]) && self.flush() && self.push(&s[i..]) }
+        }
+    }
+    extern "C" fn end(_: *mut u8) { unsafe { (*&raw mut OUT).flush(); } }
+    struct Out;
+    struct Err;
+    impl Write for Out { fn write_str(&mut self, s: &str) -> fmt::Result { unsafe { let o = &raw mut OUT; if (*o).put(s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } } }
+    impl Write for Err { fn write_str(&mut self, s: &str) -> fmt::Result { if sys::put(2, s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } }
+    pub fn _print(args: Arguments<'_>) { if fmt::write(&mut Out, args).is_err() { panic!("failed printing to stdout"); } }
+    pub fn _eprint(args: Arguments<'_>) { if fmt::write(&mut Err, args).is_err() { panic!("failed printing to stderr"); } }
+}
 pub mod prelude {
     pub mod v1 {
-        pub use crate::{borrow::ToOwned, boxed::Box, vec::Vec};
+        pub use crate::{borrow::ToOwned, boxed::Box, string::{String, ToString}, vec::Vec};
         pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
         pub use crate::convert::{AsMut, AsRef, From, Into};
         pub use crate::default::Default;

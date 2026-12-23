@@ -349,6 +349,8 @@ impl G {
         let Some(b) = self.dyn_ref(d, d) else { return true };
         tr != NONE && self.begins(Bound { tr, args: l }, Bound { tr: b.tr, args: self.on_self(t, &self.trargs(b.tr, &b.args)[1..]) })
     }
+    /// What `FNADDR` with a kind that is not 0 is the address of: 1: the vtable of a type for an object, 2: its name.
+    pub fn data_of(&self, kind: u32, t: Ty, depth: u32) -> u32 { if kind == 1 { let (t, o) = self.pair(t); self.vtable(t, o, depth) } else { self.name_obj(t).0 } }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
         let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
