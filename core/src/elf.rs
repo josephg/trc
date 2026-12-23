@@ -54,7 +54,7 @@ fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wr
 
 /// Size of the code that calls `rt_report`: for a panic, and for `panic::locate`.
 const TELL: usize = 384;
-pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     // Position-independent, like what rustc makes. The code always is; only pointers in data need the loader.
     let fnobjs = std::mem::take(&mut o.fnobjs);
     let bsd = g.target.os == "freebsd";
