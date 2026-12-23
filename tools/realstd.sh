@@ -14,7 +14,7 @@ real() { local c=$1; shift; python3 tools/realcore.py "$D" "$rust" --crate $c --
 real core --flags "${opts[*]}"
 real alloc --on "$O/core" --flags "${opts[*]}"
 im=$O/alloc/liballoc x=()
-# `metadata`: a program may have its own crate with the same name.
+# With metadata of their own: a program may use another cfg_if or libc.
 one() { local n=$1 e=$2 f=$3; shift 3; "$D" --library --crate-type lib --crate-name $n -C metadata=std --edition $e --image "$im" "${x[@]}" "${opts[@]}" "$@" $f -o "$O/dep/lib$n" || exit 1; im=$O/dep/lib$n; x+=(--extern "$n=$im"); }
 one cfg_if 2018 "$V"/cfg-if-*/src/lib.rs
 one libc 2021 "$V"/libc-0.2*/src/lib.rs --cfg 'feature="extra_traits"'

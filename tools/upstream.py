@@ -61,6 +61,7 @@ def load(path, name, rev=None):
     if path.endswith('lto/thin-lto-inlines2.rs'): t.skip = 'tests the optimiser'
     return t
 
+def unwinds(): return 'wasm' not in (A.target or '')
 def flags(t):
     """Arguments for derust; sets skip or need."""
     out, i, l = [], 0, t.flags
@@ -78,7 +79,7 @@ def flags(t):
         elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': out.append(x)
         elif x.startswith('--target'): t.skip = 'other targets'
-        elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x): out.append(x)
+        elif re.match(r'-C(overflow-checks|debug-assertions|panic=abort)', x) or x == '-Cpanic=unwind' and unwinds(): out.append(x)
         elif x.startswith('-Cpanic') or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
         elif not FLAG_OK.fullmatch(x): t.skip = 'flag ' + re.split('[=: ]', x)[0]
     # Unlike ours, rustc has assertions and checks off when it optimises.
@@ -334,7 +335,10 @@ def case(path, name, rev):
     t.need = set(); args = flags(t); gates(t, *UN)
     if t.d['aux-bin'] or t.d['aux-codegen-backend']: t.need.add('other crates (aux-build)')
     if t.d['proc-macro']: t.need.add('proc macros')
-    if 'needs-unwind' in t.d: t.need.add('unwinding (catch_unwind, drops after a panic)')
+    # rustc unwinds unless told otherwise; ours has to be told, until that is its default too.
+    if 'needs-unwind' in t.d:
+        if not unwinds(): t.need.add('unwinding (catch_unwind, drops after a panic)')
+        elif not any(x.startswith('-Cpanic') for x in args): args.append('-Cpanic=unwind')
     if t.mode == 'any':
         kind, msg, line, *_ = compile_(t, path, args)
         return t.name, {'ok': 'pass', 'error': 'pass', 'crash': 'wrong-crash', 'hang': 'wrong-hang'}[kind], msg, line, [], t.mode, t.edition

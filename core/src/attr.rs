@@ -46,6 +46,13 @@ const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "c
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
+/// Is the attribute at `p` one of those `#![..]` at the start of the crate?
+#[cold]
+fn on_top(g: &G, p: u32) -> bool {
+    let mut q = g.mac.top.load(Relaxed);
+    while q < p && g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG { q += 3 + (g.tok(q + 2) >> 6); if p < q { return true; } }
+    false
+}
 /// The attribute at `p`, which ends before `end`, and to which something stays that no `cfg` cut out.
 #[cold]
 #[inline(never)]
@@ -97,6 +104,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "link" => link(g, p, end),
         // `opts` has read them.
         "crate_type" | "crate_name" => { value(g, p, end); }
+        // For the crate only where it starts: anywhere else they do nothing, as with rustc, also in what a wrong cut takes for a module.
+        "recursion_limit" | "feature" | "no_std" if !on_top(g, p) => {}
         "recursion_limit" => {
             let v = value(g, p, end);
             match std::str::from_utf8(&str_bytes(g.lit(v), 0)).ok().and_then(|x| x.parse().ok()) { Some(n) => g.mac.limit.store(n, Relaxed), None => fail(p, "`limit` must be a non-negative integer") }

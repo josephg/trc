@@ -232,7 +232,7 @@ pub struct Bound { pub tr: u32, pub args: Ty }
 pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
-pub struct TItem { pub def: Def, pub tr: u32, pub next: u32 }
+pub struct TItem { pub def: Def, pub tr: u32, pub next: u32, pub n: u32 /* how many there are from here on */ }
 /// Memoised `G::select` for concrete types: impl + 1 and its arguments (a tuple).
 /// `Sel::im`: it holds for a `dyn` type because that is what it is.
 pub const VIRT: u32 = u32::MAX;
@@ -329,6 +329,7 @@ pub struct G {
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
+    pub crowds: crate::crowd::Crowds,
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
@@ -356,6 +357,9 @@ pub struct G {
     pub packed: AtomicBool,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
+    /// And std?
+    pub std: AtomicBool,
+    pub unseen: Phase<Unseen>,
     /// Is there a union in this crate?
     pub unions: AtomicBool,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
@@ -566,6 +570,9 @@ pub const HEAD: u32 = 1 << 28;
 pub const SCOPE: u32 = 1 << 29;
 /// `EXT | name` in the root of a crate: what the crate calls another one. `$crate` has a symbol of its own for each crate, defined in module 0.
 pub const EXT: u32 = 1 << 30;
+/// What a crate with `#![no_std]` does not see: the name `std`, and the inherent methods in crates with these roots.
+#[derive(Clone, Copy)]
+pub struct Unseen { pub name: bool, pub alloc: u32, pub std: u32 }
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
@@ -735,6 +742,16 @@ impl G {
     /// Neither a parameter nor a closure occurs in it: the layout can be computed while bodies are checked.
     #[inline]
     pub fn plain(&self, t: Ty) -> bool { self.gp(t & BASE) & 65 == 0 }
+    /// Forgets what the walk of tokens `l` has put into lists: they are lexed again and will be elsewhere.
+    /// Only that walk (`Collect` without `x`) sees a wrong cut. All else it finds is in its `Chunk`s, which are thrown away: names, exports, `#[path]`, the files of `mod x;`.
+    /// Those are read, and `files.late`, `files.dirs`, `vispaths`, `bare`, `exports` are filled, once the cuts are right; `lifes`, `lifeq`, `lates`, `noisy`, `dynuse` come from
+    /// later passes. Flags (`unions`, `packed`, `syms.macs`) may be set for nothing: they only make us look. A file of `mod x;` goes the same way, one out of a macro or of
+    /// `include!` is never cut.
+    #[cold]
+    pub fn unnote(&self, l: std::ops::Range<u32>) {
+        self.dflts.lock().unwrap().retain(|q| !l.contains(q)); self.tests.lock().unwrap().retain(|x| !l.contains(&x.0)); self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
+        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0));
+    }
     /// Does an associated type occur in this (global) type?
     #[inline]
     pub fn hasj(&self, t: Ty) -> bool { self.gp(t & BASE) & 32 != 0 }
@@ -1416,12 +1433,10 @@ impl G {
             };
         }
         [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
-            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
-            while c != 0 {
-                let im = self.timpls[c as usize - 1];
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
+            while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
                 if self.matr(im.args, args, &mut b, im.rlx) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
-                c = im.next;
             }
             false
         })
@@ -1600,15 +1615,13 @@ impl G {
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) || self.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 && self.transmutes(args) || self.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0) { r.im = VIRT; return r; }
         for h in [h, ANY] {
-            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
-            while c != 0 {
-                let im = self.timpls[c as usize - 1];
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
+            while let Some((c, im)) = l.next(self) {
                 if let Some(b) = self.fit(&im, args, depth) {
                     // Of several the one that specializes the others.
                     if r.im != 0 && self.traits[tr as usize].spec & 4 == 0 && !self.descends(c, r.im) && !self.descends(r.im, c) { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
                     if r.im == 0 || self.descends(c, r.im) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); }
                 }
-                c = im.next;
             }
         }
         r
@@ -1763,6 +1776,9 @@ impl G {
     pub fn inner(&self, t: Ty) -> Ty { if t < t::NPRIM || mods(t) != 0 || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].thin != 0) { t } else { self.inner_of(t) } }
     #[inline]
     fn inner_of(&self, t: Ty) -> Ty { match unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).load(Relaxed) } { 0 => self.find_inner(t), x => x - 1 } }
+    /// Is it known that `inner` gives type `t` itself?
+    #[inline]
+    pub fn own_inner(&self, t: Ty) -> bool { unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).load(Relaxed) == t + 1 } }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
         let mut r = t;
@@ -2262,7 +2278,7 @@ impl G {
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
-    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
+    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
     pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }

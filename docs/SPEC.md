@@ -276,7 +276,7 @@ A `macro_rules!` has no say in this: a name is checked as seen from the module i
 `#![cfg(..)]` that is off takes out the module or file it is in; in blocks, impls and the like it is unsupported.
 Attributes stand before items, fields, variants, statements, expressions, arms, elements of lists (arguments, arrays, tuples but for the first element, fields in literals and patterns), parameters and generic parameters.
 `#[cfg]` that is off removes what follows it, but not an expression that is no element of a list. A name that rustc does not know is an error, also after a tool other than `rustfmt clippy diagnostic miri rust_analyzer`. What it does (`attr.rs`):
-- *nothing*: lints, hints, `deprecated`, `must_use`, `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
+- *nothing*: lints, hints, `deprecated`, `must_use`, `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`. On the real std (`--image`, tools/realstd.sh) `no_std` counts: neither the name `std` nor methods of alloc and std on primitive types;
 - `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep; auto traits count neither async blocks nor opaque types as a step, as rustc's next solver does and its old one does not;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
 - `link(name = .., kind = ..)`, and `-l [KIND=]NAME`: dynamic and static libraries and, on macOS, frameworks (docs/design/targets.md, "Other libraries"; not with wasm). `c m pthread dl rt util System` are there anyway; `crate_type`: `bin`, `lib`, `rlib`;
@@ -578,10 +578,11 @@ Each has a name and can be switched alone.
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name. Without it, bodies of the library are made with the whole set, whatever `-O` says, as rustc's are; with it, it counts for them too |
 | `--no-precompiled` | code of the library that its image has ready is not used; the program must be the same, byte for byte (docs/design/precompiled.md). For tests |
+| `-Z crowd-items=N`, `-Z crowd-impls=N` | from how many entries on lists of trait items with one name, and lists of the impls of a trait for one kind of type, are searched sorted (crowd.rs); 64, 0 for all, 4000000000 for none. Programs and errors are the same. For tests and timings; every other `-Z` is read over |
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. On by default, **also with `-O`** (unlike rustc). As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
-| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: arm64 macOS only: `catch_unwind` works and what is due is dropped on the way up, but not in `async` bodies yet; elsewhere an error |
+| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: `catch_unwind` works and what is due is dropped on the way up, on arm64 macOS and x86-64 Linux and FreeBSD (docs/design/unwind.md); an error on wasm |
 
 | Name | Without `-O` | What it does |
 |---|---|---|
@@ -838,7 +839,7 @@ Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `as
   but if `e` moves something out, all goes into the future, and the closure is `FnOnce`. A closure whose future refers to it, or has a `&mut` of its, is `AsyncFn` or `AsyncFnMut`, but of the others only `FnOnce`: called by value, it lives on in the future, and is dropped after the body.
   `AsyncFn(A) -> R`, `AsyncFnMut`, `AsyncFnOnce` hold for anything callable whose result is a `Future<Output = R>`. No `dyn` of them, no impls by hand. Accepted here and not by rustc: `F: AsyncFn()` used as `F: Fn()`, and a `Box<dyn Fn() -> Future>` as `AsyncFn`.
 - **Size.** Not guaranteed by Rust, and ours is not always rustc's. What only one `.await` needs shares its room with what only others need. A captured argument *is* the variable, where rustc makes a second one: `async fn f(x: [u8; 100])` that uses `x`
-  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds; we have no unwinding. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
+  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds, more of them than we do with `-C panic=unwind`. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
   -uninit-locals (3, 3078; ours 2, 3074) fail; `tools/upstream.py` counts both as relevant and not passed, with the status `known-size`.
 
 ## 12. Left out, and why

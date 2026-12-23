@@ -97,6 +97,7 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut bare = false;
     c.o = Piece::new((end - p) as usize / 128);
     if start != MIDDLE {
+        if start == CRATE { g.mac.top.store(p, Relaxed); }
         let r;
         (c.p, r) = inner(g, p);
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
@@ -518,6 +519,7 @@ impl<'g> Collect<'g> {
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
         if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
@@ -701,7 +703,7 @@ impl<'g> Collect<'g> {
             else if self.eat(kw(s::CONST)) { (nm, x) = self.konst(0); self.o.consts[di(x)].tr = id + 1; }
             else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.trait_items(e, id) { c.nobody() }); continue; }
             else { (nm, x) = self.qualified(2); self.o.fns[di(x)].tr |= id + 1 | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::FEAT != 0 { self.o.fns[di(x)].tr |= FEATF; } let q = self.o.fns[di(x)].sig; if self.o.fns[di(x)].tr & ASYNC != 0 { self.ret_type(q, id); } let q = q + (self.g.tok(q) >> 6) + 1; if self.g.tok(q) == k::ARROW { self.rets(q, id); } }
-            self.o.titems.push(TItem { def: x, tr: id, next: nm });
+            self.o.titems.push(TItem { def: x, tr: id, next: nm, n: 0 });
         }
         true
     }
@@ -844,11 +846,13 @@ impl<'g> Collect<'g> {
         let g = self.g;
         // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around it.
         let (mut l, mut open, mut q) = (vec![], vec![], b);
+        // Behind the `#![..]` of a block.
+        let mut inner = NONE;
         while q < end {
             while open.last().is_some_and(|o| o + (g.tok(*o) >> 6) <= q) { open.pop(); }
             let t = g.tok(q);
             let block = open.last().copied().unwrap_or(NONE);
-            if if q == b { exp } else { matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) } && (exp || block != NONE) {
+            if if q == b { exp } else { matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner } && (exp || block != NONE) {
                 let mut a = q;
                 while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a += (g.tok(a + 1) >> 6) + 2; }
                 if g.item_at(a) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
@@ -859,7 +863,7 @@ impl<'g> Collect<'g> {
                 if t >> 6 != s::MACRO_RULES && hot(g, q) { if self.x.is_none() { self.calls.push(q); } else { l.push((block, call_start(g, q), 2)); } }
                 q = call_group(g, q); if opens(g.tok(q)) { q += g.tok(q) >> 6; } q += 1; continue;
             }
-            if t & 63 == k::LC { open.push(q); }
+            if t & 63 == k::LC { open.push(q); while g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q + 3) & 63 == k::LB { q += (g.tok(q + 3) >> 6) + 3; inner = q + 1; } }
             q += 1;
         }
         // Macros that an expansion defines are seen by the calls behind it, which may make items.
@@ -1278,6 +1282,17 @@ pub fn is_final(g: &G, sig: u32) -> bool {
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
     g.tok(q - 1) == kw(s::FINAL)
 }
+/// `#![no_std]`, on the real library: what is of alloc and std is out of reach unless something here names them, or a crate that this one uses has them.
+#[cold]
+fn no_std(g: &G) {
+    let root = |sym| di(g.names.get(0, sym).ty) as u32;
+    let (alloc, std) = (root(s::ALLOC), root(s::STD));
+    if std == 0 || std == g.core.0 || !g.feat(crate::mac::NOSTD) || g.std.load(std::sync::atomic::Ordering::Relaxed) { return; }
+    let n = g.crates.len() - 1;
+    let k = g.crates.iter().position(|c| c.root == std).unwrap();
+    let used = g.crates[k + 1..n].iter().any(|c| c.feats & crate::mac::NOSTD == 0);
+    *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
+}
 /// Is fn `f` of the library, with a method of that name in a trait, one that this program needs a feature for which it does not have?
 #[cold]
 #[inline(never)]
@@ -1359,7 +1374,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut list = vec![];
     for (i, c) in chunks.into_iter().enumerate() { for p in c.pieces { let h = p.hole.is_some(); list.push((i, p)); if h { list.extend(filled.next().unwrap().into_iter().map(|p| (own, p))); } } }
     let mut late = enter(g, &list, &mods, threads);
-    if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); }
+    if crate::inside() || g.feat(crate::mac::NOSTD) { crate::prelude_of(g, &g.crates.last().unwrap().edition); if !crate::inside() { no_std(g); } }
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
     let mut im = imports::Imports::default();
@@ -1655,7 +1670,7 @@ fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<H
     if g.core.0 == *g.root { adopt(g, bases[0].traits, t0); }
     intrinsics(g);
     // The lists of trait items by name.
-    for i in t0..b.titems { let x = g.titems.at(i as usize); let n = std::mem::replace(&mut x.next, 0) as usize; x.next = g.tsym.raw_get(n as u32); g.tsym.set(n, i + 1); }
+    for i in t0..b.titems { g.list_item(g.titems[i as usize].next, i); }
     list.iter().filter_map(|p| p.1.hole.filter(|_| p.0 + 1 == mods.len()).map(|h| Hole { order: NONE, ..h })).collect()
 }
 /// Traits of core that the compiler knows by a fixed number take that, with all that belongs to them. What was entered under their own number stays unused.
@@ -1725,7 +1740,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     for (i, x) in p.atys.iter().enumerate() { g.atys.set(b.atys as usize + i, AType { tr: x.tr + b.traits, ..*x }); }
     for (i, x) in p.titems.iter().enumerate() {
         let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
-        g.titems.set(b.titems as usize + i, TItem { def, tr, next: x.next });
+        g.titems.set(b.titems as usize + i, TItem { def, tr, next: x.next, n: 0 });
         if !g.names.at(TROWN | tr, x.next).define((dk(def) != d::ATYPE) as usize, def, 0) { bad.push((TROWN | tr, x.next)); }
     }
     for (i, x) in p.impls.iter().enumerate() {

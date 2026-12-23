@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--edition E] [--target T]
+"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--unwind] [--edition E] [--target T]
 Random async fns and blocks: `.await` within operands, places and aggregates that are half done, in loops, conditions and patterns, borrows
 across it. Each program polls its future 0, 1, 2 .. times and drops it then, until it is ready. With --drops values say when they are dropped, with --closures there are
 `async` closures, called by reference and by value, that borrow, copy or use up what is around them.
@@ -239,6 +239,11 @@ class Gen:
         s.ret = ret
         l = [x for x in l]; s.frozen = 0; b = s.block(ret, d)
         return f'async fn {name}({", ".join(["k: i32"] + l)}) -> {ret} {b}\n'
+def unwinding(p):
+    """As in dropfuzz.py: again and again, each time with a panic after one more of the things it says."""
+    a = 'fn ch(c: u8) { unsafe { putchar(c as i32); } }'; assert p.count(a) == 1 and p.count('fn main() {') == 1
+    p = p.replace(a, 'static mut EV: i32 = 0; fn ch(c: u8) { unsafe { putchar(c as i32); if EV > 0 && (c < 48 || c > 57) { EV -= 1; if EV == 0 { std::panic::resume_unwind(Box::new(c)); } } } }')
+    return p.replace('fn main() {', 'fn main() { let mut n = 1; loop { unsafe { EV = n; } let r = std::panic::catch_unwind(run); let over = unsafe { let e = EV; EV = 0; e > 0 }; ch(if r.is_ok() { b\'+\' } else { b\'/\' }); ch(10); if over || r.is_ok() || n > 3000 { return; } n += 1 + n / 32; } }\nfn run() {')
 def program(seed):
     g = Gen(random.Random(seed)); out = HEAD + dropfuzz.ALLOC
     fns = []
@@ -252,8 +257,9 @@ if __name__ == '__main__':
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/asyncfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--drops', action='store_true', help='with values that have a `drop`'); p.add_argument('--closures', action='store_true', help='with `async` closures')
     p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `dbg!` and others around `.await`')
+    p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; dropfuzz.program = program; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; dropfuzz.program = program; dropfuzz.UNWIND = a.unwind; dropfuzz.EVENT = unwinding if a.unwind else None; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: dropfuzz.one(a, s), range(a.s, a.s + a.n)):
