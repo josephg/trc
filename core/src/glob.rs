@@ -102,7 +102,7 @@ pub fn di(x: Def) -> usize { (x & 0xfff_ffff) as usize }
 pub struct Cand { pub def: Def, pub next: u32 /* + 1 */ }
 #[derive(Clone, Copy, Default)]
 /// Module 0 stands above all crates: what is visible in it is visible everywhere, and `::x` looks there, see `G::outside`. The roots of all crates are below it.
-pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
+pub struct Module { /* a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one */ pub block: bool, /* `#![no_implicit_prelude]` */ pub bare: bool, pub name: u32, pub parent: u32, pub globs: u32 /* head of glob list + 1 */, pub open: u32 /* glob imports not resolved yet */ }
 /// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
 pub const LEAK: u32 = 1 << 31;
 pub fn edition_ix(e: &str) -> usize { match e { "2015" => 0, "2018" => 1, "2021" => 2, _ => 3 } }
@@ -722,6 +722,19 @@ impl G {
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
+        };
+        self.remod(r, mods(t))
+    }
+    /// `t` with `to` for `from`.
+    #[cold]
+    pub fn swap(&self, t: Ty, from: Ty, to: Ty) -> Ty {
+        let on = |t: Ty| self.swap(t, from, to);
+        if t & BASE == from { return self.remod(to, mods(t)); }
+        let r = match self.tys[(t & BASE) as usize] {
+            Tk::Array(e, n) => self.intern(Tk::Array(on(e), n)), Tk::Slice(e) => self.intern(Tk::Slice(on(e))), Tk::Ptr(e) => self.intern(Tk::Ptr(on(e))), Tk::FnDef(f, e) => self.intern(Tk::FnDef(f, on(e))), Tk::FnPtr(e) => self.intern(Tk::FnPtr(on(e))),
+            Tk::Dyn(d, e) => self.intern(Tk::Dyn(d, on(e))), Tk::Proj(it, a) => self.intern(Tk::Proj(it, on(a))),
+            Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| on(self.tylist[i as usize]))), Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| on(self.tylist[i as usize]))),
+            _ => return t,
         };
         self.remod(r, mods(t))
     }
@@ -1936,12 +1949,18 @@ impl G {
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lexical(m, sym, ns); if r == 0 && *self.prel != 0 { self.lookup(self.prel_in(m), sym, ns) } else { r } }
-    /// The prelude of module `m`.
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lexical(m, sym, ns); if r == 0 { self.in_prel(m, sym, ns) } else { r } }
+    /// What the prelude has for module `m` as `sym`.
     #[inline]
-    pub fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { *self.prel } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
+    pub fn in_prel(&self, m: u32, sym: u32, ns: usize) -> Def { if *self.prel == 0 { return 0; } let p = self.prel_in(m); if p == NONE { 0 } else { self.lookup(p, sym, ns) } }
+    /// The prelude of module `m`, or `NONE`.
+    #[inline]
+    fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { if self.feat(crate::mac::BARE) && self.bare(m) { NONE } else { *self.prel } } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
     #[cold]
-    fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| self.prels[edition_ix(&c.edition)]) }
+    fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| if c.feats & crate::mac::BARE != 0 && self.bare(m) { NONE } else { self.prels[edition_ix(&c.edition)] }) }
+    /// Is module `m` in one with `#![no_implicit_prelude]`?
+    #[cold]
+    pub fn bare(&self, mut m: u32) -> bool { loop { let x = &self.modules[m as usize]; if x.bare { return true; } if x.parent == 0 { return false; } m = x.parent; } }
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }

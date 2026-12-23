@@ -57,6 +57,8 @@ pub struct Chunk {
     pub paths: Vec<(u32, u32)>,
     /// It is the start of a file that `#![cfg]` takes away.
     pub off: bool,
+    /// It is the start of a file with `BARE`.
+    bare: bool,
     /// It is the start of this one.
     pub file: Option<&'static crate::load::File>,
     /// The walk that found it: where that began, and how many it had found before. What the first one was called with.
@@ -90,11 +92,13 @@ pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end,
 fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut c = Collect::new(g, p, UP, None);
     c.force = force;
+    let mut bare = false;
     c.o = Piece::new((end - p) as usize / 128);
     if start != MIDDLE {
         let r;
         (c.p, r) = inner(g, p);
         if r & OFF != 0 { return vec![Chunk { end: UP, off: true, pieces: vec![Piece::default()], ..Default::default() }]; }
+        bare = r & BARE != 0;
         if start == FILE { c.marks.push(Mark::Start(p, r & USED != 0)); }
         // A module without a name.
         if start == EXTRA { c.mods.push(Module { name: s::UNDERSCORE, parent: UP, ..Default::default() }); c.m = 0; }
@@ -102,7 +106,7 @@ fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     c.items(end);
     if start >= EXTRA { c.m = UP; }
     c.cut(None);
-    c.ended[0].args = Some((end, start));
+    (c.ended[0].args, c.ended[0].bare) = (Some((end, start)), bare);
     c.ended
 }
 /// The module around `m`.
@@ -112,6 +116,8 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 pub const OFF: u32 = 1 << 5;
 /// The same: there is an attribute or a derive that only a foreign macro can explain.
 pub const PROC: u32 = 1 << 28;
+/// `#![no_implicit_prelude]`.
+pub const BARE: u32 = 1 << 29;
 /// Of a trait of the library that can be derived: its bit.
 pub fn derive_bit(g: &G, sym: u32) -> Option<u32> { match sym { s::CLONE => Some(CLONE), s::COPY => Some(COPY), _ => DERIVES.iter().position(|x| x.0 == g.name(sym)).map(|i| 8 + i as u32) } }
 /// Traits to derive.
@@ -334,7 +340,7 @@ impl<'g> Collect<'g> {
                 self.p = p;
                 let flags = flags | r;
                 let path = if first == start { NONE } else { path_attr(g, first, start) };
-                let new = Module { name, parent: self.m, ..Default::default() };
+                let new = Module { name, parent: self.m, bare: flags & BARE != 0, ..Default::default() };
                 let id = if self.x.is_none() { self.mods.push(new); self.mods.len() as u32 - 1 } else { g.modules.extend(&[new]) };
                 self.define(name, mkdef(d::MOD, id), 0, vis, at);
                 self.m = id;
@@ -395,6 +401,7 @@ impl<'g> Collect<'g> {
                 }
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
                 self.o.hc |= flags & 3 == 1 << COPY;
+                self.heads(start);
                 self.o.adts.push(a);
             }
             s::IMPL => {
@@ -406,6 +413,7 @@ impl<'g> Collect<'g> {
                 let ty_tok = self.p;
                 let mut for_tok = 0;
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } if self.t() == kw(s::FOR) && for_tok == 0 && !(g.tok(self.p + 1) == k::LT && (g.tok(self.p + 2) & 63 == k::LIFE || g.tok(self.p + 2) == k::GT)) { for_tok = self.p; } if self.t() == k::BANG { self.skip_call(); } else { self.p += 1; } }
+                self.heads(start);
                 if for_tok == 0 && (neg || uns) { fail(ty_tok, if neg { "inherent impls cannot be negative" } else { "inherent impls cannot be unsafe" }); }
                 let items = self.o.assoc.len() as u32;
                 let f0 = self.o.fns.len();
@@ -427,11 +435,12 @@ impl<'g> Collect<'g> {
                     g.needs(at, crate::mac::ALIAS);
                     if uns { fail(at, "trait aliases cannot be `unsafe`"); }
                     a.spec = 3;
-                    self.skip_to_semi();
+                    self.skip_to_semi(); self.heads(start);
                     self.o.traits.push(a);
                     return self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
                 }
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } self.p += 1; }
+                self.heads(start);
                 self.o.lang = 0;
                 if !self.block(first, |c, e| c.trait_items(e, id)) { return; }
                 if a.lang == 0 { a.lang = self.o.lang; } // on its fn
@@ -445,7 +454,7 @@ impl<'g> Collect<'g> {
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
             s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
-                let q = self.p; self.skip_to_semi(); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
+                let q = self.p; self.skip_to_semi(); self.heads(start); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, if self.asyn(start) { "unsupported: `async fn`" } else { "expected item" }) }
         }
         // The fns in its body come before it.
@@ -498,7 +507,7 @@ impl<'g> Collect<'g> {
         self.want(k::SEMI, "`;` or `{`");
         let g = self.g;
         let kid = Kid { tok: at, name, path: if first == start { NONE } else { path_attr(g, first, start) } };
-        let new = Module { name, parent: self.m, ..Default::default() };
+        let new = Module { name, parent: self.m, bare: flags & BARE != 0, ..Default::default() };
         let used = flags & USED != 0;
         if self.x.is_none() {
             self.mods.push(new);
@@ -516,6 +525,7 @@ impl<'g> Collect<'g> {
         let (s, e) = g.load_late(id, up, name, kid.path, at);
         let (p, r) = inner(g, s);
         if r & OFF != 0 { return; }
+        if r & BARE != 0 { g.modules.at(id as usize).bare = true; }
         self.define(name, mkdef(d::MOD, id), 0, vis, at);
         self.sc.enter(used || r & USED != 0);
         self.sc.log(s);
@@ -601,7 +611,7 @@ impl<'g> Collect<'g> {
             if konst { if tr { fail(self.p, NOCONST); } if ctr { fail(self.p, "redundant `const` fn marker in const impl"); } self.p += 1; }
             if self.g.item_at(self.p) { self.eat(kw(s::ASYNC)); }
             let x = if self.eat(kw(s::FN)) { self.func(0) }
-                else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); (n, mkdef(d::ATYPE, q)) }
+                else if self.eat(kw(s::TYPE)) { let n = self.ident(); let q = self.p; if self.t() == k::LT { self.p = self.g.skip_angles(q); } self.to_eq(); self.want(k::EQ, "`=`"); self.skip_to_semi(); self.heads(q); (n, mkdef(d::ATYPE, q)) }
                 else if self.eat(kw(s::CONST)) { self.konst(0) }
                 else if !matches!(self.t(), x if x == kw(s::UNSAFE) || x == kw(s::EXTERN)) && at_mac(self.g, self.p) { if self.x.is_none() { return false; } self.mac(flags, false, &mut |c, e| if !c.impl_items(e, tr, ctr) { c.nobody() }); continue; }
                 else { self.qualified(0) };
@@ -667,6 +677,24 @@ impl<'g> Collect<'g> {
         let t = unsafe { std::slice::from_raw_parts(self.g.toks.add(b as usize + 1) as *const u32, (self.p - b).saturating_sub(1) as usize) };
         let (l, rest) = t.as_chunks::<16>();
         if self.x.is_some() || l.iter().any(|c| c.iter().fold(false, |a, t| a | crate::lex::itemlike(*t))) || rest.iter().any(|t| crate::lex::itemlike(*t)) { self.body1(b, f); }
+    }
+    /// The same for blocks that are constants in types or discriminants, in the tokens from `a` to the cursor: `[u8; { .. }]`, `A<{ .. }>`, `B = { .. }`.
+    #[inline]
+    fn heads(&mut self, a: u32) {
+        let t = unsafe { std::slice::from_raw_parts(self.g.toks.add(a as usize) as *const u32, (self.p - a) as usize) };
+        const PRE: u64 = 1 << k::SEMI | 1 << k::EQ | 1 << k::LT | 1 << k::COMMA;
+        if t.windows(2).any(|w| w[1] & 63 == k::LC && PRE >> (w[0] & 63) & 1 != 0) { self.heads1(a); }
+    }
+    #[cold]
+    #[inline(never)]
+    fn heads1(&mut self, a: u32) {
+        let end = self.p;
+        self.p = a + 1;
+        while self.p < end {
+            let q = self.p;
+            if self.t() & 63 == k::LC && matches!(self.g.tok(q - 1) & 63, k::SEMI | k::EQ | k::LT | k::COMMA) { self.skip_group(); self.body(q, 0); } else { self.p += 1; }
+        }
+        self.p = end;
     }
     #[cold]
     #[inline(never)]
@@ -821,7 +849,7 @@ impl<'g> Collect<'g> {
         let at = self.p; let name = self.ident(); let (gt, np) = self.skip_generics();
         if kind == 1 && np != 0 { fail(at, "foreign items may not have type parameters"); }
         if self.t() & 63 != k::LP { fail(self.p, "expected `(`"); }
-        let sig = self.p; self.skip_group();
+        let sig = self.p; self.skip_group(); self.heads(at);
         let body = if kind == 1 { while self.t() != k::SEMI { if self.t() == k::EOF { fail(self.p, "expected `;`"); } self.p += 1; } self.p += 1; 0 } else {
             loop { match self.t() & 63 { k::LC if self.at_body() => break, k::LC | k::LB | k::LP => self.skip_group(), k::BANG => self.skip_call(), k::SEMI if kind >= 2 => break, k::SEMI | k::EOF => fail(self.p, "expected fn body"), _ => self.p += 1 } }
             if self.t() == k::SEMI { self.p += 1; 0 } else { let b = self.p; self.skip_group(); self.body(b, self.o.fns.len() as u32 + 1); b } };
@@ -1179,6 +1207,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let mut cur = root;
     let mut mods = vec![];
     for c in &chunks {
+        if c.bare { g.modules.at(cur as usize).bare = true; }
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
         while cur != root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
         for x in &c.mods { g.modules.push(Module { parent: m.get(g, x.parent, 0), ..*x }); }

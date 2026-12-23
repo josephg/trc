@@ -177,7 +177,7 @@ impl Fx<'_> {
     pub(super) fn relaxed_opaque(&mut self, me: Ty) { if me < LOCAL && mods(me) == 0 && matches!(self.g.tys[me as usize], Tk::Proj(it, _) if self.g.opaque(it)) { self.impls |= UNSIZED; } }
     /// Opaque type `it` for the arguments `a`.
     pub(super) fn opq(&mut self, it: u32, a: Ty) -> Ty {
-        if self.bare { if let Some(h) = self.hid.iter().find(|h| h.0 == it) { if self.itself(a) { return self.sh(h.1); } } }
+        if self.bare { if let Some(h) = self.hid.iter().find(|h| h.0 == it) { if self.itself(a) { return self.own_type(it, h.1); } } }
         if a & LOCAL == 0 { let t = self.intern(Tk::Proj(it, a)); if self.inbody { self.know(t); } return t; }
         self.rigid(it, a)
     }
@@ -284,6 +284,22 @@ impl Fx<'_> {
                 if !self.divs.iter().any(|d| self.sh(*d) == me) && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me))) { fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed"); }
                 self.unify(v, t::UNIT);
             }
+        }
+    }
+    /// `t`, which is what own opaque type `it` is.
+    fn own_type(&self, it: u32, t: Ty) -> Ty {
+        let t = self.sh(t);
+        if self.names_opaque(t, it) { fail(self.g.atys[it as usize].tok, "cannot resolve opaque type: it would hold itself"); }
+        t
+    }
+    /// Fills `hidt`.
+    #[cold]
+    pub(super) fn settled_hid(&mut self) {
+        for i in 0..self.hid.len() {
+            let (it, v) = self.hid[i];
+            let t = self.norm(v, true);
+            self.own_type(it, t);
+            self.hidt.push((it, t));
         }
     }
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
