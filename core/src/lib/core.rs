@@ -515,7 +515,7 @@ pub mod intrinsics {
 pub mod marker {
     /// In rustc a derive macro; the trait it is for is `ConstParamTy_`. What it asks of a type is not checked.
     pub trait ConstParamTy {}
-    pub trait ConstParamTy_: Eq {}
+    pub trait ConstParamTy_: StructuralPartialEq + Eq {}
     /// Of types with a `PartialEq` by hand whose constants may be patterns all the same: they are compared by their fields.
     #[lang = "structural_peq"] pub(crate) trait StructuralPartialEq {}
     macro_rules! by_fields { ($($t:ty)*) => { $(impl StructuralPartialEq for $t {})* } }
