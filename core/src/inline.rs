@@ -763,6 +763,7 @@ impl Inl {
             if ms[d].leak || ms[f].leak || ms[d].last != p || ms[d].writes != 1 || ms[f].writes != 1 { continue; }
             let to = ms[f].is; ms[d].is = to; any = true;
             nop(s, p as usize - 1);
+            let x = s.locals[d]; let y = &mut s.locals[to as usize]; y.esc |= x.esc; y.depth = y.depth.min(x.depth);
             if g.layout(s.locals[d].ty).align() > g.layout(s.locals[to as usize].ty).align() { s.locals[to as usize].ty = s.locals[d].ty; }
         }
         // A constant that only the operations themselves read.
