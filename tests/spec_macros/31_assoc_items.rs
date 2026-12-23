@@ -99,10 +99,10 @@ macro_rules! delegate {
 extern "C" {
     foreign! {
         abs(i32) -> i32;
-        labs(i64) -> i64;
+        llabs(i64) -> i64;
     }
     nothing!();
-    fn toupper(c: i32) -> i32;
+    fn strlen(s: *const u8) -> usize;
 }
 #[derive(Clone, Copy)]
 struct P2 {
@@ -162,8 +162,8 @@ fn main() {
     nl();
     unsafe {
         p(abs(-5) as i64);
-        p(labs(-6));
-        p(toupper(97) as i64);
+        p(llabs(-6));
+        p(strlen(b"abc\0".as_ptr()) as i64);
     }
     nl();
 }
