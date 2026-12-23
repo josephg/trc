@@ -371,8 +371,16 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
     b[HEAD_LEN - 8..HEAD_LEN].fill(0);
     let tmp = format!("{path}.{}-{}", std::process::id(), N.fetch_add(1, Relaxed));
     let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut f, b)?;
+        let f = std::fs::File::create(&tmp)?;
+        // Whole pages of zeros, of which the tokens of a large crate have many, become holes.
+        let zero = |c: &[u8]| c.len() == ALIGN && c.iter().all(|x| *x == 0);
+        let mut at = 0;
+        for l in b.chunks(ALIGN).collect::<Vec<_>>().chunk_by(|x, y| zero(x) == zero(y)) {
+            let n = l.iter().map(|c| c.len()).sum::<usize>();
+            if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; }
+            at += n;
+        }
+        f.set_len(b.len() as u64)?;
         // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one cargo takes what is made next from this library for older than it.
         let t = f.metadata()?.modified()?;
         let ns = if plain { 0 } else { t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) };

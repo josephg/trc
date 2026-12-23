@@ -4079,7 +4079,7 @@ impl<'g> Fx<'g> {
         self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
     }
     #[inline]
-    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && self.g.own(self.p) && crate::collect::is_unstable(self.g, f as u32) }
+    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && self.g.own(self.p) && !self.g.in_lib(self.module) && crate::collect::is_unstable(self.g, f as u32) }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {

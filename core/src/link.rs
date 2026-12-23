@@ -128,7 +128,9 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
     let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
-    if cells.values().all(|&c| sure(g.link_name_of(&g.consts[c as usize]))) && ext.iter().all(|&f| sure(g.link_name(&g.fns[f as usize]))) { return; }
+    // What the real std declares is there wherever it runs.
+    let std = |m: u32| g.real_core() && g.in_lib(m);
+    if cells.values().map(|&c| &g.consts[c as usize]).all(|c| std(c.module) || sure(g.link_name_of(c))) && ext.iter().map(|&f| &g.fns[f as usize]).all(|f| std(f.module) || sure(g.link_name(f))) { return; }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
