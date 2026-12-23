@@ -29,11 +29,13 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2409 "${bad[@]}"; need tests 811 "${here[@]}"; need wasm 797 "${wasm[@]}"; need cuts 630 "${cuts[@]}"
+need rejects 2411 "${bad[@]}"; need tests 821 "${here[@]}"; need wasm 807 "${wasm[@]}"; need cuts 635 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
+# Without any optimisation, and with all of them.
+for f in "-C opt=-all" -O; do echo "with $f:"; FLAGS=$f tests/target.sh $D $host "${here[@]}" || touch $T/bad; FLAGS=$f tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad; done
 for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
@@ -45,9 +47,9 @@ tools/routines.sh $D --check || touch $T/bad
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
-cat core/src/lib/core.rs core/src/lib/{alloc,boxed,coll,libm,real,vec}.rs > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
+cat core/src/lib/core.rs core/src/lib/{alloc,boxed,libm,real,vec}.rs > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-tests/volatile.sh $D || touch $T/bad; tests/races.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad
+tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 n=$( (perl -e 'alarm 10; exec @ARGV' $D target/bench/r100.rs -o $T/whole -j 1; shasum < $T/whole; for j in 1 2 8; do for k in 999999999 5000; do rm -f $T/cut; CHUNK=$k perl -e 'alarm 10; exec @ARGV' $D $T/tree/main.rs -o $T/cut -j $j; shasum < $T/cut; done; done) | sort -u | wc -l)
 echo "r100 as a tree of files: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad

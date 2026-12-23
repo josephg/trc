@@ -568,6 +568,23 @@ C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which pass
 pointers, structs, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
 arguments are packed at natural alignment. The internal calling convention between Mini fns is free.
 
+### 8.5 Options that change the code
+
+Optimisations change how fast a program runs and nothing else: output, panics with their message and place, and the order of effects stay.
+Each has a name and can be switched alone.
+
+| Option | Meaning |
+|---|---|
+| `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
+| `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name |
+| `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
+
+| Name | Without `-O` | What it does |
+|---|---|---|
+| `floats` | on | a float that lives across a jump or a call waits in a float register, or in the frame, and not in an integer register |
+| `div` | off | `/` and `%` by a constant by a multiplication (arm64, x86-64; engines for wasm do it themselves) |
+| `arrays` | on | an array literal of four or more constants (numbers, structs and tuples of them, `&'static str`) is data that is copied as a whole, not stored element by element; one that is only read, and whose address goes nowhere, is not copied at all |
+
 ## 9. Conformance and differential testing
 
 Oracle build:
