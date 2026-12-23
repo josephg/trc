@@ -159,7 +159,7 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
         if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     }
     // That of std has the tables of all; of the others the code goes into the same file.
-    let l: Vec<String> = CRATES.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
+    let l: Vec<String> = l.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
     crate::image::bundle(&l, target, &file("std").to_string_lossy())?;
     for p in l { let _ = std::fs::remove_file(p); }
     Ok(())
