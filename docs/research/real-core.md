@@ -4,6 +4,10 @@
 `cfg_select!`). Library: rust checkout df51ae0817a (1.103.0). Core has 297 files, 77,083 lines of code without comments, 6,663 fns; alloc 98
 files, 34,652 lines, 3,338 fns.
 
+**Later the same day** (branch `fixes1`): with the tool's rewrites, which are fewer now, core compiles to the end, code generation included. 198 items are blanked: 153 for `f16` and `f128`, 34 calls of macros whose rules for these two were cut, 3 for SIMD, 2 for constant parameters that are structs
+(`Assume`), and one each for `macro mir` (`transparent`), `async_drop_in_place`, `forget_unsized`, `ConstParamTy` of `Assume` and `CoerceUnsized` between pattern types. Built in or read as they stand, so no longer to be rewritten: `Pointee`, `Tuple`, `DiscriminantKind`, `Destruct`, `FnPtr`, `Unsize`; `wrapping_*`,
+`unchecked_*`, `offset`, `arith_offset`, `read_via_copy`; `$crate::cfg!`; `?` on every `Try`; `const` closures; variants in `offset_of!`; C literals; `as _`; `Copy` and `Clone` for primitives; methods on raw pointers; impls of `Fn*` with `rust-call`. What programs on it do so far: docs/EXPERIMENTS.md, 37. The rest of this file is as it was measured first.
+
 **Short answer.** The files are read, most macros of core expand, and with rewrites by a script derust gets to checking bodies. With every item in
 error blanked one by one, 4,137 of 6,663 fns are left when that run ends (it does not reach code generation). 1,007 of the 2,779 blanked items
 have an error of their own; the others only used one of those. Six things decide: const generics, `dyn`, floats and 128-bit integers, `?Sized`

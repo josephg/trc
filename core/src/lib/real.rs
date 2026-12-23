@@ -24247,7 +24247,6 @@ impl Error for crate::slice::GetDisjointMutError {
 
 }
 impl !Error for &str {}
-impl Error for crate::convert::Infallible {}
 impl Error for crate::char::ParseCharError {}
 impl Error for crate::char::TryFromCharError {}
 impl Error for crate::char::DecodeUtf16Error {}

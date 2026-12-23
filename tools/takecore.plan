@@ -251,7 +251,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         pin PinMacroHelper pin_new_unchecked_in_helper''').replace('pointer', '__pointer').replace('    __pointer: Ptr', '    #[doc(hidden)] pub __pointer: Ptr', 1).replace('DerefMut, DerefPure, ', 'DerefMut, ')),
     ('error', file('error.rs', 'impl Error for crate::time::TryFromFloatSecsError') + '''impl !Error for &str {}
 '''
-        + ''.join(f'impl Error for crate::{x} {{}}\n' for x in 'convert::Infallible char::ParseCharError char::TryFromCharError char::DecodeUtf16Error alloc::LayoutError alloc::AllocError array::TryFromSliceError num::ParseFloatError num::TryFromIntError num::ParseIntError ffi::FromBytesWithNulError str::Utf8Error str::ParseBoolError'.split())),
+        + ''.join(f'impl Error for crate::{x} {{}}\n' for x in 'char::ParseCharError char::TryFromCharError char::DecodeUtf16Error alloc::LayoutError alloc::AllocError array::TryFromSliceError num::ParseFloatError num::TryFromIntError num::ParseIntError ffi::FromBytesWithNulError str::Utf8Error str::ParseBoolError'.split())),
     ('task_', 'pub use self::{poll::Poll, wake::{Context, ContextBuilder, LocalWaker, RawWaker, RawWakerVTable, Waker}};\n#[macro_export] macro_rules! __ready { ($e:expr $(,)?) => { match $e { $crate::task::Poll::Ready(t) => t, $crate::task::Poll::Pending => { return $crate::task::Poll::Pending; } } }; }\n'
         + write('poll', ('', file('task/poll.rs')))
         # Without `ext`, which needs `Any`.
