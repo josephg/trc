@@ -4,7 +4,7 @@
     tools/simdtab_x86.py > core/src/sse.txt
 
 Needs clang. A line is a name, its operands and result, then for each variant its types, the level of features that it needs, and the bytes, where `ii` is a number.
-Operands: v the next of xmm0, xmm1, .. (or ymm); x the next of rax, r11, rcx; i a number of 8 bits; j the same below 8; k a vector whose lanes all are that number; 1, 2, 4, 8 that number; _ nothing.
+Operands: v the next of xmm0, xmm1, .. (or ymm); x the next of rax, r11, rcx; i a number of 8 bits; j the same below 8; k a vector whose lanes all are that number; u one whose lanes are all the same, as v but only the first; 1, 2, 4, 8 that number; _ nothing.
 Result: v what is in xmm0; x in rax; t a pair in rax and r11; - none. After `y` the upper halves of registers have been used.
 Levels: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, 6 AVX with FMA. A name of LLVM's needs none: who calls it has the feature.
 """
@@ -49,7 +49,11 @@ each('simd_mul', 'vv>v', I, lambda t: (0, '=pshufd 2 0 0xf5; =pshufd 3 1 0xf5; p
 for n, o in (('and', 'pand'), ('or', 'por'), ('xor', 'pxor')): each(f'simd_{n}', 'vv>v', I, lambda t: (0, f'{o} 0 1'))
 for n, a, b, q in (('shl', 'psll', 'psll', 1), ('shr', 'psrl', 'psra', 1)):
     each(f'simd_{n}', 'vk>v', I, lambda t: (0, f'={b if t[0] == "i" else a}{L[t[1]]} 0 0 II') if t[1] > 8 and not (t[1] == 64 and t[0] == 'i' and n == 'shr') else None)
-    each(f'simd_{n}', 'vv>v', I, lambda t: (0, None) if False else None)
+    for t in I:
+        for x in lanes(*t):
+            if t[1] == 8 or t[1] == 64 and t[0] == 'i' and n == 'shr': continue
+            o = f'{b if t[0] == "i" else a}{L[t[1]]}'
+            row(f'simd_{n}', 'vu>v', key(x), 5 if x[1] * x[2] == 256 else 0, f'yv{o} ymm0, ymm0, xmm1' if x[1] * x[2] == 256 else f'{o} xmm0, xmm1')
     for t in I:
         if t[1] < 32 or t[1] == 64 and t[0] == 'i' and n == 'shr': continue
         op = f'{b if t[0] == "i" else a}v{L[t[1]]} 0 1'
@@ -95,6 +99,22 @@ for t in I:
     row('simd_bitmask', 'v>x', key((t[0], b, 128 // b)), 0, {8: 'pmovmskb eax, xmm0', 16: 'pxor xmm1, xmm1; packsswb xmm0, xmm1; pmovmskb eax, xmm0', 32: 'movmskps eax, xmm0', 64: 'movmskpd eax, xmm0'}[b])
     if b != 16: row('simd_bitmask', 'v>x', key((t[0], b, 256 // b)), {8: 5}.get(b, 4), {8: 'yvpmovmskb eax, ymm0', 32: 'yvmovmskps eax, ymm0', 64: 'yvmovmskpd eax, ymm0'}[b])
 def cast(n):
+    # Without `pmovzx`, and to what is narrower: the upper bits go.
+    up = {8: 'bw', 16: 'wd', 32: 'dq'}
+    for ka, a in I:
+        for kb, b in I:
+            c = 128 // max(a, b); x = []; w = a
+            if a < b:
+                while w < b:
+                    if ka == 'u': x += ['pxor 1 1', f'punpckl{up[w]} 0 1']
+                    elif w < 32: x += [f'punpckl{up[w]} 0 0', f'=psra{L[2 * w]} 0 0 {w}']
+                    else: x += ['=movdqa 1 0', '=psrad 1 1 31', 'punpckldq 0 1']
+                    w *= 2
+            elif a > b:
+                if a == 64: x.append('=pshufd 0 0 8'); w = 32
+                if w == 32 and b == 16: x += ['=pshuflw 0 0 8', '=pshufhw 0 0 8', '=pshufd 0 0 8']
+                elif b == 8: x += ['pcmpeqd 1 1', f'=psrl{L[w]} 1 1 {w - 8}', 'pand 0 1'] + (['packssdw 0 0'] if w == 32 else []) + ['packuswb 0 0']
+            if x and b * c >= 16: row(n, 'v>v', key((kb, b, c)) + key((ka, a, c)), 0, seq(0, '; '.join(x)))
     for ka, a in I:
         for kb, b in I:
             for z in (64, 128, 256):
@@ -112,6 +132,26 @@ def cast(n):
     row(n, 'v>v', '.v2f32.v2f64', 0, 'cvtpd2ps xmm0, xmm0'); row(n, 'v>v', '.v4f32.v4f64', 4, 'yvcvtpd2ps xmm0, ymm0')
     if n == 'simd_cast': row(n, 'v>v', '.v2i32.v2f64', 0, 'cvttpd2dq xmm0, xmm0'); row(n, 'v>v', '.v4i32.v4f64', 4, 'yvcvttpd2dq xmm0, ymm0')
 cast('simd_cast'); cast('simd_as')
+each('simd_mul', 'vv>v', I, lambda t: (0, '=movdqa 2 0; =psrlq 2 2 32; pmuludq 2 1; =movdqa 3 1; =psrlq 3 3 32; pmuludq 3 0; paddq 2 3; =psllq 2 2 32; pmuludq 0 1; paddq 0 2') if t[1] == 64 else None)
+each('simd_shr', 'vk>v', I[3:4], lambda t: (0, '=pshufd 1 0 0xf5; =psrad 1 1 31; pxor 0 1; =psrlq 0 0 II; pxor 0 1'))
+# 64 bits compared by halves.
+for o, x, no in (('gt', '01', 0), ('le', '01', 1), ('lt', '10', 0), ('ge', '10', 1)):
+    a, b = x
+    f = f'=movdqa 2 {b}; psubq 2 {a}; =movdqa 3 {a}; pcmpeqd 3 {b}; pand 2 3; pcmpgtd {a} {b}; por {a} 2{"; =movdqa 0 1" if a == "1" else ""}; =psrad 0 0 31; =pshufd 0 0 0xf5' + (NOT if no else '')
+    row(f'simd_{o}', 'vv>v', '.v2i64', 0, seq(0, f)); row(f'simd_{o}', 'vv>v', '.v2u64', 0, seq(0, FLIP[64] + f))
+for o in ('eq', 'ne'):
+    for t in ('.v2i64', '.v2u64'): row(f'simd_{o}', 'vv>v', t, 0, seq(0, 'pcmpeqd 0 1; =pshufd 1 0 0xb1; pand 0 1' + (NOT if o == 'ne' else '')))
+for o, i in (('or', 'por'), ('and', 'pand'), ('xor', 'pxor')):
+    for k, b in I[2:4] + I[6:]:
+        h = f'=pshufd 1 0 0xee; {i} 0 1' + (f'; =pshufd 1 0 0x55; {i} 0 1' if b == 32 else '')
+        end = {32: '; !movd eax, xmm0', 64: '; !movq rax, xmm0'}[b]
+        row(f'simd_reduce_{o}', 'v>x', key((k, b, 128 // b)), 0, seq(0, h + end))
+        row(f'simd_reduce_{o}', 'v>x', key((k, b, 256 // b)), 4, 'y' + seq(1, f'!vextractf128 xmm1, ymm0, 1; {i} 0 1; ' + h + end.replace('!', '!v')))
+for b in (32, 64):
+    for y, z in (('xmm', 128), ('ymm', 256)):
+        c = 'y' if z == 256 else ''; k = key(('i', b, z // b))
+        row('simd_masked_load', 'vxv>v', k, 4, f'{c}vmaskmov{P[b]} {y}2, {y}0, [rax]; vblendv{P[b]} {y}0, {y}1, {y}2, {y}0'); row('simd_masked_store', 'vxv>-', k, 4, f'{c}vmaskmov{P[b]} [rax], {y}0, {y}1')
+
 
 # Names of LLVM's.
 def llvm(names, kinds, asm, y=0):

@@ -44,6 +44,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if rk(r) != TMP { return None; }
         let k = b.insts[ri(r)];
         if k.op == op::CAST { return self.constant(g, b, k.a); }
+        // `const { N as i8 }`
+        if k.op == op::LOAD { if rk(k.a) != TMP { return None; } let s = g.layout(res(g, b.ltres, k.ty)).kind; let (z, o) = (1 << (s & 3), k.b as usize); let v = self.bytes(g, b, k.a, ri(r)).filter(|_| s & FL == 0)?.get(o..o + z)?; let v = v.iter().rev().fold(0i64, |r, b| r << 8 | *b as i64); let n = 64 - 8 * z; return Some(if s & 4 != 0 { v << n >> n } else { v }); }
         if k.op != op::ACONST { return None; }
         Some(g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].val)
     }

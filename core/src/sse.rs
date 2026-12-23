@@ -4,14 +4,16 @@ use crate::{cg::*, glob::*, ir::*, neon::types, x64::X64};
 /// Made by tools/simdtab_x86.py, which says what is in it.
 static TABLE: &str = include_str!("sse.txt");
 /// Has a call of LLVM's `n` code here?
-pub fn knows(n: &str) -> bool { rows(n.strip_prefix("llvm.").unwrap_or(n), ".").next().is_some() }
+pub fn knows(n: &str) -> bool {
+    let n = n.strip_prefix("llvm.").unwrap_or(n);
+    matches!(n, "asm_" | "simd_shuffle" | "simd_extract" | "simd_extract_dyn" | "simd_insert" | "simd_insert_dyn") || TABLE.lines().any(|l| l.strip_prefix(n).is_some_and(|r| r.starts_with(' ')))
+}
 /// Kinds of operands and result, level, bytes: all that `name` has for `types`.
 fn rows<'a>(name: &'a str, types: &'a str) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + 'a {
-    TABLE.lines().filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' '))).filter_map(move |l| {
+    TABLE.lines().filter(move |l| l.strip_prefix(name).is_some_and(|r| r.starts_with(' '))).flat_map(move |l| {
         let mut w = l.split(' ');
-        let kinds = w.nth(1)?;
-        while let Some(t) = w.next() { let (level, code) = (w.next()?, w.next()?); if t == types { return Some((kinds, level, code)); } }
-        None
+        let kinds = w.nth(1).unwrap_or("");
+        std::iter::from_fn(move || loop { let (t, level, code) = (w.next()?, w.next()?, w.next()?); if t == types { return Some((kinds, level, code)); } })
     })
 }
 const SP: u32 = 4; const CX: u32 = 1;
@@ -54,7 +56,7 @@ impl Cg<X64> {
         };
         let name = llvm.map_or(name, |n| n.strip_prefix("llvm.").unwrap_or(n));
         // The first row whose numbers are there.
-        let Some((kinds, code, y, num)) = rows(name, &key).find_map(|(kinds, need, code)| {
+        let look = |key: &str| rows(name, key).find_map(|(kinds, need, code)| {
             let y = need.ends_with('y');
             let need: u32 = need.trim_end_matches('y').parse().unwrap();
             if llvm.is_none() && if need == 6 { level & 8 == 0 } else { level & 7 < need && !(need == 4 && level & 8 != 0) } { return None; }
@@ -64,20 +66,57 @@ impl Cg<X64> {
             for (j, c) in k.bytes().enumerate() {
                 match c {
                     b'v' | b'x' | b'_' => {}
-                    b'k' => { let (e, m) = g.vector(ps[j])?; let l = g.layout(e).size; let _ = m; num = Some(self.lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?); }
+                    b'u' => { self.splat(b, g, args[j].0, i)?; }
+                    b'k' => { let l = g.layout(g.vector(ps[j])?.0).size; num = Some(self.lanes(g, b, args[j].0, i, l as usize).filter(|v| (0..l as i64 * 8).contains(v))?); }
                     b'i' => num = Some(self.constant(g, b, args[j].0)?), b'j' => num = Some(self.constant(g, b, args[j].0).filter(|v| (0..8).contains(v))?),
                     c => { self.constant(g, b, args[j].0).filter(|v| *v == (c - b'0') as i64)?; }
                 }
             }
             Some((kinds, code, y, num))
-        }) else { return false };
+        });
+        // One that is too large for the features, or for any we know, in pieces of 16 bytes: lane by lane it is the same.
+        let mut parts = 1;
+        let found = look(&key).or_else(|| {
+            let most = ps.iter().map(|p| g.layout(*p).size).max()?.max(g.layout(ret).size);
+            if llvm.is_some() || !matches!(most, 32 | 64) || number(ret) != 0 || sret == NOREF { return None; }
+            parts = most / 16;
+            let mut small = String::new();
+            for t in key.split(".v").skip(1) { let at = t.find(|c: char| !c.is_ascii_digit())?; let m: u32 = t[..at].parse().ok()?; if m % parts != 0 { return None; } small += &format!(".v{}{}", m / parts, &t[at..]); }
+            look(&small).filter(|r| r.0.ends_with(">v") && r.0.bytes().filter(|c| *c == b'v').count() < 5 && (rk(sret) == ADDR || n < 3))
+        });
+        let Some((kinds, code, y, num)) = found else { return false };
         let (kinds, to) = kinds.split_once('>').unwrap();
         // A number where a vector should come out, or the other way around.
         if to == "x" && number(ret) == 0 || to == "v" && number(ret) == 0 && sret == NOREF || to == "t" && sret == NOREF { return false; }
+        if parts > 1 {
+            let mut scratch = [Self::A, Self::B, CX].into_iter();
+            let mut at = vec![];
+            let one = |j: usize| g.layout(g.vector(ps[j]).unwrap().0).size;
+            let once = !kinds.contains('v') || n == 1 && args[0].1 | number(ps[0]) != 0;
+            for (j, c) in kinds.bytes().enumerate() {
+                let (a, k) = args[j];
+                if c == b'u' { let s = scratch.next().unwrap(); let (r, o) = self.base(b, a, s); at.push((r, o, one(j), 0)); }
+                else if c == b'v' && k | number(ps[j]) == 0 { let s = scratch.next().unwrap(); let (r, o) = self.base(b, a, s); let z = g.layout(ps[j]).size / parts; at.push((r, o, z, z)); }
+                else if c == b'v' || c == b'x' {
+                    // One number for all.
+                    if k != 0 { let (r, o) = self.base(b, a, Self::A); if c == b'v' { self.vmem(false, 1 << (k & 3), 0, r, o); } else { self.mem(false, k, Self::A, r, o); } }
+                    else { let r = self.reg(b, a, Self::A); self.mov(if c == b'v' { 32 } else { Self::A }, r); }
+                } else { self.drop1(b, a); }
+            }
+            if once { self.bytes_of(code, num); }
+            let (r, o) = self.base(b, sret, CX);
+            let z = g.layout(ret).size / parts;
+            for j in 0..parts {
+                if !once { for (v, a) in at.iter().enumerate() { self.vmem(false, a.2, v as u32, a.0, a.1 + (a.3 * j) as i32); } self.bytes_of(code, num); }
+                self.vmem(true, z, 0, r, o + (z * j) as i32);
+            }
+            self.simd_end(g, b, i, ret, sret);
+            return true;
+        }
         let mut v = 0;
-        for (j, c) in kinds.bytes().enumerate().filter(|c| c.1 == b'v') {
+        for (j, c) in kinds.bytes().enumerate().filter(|c| matches!(c.1, b'v' | b'u')) {
             let (a, k) = args[j];
-            let _ = c;
+            if c == b'u' { let (n, o) = self.base(b, a, Self::A); self.vmem(false, g.layout(g.vector(ps[j]).unwrap().0).size, v, n, o); v += 1; continue; }
             if k != 0 { let (n, o) = self.base(b, a, Self::A); self.vmem(false, 1 << (k & 3), v, n, o); }
             else if number(ps[j]) != 0 { let r = self.reg(b, a, Self::A); self.mov(32 + v, r); }
             else { let (n, o) = self.base(b, a, Self::A); self.vmem(false, g.layout(ps[j]).size, v, n, o); }
@@ -87,12 +126,12 @@ impl Cg<X64> {
         for (j, c) in kinds.bytes().enumerate() {
             let (a, k) = args[j];
             match c {
-                b'v' => {}
+                b'v' | b'u' => {}
                 b'x' => { let r = to_.next().unwrap(); if k != 0 { let (n, o) = self.base(b, a, r); self.mem(false, k, r, n, o); } else { let s = self.reg(b, a, r); self.mov(r, s); } }
                 _ => self.drop1(b, a),
             }
         }
-        for c in code.as_bytes().chunks(2) { let c = if c == b"ii" { num.unwrap_or(0) as u8 } else { u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap() }; self.e(c as u64, 1); }
+        self.bytes_of(code, num);
         match to {
             "-" | "x" => {}
             "t" => { let (r, o) = self.base(b, sret, CX); for (i, s) in [Self::A, Self::B].into_iter().enumerate() { let t = g.tuple_of(ret)[i]; self.mem(true, g.layout(t).kind, s, r, o + g.field_off(ret, i as u32) as i32); } }
@@ -102,9 +141,17 @@ impl Cg<X64> {
         self.simd_end(g, b, i, ret, sret);
         true
     }
+    fn bytes_of(&mut self, code: &str, num: Option<i64>) {
+        for c in code.as_bytes().chunks(2) { let c = if c == b"ii" { num.unwrap_or(0) as u8 } else { u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap() }; self.e(c as u64, 1); }
+    }
     /// The number that all lanes of `z` bytes of the vector at `r` are.
     fn lanes(&self, g: &G, b: &Ir, r: Ref, i: usize, z: usize) -> Option<i64> {
         if let Some(l) = self.bytes(g, b, r, i) { let n = |c: &[u8]| c.iter().rev().fold(0i64, |r, b| r << 8 | *b as i64); let v = n(&l[..z]); return l.chunks(z).all(|c| n(c) == v).then_some(v); }
+        let v = self.splat(b, g, r, i)?;
+        self.constant(g, b, v)
+    }
+    /// The number that a vector at `r` is made of, if all lanes are the same: a value from before.
+    fn splat(&self, b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
         // Back to where it was made, if there is no way around.
         let mut r = r;
         for j in (0..i).rev() {
@@ -116,10 +163,10 @@ impl Cg<X64> {
                 op::STORE | op::PADD => if x.a == r || x.op == op::STORE && rk(x.a) != ADDR { return None; },
                 op::CALL | op::CALLG => {
                     let e = &b.extra[x.b as usize..];
-                    if e[0] & SIMDC == 0 { return None; }
-                    if e[1] != r { continue; }
-                    let f = if x.a & GENF == 0 { x.a } else { b.gcalls[(x.a & !GENF) as usize].0 };
-                    return if g.name(g.fns[f as usize].name) == "simd_splat" { self.constant(g, b, e[2]) } else { None };
+                    if e[1] != r { if e[0] & SIMDC == 0 { return None; } continue; }
+                    let f = &g.fns[if x.a & GENF == 0 { x.a } else { b.gcalls[(x.a & !GENF) as usize].0 } as usize];
+                    // `Simd::splat` in core is just that.
+                    return if e[0] & NARGS == 1 && (g.name(f.name) == "simd_splat" && e[0] & SIMDC != 0 || g.name(f.name) == "splat" && g.in_core(f.module)) { Some(e[2]) } else { None };
                 }
                 _ => {}
             }
@@ -145,7 +192,7 @@ impl Cg<X64> {
         if p != 0 { self.e(p as u64, 1); }
         let rex = (r >> 3) << 2 | m >> 3;
         if rex != 0 { self.e((0x40 | rex) as u64, 1); }
-        if op > 0xffff { self.e(0x0f | ((op >> 8 & 0xff) as u64) << 8 | ((op & 0xff) as u64) << 16, 3); } else { self.e(0x0f | (op as u64) << 8, 2); }
+        if op > 0xff { self.e(0x0f | ((op >> 8 & 0xff) as u64) << 8 | ((op & 0xff) as u64) << 16, 3); } else { self.e(0x0f | (op as u64) << 8, 2); }
         self.e((0xc0 | (r & 7) << 3 | m & 7) as u64, 1);
     }
     /// A number is in rax now, everything else where it belongs.
@@ -213,7 +260,7 @@ impl Cg<X64> {
     fn shuffle(&mut self, g: &G, b: &Ir, i: usize, ps: &[Ty], ret: Ty, args: &[(Ref, u8)], sret: Ref, level: u32) -> bool {
         let (Some((e, n)), Some((_, m)), Some(idx)) = (g.vector(ps[0]), g.vector(ret), self.bytes(g, b, args[2].0, i)) else { return false };
         let (z, sx, sr) = (g.layout(e).size, g.layout(ps[0]).size, g.layout(ret).size);
-        if sx < 4 || sr < 4 || g.layout(g.inner(ps[0])).kind != 0 || g.layout(g.inner(ret)).kind != 0 || sret == NOREF { return false; }
+        if sx < 4 || sr < 2 || g.layout(g.inner(ps[0])).kind != 0 || g.layout(g.inner(ret)).kind != 0 || sret == NOREF { return false; }
         // Where each byte is: in the first or in the second.
         let from: Vec<(u32, u32)> = (0..m * z).map(|i| { let j = u32::from_le_bytes(idx[(i / z * 4) as usize..][..4].try_into().unwrap()); (j / n, j % n * z + i % z) }).collect();
         if from.iter().any(|f| f.0 > 1) || from.chunks(16).any(|l| plan(l, sx, level).is_none()) { return false; }
@@ -299,6 +346,13 @@ fn plan(l: &[(u32, u32)], sx: u32, level: u32) -> Option<Vec<Step>> {
     }
     // The end of one and the start of another.
     if let Some(k) = (1..n).find(|k| row(&l[..*k]) && row(&l[*k..])).filter(|k| n == 16 && l[0].1 as usize % 16 == 16 - k && l[*k].1 % 16 == 0) { return Some(vec![load(0, (l[0].0, l[0].1 / 16)), load(1, (l[k].0, l[k].1 / 16)), Num(0x66, 0x73, 3, 0, 16 - k as u8), Num(0x66, 0x73, 7, 1, k as u8), Op(0x66, 0xeb, 0, 1)]); }
+    // 2 bytes at a time in one half, the other as it is.
+    if parts.len() == 1 && n == 16 { for (h, p) in [(0, 0xf2), (8, 0xf3)] {
+        let o = 8 - h;
+        if l[o..o + 8].iter().enumerate().all(|(i, f)| f.1 as usize % 16 == o + i) && l[h..h + 8].chunks(2).all(|c| row(c) && c[0].1 & 1 == 0 && c[0].1 as usize % 16 / 8 == h / 8) {
+            return Some(vec![load(0, parts[0]), Num(p, 0x70, 0, 0, (0..4).fold(0, |r, i| r | ((l[h + 2 * i].1 / 2 % 4) as u8) << (2 * i)))]);
+        }
+    } }
     // One lane everywhere.
     if parts.len() == 1 && l.iter().enumerate().all(|(i, f)| f.1 == l[i % 2].1) && l[0].1 & 1 == 0 && l[1].1 == l[0].1 + 1 && level == 0 { return Some(vec![Load(0, 2, l[0]), Num(0xf2, 0x70, 0, 0, 0), Op(0x66, 0x6c, 0, 0)]); }
     if level == 0 { return None; }
