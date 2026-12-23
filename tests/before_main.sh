@@ -18,4 +18,7 @@ for o in "-C panic=unwind" "-C panic=abort" "-O"; do
     echo 'extern "C" { fn open(p: *const u8, how: i32, ...) -> i32; } fn main() { let n = unsafe { open(b"/dev/null\0".as_ptr(), 0) }; std::process::exit(n) }' > "$T/p.rs"; made closed
     "$T/p" <&- >&- 2>&-; c=$?; [ $c = 3 ] || { echo "FAIL closed $o: the next file is $c, want 3"; bad=1; }
 done
+# A test runs in a process that is forked; rustc's ends all of them.
+echo 'fn f(n: u64) -> u64 { let a = std::hint::black_box([n; 32]); if n == u64::MAX { 0 } else { f(n + 1) + a[(n % 32) as usize] } } #[test] fn deep() { f(0); }' > "$T/p.rs"; o=--test; made test
+"$T/p" 2>&1 | grep -qE "^thread 'deep' .*has overflowed its stack$" || { echo "FAIL $o"; bad=1; }
 [ $bad = 0 ] && echo "before main: ok"; exit $bad

@@ -1814,7 +1814,7 @@ pub mod process {
     /// After std's sys/pal/unix/stack_overflow, with less to do at the start: only when there is a signal the handler looks where the stack ends.
     /// Nothing in here can panic, or every program would have the code for that.
     #[cfg(unix)]
-    mod overflow {
+    pub(crate) mod overflow {
         use super::c;
         const LINUX: bool = cfg!(target_os = "linux");
         // libc's structs, as far as we need them.
