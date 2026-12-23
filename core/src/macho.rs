@@ -41,8 +41,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
-    let tries = o.tries;
-    let uw = o.unw.then(|| Compact::room(cgs, &o.all, 5));
+    let (tries, full) = (o.tries, o.full);
+    let uw = o.unw.then(|| Tables::new(cgs, &o.all));
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
@@ -52,7 +52,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
-    let (code_n, ptrs) = (around + uw.map_or(if o.tries { AROUND } else { 0 }, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
+    let (code_n, ptrs) = (around + uw.as_ref().map_or(if tries || full { AROUND } else { 0 }, |t| (AROUND + t.room(5)).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
     let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
@@ -119,7 +119,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // Sections may not overlap: with tables this one ends in front of them, though code of C libraries comes behind.
     h.sect("__text", "__TEXT", BASE + hdr as u64, (if uw.is_some() { around + AROUND } else { cstart } - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
-    if let Some(n) = uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, n as u64, (around + AROUND) as u32, 2, 0); }
+    if let Some(t) = &uw { h.sect("__unwind_info", "__TEXT", BASE + (around + AROUND) as u64, t.room(5) as u64, (around + AROUND) as u32, 2, 0); }
     h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
     h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
     h.seg("__LINKEDIT", BASE + vend as u64, a(total - le, PAGE) as u64, le as u64, (total - le) as u64, 1, 0);
@@ -145,25 +145,26 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         p.t.place(bases, table);
         put(table, &p.t.b);
         let (write, state) = ((got + p.write * 8) as u64, (got + ni * 8) as u64);
-        for (at, asks) in [(panic, 0), (panic + TELL / 2, 1)] {
+        for (at, asks) in [(panic, if full { 2 } else { 0 }), (panic + TELL / 2, 1)] {
             // Room for the registers and 31, which is 0; then `rt_report(registers, x30, sp, table, write, state)`.
             let mut w: Vec<u32> = vec![0xd10443ff];
             for i in (0..30).step_by(2) { w.push(0xa90003e0 | i << 15 | (i + 1) << 10 | i); }
             w.extend([0xa90f7ffe, 0x910003e0, 0xaa1e03e1, 0x910443e2]);
             let d = (table - at - w.len() * 4) as u32; w.push(0x10000003 | (d & 3) << 29 | (d >> 2) << 5);
-            let pc = at + w.len() * 4; w.extend([adr(pc, write, 4), 0xf9400084 | ((write as u32 & 4095) / 8) << 10, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
+            let pc = at + w.len() * 4; let give = asks == 2; let to = if give { starts_at(4) as u64 } else { write };
+            w.extend([adr(pc, to, 4), if give { 0x91000084 | (to as u32 & 4095) << 10 } else { 0xf9400084 | ((to as u32 & 4095) / 8) << 10 }, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
             let bl = |w: &mut Vec<u32>, to: usize| { let d = to as i64 - (at + w.len() * 4) as i64; w.push(0x94000000 | (d / 4) as u32 & 0x3ffffff); };
             bl(&mut w, code(p.report));
-            if asks == 0 && uw.is_some() {
-                // As if the check had called it: the registers of the caller again, and no panic is being written.
-                w.push(0x350000e0); let pc = at + w.len() * 4; w.extend([adr(pc, state, 8), 0x91000108 | (state as u32 & 4095) << 10, 0x3900011f, 0xf9407bfe, 0x910443ff]);
+            if give {
+                // As if the check had called it: the registers of the caller again.
+                w.extend([0xf9407bfe, 0x910443ff]);
                 let d = starts_at(0) as i64 - (at + w.len() * 4) as i64; w.push(0x14000000 | (d / 4) as u32 & 0x3ffffff);
             } else if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + exit * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
             bl(&mut w, stubs + p.abort * 12);
             debug_assert!(w.len() * 4 <= TELL / 2);
             for (i, x) in w.iter().enumerate() { put(at + i * 4, &x.to_le_bytes()); }
         }
-    } else if uw.is_some() { put(panic, &(0x14000000 | ((starts_at(0) as i64 - panic as i64) / 4) as u32 & 0x3ffffff).to_le_bytes()); }
+    } else if full { put(panic, &(0x14000000 | ((starts_at(0) as i64 - panic as i64) / 4) as u32 & 0x3ffffff).to_le_bytes()); }
     else {
     put(panic, &0x52800ca0u32.to_le_bytes()); put(panic + 4, &(0x94000000 | (d / 4) as u32 & 0x3ffffff).to_le_bytes());
     }
@@ -172,15 +173,18 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         let attempt = [0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0203f4, 0xaa0003e8, 0xaa0103e0, 0xd63f0100u32, 0x52800000, 0xa9417bfd, 0xa8c24ff4, 0xd65f03c0, 0xaa0003e1, 0xaa1303e0, 0xd63f0280, 0x52800020, 0x17fffff9];
         for (i, w) in attempt.iter().enumerate() { put(around + 32 + i * 4, &w.to_le_bytes()); }
     }
-    if uw.is_some() {
+    // `unwind_::unwinds`: mov w0,#..; ret
+    if full { for (i, w) in [0x52800000 | (uw.is_some() as u32) << 5, 0xd65f03c0].iter().enumerate() { put(around + 100 + i * 4, &w.to_le_bytes()); } }
+    if let Some(uw) = uw {
+        let room = uw.room(5);
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
         // stp x29,x30,[sp,#-16]!; mov x29,sp; bl main; 1: ldp x29,x30,[sp],#16; ret. Pad: bl __unwind_main; mov w0,#101; b 1b
         let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
         for (i, w) in start.iter().enumerate() { put(around + i * 4, &w.to_le_bytes()); }
         let at = around as u32;
-        let c = Compact::new(cgs, batches, bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
-        let b = c.bytes(around + AROUND, pers as u32, &code);
-        if b.len() > uw.unwrap() { fail(0, "internal: tables for the unwinder"); }
+        let c = uw.place(bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
+        let b = c.compact(around + AROUND, pers as u32, &code);
+        if b.len() > room { fail(0, "internal: tables for the unwinder"); }
         put(around + AROUND, &b);
     }
     for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
@@ -205,7 +209,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
                     0 => { let t = code(r.target); *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
-                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, _ => around + 32 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
+                    // `unwind_::begin` comes back if nobody wants to know.
+                    _ if r.target == RPANIC | 3 && !full => *p = 0xd503201f,
+                    _ => *p |= (((match r.target - RPANIC { 0 => panic, 1 => panic + TELL / 2, 2 => around + 32, 3 => starts_at(3), _ => around + 100 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
                 }
             }
         }

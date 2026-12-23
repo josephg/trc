@@ -108,9 +108,9 @@ pub trait Emit: Sized {
     fn trap(&mut self) -> u32;
     /// How far above the stack pointer the return address is; `None` in a leaf where it is in a register.
     fn up(&self) -> Option<u32>;
-    /// How the frame looks, for the unwinder: on arm64 the encoding of compact unwind info. `NONE`: it is never below that of another fn. The same for `glue_enter`.
+    /// How the frame looks, for the unwinder: on arm64 the encoding of compact unwind info. `NONE`: it is never below that of another fn. The same for `glue_enter`, with so much more room below.
     fn word(&self) -> u32;
-    fn glue_word(n: u32) -> u32;
+    fn glue_word(n: u32, room: u32) -> u32;
     fn patch(&mut self, at: usize, to: u32);
     /// `CHKIDX` and the like. `k`: the kind of the operands.
     fn check(&mut self, b: &Ir, ins: Inst, k: u8);
@@ -236,7 +236,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn glue(&mut self, g: &G, t: Ty) {
         let [me, x, _] = Self::KEEP;
         let start = self.code.n as u32;
-        self.unw.note(start, Self::glue_word(2)); self.glue_enter(2);
+        self.unw.note(start, Self::glue_word(2, 0)); self.glue_enter(2);
         self.mov(me, Self::arg(0));
         self.rows.clear(); self.steps.clear();
         let (rows, own) = (g.unwind, Seat { r: me, off: vec![0] });
@@ -285,7 +285,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn moved(&mut self, g: &G, t: Ty) {
         let l = g.layout(t);
         let z = up(l.size as u64, 16) as i64;
-        self.unw.note(self.code.n as u32, Self::glue_word(2)); self.glue_enter(2);
+        self.unw.note(self.code.n as u32, Self::glue_word(2, z as u32)); self.glue_enter(2);
         self.addi(Self::SP, Self::SP, -z);
         self.copy(Self::SP, 0, Self::arg(0), 0, l.size);
         let (target, o) = g.drop_target(t, self.depth + 1);
@@ -307,20 +307,23 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             return;
         }
         let start = self.code.n as u32;
-        self.unw.note(start, Self::glue_word(3)); self.glue_enter(3);
-        self.rows.clear(); self.steps.clear();
+        let al = g.packed_to(t);
+        // A field that is not aligned enough is copied. The room for that is there from the beginning: the frame has one size.
+        let copy = |t: Ty| if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i64 } else { 0 };
+        let room = if al == u8::MAX { 0 } else if let Tk::Array(e, _) = g.tys[t as usize] { copy(e) } else { g.clone_fields(t).iter().map(|f| copy(f.2)).max().unwrap_or(0) };
         // What travels in registers is made in the frame.
         let regs = a != t && !g.by_addr(a);
-        if regs { self.addi(Self::SP, Self::SP, -16); self.mov(me, from); self.addi(to, Self::SP, 0); } else { self.mov(me, from); self.mov(to, Self::SRET); }
-        let al = g.packed_to(t);
+        let below = room + regs as i64 * 16;
+        self.unw.note(start, Self::glue_word(3, below as u32)); self.glue_enter(3);
+        self.rows.clear(); self.steps.clear();
+        if below != 0 { self.addi(Self::SP, Self::SP, -below); }
+        if regs { self.mov(me, from); self.addi(to, Self::SP, room); } else { self.mov(me, from); self.mov(to, Self::SRET); }
         let one = |s: &mut Self, t: Ty, o: i64| {
             let args = g.intern_tuple(&[t]);
             let target = s.callee(g, FCLONE, args);
-            let z = if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i64 } else { 0 };
-            if z != 0 { s.addi(Self::SP, Self::SP, -z); s.copy(Self::SP, 0, me, o as i32, g.layout(t).size); s.addi(from, Self::SP, 0); } else { s.addi(from, me, o); }
+            if copy(t) != 0 { s.copy(Self::SP, 0, me, o as i32, g.layout(t).size); s.addi(from, Self::SP, 0); } else { s.addi(from, me, o); }
             s.addi(Self::SRET, to, o);
             s.bl(g, target);
-            if z != 0 { s.addi(Self::SP, Self::SP, z); }
             let t = g.inner(t);
             let k = g.layout(t).kind;
             if k != 0 { s.addi(Self::R1, to, o); s.mem(true, k, Self::R0, Self::R1, 0); } else if mods(t) != 0 { s.addi(Self::B, to, o); s.mem(true, KPTR, Self::R0, Self::B, 0); s.mem(true, KPTR, Self::R1, Self::B, 8); }
@@ -351,7 +354,8 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
                 if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             }
         }
-        if regs { let k = g.layout(a).kind; if k != 0 { self.mem(false, k, Self::R0, Self::SP, 0); } else if mods(a) != 0 { self.mem(false, KPTR, Self::R0, Self::SP, 0); self.mem(false, KPTR, Self::R1, Self::SP, 8); } self.addi(Self::SP, Self::SP, 16); }
+        if regs { let k = g.layout(a).kind; if k != 0 { self.mem(false, k, Self::R0, Self::SP, room as i32); } else if mods(a) != 0 { self.mem(false, KPTR, Self::R0, Self::SP, room as i32); self.mem(false, KPTR, Self::R1, Self::SP, room as i32 + 8); } }
+        if below != 0 { self.addi(Self::SP, Self::SP, below); }
         self.glue_leave(3); self.ret();
         if g.unwind { self.wrote(g, kind::ROWS, start); }
     }
@@ -872,7 +876,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     fn next_piece(&mut self) { if let Some(d) = self.left.pop() { self.row(d); } }
     /// Where `p + off` is while something is being called, see `Fx::findable`.
     fn held(&self, b: &Ir, p: Ref, off: i32) -> Seat {
-        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), _ => cross(b, ri(p)) };
+        let l = match rk(p) { ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] }, LOC => ri(p), TMP => cross(b, ri(p)), _ => fail(0, "internal: a panic does not find what to drop") };
         let h = self.home[l];
         if h < 0 { return Seat { r: NONE, off: vec![!h, off] }; }
         if h == i32::MAX || Self::CALLEE >> h & 1 == 0 { fail(0, "internal: a panic does not find what to drop"); }
