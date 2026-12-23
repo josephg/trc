@@ -74,7 +74,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/coll.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/test.rs"), include_str!("lib/unwind.rs"), "#[cfg(panic = \"unwind\")] mod pers_ { use crate::unwind_::imp::*;\n", include_str!("lib/pers.rs"), "}\n", include_str!("lib/vec.rs")).as_bytes())]);
         // A library works only with the image that it was made with. One thread always makes the same one; and if several compilers start at once, the first file stays.
         let new = format!("{p}.{}", std::process::id());
-        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(false, target.unwinds(), &target.has()), unwind: target.unwinds(), rlib: new.clone(), threads: 1, loud: true, ..opts::Opts::none(target) };
+        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), /* `f16` and `f128` are for the real one */ cfgs: target.cfgs(false, target.unwinds(), &target.has()).into_iter().filter(|c| !c.contains("reliable")).collect(), unwind: target.unwinds(), rlib: new.clone(), threads: 1, loud: true, ..opts::Opts::none(target) };
         if run(Job { o: &o, base: None, externs: vec![], procs: vec![], given: Some(given), assets: vec![], drops: false }) == 0 {
             if std::fs::hard_link(&new, &*p).is_err() && image::open(&p, target).is_err() { let _ = std::fs::rename(&new, &*p); }
             let _ = std::fs::remove_file(&new);
@@ -458,7 +458,7 @@ fn builtin(g: &G) {
     let (pw, pk) = (g.pw, g.pk);
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
-    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }.pack()); }
+    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64), (2, 9), (16, 0)] { g.lay.push(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }.pack()); }
     for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack()); }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`

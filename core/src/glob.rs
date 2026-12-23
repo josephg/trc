@@ -24,7 +24,7 @@ pub const MPTR: u32 = 4;
 pub mod t {
     pub const UNIT: u32 = 0; pub const NEVER: u32 = 1; pub const BOOL: u32 = 2; pub const CHAR: u32 = 3;
     pub const I128: u32 = 4; pub const I8: u32 = 5; pub const I32: u32 = 7; pub const I64: u32 = 8; pub const ISIZE: u32 = 9;
-    pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const NPRIM: u32 = 19;
+    pub const U8: u32 = 10; pub const U16: u32 = 11; pub const U32: u32 = 12; pub const U64: u32 = 13; pub const USIZE: u32 = 14; pub const U128: u32 = 15; pub const STR: u32 = 16; pub const F32: u32 = 17; pub const F64: u32 = 18; pub const F16: u32 = 19; pub const F128: u32 = 20; pub const NPRIM: u32 = 21;
     /// After the result in the tuple of a `FnPtr`: the pointer is `extern "C"`. A result is never `str`.
     pub const CABI: u32 = STR;
     /// `PARAM0 + i` is generic parameter `i` of the enclosing item (impl parameters come first).
@@ -55,7 +55,7 @@ impl Layout {
     #[inline]
     pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, lg: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
-pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
+pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3; /** Only for `fold` and `fcast`: the layout of `f16` says that it is an integer. */ pub const KF16: u8 = FL | 8 | 1;
 /// Of the tag of an enum: it is 0 if both words are, `Is::In(.., 0, 1)` or `Is::Out(.., 0, 1)`.
 pub const BOTHW: u8 = 1 << 5;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
@@ -87,7 +87,7 @@ pub const ABIS: [&str; 12] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unw
 pub fn abi_text(m: u8) -> String { if m & 1 == 0 { String::new() } else { format!("extern \"{}\" ", ABIS[m as usize >> 3]) } }
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
 #[inline]
-pub fn is_float(t: Ty) -> bool { t.wrapping_sub(t::F32) <= 1 }
+pub fn is_float(t: Ty) -> bool { t.wrapping_sub(t::F32) <= t::F128 - t::F32 }
 #[inline]
 pub fn is_signed(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::ISIZE - t::I128 }
 
@@ -2101,7 +2101,7 @@ impl G {
         if is_ptr(t) { let (k, i) = self.deref(t); return format!("{}{}", ["", "&", "&mut ", "*const ", "*mut "][k as usize], self.tyname(i)); }
         if t & LOCAL != 0 { return "_".into(); }
         match self.tys[t as usize] {
-            Tk::Prim => ["()", "!", "bool", "char", "i128", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "u128", "str", "f32", "f64"][t as usize].into(),
+            Tk::Prim => ["()", "!", "bool", "char", "i128", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "u128", "str", "f32", "f64", "f16", "f128"][t as usize].into(),
             Tk::Struct(a) | Tk::Enum(a) => self.name(self.adts[a as usize].name).into(),
             Tk::Tuple(a, n) => format!("({})", self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
             Tk::Array(e, n) => format!("[{}; {}]", self.tyname(e), if n < LEN { n.to_string() } else { self.tyname(n & !LEN) }),
@@ -2432,7 +2432,7 @@ impl G {
     }
 }
 pub fn prim(sym: u32) -> Def {
-    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::F32 | s::F64 => mkdef(d::TYPE, sym - s::F32 + t::F32), s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
+    match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::F32..=s::F128 => mkdef(d::TYPE, sym - s::F32 + t::F32), s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
 }
 #[inline]
 pub fn up(x: u64, lg: u8) -> u64 { (x + (1 << lg) - 1) & !((1 << lg) - 1) }

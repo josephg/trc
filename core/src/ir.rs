@@ -1,6 +1,6 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
-use crate::glob::{FL, KF32};
+use crate::glob::{FL, KF16, KF32};
 pub type Ref = u32;
 pub const NOREF: Ref = u32::MAX;
 pub const TMP: u32 = 0; pub const LOC: u32 = 1; pub const IMM: u32 = 2; pub const BIG: u32 = 3; pub const ADDR: u32 = 4; pub const OBJ: u32 = 5;
@@ -380,8 +380,8 @@ impl<'a> Ir<'a> {
 #[inline]
 pub fn wrap(v: i64, k: u8) -> i64 { let sh = 64 - (8 << (k & 3)); if k & 4 != 0 { v << sh >> sh } else { ((v as u64) << sh >> sh) as i64 } }
 /// The bits of a float. Arithmetic makes one NaN only: which one is up to the machine, and the output must not depend on the host.
-pub fn bits(v: f64, k: u8) -> i64 { (if k == KF32 { (if v.is_nan() { f32::NAN } else { v as f32 }).to_bits() as u64 } else { if v.is_nan() { f64::NAN } else { v }.to_bits() }) as i64 }
-fn value(v: i64, k: u8) -> f64 { if k == KF32 { f32::from_bits(v as u32) as f64 } else { f64::from_bits(v as u64) } }
+pub fn bits(v: f64, k: u8) -> i64 { if k == KF16 { return crate::fx::soft::half_of(v); } (if k == KF32 { (if v.is_nan() { f32::NAN } else { v as f32 }).to_bits() as u64 } else { if v.is_nan() { f64::NAN } else { v }.to_bits() }) as i64 }
+fn value(v: i64, k: u8) -> f64 { if k == KF16 { crate::fx::soft::half(v) } else if k == KF32 { f32::from_bits(v as u32) as f64 } else { f64::from_bits(v as u64) } }
 /// Folds an operation on floats. That of `f32` may be done in `f64` and rounded once more: for these five that is exact.
 #[cold]
 fn ffold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {

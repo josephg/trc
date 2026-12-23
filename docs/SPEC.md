@@ -316,6 +316,7 @@ name may occur once in a pattern, and once in a parameter list.
 ## 5. Types and layout
 
 - `i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize` (`isize`/`usize` are as wide as pointers but distinct types; `i128` and `u128` are aligned to 16 on all targets), `f32`, `f64`, `bool` (1 byte), `char`
+- `f16` and `f128` (features of the same names, only with `--std real`): literals, constants, patterns, casts and all operators, exact as in rustc. The routines of compiler_builtins compute, `f16` by way of `f32`. An error, though valid in rustc: either of them, also within a struct, in the signature of an `extern "C"` fn, and thus `f128::sin` and what else std takes from the C library.
   (4 bytes).
 - `&T`, `&mut T`, `*const T`, `*mut T`: 8 bytes. `&[T]`, `&mut [T]`, `&str`: 16 bytes, pointer and length.
 - `()`, tuples and `[T; N]` have structural identity; structs and enums nominal identity.
