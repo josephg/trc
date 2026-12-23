@@ -117,6 +117,18 @@ fn h6<T>(a: T, b: T) -> Option<(T, T)> { let mut x = Some((a, opt(b)?)); let y =
 '''
 HALF = False
 BOXED = ['P', '(D, P)', 'G<D>']
+# Types that others are coerced to where they are expected, see `Gen.coerced`: the fn that uses one up, and what is around it and what becomes it.
+UNSIZED = {'Box<dyn Any_>': ('u0', ['Box<%s>' % t for t in BOXED]), 'Box<[D]>': ('u1', ['Box<[D; 2]>'])}
+UNSIZED_RC = {'Rc<dyn Any_>': ('u2', ['Rc<D>']), 'Rc<[D]>': ('u3', ['Rc<[D; 2]>']), 'Arc<dyn Any_>': ('u4', ['Arc<P>'])}
+COERCE_HEAD = '''fn u0(x: Box<dyn Any_>) -> i32 { if c() { x.eaten() } else { x.w() } }
+fn u1(x: Box<[D]>) -> i32 { let n = x.len() as i32; if c() { let mut v = x.into_vec(); let y = v.pop().unwrap(); return y.0 + v.len() as i32; } n + x[1].0 }
+struct Fd<T> { n: D, o: T }
+impl<T> Fd<T> { fn new(n: i32, o: T) -> Fd<T> { Fd { n: mk(n), o } } }
+'''
+COERCE_RC = '''fn u2(x: Rc<dyn Any_>) -> i32 { let y = x.clone(); drop(x); y.w() + Rc::strong_count(&y) as i32 }
+fn u3(x: Rc<[D]>) -> i32 { let y = x.clone(); if c() { drop(x); } y[0].0 + y.len() as i32 + Rc::strong_count(&y) as i32 }
+fn u4(x: Arc<dyn Any_>) -> i32 { let y = x.clone(); drop(y); x.w() + Arc::strong_count(&x) as i32 }
+'''
 BOX = False; RC = False
 CORE = False # `for` over iterators, `?`: with our core
 LABELS = False # labelled blocks
@@ -209,7 +221,7 @@ class Gen:
         if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
         if ty[:6] in ('Result', 'Option'): t = ty[7:-1] if ty[0] == 'O' else ty[7:-4]; return ('Some(%s)' if ty[0] == 'O' else 'Ok(%s)') % e(t)
         if ty[:4] == 'Box<': return 'Box::new(%s)' % e(ty[4:-1])
-        if ty == 'Rc<D>': return 'Rc::new(%s)' % e('D')
+        if ty[:3] == 'Rc<': return 'Rc::new(%s)' % e(ty[3:-1])
         if ty == 'Arc<P>': return 'Arc::new(%s)' % e('P')
         if ty == 'Vec<D>': return s.pick(['Vec::new()', 'vec![%s]' % s.leaf('D')]) if s.p(.3) else 'vec![%s, %s, %s]' % (e('D'), e('D'), e('D'))
         if ty == '()': return '()'
@@ -305,6 +317,7 @@ class Gen:
         n = s.fresh()
         if ty[:4] == 'Box<': return 'Box::new(%s)' % s.leaf(ty[4:-1])
         if ty == 'Rc<D>': return f'Rc::new(mk({n}))'
+        if ty == 'Rc<[D; 2]>': return 'Rc::new(%s)' % s.leaf('[D; 2]')
         if ty == 'Arc<P>': return 'Arc::new(%s)' % s.leaf('P')
         if ty == 'Vec<D>': return f'vec![mk({n})]'
         if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
@@ -332,6 +345,7 @@ class Gen:
     def scalar(s, d):
         """An `i32` from temporaries."""
         if RC and s.p(.1): return 'rn(%s)' % s.expr('Rc<D>', d - 1)
+        if BOX and s.p(.2): return s.coerced(d)
         if BOX and s.p(.2): return s.pick(['dy', 'dc', 'dd', 'dq', 'dt']) + '(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
         t = s.pick(TYPES); k = s.r.random()
         if k < .3:
@@ -339,6 +353,40 @@ class Gen:
             if l: return f'look(&{s.name(s.pick(l)[0])})'
         if k < .7: return '%s.v()' % s.paren(s.expr(t, d - 1))
         return 'look(&%s)' % s.expr(t, d - 1)
+    def thin(s, ty, d, leaf=False):
+        """A value of type `ty` that is about to be coerced: from a variable, a local of a block, a call, or new."""
+        e = s.leaf(ty) if leaf or s.dead or d <= 0 else s.expr(ty, d - 1)
+        k = s.r.randrange(6); v = f'v{s.fresh()}'
+        if s.dead or k < 2: return e
+        if k == 2: return f'id({e})'
+        if k == 3: return f'{{ let {v} = {e}; say({v}.v()); {v} }}'
+        return f'{{ let {v} = {e}; {v} }}'
+    def coerced(s, d):
+        """A coercion to an object or a slice at a place with an expected type; an `i32` from the result."""
+        t, (u, l) = s.pick(sorted({**UNSIZED, **(UNSIZED_RC if RC else {})}.items())); ty = s.pick(l); v = f'v{s.fresh()}'; n = s.fresh(); s.lab += 1; lab = f"'c{s.lab}"
+        one = lambda leaf=False: s.thin(ty, d, leaf)
+        def two(): return s.branches([one, one])
+        def inside(f):
+            # Nothing in there may leave the new loop by a `break` without a label.
+            s.loops.append(None)
+            try: return f()
+            finally: s.loops.pop()
+        w = s.pick([f'let {v}: {t} = %s; {u}({v})', f'{u}(%s)', f'let {v}: {t} = {{ let _v{n} = mk({n}); %s }}; {u}({v})'])
+        k = s.r.randrange(12)
+        if k == 0: x = one()
+        elif k == 1: a, b = two(); x = f'if c() {{ {a} }} else {{ {b} }}'
+        elif k == 2: a, b = two(); x = f'match c() {{ true => {a}, _ => {{ {b} }} }}'
+        elif k == 3: a, b = inside(two); x = f'loop {{ if c() {{ break {a}; }} break {b}; }}'
+        elif k == 4: a, b = inside(two); x = f'{lab}: {{ if c() {{ break {lab} {a}; }} {b} }}'
+        elif k == 5: x = f'Fd::<{t}> {{ n: mk({n}), o: {one()} }}.o'
+        elif k == 6: x = f'Fd::<{t}>::new({n}, {one()}).o'
+        elif k == 7: x = f'match Opt::<{t}>::Some({one()}) {{ Opt::Some(x) => x, _ => loop {{}} }}'
+        elif k == 8: x = f'(|| -> {t} {{ if c() {{ return {one(True)}; }} {one(True)} }})()'
+        elif k == 9: a = one(); b = one() if not s.dead else 'loop {}'; return f'{{ let mut {v}: Vec<{t}> = vec![{a}, {b}]; if c() {{ {v}.swap(0, 1); }} {u}({v}.pop().unwrap()) }}'
+        elif k == 10: a = one(); b = one() if not s.dead else 'loop {}'; return f'{{ let {v}: ({t}, {t}) = ({a}, {b}); {u}({v}.{s.r.randrange(2)}) }}'
+        else:
+            a = one(); st = s.snap(); b = one() if not s.dead else 'loop {}'; s.merge([st, None if s.dead else s.snap()]); return f'{{ let mut {v}: {t} = {a}; if c() {{ {v} = {b}; }} {u}({v}) }}'
+        return '{ ' + w % x + ' }'
     def paren(s, e): return f'({e})'
     def head(s, e): return f'({e})' if '{' in e else e
     def cond(s, d):
@@ -567,7 +615,7 @@ class Gen:
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
-    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + (ALLOC + BOX_HEAD) * BOX + HALF_HEAD * HALF + MAC_HEAD * MACROS; main = ''
+    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + (ALLOC + BOX_HEAD + COERCE_HEAD) * BOX + COERCE_RC * (BOX and RC) + HALF_HEAD * HALF + MAC_HEAD * MACROS; main = ''
     for i in range(4):
         f, a = g.fn(f'f{i}'); out += f
         main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); {"let at = unsafe { LIVE }; " * BOX}sink(f{i}({a})); {"live(at); " * BOX}i += 1; }}\n'
