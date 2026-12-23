@@ -28,6 +28,8 @@ pub struct Drops {
     sch: Vec<Sch>,
     /// Places that are not a whole local: (address, offset, type, path). Of the statement being read and those around it.
     recs: Vec<(Ref, u32, Ty, u32)>,
+    /// The place that the last index has made: a move out of it comes right behind.
+    pub el: (Ref, u32, Ty),
     kids: Vec<(u32, u32)>, // per path: its first part and the next part of its parent
     at: Vec<(Ref, u32)>, // per path: a place it was seen at
     pend: Vec<Pend>,
@@ -63,7 +65,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn due(&self) -> usize { self.d.sch.len() }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.recs.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// May a value of this type need drop?
     #[inline]
     pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.nd1(t) }
@@ -139,13 +141,30 @@ impl Fx<'_> {
     fn moved1(&mut self, p: Ref, off: u32, ty: Ty) {
         if self.dead || !self.nd(ty) { return; }
         let q = self.path_of(p, off, ty);
-        if q == NONE { return self.unowned(p, ty); }
+        if q == NONE { return self.unowned(p, off, ty); }
         if self.builtin(COPY, ty) != 2 { self.movable(q); let tk = self.p.saturating_sub(1); self.ev(op::MOVEP, q, tk); }
     }
-    /// A place whose moves are not tracked: a static keeps what it has.
-    fn unowned(&self, mut p: Ref, ty: Ty) {
-        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::ELEM | op::FIELD | op::PADD) { p = self.b.insts[ri(p)].a; }
-        if rk(p) != OBJ || self.builtin(COPY, ty) == 2 { return; }
+    /// Rejects a move out of what keeps its value: a static, and what is behind a pointer or an index. It needs no flow.
+    #[inline]
+    pub(super) fn unowned(&self, p: Ref, off: u32, ty: Ty) { if (rk(p) != ADDR || p == self.d.el.0) && !(ty & LOCAL == 0 && self.g.gp(ty) & (4 | 8 << COPY) == 4 | 8 << COPY) { self.unowned1(p, off, ty); } }
+    #[inline(never)]
+    fn unowned1(&self, mut p: Ref, off: u32, ty: Ty) {
+        // Behind a pointer; an element.
+        let x = self.d.el;
+        let (mut ptr, mut elem) = (false, x.0 == p && (x.1 == off && self.same(x.2, ty) != 0 || off >= x.1 && self.conc(ty) && self.conc(x.2) && { let (a, b) = (self.g.layout(ty).size as u32, self.g.layout(x.2).size as u32); a < b && off < x.1 + b }));
+        while rk(p) == TMP {
+            let i = &self.b.insts[ri(p)];
+            match i.op { op::ELEM | op::FIELD | op::PADD => {} op::LOAD | op::CALL | op::CALLG => { ptr = i.ty != NONE && mods(i.ty) != 0; break; } _ => break }
+            p = i.a;
+            elem |= x.0 == p;
+        }
+        // A pointer of two words is two numbers.
+        if rk(p) == LOC { let l = &self.b.locals[ri(p)]; ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0; }
+        let fixed = rk(p) == OBJ && unsafe { !(*self.g.objs[ri(p)]).cst };
+        if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
+        let t = self.tn(ty);
+        if elem { self.err(format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }
+        if ptr { self.err(format!("cannot move out of a value of type `{t}` which is behind a pointer")); }
         let o = ri(p) as u32;
         if let Some(c) = (0..self.g.consts.len()).map(|i| &self.g.consts[i]).find(|c| c.kind != 0 && c.obj == o) { self.err(format!("cannot move out of static item `{}`", self.g.name(c.name))); }
     }
@@ -296,7 +315,7 @@ impl Fx<'_> {
         let e = self.temp(e);
         self.exit_to(0);
         let l = std::mem::take(&mut self.d.sch);
-        let e = self.pre0(e);
+        let e = self.pre0::<false>(e);
         self.ret1(e);
         self.d.sch = l;
     }
@@ -330,8 +349,8 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn bind_value(&mut self, name: u32, e: E) -> V {
         let src = self.path_at(e);
-        if !self.dead { if src != NONE { self.movable(src); } else if let L(p, _) = e.v() { if self.nd(e.ty()) { self.unowned(p, e.ty()); } } }
-        let v = self.pre0(e).v();
+        if !self.dead { if src != NONE { self.movable(src); } else if let L(p, o) = e.v() { if mods(e.ty()) == 0 { self.unowned(p, o, e.ty()); } } }
+        let v = self.pre0::<false>(e).v();
         let e = E::new(e.ty(), v);
         let old = self.bound(name);
         let pl = match old { Some(x) => { self.must(x.ty(), e.ty()); x.v() } None => self.storage(e.ty()) };
