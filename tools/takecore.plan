@@ -201,4 +201,16 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         impl ops::Index<range::
         as_c_str display Display*''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
             ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1)])),
+    # Our `Nanoseconds` has its niche by its name.
+    ('niche', ('pub(crate) ', '''#[lang = "nanoseconds"] #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(transparent)] pub struct Nanoseconds(u32);
+impl Nanoseconds {
+    pub const ZERO: Self = Nanoseconds(0);
+    #[inline] pub const unsafe fn new_unchecked(val: u32) -> Self { Nanoseconds(val) }
+    #[inline] pub const fn as_inner(self) -> u32 { self.0 }
+}
+impl Default for Nanoseconds { #[inline] fn default() -> Self { Self::ZERO } }
+''')),
+    ('time', 'use crate::iter::Iterator;\n' + file('time.rs', 'SECOND WEEK DAY HOUR MINUTE MILLISECOND MICROSECOND NANOSECOND from_weeks from_days as_weeks as_days as_hours as_mins as_millis_f64 as_millis_f32 div_duration_floor div_duration_ceil display_seconds DisplaySeconds*', change=[('crate::num::niche_types', 'crate::niche', 1)])),
+    ('', file('internal_macros.rs', 'test_binder_constraints impl_fn_for_zst', change=[('(#[$attr:meta])+', '(#[$attr:meta])*', None), ('$(#[$attr])+', '$(#[$attr])*', None)])),
+    ('wrapping', ('pub(crate) ', file('num/wrapping.rs', 'wrapping_int_impl wrapping_int_impl! wrapping_int_impl_signed wrapping_int_impl_signed! wrapping_int_impl_unsigned wrapping_int_impl_unsigned!'))), ('saturating', ('pub(crate) ', file('num/saturating.rs'))),
 ]
