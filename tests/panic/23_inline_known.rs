@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // What is divided by is known to be 0 when compiling, in a branch that is only taken at run time.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn say(c: u8) -> u32 { unsafe { putchar(c as i32); putchar(10); } c as u32 }
