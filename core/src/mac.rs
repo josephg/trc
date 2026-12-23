@@ -1724,6 +1724,7 @@ impl G {
         thread_local! { static LAST: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((NONE, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
         let (e, first) = (c.e, c.base);
+        if let Some(v) = c.offs.get() { return *v.get((q - first) as usize).unwrap_or(&(e as u32)) as usize; }
         let start = |m: u32| if self.tok(m) & 63 == k::MACID { self.sidew(m) } else { 0 };
         let near = if self.side.is_null() { None } else { (first.max(q.saturating_sub(NEAR))..=q).rev().find(|m| start(*m) != 0) };
         if let Some(m) = near {
@@ -1737,9 +1738,12 @@ impl G {
                 *l.1.get((q - m) as usize).unwrap_or(&(e as u32)) as usize
             });
         }
-        let v = c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, e, &mut pos); pos });
-        *v.get((q - first) as usize).unwrap_or(&(e as u32)) as usize
+        self.offsets(q);
+        self.offset(q)
     }
+    /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
+    #[cold]
+    pub fn offsets(&self, q: u32) { if let Some(c) = self.cut(q) { c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, c.e, &mut pos); pos }); } }
     /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
     fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);

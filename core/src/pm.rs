@@ -376,6 +376,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     if let Some(r) = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|l| l.get(&key)) { return r.clone(); }
     if !first { fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name))); }
     let (kind, what) = match m.native { Native::Derive => (0, "proc-macro derive"), Native::Attribute => (1, "custom attribute"), _ => (2, "proc macro") };
+    if SPENT[0].load(Relaxed) > 4 { g.offsets(g.srcpos(call)); }
     let path = parts(g, m).0;
     let name = g.name(m.name);
     let slot = { let mut l = KIDS.lock().unwrap_or_else(|e| e.into_inner()); match l.iter().find(|x| x.0 == path) { Some(x) => x.1.clone(), None => { let s = Slot::default(); l.push((path.into(), s.clone())); s } } };

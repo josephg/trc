@@ -82,7 +82,20 @@ A frame is a header and arrays of `u32`; both sides map them, nobody parses. All
 
 Not there: `def_site` is `mixed_site`; `located_at` and `resolved_at` keep only what decides names; an attribute macro that is imported under the name of a builtin attribute is taken for that (rustc: E0659; for `test`, which rustc does call, the item goes away without `--test` in any case); `r#` before a name that is no keyword is lost in what a macro returns.
 
-Measured: 1,000 calls of a macro that returns its input add 30 to 100 ms on a busy Mac. `syn` 2.0.119, `quote` and `proc-macro2` compile unchanged against our `proc_macro` (by rustc), and `Serialize` of `serde_derive` 1.0.228 gives a program with the same output as rustc's.
+Measured on simbox (Ryzen 5800X, 23 Dec 2026, medians of 12; `SUBT=1` prints the split): 1,000 structs with `Serialize` of the real `serde_derive`, compiled by rustc -O against our `proc_macro`.
+
+| | whole | in the macros | pipe, encoding, checking | walk | all else |
+|---|---|---|---|---|---|
+| `-j 1` | 113 ms | 65 | 17 | 5 | 25 |
+| `-j 8` | 103 ms | 65 | 17 | 5 | 16 |
+| eight compilers at once, each an eighth of the structs | 35 ms | | | | |
+
+A call of a macro that does nothing costs 10 µs. So with `-j 8` the compiler mostly waits for macros, as rustc does. Two ways to change that, neither built:
+
+1. **Overlap, for every macro crate**, order untouched: the walk with its child gets a thread of its own, while the others do what does not depend on answers yet (bodies outside of what waits, other files, the answers that are there). Here at most the 38 ms that are not in macros, so about 70 ms instead of 103; a gain only for crates with much code besides, and `collect` would have to go on with holes in it for longer.
+2. **Several children, only for macro crates without state**: 35 ms here. Once derust compiles macro crates (step 3) it knows which statics a crate and its dependencies have; with none that can change, order cannot be seen, except through files, the environment and the time. Before that no list by name: `syn`, `quote` and `proc-macro2` have statics of their own.
+
+Recommended: the second, with step 3; the first only if a real crate shows a need. `syn` 2.0.119, `quote` and `proc-macro2` compile unchanged against our `proc_macro` (by rustc), and `Serialize` of `serde_derive` 1.0.228 gives a program with the same output as rustc's.
 
 ## As built: step 2
 `tools/macrohost.rs` loads a macro crate as rustc made it (`dlopen`) and is rustc's side of `proc_macro::bridge` for it. Our `proc_macro` is a module in it and does everything else: rustc's `Server` is a page of conversions, so the frames, the checks and what tokens mean are the same as for programs. `tests/procmac.py` builds it and runs every case through it as well.
