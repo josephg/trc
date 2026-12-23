@@ -24,8 +24,8 @@ REG = rx(r'(\d+) programs compared, (\d+) rejected by rustc, (\d+) differences',
 PROM = rx(r'(\d+) forms, (\d+) valid in rustc: (\d+) rejected, (\d+) wrong', lambda n, t, v, r, w: (t, v, r + w)); LEX = rx(r'(\d+) accepted, (\d+) rejected by both, (\d+) differ', lambda n, a, r, d: (a + r + d, a + r + d, d, {'accepted': a}))
 DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p + f + i, p + f, f))
 # name, command (P: python3 tools/), programs in the first portion, how to read it
-MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024')] \
-  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures')] \
+MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros')] \
+  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])), ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD)] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \

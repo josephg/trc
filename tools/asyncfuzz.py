@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--edition E] [--target T]
+"""asyncfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [-v] [--drops] [--closures] [--macros] [--edition E] [--target T]
 Random async fns and blocks: `.await` within operands, places and aggregates that are half done, in loops, conditions and patterns, borrows
 across it. Each program polls its future 0, 1, 2 .. times and drops it then, until it is ready. With --drops values say when they are dropped, with --closures there are
 `async` closures, called by reference and by value, that borrow, copy or use up what is around them.
@@ -50,7 +50,7 @@ fn main() { let mut k = 0; loop {
 PRIM = ['i32', 'i32', 'i32', 'u8', 'u64', 'bool', 'u128', 'f64', 'f32']
 COPY = PRIM + ['&str', '[i32; 4]', '(u8, u64)', 'S', 'S', 'Option<i32>', 'Result<i32, u8>']
 FIELDS = {'S': [('a', 'i32'), ('b', 'u8'), ('c', 'u64'), ('d', '[i32; 4]'), ('e', '(u8, u64)')], '(u8, u64)': [('0', 'u8'), ('1', 'u64')], '[i32; 4]': None}
-DROPS = CLOS = False
+DROPS = CLOS = MACROS = False
 class Var:
     def __init__(s, name, ty, mut): s.name, s.ty, s.mut, s.gone = name, ty, mut, False
 class Gen:
@@ -110,8 +110,25 @@ class Gen:
         # a block: by reference, or with `move`
         keep = (s.loops, s.ret); s.loops, s.ret = [], t; b = s.block(t, d - 1, fresh=True); s.loops, s.ret = keep
         return s.r.choice(['async %s', 'async %s', 'async %s', 'pass(async %s)', 'dy(async %s)', 'Box::pin(async %s)']) % b + '.await'
+    def macro(s, t, d):
+        """Macros of core with `.await` in their operands. Both sides of a comparison are the same."""
+        u = s.r.choice(['i32', 'i32', 'u8', 'u64', 'bool', 'u128', '&str', '[i32; 4]', '(u8, u64)', 'Option<i32>', 'Result<i32, u8>']); c = s.r.randrange(12); n = s.r.randrange(3)
+        a = s.expr(u, d - 1); z = s.new(); m = f'y({n}, {z}).await'; w = s.r.choice(['', '', ', "{}", k', ', "{:?}", y(1, 3u8).await'])
+        if s.p(.3): m = f'gener({m}, {n}).await'
+        if c < 3: b = f'assert_eq!({m}, {z}{w});'
+        elif c == 3: b = f'assert_eq!({z}, {m}{w});'
+        elif c == 4: b = f'assert_eq!({m}, y({s.r.randrange(3)}, {z}).await{w});'
+        elif c == 5: b = f'assert_ne!(({m}, 1), ({z}, y(1, 2).await){w});'
+        elif c == 6: b = f'assert_ne!(y({n}, 7u64).await, 8{w}); assert!({m} == {z}{w});'
+        elif c == 7: b = f'assert!(matches!({m}, q if q == {z}));'
+        elif c == 8: b = f'format!("{{:?}},{{:?}}", {m}, y({n}, k).await).as_str().say();'
+        elif c == 9: b = f'{{ use std::fmt::Write; let mut s = String::new(); write!(s, "{{0:?}}{{1}}{{0:?}}", {m}, y(1, 5).await).unwrap(); s.as_str().say(); }}'
+        elif c == 10: b = f'dbg!({m}).say();'
+        else: b = f'(match (&{m}, &y(1, {z}).await) {{ (p, q) => p == q }}).say();'
+        return f'{{ let {z}: {u} = {a}; {b} {s.expr(t, d - 1)} }}'
     def expr(s, t, d):
         r = s.r
+        if MACROS and d > 0 and s.p(.15): return s.macro(t, d)
         if d <= 0 or s.p(.12):
             if t in ('D', 'P'):
                 l = [v for v in s.vars[max(s.base, s.frozen):] if v.ty == t and not v.gone]
@@ -228,13 +245,15 @@ def program(seed):
     for i in range(g.r.randrange(0, 4)):
         t = g.r.choice(g.types()); a = [g.r.choice(g.types()) for _ in range(g.r.randrange(0, 4))]
         out += g.fn(f'f{i}', t, a, 2); g.fns.append((f'f{i}', t, ['i32'] + a))
+    if MACROS: out = out.replace('fn main() { ', 'fn main() { dbg!(1); ')
     return out.replace('&str, ', "&'static str, ").replace(': &str', ": &'static str").replace('-> &str', "-> &'static str") + g.fn('test', 'u64', [], 3)
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/asyncfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--drops', action='store_true', help='with values that have a `drop`'); p.add_argument('--closures', action='store_true', help='with `async` closures')
+    p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `dbg!` and others around `.await`')
     p.add_argument('--edition', default='2021'); p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; dropfuzz.program = program; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
+    a = p.parse_args(); dropfuzz.setup(a); DROPS = a.drops; CLOS = a.closures; MACROS = a.macros; dropfuzz.program = program; os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: dropfuzz.one(a, s), range(a.s, a.s + a.n)):
