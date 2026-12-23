@@ -1171,7 +1171,8 @@ pub mod num {
     pub use crate::nonzero::*;
     pub(crate) use crate::imp_ as imp;
     use super::{cmp::Ordering, intrinsics, mem::transmute};
-    pub use crate::num_::{IntErrorKind, ParseIntError, TryFromIntError};
+    pub use crate::num_::{IntErrorKind, ParseFloatError, ParseIntError, TryFromIntError};
+    pub(crate) use crate::num_::FloatErrorKind;
     impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
     macro_rules! tries { ($($k:ident: $s:ident => $($d:ident)*;)*) => { $($( impl TryFrom<$s> for $d { type Error = TryFromIntError; #[inline] fn try_from(u: $s) -> Result<$d, TryFromIntError> { tries!(@ $k u $s $d) } } )*)* };
         (@ all $u:ident $s:ident $d:ident) => { Ok($u as $d) };
