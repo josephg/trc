@@ -2043,7 +2043,8 @@ impl<'g> Fx<'g> {
         self.b.extra.extend([dp, doff, sp, soff]);
         self.raw(op::COPY, 0, ty, x, 0); self.last_side = self.pos();
     }
-    fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 { p } else { self.e1(op::PADD, 0, p, off) } }
+    /// The address of a place. Of what a variable points to at offset 0, it is the variable, which may change before the address is used.
+    fn addr(&mut self, p: Ref, off: u32) -> Ref { if off == 0 && (rk(p) != LOC || !self.safe) { p } else { self.e1(op::PADD, 0, p, off) } }
     fn label(&mut self) -> u32 { self.b.labels.push(Lab { refs: 0, alias: 0 }); self.b.labels.len() as u32 - 1 }
     fn lref(&mut self, l: u32) { if !self.dead { self.b.labels[l as usize].refs += 1; } }
     fn bind(&mut self, l: u32) { if self.b.labels[l as usize].refs > 0 { self.dead = false; self.raw(op::LABEL, 0, 0, l, 0); self.block_start = self.pos(); } }
@@ -2098,7 +2099,7 @@ impl<'g> Fx<'g> {
                     Cls::Fat => if mem { let a = mk(ADDR, l); F(self.load(t::USIZE, a, 0), self.load(t::USIZE, a, self.g.pw)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); F(self.e2(op::WADD, t::USIZE, mk(LOC, l), z), self.e2(op::WADD, t::USIZE, mk(LOC, l + 1), z)) } else { F(mk(LOC, l), mk(LOC, l + 1)) },
                     Cls::Unit => Unit,
                     Cls::Agg if mem => M(mk(ADDR, l), 0),
-                    _ => if mem { S(self.load(e.ty(), mk(ADDR, l), 0)) } else if self.safe && !self.lazy_base() { let z = self.imm(0); S(self.e2(op::OR, e.ty(), mk(LOC, l), z)) } else { S(mk(LOC, l)) },
+                    _ => if mem { S(self.load(e.ty(), mk(ADDR, l), 0)) } else if self.safe && !self.lazy_base() { if self.is_flo(e.ty()) { S(self.e1(op::CAST, e.ty(), mk(LOC, l), e.ty())) } else { let z = self.imm(0); S(self.e2(op::OR, e.ty(), mk(LOC, l), z)) } } else { S(mk(LOC, l)) },
                 }
             }
             M(..) if self.opent.get() == 0 => return e,
@@ -2336,7 +2337,7 @@ impl<'g> Fx<'g> {
         // As with integers, a literal takes the target type.
         let mut l = r;
         while rk(l) == TMP && self.b.insts[ri(l)].op == op::NEG { l = self.b.insts[ri(l)].a; }
-        if rk(l) == TMP && self.b.insts[ri(l)].op == op::FCONST && self.is_flo(to) { self.must(to, from); }
+        if from & LOCAL != 0 && rk(l) == TMP && self.b.insts[ri(l)].op == op::FCONST && self.is_flo(to) { self.must(to, from); }
         if self.sh(from) == to { return E::new(to, S(r)); }
         let (kf, kt) = (if int { KPTR | 4 } else { self.kind(from) }, self.kind(to));
         if let Some(v) = self.b.cval(r) { if kf != 0 && kt != 0 { return E::new(to, S(self.imm(fcast(v, kf, kt)))); } }
