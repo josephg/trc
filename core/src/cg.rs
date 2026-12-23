@@ -613,7 +613,10 @@ impl<I> Cg<I> where Cg<I>: Emit {
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE { g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed); }
+        if g.loud && g.report.load(Relaxed) == NONE {
+            if let Some(f) = g.core_fn_at("intrinsics_", "panicked") { g.hook.store(g.instance(f, g.intern_tuple(&[t::UNIT]), 0), Relaxed); }
+            g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
+        }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.

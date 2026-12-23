@@ -2280,7 +2280,7 @@ impl<'g> Fx<'g> {
     /// Adds the default values of the type parameters in the list at `gt` that `l` leaves out.
     #[cold]
     #[inline(never)]
-    fn defaults(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
+    pub(crate) fn defaults(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
         let g = self.g;
         let gt = gt & !GC;
         let (mut names, mut vals) = (vec![], vec![]);

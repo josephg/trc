@@ -449,7 +449,7 @@ pub struct G {
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
-    pub loud: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<usize, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, /** That of `panicked` in lib/intrins.rs, which it tells: with the real core. */ pub hook: AtomicU32, pub paths: Mutex<HashMap<usize, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -1699,6 +1699,12 @@ impl G {
         match self.lxi.read(t) { 0 => PLAIN, i => self.lxs[i as usize - 1] }
     }
     fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: (self.pk & 3) as u32, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
+    /// The fn `core::m::name`.
+    pub fn core_fn_at(&self, m: &str, name: &str) -> Option<u32> {
+        let m = self.names.get(self.core.0, self.syms.find(m)?).ty;
+        let f = if dk(m) == d::MOD { self.names.get(di(m) as u32, self.syms.find(name)?).val } else { 0 };
+        (dk(f) == d::FN).then(|| di(f) as u32)
+    }
     #[inline]
     pub fn is_enum(&self, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.kind == 3) }
     #[inline]

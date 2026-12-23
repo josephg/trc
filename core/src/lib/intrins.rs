@@ -128,6 +128,28 @@ unsafe fn locate(out: *mut Place) {}
     stop()
 }
 
+/// A panic that the compiler wrote: of an index, of arithmetic, or whose message is a text. `rt_report` calls this in place of `write`: with `what` 0 first, then 2 and
+/// parts of the message, then 1 and the place. More than `TEXT` holds is cut off.
+pub extern "C" fn panicked<T>(what: i32, p: *const u8, n: u64) -> i64 {
+    static BUSY: AtomicU32 = AtomicU32::new(0);
+    static mut TEXT: [u8; 4096] = [0; 4096];
+    static mut LEN: usize = 0;
+    unsafe extern "Rust" { fn panic_impl(pi: &crate::panic::PanicInfo<'_>) -> !; }
+    unsafe {
+        let text = &raw mut TEXT as *mut u8;
+        if what == 0 { while BUSY.compare_exchange(0, 1, Acquire, Relaxed).is_err() {} LEN = 0; return 0; }
+        if what == 2 { let n = if n as usize > 4096 - LEN { 4096 - LEN } else { n as usize }; ahead(p, text.wrapping_add(LEN), n); LEN += n; return 0; }
+        let mut own = [0u8; 4096];
+        let mut n = LEN;
+        ahead(text, &raw mut own as *mut u8, n);
+        BUSY.store(0, Release);
+        // A character that was cut.
+        if n == 4096 { while n > 0 && own[n - 1] >> 6 == 2 { n -= 1; } if n > 0 && own[n - 1] > 127 { n -= 1; } }
+        let text = conv::<Fat<*const u8, usize>, &'static str>(Fat { d: &raw const own as *const u8, m: n });
+        panic_impl(&crate::panic::PanicInfo::new(&crate::fmt::Arguments::from_str(text), &*(p as *const Location<'static>), true, false))
+    }
+}
+
 // Integers: which one it is only a trait can say that all types have, and of which only that for integers is worth anything.
 macro_rules! ops { ($($n:ident($($a:ident)*) $r:ty;)*) => {
     trait Num: Copy { $( fn $n($($a: Self),*) -> $r; )* fn shl(x: Self, n: u32) -> Self; fn shr(x: Self, n: u32) -> Self; fn int(x: Self) -> u32; }
