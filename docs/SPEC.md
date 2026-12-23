@@ -383,6 +383,11 @@ positions, when the expected type is known:
 
 Nothing else is implicit. In particular Mini does not accept Rust's `&&T` → `&T` deref coercion; write `*r`.
 
+What is expected of the result of a call of a generic fn or method says what is expected of its arguments, as in rustc: in `let c: Cell<&dyn T> = Cell::new(&1u8)` the argument becomes a `&dyn T` and the parameter is that type.
+A type without a size, for an argument passed by value, is only a hint: `Box::new(|x| x + 1)` for a `Box<dyn Fn(u8) -> u8>`. More is accepted than by rustc: where the expected type would make a parameter
+a type without a size that must have one (`let s: &[u8] = f(&[1])` with `fn f<X>(x: &X) -> &X`, E0277), the result is coerced instead; and where the
+result is of the parameter's type and expected to be a number, that is only a hint too.
+
 ### 6.4 Operators
 Operands are never references (rustc accepts `&i32 + i32`; Mini does not).
 
@@ -660,8 +665,12 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 - **`dyn A + Send`**: at most one trait that is no auto trait, all of its associated types (also those of supertraits) given unless they have `where Self: Sized` or a supertrait bound fixes them.
   The trait must be fit for it by rustc's rules (E0038, checked where the type is written). A pointer to it is an address and the address of a vtable. Pointers to a type that
   implements all of it coerce to it, `dyn B` to `dyn A` if `A` is a supertrait, structs by their last field, and auto traits can be dropped. `dyn A` has the methods of `A` and its supertraits
-  without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. Unsupported: receivers other than `self`, `&self` and
-  `&mut self`, calls of `self` by value.
+  without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. `self` may have another type if it
+  leads to `Self` by `Deref` through pointers, `Pin` and other types with `LegacyReceiver` (E0307, E0658); in an object it must be one that converts. A fn with `self` by value makes no trait unfit, but it cannot be called on an object (E0161).
+  An object has its trait only if its associated types satisfy the bounds that the trait has for them.
+- **Casts between raw pointers of two words**: if the one does not coerce to the other, both must end in the same kind of type: `str` or a slice, the same parameter, or objects of the same trait
+  with the same arguments, where the target has no auto trait that the source lacks (E0606, E0607, E0804). To a pointer of one word always.
+- **Coercion of structs**: `S<T>` to `S<U>` with an impl of `CoerceUnsized`: the one field that differs is coerced, the others are copied.
 - No higher-ranked bounds except in `dyn` and `Fn`.
 - **`where` at an associated type**, with or without parameters: must hold of the impl, which may say it again but not ask for more, and wherever the type is named. An item `where Self: Sized`, type or fn,
   is only there for types with a size: impls for others leave it out, and there nobody can name it.
@@ -722,7 +731,10 @@ variant's fields for enums). References and raw pointers never drop.
 - **Specialization** (`#![feature(specialization)]` or `min_specialization`, which only allows `default` before fns). Two impls of a trait may overlap if one is for a part of the types of the other, by its header and its bounds
   (`Copy` is part of `Clone`), and not the other way round. For types that both fit, the special one is taken, also while inference is not done, which may settle a variable. What an impl leaves out it has from the impl right above, and so on,
   and last from the trait. It may only replace what the impl right above has itself and marks `default` (E0520). In generic code a `default` associated type or const is not known, as another impl may have another.
-  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported. Not checked: that an impl depends on lifetimes, and what else `min_specialization` forbids.
+  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported.
+  A `const` impl can only be specialized by one that is `const` too. With `min_specialization` alone the special impl must not depend on lifetimes: no `'static` in its head that the other does not have, no
+  parameter twice in what it puts for those of the other, at least one item, and no bounds but those of the other, those its own types ask for, and on traits with `#[rustc_specialization_trait]` (whose
+  impls are held to the same) or, without items, `#[rustc_allow_lifetime_dependent_specialization]`. With `specialization` nothing of this is checked, as in rustc.
 - **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
   is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the

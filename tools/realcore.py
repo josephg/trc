@@ -113,7 +113,7 @@ def use(m, f):
 def raw(m, f):
     x = re.match(r'(b?)r(#*)"(.*)"\2$', f.text[m.start():m.end()], re.S)
     return x and x.group(1) + '"' + x.group(3).replace('\\', '\\\\').replace('"', '\\"') + '"'
-NATIVE = 'stringify|concat|line|column|file|module_path|cfg|compile_error|cfg_select'
+NATIVE = 'stringify|concat|line|column|file|module_path|cfg|compile_error|cfg_select|include|include_str|include_bytes|env|option_env'
 SELF = r'Pointee|PointeeSized|MetaSized|Tuple|DiscriminantKind|Destruct|FnPtr|BikeshedGuaranteedNoDrop|Unsize|UnsizedConstParamTy|ConstParamTy_'
 def holds(m, f):
     e = f.pair[m.end() - 1]; t = f.text[m.start():e + 1]; n = m['n']
