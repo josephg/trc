@@ -42,6 +42,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
+    let tries = o.tries;
     let uw = o.unw.then(|| Compact::room(cgs, &o.all, 5));
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| unsafe { &*g.objs[i] };
@@ -52,7 +53,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let ni = imp_names.len();
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
-    let (code_n, ptrs) = (around + uw.map_or(0, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
+    let (code_n, ptrs) = (around + uw.map_or(if o.tries { AROUND } else { 0 }, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
     let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
@@ -167,13 +168,16 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     else {
     put(panic, &0x52800ca0u32.to_le_bytes()); put(panic + 4, &(0x94000000 | (d / 4) as u32 & 0x3ffffff).to_le_bytes());
     }
+    if tries {
+        // The frame of glue; mov x19,x1; mov x20,x2; mov x8,x0; mov x0,x1; blr x8; mov w0,#0; 1: ldp x29,x30,[sp,#16]; ldp x20,x19,[sp],#32; ret. Pad: mov x1,x0; mov x0,x19; blr x20; mov w0,#1; b 1b
+        let attempt = [0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0203f4, 0xaa0003e8, 0xaa0103e0, 0xd63f0100u32, 0x52800000, 0xa9417bfd, 0xa8c24ff4, 0xd65f03c0, 0xaa0003e1, 0xaa1303e0, 0xd63f0280, 0x52800020, 0x17fffff9];
+        for (i, w) in attempt.iter().enumerate() { put(around + 32 + i * 4, &w.to_le_bytes()); }
+    }
     if uw.is_some() {
         let bl = |at: usize, to: usize| 0x94000000 | ((to as i64 - at as i64) / 4) as u32 & 0x3ffffff;
         // stp x29,x30,[sp,#-16]!; mov x29,sp; bl main; 1: ldp x29,x30,[sp],#16; ret. Pad: bl __unwind_main; mov w0,#101; b 1b
         let start = [0xa9bf7bfd, 0x910003fd, bl(around + 8, code(*g.main)), 0xa8c17bfd, 0xd65f03c0, bl(around + 20, starts_at(1)), 0x52800ca0, 0x17fffffc];
-        // The frame of glue; mov x19,x1; mov x20,x2; mov x8,x0; mov x0,x1; blr x8; mov w0,#0; 1: ldp x29,x30,[sp,#16]; ldp x20,x19,[sp],#32; ret. Pad: mov x1,x0; mov x0,x19; blr x20; mov w0,#1; b 1b
-        let attempt = [0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0203f4, 0xaa0003e8, 0xaa0103e0, 0xd63f0100u32, 0x52800000, 0xa9417bfd, 0xa8c24ff4, 0xd65f03c0, 0xaa0003e1, 0xaa1303e0, 0xd63f0280, 0x52800020, 0x17fffff9];
-        for (i, w) in start.iter().chain(&attempt).enumerate() { put(around + i * 4, &w.to_le_bytes()); }
+        for (i, w) in start.iter().enumerate() { put(around + i * 4, &w.to_le_bytes()); }
         let at = around as u32;
         let c = Compact::new(cgs, batches, bases, &[(stubs as u32, 0, vec![]), (at, 0x0400_0000, vec![kind::TRY, 20]), (at + 32, 0x0400_0001, vec![kind::TRY, 48]), (at + AROUND as u32, 0, vec![])], text as u32);
         let b = c.bytes(around + AROUND, pers as u32, &code);
