@@ -881,12 +881,13 @@ pub mod panic {
         #[lang = "ref_unwind_safe"] pub auto trait RefUnwindSafe {}
         pub struct AssertUnwindSafe<T>(pub T);
         impl<T: ?Sized> !UnwindSafe for &mut T {}
-        impl<T: RefUnwindSafe + ?Sized> UnwindSafe for &T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *const T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *mut T {} impl<T: RefUnwindSafe> UnwindSafe for NonNull<T> {}
+        impl<T: RefUnwindSafe + ?Sized> UnwindSafe for &T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *const T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *mut T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for NonNull<T> {}
         impl<T> UnwindSafe for AssertUnwindSafe<T> {}
         // Of alloc and std, whose text comes without them.
+        impl<T: UnwindSafe + ?Sized, A: crate::alloc::Allocator + UnwindSafe> UnwindSafe for crate::boxed::Box<T, A> {}
         impl<T: RefUnwindSafe + ?Sized, A: crate::alloc::Allocator + UnwindSafe + RefUnwindSafe> UnwindSafe for crate::rc::Rc<T, A> {} impl<T: RefUnwindSafe + ?Sized, A: crate::alloc::Allocator + RefUnwindSafe> RefUnwindSafe for crate::rc::Rc<T, A> {}
         impl<T: RefUnwindSafe + ?Sized, A: crate::alloc::Allocator + UnwindSafe + RefUnwindSafe> UnwindSafe for crate::sync::Arc<T, A> {} impl UnwindSafe for crate::sync::Once {} impl RefUnwindSafe for crate::sync::Once {}
-        impl<T> !RefUnwindSafe for UnsafeCell<T> {}
+        impl<T: ?Sized> !RefUnwindSafe for UnsafeCell<T> {}
         impl<T> RefUnwindSafe for AssertUnwindSafe<T> {}
         impl<R, F: FnOnce() -> R> FnOnce<()> for AssertUnwindSafe<F> { type Output = R; extern "rust-call" fn call_once(self, _: ()) -> R { (self.0)() } }
         impl<F: Future> Future for AssertUnwindSafe<F> { type Output = F::Output; fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> { unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0) }.poll(cx) } }
@@ -1671,7 +1672,7 @@ pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub use crate::once::
             #[inline] pub fn fetch_max(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$max::<$t, { AO::SeqCst }>(self.v.get(), val) } }
             #[inline] pub fn fetch_min(&self, val: $t, order: Ordering) -> $t { unsafe { intrinsics::$min::<$t, { AO::SeqCst }>(self.v.get(), val) } }
         }
-        unsafe impl Sync for $A {}
+        unsafe impl Sync for $A {} impl crate::panic::RefUnwindSafe for $A {}
         impl Default for $A { fn default() -> $A { $A::new(0) } } impl From<$t> for $A { fn from(v: $t) -> $A { $A::new(v) } } impl super::super::fmt::Debug for $A { fn fmt(&self, f: &mut super::super::fmt::Formatter<'_>) -> super::super::fmt::Result { super::super::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f) } }
     )* } }
     ints! { AtomicI8 i8 1 i8_ atomic_max atomic_min AtomicU8 u8 1 u8_ atomic_umax atomic_umin AtomicI16 i16 2 i16_ atomic_max atomic_min AtomicU16 u16 2 u16_ atomic_umax atomic_umin
@@ -1692,7 +1693,7 @@ pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub use crate::once::
         #[inline] pub fn fetch_xor(&self, val: bool, order: Ordering) -> bool { self.int().fetch_xor(val as u8, order) != 0 }
         #[inline] pub fn fetch_not(&self, order: Ordering) -> bool { self.fetch_xor(true, order) }
     }
-    unsafe impl Sync for AtomicBool {}
+    unsafe impl Sync for AtomicBool {} impl crate::panic::RefUnwindSafe for AtomicBool {}
     impl Default for AtomicBool { fn default() -> AtomicBool { AtomicBool::new(false) } } impl From<bool> for AtomicBool { fn from(v: bool) -> AtomicBool { AtomicBool::new(v) } } impl super::super::fmt::Debug for AtomicBool { fn fmt(&self, f: &mut super::super::fmt::Formatter<'_>) -> super::super::fmt::Result { super::super::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f) } }
     #[repr(transparent)] pub struct AtomicPtr<T> { v: UnsafeCell<*mut T> }
     impl<T> AtomicPtr<T> {
@@ -1711,7 +1712,7 @@ pub mod sync { pub use crate::arc::{Arc, UniqueArc, Weak}; pub use crate::once::
         #[inline] pub fn fetch_and(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_and(val, order) as *mut T }
         #[inline] pub fn fetch_xor(&self, val: usize, order: Ordering) -> *mut T { self.int().fetch_xor(val, order) as *mut T }
     }
-    unsafe impl<T> Send for AtomicPtr<T> {} unsafe impl<T> Sync for AtomicPtr<T> {}
+    unsafe impl<T> Send for AtomicPtr<T> {} unsafe impl<T> Sync for AtomicPtr<T> {} impl<T> crate::panic::RefUnwindSafe for AtomicPtr<T> {}
     impl<T> Default for AtomicPtr<T> { fn default() -> AtomicPtr<T> { AtomicPtr::null() } } impl<T> From<*mut T> for AtomicPtr<T> { fn from(p: *mut T) -> AtomicPtr<T> { AtomicPtr::new(p) } } impl<T> super::super::fmt::Debug for AtomicPtr<T> { fn fmt(&self, f: &mut super::super::fmt::Formatter<'_>) -> super::super::fmt::Result { super::super::fmt::Debug::fmt(&self.load(Ordering::Relaxed), f) } }
 } }
 mod tuple {
