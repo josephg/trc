@@ -106,7 +106,7 @@ fn inner_dir(g: &G, (dir, rel): Place, name: u32, path: u32) -> Place {
 /// Where text comes from: the file system, or an image (`G::given`).
 enum From { File(std::fs::File), Text(&'static [u8]) }
 impl From {
-    fn open(g: &G, p: &str) -> std::io::Result<From> { match &g.given { None => std::fs::File::open(p).map(From::File), Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()) } }
+    fn open(g: &G, p: &str) -> std::io::Result<From> { match &g.given { None => match crate::realstd::patched(p) { None => std::fs::File::open(p).map(From::File), Some(t) => t.map(From::Text) }, Some(l) => l.get(p).map(|t| From::Text(t)).ok_or(std::io::ErrorKind::NotFound.into()) } }
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { use std::io::Read; match self { From::File(f) => f.read(b), From::Text(t) => t.read(b) } }
     fn len(&self) -> usize { match self { From::File(f) => f.metadata().map_or(0, |m| m.len() as usize), From::Text(t) => t.len() } }
 }
