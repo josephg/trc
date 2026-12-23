@@ -57,6 +57,7 @@ def load(path, name, rev=None):
         elif k.startswith('needs-') and k not in NEEDS_OK:
             if k != 'needs-crate-type' or set(v.replace(',', ' ').split()) - {'bin', 'lib', 'rlib'}: t.skip = 'needs LLVM, asm, sanitizers ..: ' + k
     if path.endswith('lto/thin-lto-inlines2.rs'): t.skip = 'tests the optimiser'
+    if path.endswith(('async-fn-size-moved-locals.rs', 'async-fn-size-uninit-locals.rs')): t.skip = "asserts sizes with rustc's drop flags for unwinding, SPEC 11.7"
     return t
 
 def flags(t):

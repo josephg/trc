@@ -796,13 +796,27 @@ Different result: literals in matchers are compared by value, so `00` matches `0
 Rejected, though rustc accepts it: what Mini lacks anyway (items and `use` in fns, attributes on blocks, comparing `()`); `...`, `<-`; `#![macro_use]` inside a file; `macro_export(local_inner_macros)`; `{:1$}` and `{:.*}` in messages;
 a macro as an item whose definition arrives by import and that defines macros for the text after it.
 
+### 11.7 `async`
+Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `async move { .. }`, `async fn` (free and inherent), `e.await`. Not yet: `async fn` in traits, async closures, `AsyncFn*`.
+- A block has a type of its own that implements `Future`, never `Unpin`, `Copy` or `Clone`. It captures as a closure does (11.4), by reference without `move`; the body runs from the first `poll` on. An `async fn` returns
+  `impl Future<Output = T>` whose body owns all arguments, also those that it does not name.
+- `e.await` is `IntoFuture::into_future(e)` in a temporary, polled until it is ready, and allowed only in an `async` body, not in a closure within one (E0728). `return` and `?` leave the block; `break` and `continue` cannot (E0267).
+  No `async` in constants, no `async fn main`; `async` stands before `unsafe`. Polling a future again that is done traps.
+- A future dropped before its first `poll` drops its captures in their order; one that waits drops what is alive there as a `return` would, the awaited future first; one that is done nothing.
+- **Auto traits** (`Send`, `Sync`) hold if they hold for the captures and for all that is there at some `.await`: a variable from its initialisation to where it is moved out whole on all paths or its scope ends, and temporaries of the statement.
+  A variable that a reference was made to counts to the end of its scope if the reference may still be used. It is meant to be what rustc says; for an `async fn` it is asked when all bodies are known, as for any `impl Trait`.
+- A future that holds itself is an error (E0733); behind a pointer (`Box::pin(f(n - 1)).await`) it is fine.
+- **Size.** Not guaranteed by Rust, and ours is not always rustc's. What only one `.await` needs shares its room with what only others need. A captured argument *is* the variable, where rustc makes a second one: `async fn f(x: [u8; 100])` that uses `x`
+  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds; we have no unwinding. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
+  -uninit-locals (3, 3078; ours 2, 3074) fail; `tools/upstream.py` skips both.
+
 ## 12. Left out, and why
 
 | Omitted | Why it is safe to omit, or what it costs |
 |---|---|
 | Macros | 27 call sites per kLOC, with nested ones and those that make items 32 (13.4); their arguments are 5% of all tokens. **A real phase Mini does not represent**: expansion is interleaved with name resolution in Rust. The resolver should allow items to arrive in rounds. |
 | `?`, iterators, `Option`/`Result`, operator traits | Desugar to `match` and calls. The generator emits the desugared form (§13.3). They need lang items rather than new machinery. |
-| `dyn Trait`, `async` | Large and separable; after Tier 1. |
+| `dyn Trait`, `async` | Large and separable; after Tier 1 (`async`: 11.7). |
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
