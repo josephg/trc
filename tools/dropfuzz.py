@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box] [--edition E]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box] [--half] [--edition E]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
 import argparse, copy, os, random, signal, subprocess, sys, tempfile
@@ -76,6 +76,20 @@ fn dt<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Two + 'a> = Box::new((
 trait Two { fn two(&self) -> i32; }
 impl<T: Val> Two for (D, T) { fn two(&self) -> i32 { self.0.0 + self.1.v() } }
 '''
+# With --half: ways out of the middle of whatever is being built, blocks whose value leaves a box that dies with them, conditions known at compile time, larger values.
+HALF_HEAD = '''struct L { d: D, w: [u64; 4], e: D }
+impl Val for L { fn v(&self) -> i32 { self.d.0 + self.w[0] as i32 + self.w[1] as i32 + self.w[2] as i32 + self.w[3] as i32 - 4 * self.w[3] as i32 + self.e.0 } fn me(self) -> L { L { e: self.e, ..L { d: self.d, w: self.w, e: mk(710) } } } }
+fn ld(n: i32) -> L { L { d: mk(n), w: [n as u64; 4], e: D(3) } }
+impl Val for bool { fn v(&self) -> i32 { *self as i32 } fn me(self) -> bool { self } }
+const YES: bool = true; const NO: bool = !YES;
+fn h1<T>(a: T, b: T, d: T) -> (T, T) { (a, { if c() { return (b, d); } d }) }
+fn h2<T>(a: T, b: T, d: T) -> G<T> { G { x: a, n: 1, y: { if c() { return G { y: mk(711), n: 2, x: b }; } 'q: { G { x: d, n: 3, y: if c() { break 'q mk(712) } else { mk(713) } }.y } } } }
+fn h3<T>(a: T, b: T, d: T) -> [T; 2] { let x = 'q: { [a, if c() { break 'q [b, d] } else { d }] }; x }
+fn h4<T>(a: T) -> T { let b = Box::new(a); { { *b } } }
+fn h5<T>(a: T) -> (T, D) { let b = Box::new((a, mk(714))); if c() { { let q = 1; { *b } } } else { let d = b.1; (b.0, d) } }
+fn h6<T>(a: T, b: T) -> Option<(T, T)> { let mut x = Some((a, opt(b)?)); let y = loop { break { let k = Box::new(x.take()?); { *k } }; }; Some((y.0, { if c() { return None; } y.1 })) }
+'''
+HALF = False
 BOXED = ['P', '(D, P)', 'G<D>']
 BOX = False
 CORE = False # `for` over iterators, `?`: with our core
@@ -131,9 +145,25 @@ class Gen:
             ends.append(None if s.dead else s.snap())
         s.merge(ends); return out
     # ---- expressions
+    def bool(s, d):
+        k = s.r.random(); e = lambda: s.bool(d - 1)
+        if d <= 0 or s.fuel < 0 or s.dead or k < .2: return s.pick(['c()', 'c()', 'true', 'false', 'YES', 'NO', 'cfg!(all())' if CORE else 'YES', '(1 > 2)', '!NO'])
+        if k < .6:
+            a = s.pick(['true', 'false', 'YES', 'NO', e()]); st = s.snap(); b = s.exit() if s.p(.15) and not s.dead else e() if s.p(.7) else '(%s > 9)' % s.scalar(d - 1)
+            s.merge([st, None if s.dead else s.snap()]); return f'({a} {s.pick(["&&", "||"])} {b})'
+        if k < .7: return f'!{e()}'
+        if k < .8: return s.closure('bool', d)
+        if k < .9: return f'call({s.pick(["", "move "])}|| {s.pick(["true ||", "false &&", "YES ||", "NO &&", "c() ||"])} {s.pick(["c()", "D(715).0 == 1", "mk(716).v() == 716", "NO"])})'
+        a, b = s.branches([lambda: s.block('bool', d - 1), lambda: s.block('bool', d - 1)]); return f'(if {s.pick(["true", "false", "YES", "c()", "true || c()", "false && c()"])} {a} else {b})'
     def ctor(s, ty, d):
-        e = lambda t: s.expr(t, d - 1)
+        first = [True]
+        def e(t):
+            if HALF and not first.pop() if first else HALF:
+                if d > 0 and not s.dead and s.p(.4): return s.other(t, d)
+            return s.expr(t, d - 1)
         n = s.fresh()
+        if ty == 'L': return f'ld({n})' if s.p(.3) else 'L { d: %s, w: [%d; 4], e: %s }' % (e('D'), n, e('D')) if s.p(.7) else 'L { d: %s, ..%s }' % (e('D'), e('L'))
+        if ty == 'bool': return s.bool(d - 1)
         if ty == 'D': return s.pick([f'mk({n})', f'D({n})', f'mk({n})'])
         if ty == 'P':
             if d > 0 and s.p(.2): a = e('D'); b = e('P'); return s.pick(['P { a: %s, ..%s }']) % (a, b)
@@ -182,8 +212,31 @@ class Gen:
         x = s.expr(s.ret, 1) if s.ret != '()' else ''
         s.dead = True
         return f'return {x}'.strip()
+    def boxed(s, ty, d):
+        """The content of a box, or a part of one, as the value of the block, or blocks, that end its life."""
+        n = len(s.vars); out = [y for _ in range(s.r.randrange(2)) if not s.dead for y in s.stmt(d - 1)]
+        l = [(t, f) for t in PARTS for f, ft in PARTS[t] if ft == ty and t[:3] != 'Box']; t, f = s.pick(l) if l and s.p(.4) else (ty, '')
+        e = s.expr(t, d - 1) if not s.dead else 'return'
+        b = f'v{s.fresh()}'; x = f'{b}.{f}' if f else f'*{b}'
+        for _ in range(s.r.randrange(4)):
+            k = s.fresh(); s.lab += 1; w = s.pick(['{ %s }', '{ %s }', 'unsafe { %s }', f'{{ let _v{k} = mk({k}); %s }}', f'{{ let _v{k} = Box::new(mk({k})); %s }}', f"'q{s.lab}: {{ %s }}", f"'q{s.lab}: {{ break 'q{s.lab} (%s); }}", 'loop { break %s; }',
+                'if YES { %s } else { unreachable!() }' if CORE else '{ %s }', 'match 1 { _ => %s }', 'match Some(()) { Some(()) => { %s } None => loop {} }', f'{{ let v{k} = %s; v{k} }}', 'id(%s)', '(%s)', '(%s, 1).0']); x = w % x
+        s.dead = s.dead or e == 'return'; del s.vars[n:]
+        return '{ ' + ' '.join(out + ([f'let mut {b} = Box::new({e});', s.pick(['', '', f'look(&*{b});']), x] if e != 'return' else [] if out else ['return'])) + ' }'
     def expr(s, ty, d):
         s.fuel -= 1
+        if HALF and d > 0 and s.fuel >= 0 and not s.dead:
+            if ty == 'bool': return s.bool(d)
+            if ty != '()' and ty != 'i32' and ty[:6] not in ('Result', 'Option') and s.p(.25):
+                k = s.r.random()
+                if k < .6: return '(%s)' % s.boxed(ty, d)
+                a = lambda t: s.leaf(t) if s.p(.6) else s.other(t, d)
+                if k < .65: return f'h4({s.arg(ty, d)})'
+                if k < .7: return f'h5({s.arg(ty, d)}).0'
+                if k < .8: return f'h1({a(ty)}, {a(ty)}, {a(ty)}).{s.r.randrange(2)}'
+                if k < .85 and ty[0] != 'O' and ty != 'H<P>': return f'(match h3({a(ty)}, {a(ty)}, {a(ty)}) {{ [x, y] => {s.pick("xy")} }})'
+                if k < .92 or not CORE: return f'h2({a(ty)}, {a(ty)}, {a(ty)}).x'
+                return f'(match h6({a(ty)}, {a(ty)}) {{ Some((x, _)) => x, None => {s.leaf(ty)} }})'
         if d <= 0 or s.fuel < 0:
             l = s.places(ty)
             if l and s.p(.5): return s.move(s.pick(l)[0])
@@ -216,7 +269,7 @@ class Gen:
         if ty == 'Vec<D>': return f'vec![mk({n})]'
         if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
         if ty[:6] == 'Result': return s.pick(['Err(D(%d)%s)' % (n, '.into()' if ty[-2] == 'W' else ''), 'Ok(%s)' % s.leaf(ty[7:-4])])
-        return {'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
+        return {'L': f'ld({n})', 'bool': s.pick(['c()', 'true', 'false']), 'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
             'H<P>': f'H {{ t: P {{ a: D({n}), b: D(2) }} }}', 'E': f'E::A(mk({n}))', 'Opt<D>': f'Opt::Some(mk({n}))', 'Opt<P>': 'none::<P>()', '[D; 2]': f'[mk({n}), D(3)]', '()': '()', 'i32': str(n)}.get(ty) or f'G {{ x: {s.leaf(ty[2:-1])}, n: {n}, y: D({n}) }}'
     def other(s, ty, d):
         """An argument that may leave instead."""
@@ -248,6 +301,7 @@ class Gen:
     def paren(s, e): return f'({e})'
     def head(s, e): return f'({e})' if '{' in e else e
     def cond(s, d):
+        if HALF and s.p(.5): return s.bool(d)
         k = s.r.random()
         if d <= 0 or k < .6: return 'c()'
         if k < .8: return f'{s.scalar(d)} > {s.r.randrange(40)}'
@@ -274,7 +328,7 @@ class Gen:
             ps = PARTS[ty]
             if ty[0] == '(': return '(%s, %s)' % tuple(s.pat(t, d - 1, refs) for _, t in ps)
             l = [f'{f}: {s.pat(t, d - 1, refs)}' for f, t in ps if not s.p(.2)]
-            return ('P' if ty == 'P' else 'G') + ' { ' + ', '.join(l + ['..']) + ' }'
+            return ('P' if ty == 'P' else ty[0]) + ' { ' + ', '.join(l + ['..']) + ' }'
         if k < .15: return '_'
         if refs and k < .3: v = f'r{s.fresh()}'; return 'ref ' + v
         return s.bind(ty)
@@ -327,7 +381,7 @@ class Gen:
                 if v[0] in b.replace('.', ' ').replace(',', ' ').replace(')', ' ').replace('(', ' ').replace('&', ' ').replace(';', ' ').split(): v[2] = False
         c = f'{mv}|| -> {ty} {b}'
         f = f'f{s.fresh()}'
-        return s.pick([f'call({c})', f'{{ let {f} = {c}; {f}() }}', f'{{ let {f} = {c}; if c() {{ {f}() }} else {{ {s.leaf(ty)} }} }}'])
+        return s.pick([f'call({c})', f'{{ let mut {f} = {c}; {f}() }}', f'{{ let mut {f} = {c}; if c() {{ {f}() }} else {{ {s.leaf(ty)} }} }}'])
     def labelled(s, ty, d):
         s.lab += 1; lp = {'lab': f"'b{s.lab}", 'ty': None if ty == '()' else ty, 'ends': [], 'n': len(s.vars), 'start': None, 'block': True}
         s.loops.append(lp)
@@ -472,16 +526,18 @@ class Gen:
         return f'fn {name}({", ".join(ps)}) -> {s.ret} {{\n    ' + '\n    '.join(body + [t]) + '\n}\n', ', '.join(calls)
 
 def program(seed):
-    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + BOX_HEAD * BOX; main = ''
+    g = Gen(seed); out = HEAD + CORE_HEAD * CORE + BOX_HEAD * BOX + HALF_HEAD * HALF; main = ''
     for i in range(4):
         f, a = g.fn(f'f{i}'); out += f
         main += f'    let mut i = 0; while i < 12 {{ unsafe {{ SEED = i * 77 + {i}; }} ch(10); sink(f{i}({a})); i += 1; }}\n'
     return out + 'fn main() {\n' + main + '    ch(10);\n}\n'
 
-def run(cmd, timeout=None):
+# What is freed is overwritten at once, by glibc and on macOS.
+SPOIL = dict(os.environ, MALLOC_PERTURB_='165', MallocScribble='1')
+def run(cmd, timeout=None, env=None):
     """Output and CPU time are limited: some programs never end."""
     with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
-        r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout)
+        r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout, env=env)
         if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: o.seek(0); raise subprocess.TimeoutExpired(cmd, 20, o.read(1 << 20))
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
@@ -500,10 +556,10 @@ def one(a, seed):
         m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
-            def end(cmd):
-                try: x = run(cmd, timeout=20); return x.returncode, x.stdout
+            def end(cmd, env=None):
+                try: x = run(cmd, timeout=20, env=env); return x.returncode, x.stdout
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
-            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'])
+            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
             else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
@@ -515,9 +571,11 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
-    p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
+    p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--half', action='store_true', help='with ways out of half-built values, blocks around boxes, constant conditions; turns on all of the others'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; HALF = a.half
+    if HALF:
+        LET_ELSE = LABELS = CORE = BOX = True; BOXED.append('L'); TYPES += ['L', 'L', 'bool', 'bool']; PARTS['L'] = [('d', 'D'), ('e', 'D')]; READS['L'] = [('d', 'D'), ('e', 'D')]
     if BOX:
         TYPES += [f'Box<{t}>' for t in BOXED] + ['Vec<D>', 'Vec<D>']
         for l in (READS, PARTS): l.update({f'Box<{t}>': l[t] for t in BOXED})
