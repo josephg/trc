@@ -2199,6 +2199,33 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
         ok
     }
+    /// Does type `t` name an associated type of what a parameter stands for?
+    fn asks(&self, t: Ty) -> bool {
+        let g = self.g;
+        g.hasp(t) && match g.tys[(t & BASE) as usize] { Tk::Proj(it, _) => !g.opaque(it), Tk::App(_, a, n) | Tk::Tuple(a, n) => (a..a + n).any(|i| self.asks(g.tylist[i as usize])), Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) => self.asks(e), _ => false }
+    }
+    /// Is there what the type names that method `f` of an inherent impl returns, for `x`? If not, rustc does not see the method, and looks on in what `x` derefs to.
+    #[cold]
+    #[inline(never)]
+    fn returns(&mut self, f: &Func, x: Ty) -> bool {
+        let g = self.g;
+        let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
+        self.ltl.resize(gv + t::NPARAM as usize, NONE);
+        let old = self.mrlx.replace(u64::MAX);
+        self.mat(f.self_ty, x, gv as u32);
+        self.mrlx = old;
+        for i in gv..gv + f.np as usize { if self.ltl[i] == NONE { let v = self.newvar(false); self.ltl[i] = v; } }
+        self.fuel = FUEL;
+        let (mut l, mut ok) = (vec![f.ret], true);
+        while let Some(t) = l.pop() {
+            if !self.asks(t) { continue; }
+            // Of one in another only the inner one is asked for: the outer one has no type to be of without it.
+            if let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] { if !self.asks(a) { let (own, tr) = (self.own_split(it, a).0, g.atys[it as usize].tr); let a = self.inst(own, gv as u32); ok = ok && self.may(tr, a, 0); continue; } }
+            l.extend(g.parts_of(t & BASE));
+        }
+        self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
+        ok
+    }
     /// Is `def` in an impl for `self.pty`, not for other arguments of the same type?
     fn of_pty(&mut self, def: Def) -> bool {
         let st = match dk(def) { d::FN => self.g.fns[di(def)].self_ty, d::CONST => self.g.consts[di(def)].self_ty, _ => return true };
@@ -3845,7 +3872,7 @@ impl<'g> Fx<'g> {
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER { SIMDC | self.level() } else { 0 };
+        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
@@ -3854,7 +3881,7 @@ impl<'g> Fx<'g> {
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
-    /// `how`: 1 if the types have to go along, `CCALL`.
+    /// `how`: 1 if the types have to go along, `CCALL`, `CHOICE`.
     fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
         let c = self.cls(ret);
@@ -3865,7 +3892,7 @@ impl<'g> Fx<'g> {
         else if c == Cls::Agg { if dst.p != NOREF { sret = self.addr(dst.p, dst.off); } else { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); } self.u(sret); }
         let x = self.b.extra.len() as u32;
         let n = self.args.len() - base;
-        self.b.extra.extend([n as u32 | how & (CCALL | SIMDC | 15 << LEVEL) | if gret { GRET } else { 0 }, sret]);
+        self.b.extra.extend([n as u32 | how & (CCALL | CHOICE | SIMDC | 15 << LEVEL) | if gret { GRET } else { 0 }, sret]);
         for i in 0..n {
             let (a, t0) = self.args[base + i];
             if t0 < ARGT { self.hz(a, t0); }
@@ -3975,6 +4002,7 @@ impl<'g> Fx<'g> {
                             if let Some(x) = self.over_deref(e) { return self.method(x, name); }
                             fail(nt, "associated function called as a method");
                         }
+                        if f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret) && !self.returns(f, ty) { if let Some(x) = self.over_deref(e) { return self.method(x, name); } }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
@@ -4858,7 +4886,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn offset_of(&mut self) -> E {
         self.p += 1;
-        if self.t() & 63 == k::IDENT && self.peek(1) & 63 == k::LP { match self.g.name(self.t() >> 6) { "asm" => return self.asm(false), "naked_asm" => return self.asm(true), _ => {} } }
+        if self.t() & 63 == k::IDENT && self.peek(1) & 63 == k::LP { match self.g.name(self.t() >> 6) { "asm" => return self.asm(false), "naked_asm" | "global_asm" => return self.asm(true), _ => {} } }
         if self.t() & 63 != k::IDENT || self.g.name(self.t() >> 6) != "offset_of" || self.peek(1) & 63 != k::LP { self.err("unknown `builtin #` construct"); }
         self.p += 1;
         let end = self.p + (self.t() >> 6);
@@ -6116,7 +6144,10 @@ impl<'g> Fx<'g> {
         let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), std::mem::take(&mut self.psc));
         (self.module, self.holes, self.inbody) = (al.module, false, false);
+        // What is not there for its trait is an error only where the alias is used.
+        let missed = std::mem::replace(&mut self.missed, 1);
         let ty = self.read_alias(a);
+        self.missed = missed;
         (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
         (self.half, self.halfo, self.eqp) = half;
         al.ty = ty; al.state = 2;
@@ -6166,7 +6197,7 @@ impl<'g> Fx<'g> {
     fn applied_alias1(&mut self, a: usize, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
-        if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
+        if np == 0 && l.is_empty() { let ty = if ty & LOCAL == 0 && self.g.hasj(ty) && *self.g.ready >= 2 { self.nz(ty) } else { ty }; if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
         if l.len() < np as usize && !(open && l.is_empty()) { let x = self.g.aliases.at(a); self.defaults(x.gt, x.module, None, &mut l); }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }

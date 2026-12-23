@@ -250,19 +250,23 @@ impl Fx<'_> {
     /// Something was done with a value of type `t`, which is not known, that is right only if it is not wide.
     #[cold]
     pub(super) fn narrow_(&mut self, t: Ty) { let t = self.sh(t); if t & LOCAL != 0 && mods(t) == 0 { self.narrow.push(t & (LOCAL - 1)); } }
-    /// Variable `a` gets linked to `b`. Starts again if the values of its type were taken for scalars but `b` is wide.
+    /// Variable `a` gets linked to `b`. Starts again if the values of its type were taken for scalars but `b` is wide or no number.
     #[cold]
     pub(super) fn relink(&mut self, a: Ty, b: Ty, int: bool) {
         let i = a & (LOCAL - 1);
         if !int && !self.narrow.contains(&i) { return; }
-        if !is_wide(b) { if b & LOCAL != 0 && mods(b) == 0 { self.narrow.push(b & (LOCAL - 1)); } return; }
+        if !is_wide(b) {
+            if b & LOCAL != 0 && mods(b) == 0 { self.narrow.push(b & (LOCAL - 1)); }
+            // A type with operators of its own, or a parameter, was read like a number, too.
+            if b & LOCAL != 0 || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) { return; }
+        }
         // The first of its class: up to there nothing changes.
         let i = (0..=i).find(|j| self.sh(LOCAL | j) == a).unwrap();
         // A pass that expects nothing of operands (`strict`) has other variables.
         let s = self.strict;
         self.wides.retain(|w| w.0 != s || w.1 < i); self.wides.push((s, i, b)); self.wides.sort_unstable();
         self.rewide = true;
-        self.err("type annotations needed: this is a 128-bit integer only later on");
+        self.err("type annotations needed: this is known only later on");
     }
     /// The variable that is made next is known to be wide.
     #[cold]
