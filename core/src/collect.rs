@@ -1297,22 +1297,26 @@ fn no_std(g: &G) {
 #[cold]
 #[inline(never)]
 pub fn is_unstable(g: &G, f: u32) -> bool {
+    let Some((q, end)) = fn_attr(g, f, "unstable") else { return false };
+    let n = (q + 2..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
+    n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) })
+}
+/// Where attribute `name` of fn `f` is, and its end.
+#[cold]
+pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
     let mut q = g.fns[f as usize].sig;
-    if q == 0 { return false; }
+    if q == 0 { return None; }
     while g.tok(q) != kw(s::FN) { q -= 1; }
     let head = |t: u32| t & 63 == k::STR || t & 63 == k::KW && matches!(t >> 6, s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB);
     while head(g.tok(q - 1)) { q -= 1; }
     while g.tok(q - 1) & 63 == k::RB {
         let (end, mut d) = (q - 1, 0);
         loop { q -= 1; match g.tok(q) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } if d == 0 { break; } }
-        if g.tok(q - 1) != k::HASH { return false; }
-        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == "unstable" {
-            let n = (q + 3..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
-            return n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) });
-        }
+        if g.tok(q - 1) != k::HASH { return None; }
+        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == name { return Some((q + 1, end)); }
         q -= 1;
     }
-    false
+    None
 }
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
@@ -1407,7 +1411,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     if *g.testing {
         // It calls the tests, see `Fx::tests`; a `main` is one fn of many.
         let m = g.fns[FCLONE as usize]; let sig = g.crates.last().unwrap().tok;
-        let f = g.fns.push(Func { name: s::MAIN, module: root, self_ty: NONE, sig, body: 0, params: 0, nparams: 0, ret: t::UNIT, import: 3, nig: 0, np: 0, tr: 0, has_self: false, sized: false, ..m });
+        let f = g.fns.push(Func { name: s::MAIN, module: root, self_ty: NONE, sig, body: 0, params: 0, nparams: 0, ret: t::UNIT, import: 3, nig: 0, nib: 0, np: 0, tr: 0, has_self: false, sized: false, ..m });
         (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
@@ -1713,7 +1717,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF));
         let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
         if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
-        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
+        g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, nib: 0, np: 0, vis: 0 });
     }
     let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF && (x.body == 0 || crate::inside());
     if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }

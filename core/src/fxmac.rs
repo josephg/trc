@@ -334,6 +334,6 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(super) fn range_out(&mut self, l: Vec<(u32, u32, bool)>) {
-        for (after, end, mac) in l.into_iter().rev() { if self.p != end { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
+        for (after, end, mac) in l.into_iter().rev() { if self.p != end && !(self.t() == k::SEMI && self.p + 1 == end && !self.g.own(self.p)) { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
     }
 }
