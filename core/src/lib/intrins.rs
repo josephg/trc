@@ -13,7 +13,7 @@ fn stop() -> ! { loop {} }
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
 #[rustc_intrinsic] const fn number_of<T>(v: *const T) -> u64;
-#[rustc_intrinsic] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET> { if in_const() { called_in_const.call_once(arg) } else { called_at_rt.call_once(arg) } }
+#[rustc_intrinsic] #[track_caller] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET> { if in_const() { called_in_const.call_once(arg) } else { called_at_rt.call_once(arg) } }
 
 // Memory.
 #[repr(C)] union Same<A, B> { a: MD<A>, b: MD<B> }

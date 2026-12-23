@@ -606,7 +606,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         while self.nat < b.at.len() && b.at[self.nat].i < i { self.nat += 1; }
         let Some(a) = b.at.get(self.nat) else { return };
         if a.i != i { return; }
-        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.insts[(target & (RINST - 1)) as usize].f } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
+        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.told_of(target & (RINST - 1)) } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
         self.site(Site { at: 0, i, x: Opnd::No, y: Opnd::No });
     }
     /// The jump at `at` goes to the panic routine.

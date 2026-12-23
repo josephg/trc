@@ -877,6 +877,8 @@ impl Fx<'_> {
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        // What `const_eval_select` calls tells of the caller of that.
+        self.b.track = g.loud && g.fns[g.tracked(t) as usize].track;
         let me = if once { t } else { g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF }) };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
         self.unsz = once && g.no_size(t);
@@ -894,6 +896,7 @@ impl Fx<'_> {
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1 + once as u32)); self.b.gargs.push(t); if once { self.b.gargs.push(t::UNIT); }
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if self.b.track { let i = self.last_call; self.tell_at(i, pn::CALL); }
         if once { if let L(p, _) | M(p, _) = at.v() { self.drop_callee(t, p); } }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
