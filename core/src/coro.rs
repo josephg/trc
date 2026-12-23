@@ -170,7 +170,7 @@ impl Fx<'_> {
     fn in_scope(&mut self, at: u32, ty: Ty) {
         let base = self.vbase;
         self.coro.held.push((at, ty, Unit));
-        let mut l: Vec<(u32, u32)> = self.undo.iter().flat_map(|u| [(u.1, u.0), (self.scope[u.0 as usize], u.0)]).filter(|i| i.0 > base).collect();
+        let mut l: Vec<(u32, u32)> = self.undo.iter().filter(|u| u.0 as usize != *self.g.nsym).flat_map(|u| [(u.1, u.0), (self.scope[u.0 as usize], u.0)]).filter(|i| i.0 > base).collect();
         l.sort_unstable();
         l.dedup();
         for (i, s) in l {
@@ -185,7 +185,7 @@ impl Fx<'_> {
     /// The place `v` is no longer needed.
     pub(super) fn out_of_scope(&mut self, v: V) { let l = match v { L(p, 0) if rk(p) == ADDR => ri(p) as u32, Var(l) => l, _ => return }; let p = self.pos(); self.coro.ends.push((l, p)); }
     #[cold]
-    pub(super) fn scope_ends(&mut self, mark: usize) { for i in mark..self.undo.len() { let v = self.scope[self.undo[i].0 as usize]; for v in [v, self.undo[i].1] { if v > self.vbase && (i == mark || v != self.undo[i].1) { let v = self.vars[v as usize - 1].v(); self.out_of_scope(v); } } } }
+    pub(super) fn scope_ends(&mut self, mark: usize) { for i in mark..self.undo.len() { if self.undo[i].0 as usize == *self.g.nsym { continue; } let v = self.scope[self.undo[i].0 as usize]; for v in [v, self.undo[i].1] { if v > self.vbase && (i == mark || v != self.undo[i].1) { let v = self.vars[v as usize - 1].v(); self.out_of_scope(v); } } } }
     /// The locals that a reference was made to.
     pub(super) fn lent(&self) -> Vec<u32> {
         let at = |mut r: Ref| { while rk(r) == TMP { let x = self.b.insts[ri(r)]; if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) { break; } r = x.a; } (rk(r) == ADDR).then_some(ri(r) as u32) };
