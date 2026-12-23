@@ -650,7 +650,7 @@ impl Fx<'_> {
             }
             s.clo_params(&pats, &ptys, vals, half);
             let d = s.rdst;
-            s.d.tail = s.due() as u32;
+            s.d.tail = s.due() as u32; s.term(NONE);
             s.kctx = konst;
             s.expr(ret, d)
         });
