@@ -326,6 +326,7 @@ pub mod intrinsics {
     #[inline] pub const fn wrapping_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
     #[inline] pub const fn saturating_add<T: Bits>(x: T, y: T) -> T { x.sadd(y) }
     #[inline] pub const fn saturating_sub<T: Bits>(x: T, y: T) -> T { x.ssub(y) }
+    #[inline] pub const fn is_val_statically_known<T: Copy>(_arg: T) -> bool { false }
     #[inline] pub const unsafe fn unchecked_add<T: Bits>(x: T, y: T) -> T { x.wadd(y) }
     #[inline] pub const unsafe fn unchecked_sub<T: Bits>(x: T, y: T) -> T { x.wsub(y) }
     #[inline] pub const unsafe fn unchecked_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
@@ -499,6 +500,17 @@ pub mod mem {
     // For a type with a size as a fn value; calls look at what the pointer carries.
     #[rustc_intrinsic] pub const fn size_of_val<T: ?Sized>(val: &T) -> usize { size_of::<T>() }
     #[rustc_intrinsic] pub const fn align_of_val<T: ?Sized>(val: &T) -> usize { align_of::<T>() }
+    #[inline] pub const unsafe fn size_of_val_raw<T: ?Sized>(val: *const T) -> usize { size_of_val(&*val) }
+    #[inline] pub const unsafe fn align_of_val_raw<T: ?Sized>(val: *const T) -> usize { align_of_val(&*val) }
+    pub use crate::alignment::Alignment;
+    pub trait SizedTypeProperties: Sized {
+        const SIZE: usize = size_of::<Self>(); const ALIGN: usize = align_of::<Self>();
+        const ALIGNMENT: Alignment = unsafe { Alignment::new_unchecked(align_of::<Self>()) };
+        const IS_ZST: bool = size_of::<Self>() == 0;
+        const LAYOUT: crate::alloc::Layout = unsafe { crate::alloc::Layout::from_size_align_unchecked(size_of::<Self>(), align_of::<Self>()) };
+        const MAX_SLICE_LEN: usize = match size_of::<Self>() { 0 => usize::MAX, n => (isize::MAX as usize) / n };
+    }
+    impl<T> SizedTypeProperties for T {}
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
@@ -645,6 +657,17 @@ pub mod ptr {
         #[inline] pub const unsafe fn offset(self, count: isize) -> NonNull<T> { NonNull { pointer: self.pointer.offset(count) } }
         #[inline] pub const unsafe fn read(self) -> T { self.pointer.read() }
         #[inline] pub const unsafe fn write(self, val: T) { self.as_ptr().write(val) }
+    }
+    impl<T> NonNull<T> {
+        #[inline] pub const fn cast_slice(self, len: usize) -> NonNull<[T]> { NonNull { pointer: slice_from_raw_parts(self.pointer, len) } }
+        #[inline] pub const unsafe fn write_bytes(self, val: u8, count: usize) { write_bytes(self.as_ptr(), val, count) }
+    }
+    impl<T> NonNull<[T]> {
+        #[inline] pub const fn slice_from_raw_parts(data: NonNull<T>, len: usize) -> Self { data.cast_slice(len) }
+        #[inline] pub const fn len(self) -> usize { unsafe { (&*self.pointer).len() } }
+        #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 }
+        #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { NonNull { pointer: self.pointer as *const T } }
+        #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.pointer as *mut T }
     }
     impl<T: ?Sized + super::marker::Unsize<U>, U: ?Sized> super::ops::CoerceUnsized<NonNull<U>> for NonNull<T> {} impl<T: ?Sized + super::marker::Unsize<U>, U: ?Sized> super::ops::DispatchFromDyn<NonNull<U>> for NonNull<T> {}
     impl<T: ?Sized> From<&mut T> for NonNull<T> { #[inline] fn from(r: &mut T) -> Self { NonNull::from_mut(r) } }
@@ -1086,8 +1109,8 @@ mod cmath {
 mod cmath { pub use crate::libm::*; }
 pub mod num {
     use super::{cmp::Ordering, intrinsics, mem::transmute};
-    #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
-    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromIntError(IntErrorKind);
+    #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero, NotAPowerOfTwo }
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromIntError(pub(crate) IntErrorKind);
     impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
     macro_rules! tries { ($($k:ident: $s:ident => $($d:ident)*;)*) => { $($( impl TryFrom<$s> for $d { type Error = TryFromIntError; #[inline] fn try_from(u: $s) -> Result<$d, TryFromIntError> { tries!(@ $k u $s $d) } } )*)* };
         (@ all $u:ident $s:ident $d:ident) => { Ok($u as $d) };
