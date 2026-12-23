@@ -1834,9 +1834,9 @@ impl G {
         LAST.with_borrow_mut(|(of, first, l)| {
             if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
                 (*of, *first) = (self.toks as usize, c.base + n); l.clear();
-                self.positions(c.file, s, e, l);
+                self.positions(c, s, e, l);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
-                if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c.file, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
+                if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
             }
             l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
         })
@@ -1846,7 +1846,7 @@ impl G {
     pub fn check_places(&self) {
         for c in self.files.all() {
             let mut l = vec![];
-            self.positions(c.file, c.s, c.e, &mut l);
+            self.positions(c, c.s, c.e, &mut l);
             for i in (0..c.n).step_by(7).chain(0..c.n) { assert_eq!(self.place(c.base + i), self.line(c.file, l[i as usize] as usize), "line of token {i} of {}", c.file.path); }
             for i in 0..c.n { assert_eq!(self.offset(c.base + i), l[i as usize] as usize, "place of token {i} of {}: {:?}", c.file.path, self.around(c, i, &Default::default())); }
         }
@@ -1878,11 +1878,13 @@ impl G {
     }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
     #[cold]
-    pub fn offsets(&self, q: u32) { if let Some(c) = self.cut(q) { c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, c.e, &mut pos); pos }); } }
-    /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
-    fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {
+    pub fn offsets(&self, q: u32) { if let Some(c) = self.cut(q) { c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c, c.s, c.e, &mut pos); pos }); } }
+    /// Byte offsets of the tokens that start in `s..e` of the file of `c`, where one starts at `s`. May start within brackets.
+    fn positions(&self, c: &crate::load::Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
+        // As its own edition has it.
+        let strict = Some(self.crate_at(c.base).edition.as_str() >= "2021");
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
-        while let Err(LexErr(at, m)) = lex(&self.src[..file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose::default())) {
+        while let Err(LexErr(at, m)) = lex(&self.src[..c.file.e + PAD], s, e, buf.as_mut_ptr(), &self.syms, Some(pos), Some(&mut Loose { strict, ..Default::default() })) {
             if m != UNMATCHED { break; }
             pos.push(at as u32);
             s = at + 1;

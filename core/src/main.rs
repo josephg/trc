@@ -489,6 +489,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     macro_rules! mark { ($n:expr) => {{ let n = Instant::now(); marks.push(($n, (n - last).as_secs_f64() * 1e3)); last = n; }}; }
     // Read.
     let (src, len) = match match &given { None => match realstd::patched(input) { None => util::map_file(input, at.text, X0 as usize + mac::TEXT), Some(t) => t.map(|t| util::copied(t, at.text, X0 as usize + mac::TEXT)) }, Some(l) => Ok(util::copied(l[input], at.text, X0 as usize + mac::TEXT)) } { Ok(v) => v, Err(e) => { opts::error(&format!("{input}: {e}"), ""); return 1; } };
+    if len < util::MUCH { util::huge_pages(false); }
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
@@ -774,7 +775,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
 fn times(marks: &[(&str, f64)]) -> String { marks.iter().map(|m| format!("{} {:.2}", m.0, m.1)).collect::<Vec<_>>().join("  ") }
 /// Writes all files that were asked for.
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r { Ok(()) => { opts::wrote(f, what); true } Err(e) => { opts::error(&format!("cannot write `{f}`: {e}"), ""); false } };
     if !o.dep.is_empty() && !one(&o.dep, "dep-info", std::fs::write(&o.dep, load::dep_info(g, &o.about))) { return 1; }
     if !o.rmeta.is_empty() && !one(&o.rmeta, "metadata", if o.lib { image::write(&o.rmeta, lib, o.repro) } else { std::fs::write(&o.rmeta, "") }) { return 1; }
@@ -786,7 +787,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> i32 {
     if !o.bin.is_empty() {
         let dev = image::special(&o.bin);
         if !dev { let _ = std::fs::remove_file(&o.bin); }
-        if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| f.write_all(bin)) }) { return 1; }
+        if !one(&o.bin, "link", if dev { std::fs::write(&o.bin, bin) } else { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&o.bin).and_then(|mut f| util::write_all(&mut f, bin)) }) { return 1; }
     }
     0
 }

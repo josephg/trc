@@ -131,12 +131,14 @@ const BLOCKS: usize = TEXT + 3;
 /// The regions that the lexer needs, which may run while the others are put in place. It reads the text of names too, and makes some behind it.
 /// The last page of `BLOCKS` has the first ones of the program, which it writes.
 fn for_lexer(r: usize) -> bool { matches!(r, SYMS | MARKS | TEXT | BLOCKS) }
+/// Unused memory between two parts of a region that is not worth a mapping more: it is all zero.
+const NEAR: usize = 256 << 10;
 /// The parts of a region that are used, in whole pages.
 fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
     let mut l: Vec<(usize, usize)> = l.filter(|x| x.0 < x.1).map(|(s, e)| (s & !(ALIGN - 1), e.next_multiple_of(ALIGN))).collect();
     l.sort_unstable();
     let mut out: Vec<(usize, usize)> = vec![];
-    for (s, e) in l { match out.last_mut() { Some(x) if s <= x.1 => x.1 = x.1.max(e), _ => out.push((s, e)) } }
+    for (s, e) in l { match out.last_mut() { Some(x) if s <= x.1 + NEAR => x.1 = x.1.max(e), _ => out.push((s, e)) } }
     out
 }
 
@@ -272,7 +274,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     // Those of the chunks of a file are close together.
     let mut marks: Vec<(usize, usize)> = info.cuts.iter().map(|c| (((c[0] >> 6) as usize + 1) * 4, ((c[1] >> 6) as usize + 1) * 4)).filter(|x| x.0 < x.1).chain(taken(BLOCKS)).collect();
     marks.sort_unstable();
-    marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 1024; if near { a.1 = a.1.max(b.1); } near });
+    marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 4096; if near { a.1 = a.1.max(b.1); } near });
     for s in marks { let (at, b) = part(g.syms.blocks as *const u8, s); l.push((BLOCKS as u32, at, b)); }
     // Tokens that are not from macros have none: all zero, as memory is anyhow.
     if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); if !list::<u64>(b).iter().all(|x| *x == 0) { l.push((TEXT as u32 + 2, at, b)); } } }
