@@ -20,6 +20,8 @@ pub const REPR: u32 = 1 << 3;
 pub const GALLOC: u32 = 1 << 29;
 /// Before a variant; there was `#[default]`.
 pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
+/// Before a trait: `#[marker]`, its impls may overlap.
+pub const OVERLAP: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
@@ -37,7 +39,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
-    "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
+    "linkage", "loop_match", "const_continue", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
@@ -75,6 +77,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
     form(g, p, end, n);
+    // Bodies of other crates were checked when they were compiled.
+    let lib = crate::inside() || !g.own(p);
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         // Without `--test` these fns do not exist.
@@ -88,6 +92,9 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
+        "marker" => { if p + 1 != end { malformed(g, p, end); } g.needs(p, crate::mac::MARKER); if !lib && !of_trait(g, end) { refuse(g, end, p, "the `marker` attribute can only be used on traits"); } *r |= OVERLAP; }
+        // What a value drops may be gone already: the borrow checker asks.
+        "may_dangle" => if !lib { g.needs(p, crate::mac::EYEPATCH); if !of_drop(g, end) { refuse(g, end, p, "`#[may_dangle]` must be applied to a lifetime or type generic parameter in `Drop` impl"); } }
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
         "non_exhaustive" => *r |= INERT,
         "no_implicit_prelude" => { if p + 1 != end { malformed(g, p, end); } g.mac.feats.fetch_or(crate::mac::BARE, Relaxed); *r |= crate::collect::BARE; }
@@ -107,16 +114,25 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
                 if (q - p) % 2 != 0 { if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } continue; }
                 if t & 63 != k::IDENT { fail(q, "malformed `feature` attribute input"); }
                 if !on { continue; }
-                let n = g.name(t >> 6);
+                let n = g.name(t >> 6); g.mac.named.lock().unwrap().push(t >> 6);
                 if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); }
-                if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); }
+                if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
             }
         }
+        "no_std" | "no_core" if n == "no_std" || lib => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
+        // The one named `prelude`, see `prelude_of`.
+        "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
-        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
+        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
+        // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
+        "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
+        "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
+        "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
+        _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
@@ -265,16 +281,22 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
 /// `#[link(name = "..")]`: see `link::natives`. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
-    let (mut q, mut name, mut wasm, mut kind) = (p + 2, None, false, 0);
+    let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, 0, true);
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
+        if n == "cfg" && g.tok(q + 1) & 63 == k::LP {
+            if !crate::inside() { fail(q, "link cfg is unstable"); }
+            q += 2; on = g.cfg(&mut q); q += 1;
+            if q < end - 1 { q += 1; }
+            continue;
+        }
         if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
         if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
-    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => { if n.is_empty() { fail(p, "link name must not be empty"); } g.libs.lock().unwrap().push((p, String::from_utf8_lossy(&n).into(), kind)); } }
+    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => { if n.is_empty() { fail(p, "link name must not be empty"); } if on { g.libs.lock().unwrap().push((p, String::from_utf8_lossy(&n).into(), kind)); } } }
 }
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
 #[cold]
@@ -290,7 +312,7 @@ fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
 #[cold]
 pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     let mut r = None;
-    each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
+    each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" | "rustc_std_internal_symbol" if !ext && r.is_none() => r = Some(NONE), "panic_handler" if !ext => r = Some(HANDLER), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
     r
 }
 /// The module of a wasm program's imports that the attributes at `p..end` of an `extern` block name.
@@ -311,14 +333,14 @@ pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
     });
     if all { None } else { Some(l) }
 }
-/// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
+/// `Adt::repr`: in the bits `LOG` log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit `INT` on the
 /// integer type for the discriminant, or 0.
-pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64; /// Not from an attribute: it is a union.
-pub const UNION: u32 = 128;
+pub const LOG: u32 = 31; pub const ALIGNED: u32 = 32; pub const PACKED: u32 = 64; pub const C: u32 = 128; pub const TRANSPARENT: u32 = 256; /// Not from an attribute: it is a union.
+pub const UNION: u32 = 512; pub const INT: u32 = 10;
 /// Nor is this: there is an impl of `CoerceUnsized` for it.
-pub const COERCE: u32 = 256;
+pub const COERCE: u32 = 1 << INT;
 /// One of `LegacyReceiver`.
-pub const RECV: u32 = 512;
+pub const RECV: u32 = 2 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
@@ -338,22 +360,21 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 let e = q + (g.tok(q) >> 6);
                 while g.tok(q + 1) & 63 == k::NTO { q += 1; }
                 let t = g.tok(q + 1);
-                if t & 63 == k::INTBIG { fail(at, "unsupported: large argument of `repr`"); }
-                if t & 63 != k::INT || !(t >> 6).is_power_of_two() { fail(at, format!("invalid `repr({n})` attribute: not a power of two")); }
-                (arg, q) = (Some((t >> 6).trailing_zeros()), e + 1);
+                let v = match t & 63 { k::INT => (t >> 6) as u128, k::INTBIG => match int_lit(g.lit(t >> 6), 0) { Some((v, 0)) => v, _ => fail(at, format!("invalid `repr({n})` attribute: not an unsuffixed integer")) }, _ => 0 };
+                if !v.is_power_of_two() { fail(at, format!("invalid `repr({n})` attribute: not a power of two")); }
+                (arg, q) = (Some(v.trailing_zeros()), e + 1);
             }
             match n {
                 "packed" => {
                     if en { fail(at, "attribute should be applied to a struct or union"); }
-                    let x = PACKED | arg.unwrap_or(0).min(7);
-                    if r & PACKED != 0 && r & (PACKED | 7) != x { fail(at, "type has conflicting packed representation hints"); }
+                    let x = PACKED | arg.unwrap_or(0).min(29);
+                    if r & PACKED != 0 && r & (PACKED | LOG) != x { fail(at, "type has conflicting packed representation hints"); }
                     r |= x;
                 }
                 "align" => match arg {
                     None => fail(at, "invalid `repr(align)` attribute: `align` needs an argument"),
                     Some(x) if x > 29 => fail(at, "invalid `repr(align)` attribute: larger than 2^29"),
-                    Some(x) if x > 7 => fail(at, "unsupported: alignment above 128"),
-                    Some(x) => { if r & PACKED == 0 { r = r & !7 | ALIGNED | x.max(r & 7); } else { r |= ALIGNED; } }
+                    Some(x) => { if r & PACKED == 0 { r = r & !LOG | ALIGNED | x.max(r & LOG); } else { r |= ALIGNED; } }
                 },
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
                 "C" => r |= C, "Rust" => rust = true, "transparent" => r |= TRANSPARENT,
@@ -361,8 +382,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 _ => {
                     let x = match n { "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
                     if !en { fail(at, "attribute should be applied to an enum"); }
-                    if r >> 8 != 0 && r >> 8 != x { fail(at, "conflicting representation hints"); }
-                    r |= x << 8;
+                    if r >> INT != 0 && r >> INT != x { fail(at, "conflicting representation hints"); }
+                    r |= x << INT;
                 }
             }
             if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
@@ -370,7 +391,7 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     });
     if r & PACKED != 0 && r & ALIGNED != 0 { fail(p, "type has conflicting packed and align representation hints"); }
     if r & TRANSPARENT != 0 && r != TRANSPARENT { fail(p, "transparent type cannot have other repr hints"); }
-    if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
+    if rust && r & !(ALIGNED | PACKED | LOG) != 0 { fail(p, "conflicting representation hints"); }
     if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
     if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
     if r & PACKED != 0 { g.packed.store(true, Relaxed); }
@@ -386,7 +407,7 @@ impl G {
     #[cold]
     fn empty(&self, t: Ty) -> bool {
         if self.hasj(t) { return true; }
-        if mods(t) != 0 || self.plain(t) && { let l = self.layout(t); (l.size, l.align) != (0, 1) } { return false; }
+        if mods(t) != 0 || self.plain(t) && { let l = self.layout(t); (l.size, l.lg) != (0, 0) } { return false; }
         match self.tys[t as usize] {
             Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
             Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),
@@ -415,6 +436,8 @@ impl G {
 /// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
 /// In `G::exports`, in place of a name: the static is the global allocator.
 pub const ALLOCATOR: u32 = u32::MAX - 1;
+/// The same of `#[panic_handler]`.
+const HANDLER: u32 = u32::MAX - 2;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
@@ -422,6 +445,7 @@ impl G {
     pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE { return self.name(name); }
+        if lit == HANDLER { return "panic_impl"; }
         let b = str_bytes(self.lit(lit), 0);
         // `\x01` says that nothing may be put in front, as `_` on macOS.
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
@@ -437,6 +461,8 @@ impl G {
     pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }
     /// The name of exported fn `f`.
     pub fn export_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(self.fns[f as usize].name, n) }
+    /// The fn called `n` for the linker.
+    pub fn symbol_fn(&self, n: &str) -> Option<u32> { self.exports.lock().unwrap().iter().find(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && self.linked(self.fns[x.0 as usize].name, x.1) == n).map(|x| x.0) }
     /// What the linker calls something in `G::exports`.
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
@@ -445,6 +471,7 @@ impl G {
         let l = self.exports.lock().unwrap();
         if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
+        let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || crate::inside(), "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
         for &(f, lit) in l.iter() {
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
@@ -456,18 +483,28 @@ impl G {
             }
             let x = self.fns.at(f as usize);
             if x.body == 0 { x.import = lit | LINK; continue; }
+            // The real std has two crates for that, with the same names.
+            if f < self.base.fns && others.contains(&self.crate_of(x.module)) { continue; }
             let n = self.linked(x.name, lit);
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }
+        // The crates of the library find each other's symbols only in a program.
+        if crate::inside() { return true; }
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
-            let Some(&f) = names.get(self.link_name(x)) else { continue };
+            let n = self.link_name(x);
+            // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
+            if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
+            // What rustc puts between alloc and std.
+            let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
+            if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }
+            let Some(&f) = f else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
-            // Its code is not there yet.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // Its code is not there yet: `Walk::far` sees to that, but on wasm.
+            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in 0..self.consts.len() {
             let x = self.consts.at(i);
@@ -480,12 +517,48 @@ impl G {
     }
 }
 
-/// Where the parameters are of the fn behind the attribute at `p`.
-fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
-    // Out of a `cfg_attr`: to the end of the attribute.
-    loop { match g.tok(p) & 63 { k::RB => break, k::EOF | k::SEMI => return None, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} } p += 1; }
+/// The fn that says `#[define_opaque(..)]` of the alias called `name`.
+pub fn definer(g: &G, name: u32) -> Option<u32> {
+    // What waited for a macro was read twice, at two places.
+    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter(|q| g.tok(**q) >> 6 == name).filter_map(|q| fn_behind(g, *q)).collect();
+    if l.is_empty() { return None; }
+    (g.base.fns as usize..g.fns.len()).find(|f| l.contains(&g.fns[*f].sig)).map(|f| f as u32)
+}
+/// The fns that define the opaque types of aliases.
+pub fn definers(g: &G) -> Vec<u32> {
+    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter_map(|q| fn_behind(g, *q)).collect();
+    if l.is_empty() { vec![] } else { (g.base.fns..g.fns.len() as u32).filter(|f| l.contains(&g.fns[*f as usize].sig)).collect() }
+}
+/// Is what follows the attribute that ends at `p` a trait?
+#[cold]
+fn of_trait(g: &G, mut p: u32) -> bool {
+    p = behind(g, p);
+    loop { match g.tok(p) { t if t == kw(s::TRAIT) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO || t & 63 == k::KW || t == tok(k::IDENT, s::AUTO) => {} _ => return false } p += 1; }
+    // An alias is none.
+    while !matches!(g.tok(p) & 63, k::LC | k::EQ | k::SEMI | k::EOF) { if g.tok(p) == k::LT { p = g.skip_angles(p); } else { p += 1; } }
+    g.tok(p) & 63 == k::LC
+}
+/// Is what ends at `p` an attribute of a lifetime or type in the list of an `impl Drop for`?
+#[cold]
+fn of_drop(g: &G, p: u32) -> bool {
+    let mut p = behind(g, p);
+    if g.tok(p) & 63 != k::LIFE && g.tok(p) & 63 != k::IDENT { return false; }
+    let mut d = 1;
+    while d > 0 { match g.tok(p) & 63 { k::LT => d += 1, k::SHL => d += 2, k::GT => d -= 1, k::SHR => d -= 2, k::LP | k::LB | k::LC => p += g.tok(p) >> 6, k::SEMI | k::EOF | k::RC => return false, _ => {} } p += 1; }
+    let mut last = 0;
+    while g.tok(p) & 63 == k::IDENT || g.tok(p) == k::PATH { last = g.tok(p); p += 1; }
+    last == tok(k::IDENT, s::TDROP) && g.tok(p) == kw(s::FOR)
+}
+/// Behind the attribute that ends at `p`, or that has this in a `cfg_attr`, and those after it.
+fn behind(g: &G, mut p: u32) -> u32 {
+    loop { match g.tok(p) & 63 { k::RB => break, k::EOF | k::SEMI => return p, k::LP | k::LB | k::LC | k::NTO => p += g.tok(p) >> 6, _ => {} } p += 1; }
     p += 1;
     while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB { p += 2 + (g.tok(p + 1) >> 6); }
+    p
+}
+/// Where the parameters are of the fn behind the attribute at `p`.
+fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
+    p = behind(g, p);
     loop { match g.tok(p) { t if t == kw(s::FN) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO => {} t if !matches!(t & 63, k::KW | k::STR) => return None, _ => {} } p += 1; }
     p += 2;
     if g.tok(p) == k::LT { p = g.skip_angles(p); }

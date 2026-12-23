@@ -342,6 +342,7 @@ impl Emit for Cg<X64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.rr(W, 0x89, s, d); } }
+    fn or(&mut self, d: u32, s: u32) { self.rr(W, 0x09, s, d); }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
@@ -638,7 +639,7 @@ impl Emit for Cg<X64> {
     }
     fn call_to(&mut self, g: &G, target: u32) {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
-        if f.is_some_and(|f| f.import & crate::attr::OWN == 0) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot
+        if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.
         if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(g.inner(f.ret)).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }

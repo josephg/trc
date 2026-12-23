@@ -119,8 +119,8 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
 }
 /// What `Location::caller` returns for that at `q`.
 #[cold]
-pub fn caller(g: &G, q: u32) -> u32 { let (bytes, file) = location(g, q); g.obj(Obj { unset: vec![], bytes, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }) }
-fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
+pub fn caller(g: &G, q: u32) -> u32 { let (bytes, file) = location(g, q); g.obj(Obj { unset: vec![], bytes, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false, val: false }) }
+fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }) }
 /// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
 /// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
 /// that for overflow. `zero`: it is the check for that. Nothing for the runtime.
@@ -151,7 +151,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
         }
     }
     let mut m = g.recs.lock().unwrap();
-    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false })))
+    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false, val: false })))
 }
 /// What the operator does when it fails.
 fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }
