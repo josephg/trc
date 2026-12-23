@@ -624,8 +624,9 @@ impl Fx<'_> {
             if self.is_var(x) { continue; }
             let mut hit = None;
             if own {
-                let Some(a) = (if mods(x) == 0 { self.adt_of(x) } else { None }) else { continue };
-                let mut f = self.assoc(g.adts[a as usize].ty, name);
+                let o = if mods(x) != 0 { NONE } else if let Some(a) = self.adt_of(x) { g.adts[a as usize].ty } else if self.on() { self.own_prim(x, name) } else { NONE };
+                if o == NONE { continue; }
+                let mut f = self.assoc(o, name);
                 if dk(f) == d::CANDS { f = self.pick(f, x, nt); }
                 if dk(f) == d::FN && self.usable(f) { hit = Some(di(f)); }
             } else {
@@ -751,6 +752,7 @@ impl Fx<'_> {
     fn shim_body(&mut self, once: bool, t: Ty) {
         let g = self.g;
         self.reset();
+        if *g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, ps, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
@@ -773,7 +775,7 @@ impl Fx<'_> {
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
-        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let b = g.intern_app(g.lang[La::BOX as usize], &[i]); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
+        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let Tk::App(_, s, n) = g.tys[t as usize] else { unreachable!() }; let mut l = g.tylist.slice(s as usize, n as usize).to_vec(); l[0] = i; let b = g.intern_app(g.lang[La::BOX as usize], &l); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()
@@ -877,6 +879,7 @@ impl Fx<'_> {
     fn meta_body(&mut self, f: u32, t: Ty) {
         let g = self.g;
         self.reset();
+        if *self.g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };

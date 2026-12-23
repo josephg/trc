@@ -213,15 +213,18 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         Some(self.deref(r))
     }
+    /// Has the box `t` the allocator that has no size?
+    fn plain_box(&self, t: Ty) -> bool { let Lt::App(_, a, _) = self.lk(t) else { unreachable!() }; let a = self.telem(t, a, 1); let a = self.sh(a); self.adt_of(a) == Some(self.g.lang[La::GLOBAL as usize]) }
     /// The place in the box `e`, of type `t`. It can be moved out of.
     #[cold]
     pub(super) fn unbox(&mut self, e: E, t: Ty) -> E {
         let (p, off) = self.place(e);
-        // It begins with the pointer. As a reference, for the sake of closures.
-        let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };
+        // The pointer is its first field, though not always at the beginning. As a reference, for the sake of closures.
+        let Lt::App(d, a, _) = self.lk(t) else { unreachable!() };
         let i = self.telem(t, a, 0);
+        let (q, qo) = if self.plain_box(t) { (p, off) } else { let r = self.fplace1(t, p, off, self.g.adts[d as usize].fields); (r.1, r.2) };
         let x = self.ptr_to(i, MUTREF);
-        let e = self.rv(E::new(x, L(p, off)));
+        let e = self.rv(E::new(x, L(q, qo)));
         if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }

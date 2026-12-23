@@ -375,6 +375,12 @@ impl Fx<'_> {
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
                     // Those that rustc marks as `rustc_promotable`.
+                    d::FN if u & 63 == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
+                        self.targs.clear(); self.tq.clear();
+                        let f = &g.fns[di(vd)];
+                        if g.name(f.name) != "new" || !matches!(self.adt_of(f.ret), Some(a) if matches!(g.name(g.adts[a as usize].name), "RawWakerVTable" | "RangeInclusive")) { return None; }
+                        return self.prom_list(q + 1, q + (u >> 6), &mut vec![]);
+                    }
                     d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
                         self.targs.clear(); self.tq.clear();
                         self.pt = match g.name(g.fns[di(vd)].name) { "size_of" | "align_of" => t::USIZE, "min_value" | "max_value" => g.fns[di(vd)].ret, "null" | "null_mut" => t::NEVER, _ => return None };
@@ -435,7 +441,7 @@ impl Fx<'_> {
         let saved = (self.ret, self.rdst, self.gret, take(&mut self.loopstack), take(&mut self.cx), self.tagc, self.bind_base);
         let up = (self.incl, self.fast, self.vbase, self.dr, take(&mut self.d), self.unal.len());
         (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, (self.cmode, self.kctx)) = (0, 0, 0, false, false, one && flow.5, (true, true));
-        (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, NOTAG, false, 0, *g.dr);
+        (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) = (NONE, ND, NOREF, NOTAG, false, 0, self.bdr);
         self.whalf.0 = NOREF;
         self.d.el.0 = NOREF; if self.dr { self.reset_drops(); }
         // Variables are not to be seen in here, macros are.
