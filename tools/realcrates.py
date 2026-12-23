@@ -139,8 +139,10 @@ def lacks(crates, cc, tmp, jobs, verbose):
                 if w in PRELUDE: need[c].add(PRELUDE[w])
     for x in need.values(): x.discard(())
     def has(p):
-        use = {'!': f'#[allow(unused)] macro_rules! x {{ () => {{ {p[-1]}("") }} }} fn main() {{ x!(); }}'}.get(p[-1][-1], f'#![allow(unused_imports)]\nuse std::{"::".join(p)};\nfn main() {{}}\n')
-        if p[-1] == 'async': return p, False
+        n = p[-1]
+        call = {'write!': 'use std::fmt::Write; fn f(w: &mut dyn Write) -> std::fmt::Result { write!(w, "") }', 'writeln!': 'use std::fmt::Write; fn f(w: &mut dyn Write) -> std::fmt::Result { writeln!(w) }',
+                'thread_local!': 'thread_local! { static X: u8 = 1; }', 'asm!': 'use std::arch::asm; fn f() { unsafe { asm!("nop"); } }', 'dbg!': 'fn f() { dbg!(1); }', 'async': 'async fn f() {}'}
+        use = '#![allow(unused)]\n' + (call[n] + ' fn main() {}\n' if n in call else f'fn main() {{ {n}(""); }}\n' if n[-1] == '!' else f'use std::{"::".join(p)};\nfn main() {{}}\n')
         def ok(c, k):
             f = os.path.join(tmp, f'l{k}_' + '_'.join(p).replace('!', '') + '.rs'); open(f, 'w').write(use)
             r = subprocess.run([c, '--edition', '2021', f, '-o', f[:-3], *(['--emit=metadata'] if k == 'r' else [])], capture_output=True, timeout=30, preexec_fn=limits)

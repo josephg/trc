@@ -3,7 +3,7 @@
 //! rax and r11 are operand scratch, as x16 and x17 are on arm64. r8-r10 hold temporaries; r8 and r9 are also arguments 4 and 5, so
 //! arguments are placed with a parallel move. Division and shifts by a variable borrow rdx and rcx. Relocations and
 //! patched jumps point at a 32-bit field that counts from its own end.
-use crate::{cg::*, glob::*, ir::*, opt::{magic, smagic}};
+use crate::{cg::*, glob::*, ir::*, opt::{magic, smagic}, places::*};
 
 pub struct X64;
 const RAX: u32 = 0; const RCX: u32 = 1; const RDX: u32 = 2; const RSP: u32 = 4; const RSI: u32 = 6; const RDI: u32 = 7;
@@ -205,7 +205,7 @@ impl Cg<X64> {
     }
     /// Prefix and step to the opcode for bytes, for register `r` of kind `k`.
     fn locked(k: u8, r: u32) -> (u32, u32) { match k & 3 { 0 => (if r > 3 { P8 } else { 0 }, 1), 1 => (P16, 0), s => (s as u32 & 1, 0) } }
-    fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold.push(at); }
+    fn trap_if(&mut self, cc: u32) { self.jcc(cc); let at = self.code.n as u32 - 4; self.cold_at(at); }
     fn jcc(&mut self, cc: u32) { self.e((0x800f | cc << 8) as u64, 6); }
     /// Jump to a label, short if it is known to be near. `cc` 16: always.
     fn to_label(&mut self, b: &Ir, l: u32, cc: u32) {
@@ -282,7 +282,7 @@ impl Cg<X64> {
         if let (Some(v), true) = (cy, fast) { if self.div_by(b, i, k, v) { return; } }
         let n = self.reg(b, x, A);
         let mut m = self.reg(b, y, B);
-        if cy.is_none() || cy == Some(0) { self.rr(s, 0x85, m, m); self.trap_if(EQ); }
+        if cy.is_none() || cy == Some(0) { self.rr(s, 0x85, m, m); self.cur |= BY0; self.trap_if(EQ); self.cur &= !BY0; }
         self.mov(A, n);
         if sg && (cy.is_none() || cy == Some(-1)) {
             // Overflow iff m == -1 and n == MIN.
@@ -319,7 +319,7 @@ impl Cg<X64> {
     }
 }
 impl Emit for Cg<X64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, fnpos, o, threads) }
     const TEMPS: u64 = 0b111 << 8;
     const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0;
@@ -394,11 +394,18 @@ impl Emit for Cg<X64> {
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
-    fn jump_cold(&mut self) { self.trap(); }
+    fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
+    fn word(&self) -> u32 { NONE }
+    fn glue_word(_: u32) -> u32 { NONE }
+    fn up(&self) -> Option<u32> { Some(if self.over() { 0 } else { self.adj() + self.saved.count_ones() * 8 }) }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
     fn fence(&mut self, _: bool) { self.e(0xf0ae0f, 3); } // mfence
-    fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, KPTR, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
+    fn check(&mut self, b: &Ir, ins: Inst, k: u8) {
+        let n = self.reg(b, ins.a, A);
+        let s = self.src(b, ins.b, k, B);
+        self.opnds = (Opnd::Reg(n), match s { Src::I(v) => Opnd::Imm(v as i64), Src::R(r) => Opnd::Reg(r), Src::M(o) => Opnd::Slot(o) });
+        if let Src::I(0) = s { self.rr(wd(k), 0x85, n, n); } else { self.alu(7, k, false, n, s); } self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
     fn enter(&mut self) {
         let mut m = self.saved; while m != 0 { let r = m.trailing_zeros(); m &= m - 1; self.push(r); }
         let f = self.adj();
@@ -446,7 +453,7 @@ impl Emit for Cg<X64> {
         }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
@@ -572,7 +579,7 @@ impl Emit for Cg<X64> {
                 if small { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
-            op::DIV | op::REM => self.div(b, i, k, g.opt.has(crate::opt::DIV)),
+            op::DIV | op::REM => self.div(b, i, k, b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::DIV)),
             op::SHL | op::SHR => {
                 let bits = 8u32 << (k & 3);
                 let o = if ins.op == op::SHL { 4 } else if sg { 7 } else { 5 };
@@ -633,7 +640,7 @@ impl Emit for Cg<X64> {
         if f.is_some_and(|f| f.import & crate::attr::OWN == 0) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.
-        if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(f.ret).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }
+        if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(g.inner(f.ret)).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }
     }
     fn call_reg(&mut self, r: u32) { self.rr(0, 0xff, 2, r); }
     fn result(&mut self, b: &Ir, i: usize) {
@@ -670,8 +677,8 @@ impl Emit for Cg<X64> {
     fn fill(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let e = ins.a as usize;
-        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3]));
         let l = g.layout(res(g, b.ltres, ins.ty));
+        let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
         if l.kind != 0 && ins.x == 0 {
             let bytes = (cnt as u64 * l.size as u64) as u32;

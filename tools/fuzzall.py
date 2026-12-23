@@ -24,8 +24,8 @@ REG = rx(r'(\d+) programs compared, (\d+) rejected by rustc, (\d+) differences',
 PROM = rx(r'(\d+) forms, (\d+) valid in rustc: (\d+) rejected, (\d+) wrong', lambda n, t, v, r, w: (t, v, r + w)); LEX = rx(r'(\d+) accepted, (\d+) rejected by both, (\d+) differ', lambda n, a, r, d: (a + r + d, a + r + d, d, {'accepted': a}))
 DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p + f + i, p + f, f))
 # name, command (P: python3 tools/), programs in the first portion, how to read it
-MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024')] \
-  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024')] \
+MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros')] \
+  + [(f'asyncfuzz {m}'.strip(), f'P/asyncfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 40, DROP) for m in ('', '--drops', '--drops --edition 2024', '--drops --closures', '--macros', '--drops --closures --macros')] \
   + [('macrofuzz', 'P/macrofuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 40, counts(['ok'], ['FAIL'])), ('regfuzz', 'P/regfuzz.py --cc CC -j 1 -n N -s S', 40, REG), ('numfuzz', 'P/numfuzz.py CC -j 1 -n N -s S', 10, OKBAD)] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
@@ -102,7 +102,7 @@ def main():
             for x, _, l in os.walk(d):
                 for y in l:
                     y = os.path.join(x, y)
-                    if y.endswith('.rs') and os.path.getsize(y) < 1 << 20 and k < 200: k += 1; z = os.path.join(f, os.path.relpath(y, d)); os.makedirs(os.path.dirname(z), exist_ok=True); shutil.copy(y, z)
+                    if y.endswith(('.rs', '.want', '.got')) and os.path.getsize(y) < 1 << 20 and k < 200: k += 1; z = os.path.join(f, os.path.relpath(y, d)); os.makedirs(os.path.dirname(z), exist_ok=True); shutil.copy(y, z)
         shutil.rmtree(d, ignore_errors=True); os.unlink(d + '.log'); return r, odd, time.time() - t0
     def work():
         while True:
