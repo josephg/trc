@@ -475,6 +475,7 @@ pub fn build(g: &G, c: usize) {
     let _reading = crate::pre::Reading::constant(g, c);
     let kc = g.consts.at(c);
     if kc.state != 0 { return; }
+    if let Some(k) = g.old_ir(crate::pre::CONSTIR, c as u32) { g.kbodies.set(c, k); state(g, c).store(2, Release); return; }
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut has = false;
