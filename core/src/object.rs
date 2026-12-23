@@ -362,6 +362,7 @@ impl G {
     pub fn data_of(&self, kind: u32, t: Ty, depth: u32) -> u32 { if kind == 1 { let (t, o) = self.pair(t); self.vtable(t, o, depth) } else { self.name_obj(t).0 } }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
+        if !matches!(self.tys[o as usize], Tk::Dyn(..)) { panic!("a vtable of {} for {}", self.tyname(t), self.tyname(o)); }
         let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
         self.vtable_for(t, Some(b), depth)
     }
