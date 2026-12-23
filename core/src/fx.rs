@@ -5130,7 +5130,11 @@ impl<'g> Fx<'g> {
         if m == 0 { return self.block_(want, dst); }
         let (old, mark) = (std::mem::replace(&mut self.module, di(m) as u32), self.undo.len());
         for i in 0..mark { let sym = self.undo[i].0; if self.scope[sym as usize] != 0 && self.g.names.get(self.module, sym).val != 0 { self.undo.push((sym, self.scope[sym as usize])); self.scope[sym as usize] = 0; } }
+        // So do parameters of the fn behind items of the same name.
+        let mut hid = vec![];
+        for i in 0..self.psc.len() { let (sym, _, c) = self.psc[i]; if sym != s::SELFTY && sym != opaque::NONAME && self.lookup(self.module, sym, (c != 0) as usize) != 0 { self.psc[i].0 = opaque::NONAME; hid.push((i, sym)); } }
         let r = self.block_(want, dst);
+        for (i, sym) in hid { self.psc[i].0 = sym; }
         self.pop_scope(mark);
         self.module = old;
         r
@@ -5168,8 +5172,9 @@ impl<'g> Fx<'g> {
             if self.is_blocklike(self.p) {
                 let last = (want != NONE || dst.p != NOREF) && self.stmt_end(self.p) == end;
                 let (w, d) = if !last { (NONE, ND) } else if want == t::UNIT { (want, ND) } else { (want, dst) };
+                let m0 = self.mark();
                 let mut e = self.primary(w, d);
-                if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e, NONE); e = self.binary_since::<DR>(e, 1, w, s0); if self.t() & 63 == k::EQ { self.err("unsupported assignment form"); } } else {
+                if self.t() == k::DOT || self.t() == odd::QUEST { e = self.postfix::<DR>(e, NONE); e = self.binary_since::<DR>(e, 1, w, s0); if self.t().wrapping_sub(k::EQ) <= k::OREQ - k::EQ { self.rewind(&m0); e = self.expr1::<DR>(w, d); } } else {
                     if self.p == end { if up != 0 && self.stmt_value::<DR>(e, up) { continue; } r = e; tail = true; tk = at; break; }
                     if self.t() != k::SEMI { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } continue; }
                     self.p += 1; self.discard::<DR>(e); continue;
