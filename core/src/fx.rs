@@ -4970,7 +4970,7 @@ impl<'g> Fx<'g> {
         if DR && !tail { self.end_stmt(s0); s0 = self.due(); }
         if tail {
             // The value of a block is not the place its tail names: copy unless the consumer is about to.
-            let place = matches!(r.v(), L(..)) || matches!(r.v(), M(p, _) if rk(p) == OBJ);
+            let place = matches!(r.v(), L(..)) || matches!(r.v(), M(p, _) if rk(p) == OBJ || DR && self.due() > m && self.through(p));
             r = self.pre(r);
             if place && (dst.p == NOREF || DR && self.due() > m) { if let M(..) = r.v() { if dst.p == NOREF { r = self.temp(r); let v = self.pre(r).v(); r.set_v(v); } else { self.put(dst, r); r.set_v(Done); } } }
             if let J(..) = r.v() { r = self.rv(r); } if want != NONE && mods(self.sh(r.ty())) != 0 { self.p = tk; r = self.coerce(r, want); }

@@ -277,8 +277,15 @@ impl Fx<'_> {
         self.ev(op::INITP, path, 0);
         self.args.last_mut().unwrap().0 = p;
     }
+    /// Is `p` in memory that a pointer leads to? That may be a box, which the end of a scope frees though its content has moved.
+    #[cold]
+    pub(super) fn through(&self, mut p: Ref) -> bool { while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::FIELD | op::PADD | op::ELEM) { p = self.b.insts[ri(p)].a; } rk(p) == TMP && self.b.insts[ri(p)].op == op::LOAD }
     /// Would building a value at `d` overwrite one in flight, which an exit from here on has yet to drop?
-    pub(super) fn clash(&self, d: Dst, m: usize) -> bool { d.p != NOREF && self.d.sch[m.min(self.due())..].iter().any(|s| s.own == Own::Part && s.p == d.p) }
+    pub(super) fn clash(&self, d: Dst, m: usize) -> bool {
+        // Where offsets are not known yet, a part has an address of its own.
+        let base = |mut p: Ref| { while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::FIELD | op::PADD | op::ELEM) { p = self.b.insts[ri(p)].a; } p };
+        d.p != NOREF && self.d.sch[m.min(self.due())..].iter().any(|s| s.own == Own::Part && (s.p == d.p || base(s.p) == base(d.p)))
+    }
     /// Makes an rvalue a temporary: a place, whose value is dropped at the end of the statement, or with the variables of the block.
     /// `track`: it may be moved out of.
     #[inline(never)]
