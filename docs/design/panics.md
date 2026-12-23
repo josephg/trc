@@ -9,7 +9,7 @@ index out of bounds: the len is 3 but the index is 7
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 ```
 
-Then the program ends with 101. Nothing is unwound: destructors do not run, `catch_unwind` cannot work. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101.
+Then the program ends with 101. Nothing is unwound: destructors do not run, `catch_unwind` cannot work. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101. `tests/messages.sh` compares output, place and exit code of 79 programs with rustc, natively and on wasm.
 
 ## What it costs
 
