@@ -323,7 +323,7 @@ impl Fx<'_> {
         if self.wide(r.ty()) && !shift { self.unify(l.ty(), r.ty()); }
         let ty = if cmp { t::BOOL } else { self.newvar(false) };
         let args = self.tuple(&[l.ty(), r.ty(), ty]);
-        let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r) } else { self.s(r) });
+        let (a, b) = (self.s(l), if shift && self.wide(r.ty()) { self.wamount(r, if o == op::SHL { crate::places::pn::SHL } else { crate::places::pn::SHR }) } else { self.s(r) });
         self.oblige(OPQ + o as u32, args, self.p - 1);
         if o == op::REM { if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) { return E::new(ty, S(self.frem(x.1, a, b))); } }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
