@@ -254,7 +254,7 @@ impl Fx<'_> {
             P::MinMax(ty, max) => (match (ty, max) { (t::I128, false) => i128::MIN, (t::I128 | t::U128, true) => i128::MAX, (_, false) => if is_signed(ty) { -1i128 << (g.layout(ty).size * 8 - 1) } else { 0 }, _ => u64::MAX as i128 >> (64 - g.layout(ty).size * 8 + is_signed(ty) as u32) }, ty),
             P::Def(_, v) if dk(v) == d::CONST && g.consts[di(v)].kind == 0 => {
                 let c = &g.consts[di(v)];
-                if c.np == 0 { crate::ceval::need(g, di(v)); if !c.scalar { return None; } (c.val as i128, c.ty) } else {
+                if c.np == 0 { if self.kclo && crate::ceval::active(g, di(v)) { return None; } crate::ceval::need(g, di(v)); if !c.scalar { return None; } (c.val as i128, c.ty) } else {
                     let own = self.pty;
                     let (a, ty) = self.const_args(di(v), own, q);
                     if !self.conc(a) { return None; }
@@ -365,7 +365,7 @@ impl Fx<'_> {
                 if dk(vd) == d::CONST {
                     let c = &g.consts[di(vd)];
                     let own = self.pty;
-                    if c.kind != 0 { self.targs.clear(); self.tq.clear(); return None; }
+                    if c.kind != 0 || self.kclo && c.np == 0 && crate::ceval::active(g, di(vd)) { self.targs.clear(); self.tq.clear(); return None; }
                     self.pt = if c.np == 0 { crate::ceval::need(g, di(vd)); c.ty } else if c.ty != 0 && c.ty < t::NPRIM { c.ty } else { let ty = self.const_args(di(vd), own, q).1; let ty = self.norm(ty, false); self.sh(ty) };
                     self.targs.clear(); self.tq.clear();
                     return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0)).then_some(q);

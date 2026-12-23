@@ -12,6 +12,7 @@ pub mod macros;
 pub mod modern;
 pub mod names;
 pub mod numbers;
+pub mod prints;
 pub mod real;
 pub mod rng;
 pub mod stats;

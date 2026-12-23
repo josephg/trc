@@ -1,4 +1,4 @@
-// `Debug` as a bound. There is no formatting yet.
+// `Debug` as a bound, derived and of core.
 use std::fmt::Debug;
 #[derive(Debug, Clone, Copy, PartialEq)] struct A(u8);
 #[derive(Debug)] struct Other { x: [u8; 4], z: fn(i32) -> i32, w: &'static str, o: Option<u8>, r: Result<A, ()> }

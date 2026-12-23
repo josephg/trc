@@ -118,6 +118,8 @@ impl<'g> Fx<'g> {
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        // `assert_eq!` would print them.
+        if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
@@ -392,7 +394,10 @@ impl<'g> Fx<'g> {
         let ty = self.sh(e.ty());
         let ai = self.adt_of(ty);
         let opt = ai == Some(self.lang(La::OPTION));
-        if !opt && ai != Some(self.lang(La::RESULT)) { let m = format!("the `?` operator can only be applied to `Option` and `Result`, not `{}`", self.tn(ty)); fail(tk, m); }
+        // Within a `try` block.
+        let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
+        let whole = to.map_or(self.ret, |i| self.cx[i].hint);
+        if !opt && ai != Some(self.lang(La::RESULT)) || !self.is_var(whole) && self.adt_of(self.sh(whole)) != ai { return self.question_by(tk, e, to, whole); }
         let a = self.g.adts[ai.unwrap() as usize];
         let (p, o) = self.place(e);
         let good = opt as u32;
@@ -401,11 +406,7 @@ impl<'g> Fx<'g> {
         self.br(true, c, ok);
         let div = self.div;
         // The other variant.
-        // Within a `try` block.
-        let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
-        let whole = to.map_or(self.ret, |i| self.cx[i].hint);
         let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); t } else { self.sh(whole) };
-        if self.adt_of(rt) != ai { fail(tk, "the `?` operator can only be used in a function or `try` block that returns the same kind of type"); }
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
         let dst = if self.dr || self.incl || to.is_some() { ND } else { self.rdst };
         let (d, v) = self.aggdst(rt, dst);
@@ -434,6 +435,35 @@ impl<'g> Fx<'g> {
         // As for the `match` that this is, one arm of which returns: nothing says what the value is, then it is `()`.
         let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
         // A value, not a place: moved out of the operand, it lives as long as what it is used in.
+        if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
+        E::new(gt, L(gp, go))
+    }
+    /// The same for all that is `Try`, and for what returns another kind of type.
+    fn question_by(&mut self, tk: u32, e: E, to: Option<usize>, whole: Ty) -> E {
+        let (g, ty) = (self.g, self.sh(e.ty()));
+        let base = self.args.len();
+        self.push_val(e);
+        let c = self.call_tr(self.lang(La::TRY), 1, &[ty], base, ND, NONE);
+        let ty = self.sh(c.ty());
+        if self.adt_of(ty) != Some(self.lang(La::FLOW)) { fail(tk, "type annotations needed"); }
+        let v = g.adts[self.lang(La::FLOW) as usize].variants;
+        let (p, o) = self.place(c);
+        let c = self.has(ty, p, o, v);
+        let ok = self.label();
+        self.br(true, c, ok);
+        let div = self.div;
+        let (rt, rp, ro) = self.fplace(ty, p, o, g.variants[v as usize + 1].fields);
+        let (rt, whole) = (self.sh(rt), self.sh(whole));
+        let base = self.args.len();
+        self.push_val(E::new(rt, L(rp, ro)));
+        let r = self.call_tr(self.lang(La::FROM_RESIDUAL), 0, &[whole, rt], base, ND, NONE);
+        if let Some(i) = to { self.break_with(i, r); } else { self.ret_(r); }
+        self.div = div;
+        self.dead = true;
+        self.bind(ok);
+        if self.dr { self.is_variant(p, o, ty, v, 0); }
+        let (gt, gp, go) = self.fplace(ty, p, o, g.variants[v as usize].fields);
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
     }
@@ -481,6 +511,7 @@ impl<'g> Fx<'g> {
             });
             return self.ret_(Self::unit());
         }
+        if is(La::DEBUG) { let (a, am) = one(self, 0); return self.debug(&ad, ty, a, am, E::new(ptys[1], pls[1])); }
         let ((a, am), (b, bm)) = (one(self, 0), one(self, 1));
         if is(La::EQ) {
             let no = self.label();
@@ -543,7 +574,7 @@ impl<'g> Fx<'g> {
         if !self.dead { give(self, z); }
     }
     /// The place of a field for what is derived: of a copy, if the type is packed.
-    fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
+    pub(super) fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
         let (ft, q, o) = self.fplace(ty, p, off, fi);
         if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, self.part_v(ty, ft, q, o, m)); }
         let d = self.memlocal(ft);

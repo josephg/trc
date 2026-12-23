@@ -543,6 +543,7 @@ impl Fx<'_> {
         let mark = self.undo.len();
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
+        let kclo = self.kclo; self.kclo |= saved.5.6;
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
@@ -573,7 +574,7 @@ impl Fx<'_> {
         self.whalf.0 = NOREF;
         let body = replace(&mut self.b, outer);
         let chains = match outer_d { Some((d, dr)) => { let c = take(&mut self.d.chains); self.d = d; self.dr = dr; c } None => vec![] };
-        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved;
+        (self.ret, self.rdst, self.gret, self.loopstack, self.cx, (self.block_start, self.last_call, self.last_side, self.dead, self.div, self.nostruct, self.cmode, self.kctx), self.tagc, self.bind_base) = saved; self.kclo = kclo;
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);

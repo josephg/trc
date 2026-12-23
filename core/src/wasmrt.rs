@@ -19,8 +19,12 @@ mod __derust_c {
     fn putchar(c: i32) -> i32 { unsafe { if LEN == 4096 { __flush(); } BUF[LEN] = c as u8; LEN += 1; c & 255 } }
     fn puts(p: *const u8) -> i32 { unsafe { let mut i = 0; while *p.add(i) != 0 { putchar(*p.add(i) as i32); i += 1; } putchar(10) } }
     fn write(fd: i32, p: *const u8, n: usize) -> isize { if fd == 1 { __flush(); } __out(fd, p, n) }
-    fn exit(c: i32) -> ! { __flush(); unsafe { proc_exit(c) } }
-    fn __panic() -> ! { exit(101) }
+    fn __nothing(p: *mut u8) {}
+    static mut AT_EXIT: fn(*mut u8) = __nothing; // one is enough: that of `core::stdio`
+    fn __cxa_atexit(f: fn(*mut u8), p: *mut u8, d: *mut u8) -> i32 { unsafe { AT_EXIT = f; } 0 }
+    fn __end() { unsafe { AT_EXIT(0 as *mut u8); } __flush(); }
+    fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
+    fn __panic() -> ! { __flush(); unsafe { proc_exit(101) } }
     fn abs(n: i32) -> i32 { if n < 0 { 0i32.wrapping_sub(n) } else { n } }
     fn labs(n: i32) -> i32 { abs(n) }
     fn llabs(n: i64) -> i64 { if n < 0 { 0i64.wrapping_sub(n) } else { n } }

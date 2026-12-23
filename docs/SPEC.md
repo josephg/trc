@@ -501,8 +501,20 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 
 ### 7.2 Taken from the real core
 `core::str`, `slice`, `char`, `ascii`, `unicode`, `num` (`NonZero`, errors, `FromStr` of integers and what our own integer methods lack), `mem::SizedTypeProperties` and `ops::range` are, for the most part, the files of rust-lang/rust, `library/core`, at the commit named at the top
-of `core/src/lib/real.rs`, so they do what they do there. Missing: `Display`, `Error` and the escapes' `Display` (they need `dyn`), `FromStr` of floats, `u128` and `i128` in `NonZero`, `advance_by` and `TrustedLen`, sorting. Where the real core has one path for constants and one for running programs, ours takes that for constants.
+of `core/src/lib/real.rs`, so they do what they do there. Also `core::fmt` (7.3), `FromStr` of floats, `CStr`, `pin`, `task`, `future`, `ops::ControlFlow` and the traits behind `?`. Missing: `Error`, `u128` and `i128` in `NonZero`, `advance_by` and `TrustedLen`, sorting, `Context::ext`. Where the real core has one path for constants and one for running programs, ours takes that for constants.
 Messages of panics are the short ones, those for constants.
+
+### 7.3 Formatting and printing
+- `format_args! write! writeln! print! println! eprint! eprintln!`, `#[derive(Debug)]` and all of `core::fmt`, with the text that rustc's give. `format!` and `ToString` come with `String`. Format strings: a literal, or what `concat!`, `stringify!` and macros make of literals;
+  arguments by position, by name and from the scope (`{x}`), all kinds (`{}`, `{:?}`, `{:x?}`, `{:X?}`, `x X o b e E p`), fill, alignment, sign, `#`, `0`, width and precision, also `$` and `.*`. Mistakes that rustc reports are errors: too few or unused arguments, unknown kinds, a type without the trait.
+- `print!` and `eprint!` behave as in std, though there is no `std::io` yet: standard output is buffered by lines, also into a file or pipe, and flushed at the end of `main` and by `process::exit`, not by `abort` or a signal; standard error is not buffered. A write error of standard output panics, but one of a file that was closed
+  before is ignored. On wasm32-wasip1 through `fd_write`; on wasm32-unknown-unknown nothing is printed. The buffer has no lock: there are no threads yet.
+- `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
+- **Panics print nothing** by default. `--panic-messages` prints them as std does, with the place. Not complete: checks that the compiler makes (overflow, index, division) and panics of core say less than std's, `#[track_caller]` is ignored, so `unwrap` reports a place in core, and
+  in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
+- **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
+- **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
+- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output; `SIGPIPE` is ignored only from the first `print!` on.
 
 ## 8. Evaluation
 
@@ -547,7 +559,7 @@ pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
 all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding; no destructors. A
-message on stderr is optional. Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Each check site should pass a reason and a source position (say, a 32-bit packed value),
+message on stderr is printed with `--panic-messages` only (7.3). Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Each check site should pass a reason and a source position (say, a 32-bit packed value),
 because rustc also materialises a location per site, and it keeps code size honest. Sites with identical arguments may
 be merged.
 
@@ -738,7 +750,7 @@ variant's fields for enums). References and raw pointers never drop.
   parameter twice in what it puts for those of the other, at least one item, and no bounds but those of the other, those its own types ask for, and on traits with `#[rustc_specialization_trait]` (whose
   impls are held to the same) or, without items, `#[rustc_allow_lifetime_dependent_specialization]`. With `specialization` nothing of this is checked, as in rustc.
 - **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
-  is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
+  is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. `?` itself takes everything that implements `Try`, also `ControlFlow` and `Poll`, and converts by `FromResidual`; the value of a block becomes `Some` or `Ok` only. A type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
 - **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot
@@ -768,9 +780,10 @@ macros that define macros, and calls as expressions, statements, patterns, types
   bind variables for the statements after it.
 - **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
-- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated, not formatted; the message is not printed.
+- **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated; formatted and printed only with `--panic-messages`.
+- **Formatting**: 7.3.
 - **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
-- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), `include!`, `asm!`.
+- **Not there**: `format!`, `vec!`, `dbg!`, `include!`, `asm!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;

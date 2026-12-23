@@ -659,7 +659,7 @@ impl Wasm {
                 return self.out(b, i, ty, 0);
             }
             op::PICK => { let k = b.insts[ri(x)]; let own = g.kinsts[crate::ceval::inst(g, k.a, res(g, b.ltres, k.b)) as usize].holds != 0; self.take2(b, x, y, I32); self.i32(own as i32 ^ 1); self.op(0x1b); return self.out(b, i, I32, 0); }
-            op::FNADDR if x != 0 => { let (t, o) = g.pair(res(g, b.ltres, y)); let o = g.vtable(t, o, self.depth + 1); self.op(0x41); self.rel(ROBJ | o, 5); return self.out(b, i, I32, 0); }
+            op::FNADDR if x != 0 => { let o = g.data_of(x, res(g, b.ltres, y), self.depth + 1); self.op(0x41); self.rel(ROBJ | o, 5); return self.out(b, i, I32, 0); }
             op::FNADDR => { let t = RADDR | g.code_of(res(g, b.ltres, y), self.depth + 1); self.op(0x41); self.rel(t, 5); return self.out(b, i, I32, 0); }
             _ => {}
         }

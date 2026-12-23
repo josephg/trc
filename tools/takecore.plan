@@ -1,5 +1,5 @@
-# The plan of tools/takecore.py: Python, for `PLAN`, a list of modules. What needs `fmt::Formatter` (Display, Error, escapes) waits for `dyn`.
-FMT = '\nimpl fmt::Display for?\nimpl Error for?\nuse crate::error::Error?\nuse crate::fmt::{F?\n'
+# The plan of tools/takecore.py: Python, for `PLAN`, a list of modules. `Error` waits.
+FMT = '\nimpl Error for?\nuse crate::error::Error?\n'
 # Iterators of ours have no `advance_by` and nothing for `TrustedLen`; what is left out has a default or cannot be named by a stable program.
 ITER = '\nadvance_by? advance_back_by? __iterator_get_unchecked?\nimpl TrustedLen for?\nimpl TrustedRandomAccess for?\nimpl TrustedRandomAccessNoCoerce for?\n'
 CASE = '''        #[$stab:meta]
@@ -14,9 +14,10 @@ def between(path, a, b):
 char_mod = between('char/mod.rs', '            fn advance_by(&mut self, n: usize)', '        }\n        #[$dendstab]')
 char_back = between('char/mod.rs', '            fn advance_back_by(&mut self, n: usize)', '        }\n        #[$fusedstab]')
 char_len = between('char/mod.rs', '            fn is_empty(&self) -> bool {\n                self.0', '        }\n        unsafe impl TrustedLen')
-char_tail = between('char/mod.rs', '        unsafe impl TrustedLen for $ITER_NAME {}', '    }\n}\ncasemappingiter_impls!')
+char_tail = between('char/mod.rs', '        unsafe impl TrustedLen for $ITER_NAME {}', '        #[$displaystab]')
 # Macros of the real core for its own use, as far as we need them: a message is the one for constants, checks for undefined behaviour are left out, and what constants do is done always.
-MACROS = '''macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
+MACROS = '''macro_rules! keep { ($($t:tt)*) => { $($t)* }; }
+macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
 macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
 macro_rules! const_eval_select { (@capture { $n:ident: $t:ty = $v:expr } -> $r:ty: if const $x:block else $($e:tt)*) => { { let $n: $t = $v; $x } }; (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
 '''
@@ -45,26 +46,20 @@ def ints(kind, names):
     have = {title(b[h:x]) for _, _, h, x in items(b)}; assert names <= have, (kind, names - have)
     return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
 def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
+TRY = 'Output Residual TryType from_output branch from_residual'
 PLAN = [
     ('', MACROS),
     ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
     ('char',
         file('char/mod.rs', FMT + ITER + '''
-            EscapeUnicode* EscapeDefault* EscapeDebug*
-            use crate::escape
-            use crate::ascii
-            use self::methods::EscapeDebugExtArgs
             use crate::num::NonZero
-            convert decode methods is_empty''', change=[(CASE, '', 1), ('        #[$stab]\n', '', 2), ('        #[$dendstab]\n', '', 1), ('        #[$fusedstab]\n', '', 1), ('        #[$exactstab]\n', '', 1), (char_mod, '', 1), (char_len, '', 1), (char_back, '', 1), (char_tail, '', 1)])
+            convert decode methods is_empty''', change=[(CASE, '', 1), ('        #[$stab]\n', '', 2), ('        #[$dendstab]\n', '', 1), ('        #[$fusedstab]\n', '', 1), ('        #[$exactstab]\n', '', 1), (char_mod, '', 1), (char_len, '', 1), (char_back, '', 1), (char_tail, '', 1), ('        #[$displaystab]\n', '', 1)])
         + write('convert', ('', file('char/convert.rs', FMT + INTERNAL)))
         + write('decode', ('', file('char/decode.rs', FMT)))
-        + write('methods', ('', file('char/methods.rs', '''escape_unicode escape_debug_ext escape_debug escape_default EscapeDebugExtArgs as_ascii as_ascii_unchecked
-            impl EscapeDebugExtArgs
-            ''' + INTERNAL)))),
+        + write('methods', ('', file('char/methods.rs', INTERNAL)))),
     ('str', STRFNS +
         file('str/mod.rs', INTERNAL + '''
             use iter::{EscapeDebug
-            use lossy::
             use crate::char::
             slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes substr_range as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
@@ -72,6 +67,7 @@ PLAN = [
         + write('count', ('', file('str/count.rs')))
         + write('converts', ('', file('str/converts.rs', change=[('&*ptr::from_raw_parts(ptr, len)', 'from_utf8_unchecked(crate::slice::from_raw_parts(ptr, len))', 1), ('&mut *ptr::from_raw_parts_mut(ptr, len)', 'from_utf8_unchecked_mut(crate::slice::from_raw_parts_mut(ptr, len))', 1)])))
         + write('error', ('', file('str/error.rs', FMT)))
+        + write('lossy', ('', file('str/lossy.rs', change=[('super::char::', 'crate::char::', 1)])))
         + write('iter', ('', 'use crate::iter::{Copied, Filter, FusedIterator, Map};\nuse super::{BytesIsNotEmpty, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};\n' + file('str/iter.rs', FMT + INTERNAL + ITER + '''
             use crate::iter::
             use crate::num::
@@ -92,11 +88,11 @@ PLAN = [
             impl SliceIndex<str> for range::RangeInclusive
             impl SliceIndex<str> for range::RangeToInclusive''', change=[('use crate::{ops, range};', 'use crate::{ops, ops as range};', 1)])))
         + write('validations', ('', file('str/validations.rs', INTERNAL + 'use crate::num::niche_types', change=[('NonAsciiCodePoint::new_unchecked(ch) }.as_inner()', 'ch }', 2)])))),
-    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + 'use crate::str::FromStr;\n' + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
+    ('num_', ('', file('num/error.rs', FMT + 'impl From<!> for TryFromIntError') + file('num/float_parse.rs', 'impl Error for ParseFloatError\nimpl ParseFloatError\nimpl FromStr for f16\nuse crate::error::Error\nuse crate::fmt', change=[('#[cfg(target_has_reliable_f16)]\nfrom_str_float_impl!(f16);\n', '', 1)]) + file('num/mod.rs', only='''can_not_overflow ASCII_CASE_MASK from_ascii_bytes_radix_panic from_str_int_impl
         from_str_int_impl!
         is_ascii to_ascii_uppercase to_ascii_lowercase ascii_change_case_unchecked eq_ignore_ascii_case make_ascii_uppercase make_ascii_lowercase
         is_ascii_alphabetic is_ascii_uppercase is_ascii_lowercase is_ascii_alphanumeric is_ascii_digit is_ascii_octdigit is_ascii_hexdigit is_ascii_punctuation is_ascii_graphic is_ascii_whitespace is_ascii_control
-        is_utf8_char_boundary repeat_u8 repeat_u16 is_utf16_surrogate''', change=[(between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
+        is_utf8_char_boundary escape_ascii repeat_u8 repeat_u16 is_utf16_surrogate''', change=[('-> ascii::EscapeDefault', '-> crate::ascii::EscapeDefault', 1), ('        ascii::escape_default(self)', '        crate::ascii::escape_default(self)', 1), (between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
     ('mem_', ('', 'use crate::intrinsics;\n' + file('mem/mod.rs', only='SizedTypeProperties\nimpl<T> SizedTypeProperties for T', change=[(between('mem/mod.rs', '    const ALIGNMENT: Alignment', '    const IS_ZST'), '', 1), (between('mem/mod.rs', '    const LAYOUT: Layout', '    const MAX_SLICE_LEN'), '', 1)]) + 'impl<T> SizedTypeProperties for T {}\n')),
     ('range_', ('', 'use crate::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};\nuse self::Bound::*;\n' + file('ops/range.rs', FMT + '''
         RangeFull Range RangeFrom RangeTo RangeInclusive RangeToInclusive
@@ -118,21 +114,44 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
 ''')),
     ('intrinsics_', ('pub(crate) ', 'use crate::intrinsics as super_;\n' + file('intrinsics/fallback.rs', change=[('super::', 'super_::', None)]))),
     # `T::NonZeroInner` is one struct whose niche the compiler knows. Without 128 bits, for which there are no niches.
-    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
+    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{fmt, intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
         use crate::clone::
         use crate::marker::
         use crate::num::imp
         use crate::panic::{RefUnwindSafe
         use crate::{fmt
-        impl_nonzero_fmt!
-        impl_nonzero_fmt
         impl_nonzero_auto_trait!
         impl<T> UseCloned for
-        impl<T> TrivialClone for''', change=[('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
+        impl<T> TrivialClone for''', change=[('$(#[$Attribute:meta] $Trait:ident)*', '$($Trait:ident)*', 1), ('            #[$Attribute]\n', '', 1), ('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
             ('    NonZeroU128Inner(u128),\n', '', 1), ('    NonZeroI128Inner(i128),\n', '', 1), ('    u128,\n', '', 1), ('    i128,\n', '', 1),
             (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroU128', '#[cfg('), '', 1), (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroI128', '#[cfg('), '', 1),
             ('ub_checks::assert_unsafe', 'assert_unsafe', None), ('n.try_map(NonZero::new)', '{ let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }', 1),
             ('use super::{IntErrorKind', 'use crate::num_::{IntErrorKind', 1), ('imp::int_log10::$Int(self)', 'self.get().ilog10()', 1), ('forward_ref_unop! { impl Neg, neg for NonZero<$Int>,\n         }', "impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }", 1)]))),
+    # Without what is of 16 and 128 bits, and of `cell` for now. With us a struct of one pointer is not passed as a pointer is, so a pointer goes to `formatter`.
+    ('fmt', file('fmt/mod.rs', '''
+        use crate::cell::
+        use crate::char::EscapeDebugExtArgs
+        use macros::Debug
+        impl Debug for Cell
+        impl Debug for RefCell
+        impl Debug for Ref
+        impl Debug for RefMut
+        impl Debug for SyncUnsafeCell
+        maybe_tuple_doc nofloat num_buffer builders float num rt macros''', change=[(between('fmt/mod.rs', '        trait SpecWriteFmt {', '    }\n}\nimpl<W: Write + ?Sized> Write for &mut W'), '        let mut s = self; write(&mut s, args)\n', 1), ('        maybe_tuple_doc! {\n            $($name)+ @\n', '        keep! {\n', 1), ('if core::intrinsics::is_val_statically_known(s.is_some()) { s } else { None }', 's', 1), ('<<T as core::ptr::Pointee>::Metadata as core::unit::IsUnit>::IS_UNIT', 'size_of::<*const T>() == size_of::<usize>()', 1), ('&core::ptr::metadata(ptr)', 'unsafe { &(&raw const ptr).cast::<usize>().add(1).read() }', 1), ('''            let remaining = match iter.advance_by(usize::from(max_char_count)) {
+                Ok(()) => 0,
+                Err(remaining) => remaining.get(),
+            };
+''', '''            let mut remaining = usize::from(max_char_count);
+            while remaining > 0 && iter.next().is_some() { remaining -= 1; }
+''', 1), ('pub trait Display: ?Sized {', '#[lang = "Display"] pub trait Display: ?Sized {', 1), ('pub trait LowerHex: ?Sized {', '#[lang = "LowerHex"] pub trait LowerHex: ?Sized {', 1), ('pub trait UpperHex: ?Sized {', '#[lang = "UpperHex"] pub trait UpperHex: ?Sized {', 1), ('pub trait Octal: ?Sized {', '#[lang = "Octal"] pub trait Octal: ?Sized {', 1), ('pub trait Binary: ?Sized {', '#[lang = "Binary"] pub trait Binary: ?Sized {', 1), ('pub trait LowerExp: ?Sized {', '#[lang = "LowerExp"] pub trait LowerExp: ?Sized {', 1), ('pub trait UpperExp: ?Sized {', '#[lang = "UpperExp"] pub trait UpperExp: ?Sized {', 1), ('pub trait Pointer: ?Sized {', '#[lang = "Pointer"] pub trait Pointer: ?Sized {', 1), ('pub struct Formatter<', '#[lang = "Formatter"] pub struct Formatter<', 1), ('pub struct Error;', '#[lang = "format_error"] pub struct Error;', 1), ('pub trait Debug: ?Sized {', '#[lang = "Debug"] pub trait Debug: ?Sized {', 1)]) + 'use crate::{cell::{Cell, UnsafeCell}, char::EscapeDebugExtArgs};\nimpl<T: Copy + Debug> Debug for Cell<T> { fn fmt(&self, f: &mut Formatter<\'_>) -> Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }\n'
+        + write('builders', ('', file('fmt/builders.rs'))) + write('float', ('', file('fmt/float.rs', 'impl Debug for f16\nimpl Display for f16\nimpl LowerExp for f16\nimpl UpperExp for f16\nimpl Debug for f128')))
+        + write('num', ('', file('fmt/num.rs'))) + write('num_buffer', ('', file('fmt/num_buffer.rs'))) + write('rt', file('fmt/rt.rs', change=[('formatter: unsafe fn(NonNull<()>, &mut', 'formatter: unsafe fn(*mut (), &mut', 1), ('formatter(value, f)', 'formatter(value.as_ptr(), f)', 1)]))),
+    ('imp_', ('pub(crate) ', 'pub(crate) use self::traits::{Float, FloatExt, Int, CastInto};\n' + write('fmt', file('num/imp/fmt.rs')) + write('bignum', file('num/imp/bignum.rs', 'tests', change=[('        impl crate::clone::UseCloned for $name {}\n', '', 1)])) + write('diy_float', file('num/imp/diy_float.rs')) + write('traits', file('num/imp/traits.rs', 'impl Float for f16\nimpl FloatExt for f16'))
+        + write('flt2dec', file('num/imp/flt2dec/mod.rs', 'decoder estimator strategy') + write('decoder', file('num/imp/flt2dec/decoder.rs', 'impl DecodableFloat for f16')) + write('estimator', file('num/imp/flt2dec/estimator.rs'))
+            + write('strategy', write('dragon', file('num/imp/flt2dec/strategy/dragon.rs')) + write('grisu', file('num/imp/flt2dec/strategy/grisu.rs'))))
+        + write('dec2flt', file('num/imp/dec2flt/mod.rs', 'common decimal decimal_seq fpu lemire parse slow table\nimpl Lemire for f16') + write('common', file('num/imp/dec2flt/common.rs')) + write('decimal', file('num/imp/dec2flt/decimal.rs')) + write('decimal_seq', file('num/imp/dec2flt/decimal_seq.rs', change=[('(x_a >> 11) as _', '(x_a >> 11) as usize', 1)])) + write('fpu', file('num/imp/dec2flt/fpu.rs')) + write('lemire', file('num/imp/dec2flt/lemire.rs')) + write('parse', file('num/imp/dec2flt/parse.rs', change=[('offset_from(start) as _', 'offset_from(start) as usize', 1)])) + write('slow', file('num/imp/dec2flt/slow.rs')) + write('table', file('num/imp/dec2flt/table.rs'))))),
+    ('ascii', file('ascii.rs', ITER + 'ascii_char') + write('ascii_char', ('', 'use crate::fmt;\n' + file('ascii/ascii_char.rs', 'use crate::{assert_unsafe_precondition', change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { transmute(*b"0123456789abcdef") }', 1)])))),
+    ('escape', ('pub(crate) ', file('escape.rs', ITER, change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { crate::mem::transmute(*b"0123456789abcdef") }', 1)]))),
     # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
     ('slice',
         'pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};\n' + file('slice/mod.rs', FMT + INTERNAL + '''
@@ -154,7 +173,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
             # Unstable: the method of another trait goes first.
 ('    #[inline]\n    pub const fn as_slice(&self) -> &[T] {\n        self\n    }\n', '', 1), ('    #[inline]\n    pub const fn as_mut_slice(&mut self) -> &mut [T] {\n        self\n    }\n', '', 1)])
-        + 'use crate::{hint, ops as range, ptr, slice};\n'
+        + 'use crate::{fmt, hint, ops as range, ptr, slice};\n'
         + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
         + write('ascii', ('', 'use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};\n' + file('slice/ascii.rs', FMT + INTERNAL + '''EscapeAscii* as_ascii as_ascii_unchecked escape_ascii
@@ -175,10 +194,27 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             impl<T: Sync> Sync for IterMut?
             impl<T> Clone for Iter<
             impl<T> AsRef<[T]> for Iter
-            iterator!''')))),
+            iterator!''', change=[('&self.make_slice()', '&self.rest()', 1)])))),
+    # Up to now only for `Debug` of `CStr`.
+    ('byte_str', ('pub(crate) ', file('byte_str/mod.rs', 'impl fmt::Display for', only='ByteStr from_bytes fmt\nimpl fmt::Debug for ByteStr\nimpl ByteStr\nuse crate::fmt', change=[('for chunk in self.', 'for chunk in self.0.', 1), ('{self, Alignment}', '{self}', 1), ('write!(f, "{}", chunk.invalid().escape_ascii())?;', 'for c in chunk.invalid() { write!(f, "{}", c.escape_ascii())?; }', 1)]))),
     ('c_str_', 'use crate::iter::Iterator;\n' + file('ffi/c_str.rs', FMT + INTERNAL + '''
         use crate::num::niche_types
         impl ops::Index<range::
-        as_c_str''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
-            ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1), ('"index out of bounds: the len is {} but the index is {}",\n                bytes.len(),\n                index.start\n', '"index out of bounds"', 1)])),
+        as_c_str display Display*''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
+            ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1)])),
+    ('try_', ('', 'use crate::{ops, convert};\n' + file('ops/try_trait.rs', 'use crate::ops::ControlFlow\nwrap_mut_1 wrap_mut_2', change=[('pub trait FromResidual', '#[lang = "FromResidual"]\npub trait FromResidual', 1)]) + 'pub use self::flow::ControlFlow;\n' + write('flow', ('', file('ops/control_flow.rs', change=[('pub enum ControlFlow', '#[lang = "ControlFlow"]\npub enum ControlFlow', 1)])))
+        + file('option.rs', 'impl<T> ops::FromResidual<ops::Yeet', only=TRY) + file('result.rs', 'impl<T, E, F: From<E>> ops::FromResidual<ops::Yeet', only=TRY))),
+    # `pin!` as it was before `super let`.
+    ('pin_', '#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _> { __pointer: &mut { $value } } }; }\n' + file('pin.rs', FMT + '''
+        unsafe_pinned
+        use self::unsafe_pinned
+        impl<Ptr: DerefPure> DerefPure for
+        use crate::{ cell::
+        pin PinMacroHelper pin_new_unchecked_in_helper''').replace('pointer', '__pointer').replace('    __pointer: Ptr', '    #[doc(hidden)] pub __pointer: Ptr', 1).replace('DerefMut, DerefPure, ', 'DerefMut, ')),
+    ('task_', 'pub use self::{poll::Poll, wake::{Context, ContextBuilder, LocalWaker, RawWaker, RawWakerVTable, Waker}};\n#[macro_export] macro_rules! __ready { ($e:expr $(,)?) => { match $e { $crate::task::Poll::Ready(t) => t, $crate::task::Poll::Pending => { return $crate::task::Poll::Pending; } } }; }\n'
+        + write('poll', ('', file('task/poll.rs')))
+        # Without `ext`, which needs `Any`.
+        + write('wake', ('', file('task/wake.rs', 'use crate::any::Any\nuse crate::panic::\nExtData ext', change=[('    ext: AssertUnwindSafe<ExtData<\'a>>,\n', '', 1), ('    ext: ExtData<\'a>,\n', '', 1), ('            ext: ExtData::None(()),\n', '', 1), ('local_waker, ext: AssertUnwindSafe(ext), _marker', 'local_waker, _marker', 1), ('local_waker, ext, _marker', 'local_waker, _marker', 1),
+            ('        let ext = match &mut cx.ext.0 {\n            ExtData::Some(ext) => ExtData::Some(*ext),\n            ExtData::None(()) => ExtData::None(()),\n        };\n', '', 1), ('            ext,\n', '', 1)])))),
+    ('future_', file('future/mod.rs', 'async_drop join \nuse async_drop::\nuse self::join::join') + ''.join(write(n, ('', file(f'future/{n}.rs'))) for n in ('future', 'into_future', 'pending', 'poll_fn', 'ready'))),
 ]

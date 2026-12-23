@@ -80,7 +80,7 @@ pub struct Syms {
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
     /// Was there a `MACID`?
-    pub macs: std::sync::atomic::AtomicBool, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
+    pub macs: std::sync::atomic::AtomicBool, /* an `r#name`, here or below */ pub raws: std::sync::atomic::AtomicBool, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
     room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
@@ -132,7 +132,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), raws: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -712,6 +712,7 @@ fn forced(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
 #[cold]
 fn raw_name(src: &[u8], p: usize, syms: &Syms) -> Result<(u32, usize), LexErr> {
     let (sym, e) = wide_name(src, p, syms);
+    syms.raws.store(true, Relaxed);
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::SELFTY | s::UNDERSCORE) { return Err(LexErr(p, "this cannot be a raw identifier")); }
     Ok((sym, e))
 }
