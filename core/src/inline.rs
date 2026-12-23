@@ -753,11 +753,12 @@ impl<'g> Inl<'g> {
         false
     }
     fn ver(&self, r: Ref) -> u32 { if r != NOREF && rk(r) == LOC { self.s.ver[ri(r)] } else { 0 } }
-    fn slot(o: u8, t: Ty, a: Ref, b: Ref) -> usize { ((a ^ b.rotate_left(13) ^ t.rotate_left(24) ^ (o as u32) << 9).wrapping_mul(0x9E37_79B1) >> 24) as usize }
+    /// Where such an instruction is in `had`. Numbers of types and objects may be others in each run, so they have no part in it: which one is overwritten must not depend on them.
+    fn slot(o: u8, a: Ref, b: Ref) -> usize { let f = |r: Ref| if r != NOREF && rk(r) == OBJ { 0 } else { r }; ((f(a) ^ if o == op::CAST { 0 } else { f(b).rotate_left(13) } ^ (o as u32) << 9).wrapping_mul(0x9E37_79B1) >> 24) as usize }
     /// The value of such an instruction that was made before, if it is the same now.
     fn same(&self, o: u8, t: Ty, a: Ref, b: Ref) -> Option<Ref> {
         if !self.s.cse { return None; }
-        let h = self.s.had[Self::slot(o, t, a, b)];
+        let h = self.s.had[Self::slot(o, a, b)];
         if h.gen != self.s.gen { return None; }
         let i = self.s.ins[h.at as usize];
         let mem = o == op::LOAD && !self.still(a, b, t);
@@ -773,7 +774,7 @@ impl<'g> Inl<'g> {
     fn had(&mut self, o: u8, t: Ty, a: Ref, b: Ref, at: u32, v: Ref) {
         if !self.s.cse { return; }
         let h = Had { gen: self.s.gen, at, v, a: self.ver(a), b: if o == op::LOAD { self.ver(v) } else { self.ver(b) } };
-        self.s.had[Self::slot(o, t, a, b)] = h;
+        self.s.had[Self::slot(o, a, b)] = h;
     }
     /// The instruction, or the value that it had before.
     fn one(&mut self, o: u8, t: Ty, a: Ref, b: Ref) -> Ref {
