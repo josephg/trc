@@ -244,7 +244,7 @@ impl Fx<'_> {
         keep.clear();
         for n in &ns { keep.extend(self.findable(n.p)); }
         self.d.keep = keep;
-        let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, &ns);
+        let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, 0, &ns);
         self.due_at(i, top);
         self.d.bufs = (l, ns);
     }
@@ -253,9 +253,10 @@ impl Fx<'_> {
     pub(super) fn again_due(&mut self) { self.d.plain = false; }
     fn due_at(&mut self, i: u32, top: u32) { if top != NONE || self.b.due.last().is_some_and(|d| d.1 != NONE) || !self.b.paths.is_empty() && !self.b.due.is_empty() { self.b.due.push((i, top)); } }
     /// The node for `ns`, the lowest first, where `last` are those of the one made before.
-    fn nodes(nodes: &mut Vec<Node>, last: &mut Vec<(Node, u32)>, ns: &[Node]) -> u32 {
-        let same = last.iter().zip(ns).take_while(|(a, b)| Node { up: 0, ..a.0 } == **b).count();
-        last.truncate(same);
+    /// The first `base` of `last` stay, `ns` are those above.
+    fn nodes(nodes: &mut Vec<Node>, last: &mut Vec<(Node, u32)>, base: usize, ns: &[Node]) -> u32 {
+        let same = last[base..].iter().zip(ns).take_while(|(a, b)| Node { up: 0, ..a.0 } == **b).count();
+        last.truncate(base + same);
         for n in &ns[same..] { let up = last.last().map_or(NONE, |x| x.1); nodes.push(Node { up, ..*n }); last.push((*n, nodes.len() as u32 - 1)); }
         last.last().map_or(NONE, |x| x.1)
     }
@@ -626,8 +627,12 @@ impl Fx<'_> {
         let mut late: Vec<(u32, u32)> = vec![];
         // What a panic finds: room for the state, and for the nodes.
         let (mut then, mut ns): (Vec<u64>, Vec<Node>) = (vec![], vec![]);
-        // The same for the last entry of `due`: what it was found from, and the result.
-        let (mut was, mut was_top, mut got): (Vec<u64>, _, _) = (vec![], NONE, NONE);
+        // The nodes of the last entry of `due`, the lowest first: each with its path if what is left of it depends on that, and how many of `chain` there are up to it.
+        // Only from the first one on that is another now, or whose path has changed since, is it worked out again.
+        let mut run: Vec<(u32, u32, u32)> = vec![];
+        // The state that it was found with, the place of each node in `run`, the lowest one with a path, and those with `N_TO`.
+        let (mut was, mut place, mut lowest, mut tos) = (vec![0u64; 2 * w], vec![NONE; b.nodes.len()], vec![NONE; np], Vec::<usize>::new());
+        let mut fresh: Vec<u32> = vec![];
         let mut last = false;
         // Paths from the root down with their state, `ST_*` or a flag, without those that are as their parents are. Empty if nothing is there.
         fn walk(q: u32, l: &mut Vec<(u32, u32)>, st: &dyn Fn(u32) -> u32, first: &[u32], next: &[u32]) {
@@ -665,32 +670,59 @@ impl Fx<'_> {
                 while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; }
                 if last && live && b.due.get(nd).is_some_and(|d| d.0 == i) {
                     // What a drop is about is gone if it panics, or the new value is there instead.
-                    let mut top = b.due[nd].1;
-                    let whole = x.op != op::DROP || x.b == NONE;
-                    if whole && top == was_top && was == cur { if due.last().map_or(NONE, |d| d.1) != got { due.push((i, got)); } }
-                    else {
-                    if whole { was.clone_from(&cur); } else { was.clear(); }
-                    let from = top;
                     then.clone_from(&cur);
                     let cur = &mut then;
                     if x.op == op::DROP && x.b != NONE { let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
-                    ns.clear();
-                    while top != NONE { let n = b.nodes[top as usize]; top = n.up; if n.x & N_TO != 0 && n.b != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, true); set(u, q, false); }); } ns.push(Node { up: 0, ..n }); }
-                    ns.retain_mut(|n| {
-                        if n.x != 0 || n.b == NONE || inner[n.b as usize] { n.b = NONE; return true; }
-                        let l = left!(n.b, cur);
-                        // Parameters of an `async fn` are parts of what the future holds, which is due below them.
-                        if self.coro.out != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
-                        n.b = NONE;
-                        if l.len() == 1 && l[0].1 != ST_LIVE { (n.x, n.b) = (DF_FLAG as u32, l[0].1); }
-                        else if l.len() > 1 { let at = match sets.iter().find(|s| s.0 == l) { Some(s) => s.1, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.push((l.clone(), at)); at } }; (n.x, n.b) = (DF_OPEN as u32, at); }
-                        !l.is_empty()
-                    });
-                    ns.reverse();
-                    let top = Self::nodes(&mut nodes, &mut chain, &ns);
-                    if due.last().map_or(NONE, |d| d.1) != top { due.push((i, top)); }
-                    if whole { (was_top, got) = (from, top); }
+                    let cut = |run: &mut Vec<(u32, u32, u32)>, lowest: &mut Vec<u32>, k: usize| for (i, r) in run.drain(k..).enumerate() { if r.1 != NONE && lowest[r.1 as usize] == (k + i) as u32 { lowest[r.1 as usize] = NONE; } };
+                    // Parameters of an `async fn` are parts of what the future holds, which is due below them.
+                    let asy = self.coro.out != NONE;
+                    if asy { cut(&mut run, &mut lowest, 0); }
+                    fresh.clear();
+                    let mut top = b.due[nd].1;
+                    while top != NONE && run.get(place[top as usize] as usize).is_none_or(|r| r.0 != top) { fresh.push(top); top = b.nodes[top as usize].up; }
+                    let mut k = if top == NONE { 0 } else { place[top as usize] as usize + 1 };
+                    cut(&mut run, &mut lowest, k);
+                    while tos.last().is_some_and(|t| *t >= k) { tos.pop(); }
+                    for n in tos.iter().map(|t| run[*t].0).chain(fresh.iter().copied()) { let n = b.nodes[n as usize]; if n.x & N_TO != 0 && n.b != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, true); set(u, q, false); }); } }
+                    for (i, (a, c)) in was.iter().zip(&*cur).enumerate() {
+                        let mut d = a ^ c;
+                        while d != 0 { let mut q = (i % w * 64) as u32 + d.trailing_zeros(); d &= d - 1; while q != NONE { k = k.min(lowest[q as usize] as usize); q = b.paths[q as usize].par; } }
                     }
+                    was.clone_from(cur);
+                    fresh.extend(run[k..].iter().rev().map(|r| r.0));
+                    cut(&mut run, &mut lowest, k);
+                    while tos.last().is_some_and(|t| *t >= k) { tos.pop(); }
+                    let base = run.last().map_or(0, |r| r.2 as usize);
+                    ns.clear();
+                    // The highest first.
+                    for n in &mut fresh {
+                        let (id, mut x) = (*n, Node { up: 0, ..b.nodes[*n as usize] });
+                        let path = if x.x != 0 || x.b == NONE || inner[x.b as usize] { NONE } else { x.b };
+                        x.b = NONE;
+                        let mut there = true;
+                        if path != NONE {
+                            let l = left!(path, cur);
+                            if asy { let (a, u) = cur.split_at_mut(w); below(path, &mut |q| { set(a, q, false); set(u, q, true); }); }
+                            if l.len() == 1 && l[0].1 != ST_LIVE { (x.x, x.b) = (DF_FLAG as u32, l[0].1); }
+                            else if l.len() > 1 { let at = match sets.iter().find(|s| s.0 == l) { Some(s) => s.1, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.push((l.clone(), at)); at } }; (x.x, x.b) = (DF_OPEN as u32, at); }
+                            there = !l.is_empty();
+                        }
+                        if there { ns.push(x); }
+                        run.push((id, path, ns.len() as u32));
+                    }
+                    // Now the lowest first, and counted from there.
+                    ns.reverse(); run[k..].reverse();
+                    let n = ns.len() as u32;
+                    for i in k..run.len() {
+                        let above = run.get(i + 1).map_or(0, |r| r.2);
+                        let (id, path, _) = run[i];
+                        run[i].2 = base as u32 + n - above;
+                        place[id as usize] = i as u32;
+                        if path != NONE && lowest[path as usize] == NONE { lowest[path as usize] = i as u32; }
+                        if b.nodes[id as usize].x & N_TO != 0 { tos.push(i); }
+                    }
+                    let top = Self::nodes(&mut nodes, &mut chain, base, &ns);
+                    if due.last().map_or(NONE, |d| d.1) != top { due.push((i, top)); }
                 }
                 match x.op {
                     _ if live && !matches!(x.op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) => {}
