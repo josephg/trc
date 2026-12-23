@@ -163,7 +163,8 @@ pub fn cut_out(g: &G, mut q: u32, mut end: u32) -> Option<u32> {
         a += 1;
     }
     if matches!(g.tok(first - 1) & 63, k::LP | k::LB | k::COMMA) || g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::COLON { return Some(a); }
-    Some(g.skip_stmt(q, end))
+    // In the arguments of a macro there may be anything.
+    guard(|| g.skip_stmt(q, end)).ok()
 }
 #[cold]
 fn misplaced(p: u32) -> ! { fail(p, "an inner attribute is not permitted in this context") }
