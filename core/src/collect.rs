@@ -1528,7 +1528,8 @@ fn late_macros(g: &G, p: u32, end: u32) {
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let mut names = vec![false; g.syms.count()];
     let mut any = false;
-    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items { names[m.name as usize] = true; any = true; } }
+    // One that its crate keeps to itself is not meant here.
+    for m in (0..g.base.macs as usize).map(|i| &g.mac.defs[i]) { if m.items && (m.exported || m.at != crate::mac::GLOBAL || *g.mac.core) { names[m.name as usize] = true; any = true; } }
     // Those in bodies are not known by more than their tokens.
     let mut local = vec![];
     let decl_macro = g.mac.feats.load(Relaxed) & DECL != 0;
