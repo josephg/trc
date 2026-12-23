@@ -46,18 +46,20 @@ pub enum Is { Always, Never, In(u32, u8, i64, u32), Out(u32, u8, i64, u32) }
 pub fn holds(k: u8, x: i64, s: i64, n: u32) -> bool { (x.wrapping_sub(s) as u64) << (64 - (8 << (k & 3))) >> (64 - (8 << (k & 3))) < n as u64 }
 /// Scalar kind: log2(size) | signed << 2 | 8, of a float also `FL`. Zero means "not a scalar".
 #[derive(Clone, Copy)]
-pub struct Layout { pub size: u32, pub align: u8, pub kind: u8 }
+pub struct Layout { pub size: u32, pub lg: u8 /* of the alignment */, pub kind: u8 }
 impl Layout {
-    /// One word, so that no thread sees half of a layout that another one stores.
-    pub const fn pack(self) -> u64 { self.size as u64 | (self.align as u64) << 32 | (self.kind as u64) << 40 }
     #[inline]
-    pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, align: (w >> 32) as u8, kind: (w >> 40) as u8 } }
+    pub const fn align(self) -> u32 { 1 << self.lg }
+    /// One word, so that no thread sees half of a layout that another one stores.
+    pub const fn pack(self) -> u64 { self.size as u64 | (self.lg as u64) << 32 | (self.kind as u64) << 40 }
+    #[inline]
+    pub const fn unpack(w: u64) -> Self { Layout { size: w as u32, lg: (w >> 32) as u8, kind: (w >> 40) as u8 } }
 }
 pub const FL: u8 = 1 << 4; pub const KF32: u8 = FL | 8 | 2; pub const KF64: u8 = FL | 8 | 3;
 /// Of the tag of an enum: it is 0 if both words are, `Is::In(.., 0, 1)` or `Is::Out(.., 0, 1)`.
 pub const BOTHW: u8 = 1 << 5;
 pub const KPTR: u8 = 8 | 3; // where registers have 64 bits; else see `G::pk`
-const UNSET: Layout = Layout { size: u32::MAX, align: 0, kind: 0 };
+const UNSET: Layout = Layout { size: u32::MAX, lg: 0, kind: 0 };
 /// No type may have so many bytes. While the body of a generic fn is checked that is no error: impls by macro for arrays of all lengths are never used.
 pub const TOO_LARGE: u64 = (1 << 31) - (1 << 16);
 thread_local!(pub static GENERIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
@@ -716,7 +718,7 @@ impl G {
     /// The type of struct or enum `a`, whose number is `t`.
     pub fn new_adt(&self, t: Ty, a: u32, is_enum: bool, vis: u32) { let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) }; self.tys.set(t as usize, k); self.set_ty(t, k, (!self.open(vis) as u8) << 7); }
     fn set_ty(&self, t: Ty, k: Tk, gp: u8) {
-        self.lay.publish(t as usize, match k { Tk::FnPtr(_) => Layout { size: self.pw, align: self.pw as u8, kind: self.pk }.pack(), _ => UNSET.pack() });
+        self.lay.publish(t as usize, match k { Tk::FnPtr(_) => Layout { size: self.pw, lg: self.pk & 3, kind: self.pk }.pack(), _ => UNSET.pack() });
         self.set_gp(t, gp);
     }
     /// Patterns must look `sym` up from now on. Racing workers write the same.
@@ -939,7 +941,7 @@ impl G {
         let c = self.clos[c as usize].lends;
         if c == 0 { return None; }
         let t = self.intern(Tk::Closure(c - 1, a));
-        Some((t, up(2 * self.pw as u64, self.layout(t).align) as u32))
+        Some((t, up(2 * self.pw as u64, self.layout(t).lg) as u32))
     }
     /// The code of a fn item or closure type without captures: `Reloc::target`.
     pub fn code_of(&self, t: Ty, depth: u32) -> u32 {
@@ -996,7 +998,7 @@ impl G {
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         match what as u8 {
-            intr::ALIGN | intr::UNIT => { let e = if mods(t) != 0 { t } else if t == t::STR { t::U8 } else if let Tk::Slice(e) = self.tys[t as usize] { e } else { t }; let y = self.layout(e); if what == intr::ALIGN as u32 { y.align as i64 } else { y.size as i64 } }
+            intr::ALIGN | intr::UNIT => { let e = if mods(t) != 0 { t } else if t == t::STR { t::U8 } else if let Tk::Slice(e) = self.tys[t as usize] { e } else { t }; let y = self.layout(e); if what == intr::ALIGN as u32 { y.align() as i64 } else { y.size as i64 } }
             intr::PER => if self.no_size(t) { self.about(intr::UNIT as u32, self.end_of(t)) } else { 0 },
             intr::FIXED => if t == t::STR || matches!(self.tys[(t & BASE) as usize], Tk::Slice(_)) && mods(t) == 0 { 0 } else { self.layout(t).size as i64 },
             intr::ULEN => { let l = self.tuple_of(t); if let (Tk::Array(_, n), true) = { let (t, u) = self.unsized_end(l[0], l[1]); (if mods(t) == 0 { self.tys[t as usize] } else { Tk::Prim }, !self.is_dyn(u)) } { n as i64 } else { -1 } }
@@ -1121,7 +1123,7 @@ impl G {
             if let Tk::Array(e, n) = self.tys[u as usize] { if n == 1 { u = e; continue; } break NONE; }
             let l = self.drop_fields(u);
             if let Some(a) = self.adt(u).filter(|a| a.drop != 0) { break if l.is_empty() { self.own_drop(a, u, depth) } else { NONE }; }
-            if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).align > self.packed_to(u) { break NONE; }
+            if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).lg > self.packed_to(u) { break NONE; }
             off += self.field_off(u, l[0].1) as u32; u = l[0].2;
         };
         let r = if r == NONE { RINST | self.instance(FDROP, u, depth) } else { r };
@@ -1129,11 +1131,13 @@ impl G {
         (r, off)
     }
     /// The most that fields of `t` are aligned to.
+    pub fn packed(&self, t: Ty) -> u32 { 1 << self.packed_to(t).min(31) }
+    /// Its logarithm, or `u8::MAX`.
     #[inline]
     pub fn packed_to(&self, t: Ty) -> u8 { self.adt(t).map_or(u8::MAX, |a| self.field_align(u8::MAX, a.repr)) }
-    /// `drop_target` for a value of which it is only known that it is aligned to `al`.
+    /// `drop_target` for a value of which it is only known that it is aligned to `1 << al`.
     #[inline]
-    pub fn drop_at(&self, t: Ty, al: u8, depth: u32) -> (u32, u32) { if self.layout(t).align <= al { self.drop_target(t, depth) } else { (RINST | self.instance(FMOVED, t, depth), 0) } }
+    pub fn drop_at(&self, t: Ty, al: u8, depth: u32) -> (u32, u32) { if self.layout(t).lg <= al { self.drop_target(t, depth) } else { (RINST | self.instance(FMOVED, t, depth), 0) } }
     /// Does a closure occur in this (global) type?
     #[inline]
     pub fn hasc(&self, t: Ty) -> bool { self.gp(t & BASE) & 64 != 0 }
@@ -1390,7 +1394,7 @@ impl G {
     /// The associated type of such a trait for type `t` without parameters: of `Pointee` the metadata, of `DiscriminantKind` the type of the discriminant.
     #[cold]
     pub fn innate_type(&self, la: La, t: Ty) -> Ty {
-        if la == La::DISCR { return self.adt(t).filter(|a| a.kind == 3).map_or(t::U8, |a| if a.repr >> 8 == 0 { t::ISIZE } else { a.repr >> 8 }); }
+        if la == La::DISCR { return self.adt(t).filter(|a| a.kind == 3).map_or(t::U8, |a| if a.repr >> attr::INT == 0 { t::ISIZE } else { a.repr >> attr::INT }); }
         if !self.no_size(t) { return t::UNIT; }
         let t = self.end_of(t);
         if !self.is_dyn(t) { return t::USIZE; }
@@ -1709,9 +1713,9 @@ impl G {
     }
     #[inline]
     pub fn layout(&self, t: Ty) -> Layout {
-        if is_ptr(t) { return if self.is_fat(t) { Layout { size: 2 * self.pw, align: self.pw as u8, kind: 0 } } else { Layout { size: self.pw, align: self.pw as u8, kind: self.pk } }; }
+        if is_ptr(t) { return if self.is_fat(t) { Layout { size: 2 * self.pw, lg: self.pk & 3, kind: 0 } } else { Layout { size: self.pw, lg: self.pk & 3, kind: self.pk } }; }
         let l = Layout::unpack(self.lay.read(t));
-        if l.align > 1 || l.size != u32::MAX { return l; }
+        if l.size != u32::MAX { return l; }
         self.compute_layout(t)
     }
     /// The type as which a value of type `t` travels between fns: that of its only field with a size if it is `repr(transparent)`, that of a pointer for `Box`, and for an enum
@@ -1744,7 +1748,7 @@ impl G {
             2 => {
                 let (v, w) = (&self.variants[a.variants as usize], &self.variants[a.variants as usize + 1]);
                 if v.nfields > 1 && w.nfields > 1 { return None; }
-                let of = |v: &Variant, w: &Variant| { if v.nfields != 1 { return None; } let x = f(v.fields); (self.never_null(x) && (0..w.nfields).all(|k| { let y = f(w.fields + k); self.is_unit(y) || self.plain(y) && mods(y) == 0 && { let l = self.layout(y); l.size == 0 && l.align == 1 } })).then_some(x) };
+                let of = |v: &Variant, w: &Variant| { if v.nfields != 1 { return None; } let x = f(v.fields); (self.never_null(x) && (0..w.nfields).all(|k| { let y = f(w.fields + k); self.is_unit(y) || self.plain(y) && mods(y) == 0 && { let l = self.layout(y); l.size == 0 && l.lg == 0 } })).then_some(x) };
                 of(v, w).or_else(|| of(w, v))
             }
             _ => { let y = f(a.f0 + 1); (self.plain(y) && mods(y) == 0 && self.layout(y).size == 0).then(|| f(a.f0)) }
@@ -1828,7 +1832,7 @@ impl G {
         let x = if e.kind & BOTHW == 0 { at(e.off, e.kind) } else { at(e.off, KPTR).and_then(|x| Some(x | at(e.off + 8, KPTR)?)) };
         (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) { (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n), (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n), (Is::Out(.., 0, 1), None) => true, _ => false })
     }
-    fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.align, x.un, x.niche) }
+    fn part(&self, t: Ty) -> Part { let l = self.layout(t); let x = self.lx(t); Part::new(l.size as u64, l.lg, x.un, x.niche) }
     /// Any worker may do this; those that race write equal values.
     #[cold]
     #[inline(never)]
@@ -1842,9 +1846,9 @@ impl G {
                 let l = layout::fields(&p, 0, Shape::Tail, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
-                self.lay_ok(l.size, l.align)
+                self.lay_ok(l.size, l.lg)
             }
-            Tk::FnDef(..) => Layout { size: 0, align: 1, kind: 0 },
+            Tk::FnDef(..) => Layout { size: 0, lg: 0, kind: 0 },
             // What only one state needs is behind the rest and shares its room with that of others.
             Tk::Closure(c, a) if self.clos[c as usize].kind == CORO => {
                 let c = &self.clos[c as usize];
@@ -1855,15 +1859,15 @@ impl G {
                 let mut l: Vec<usize> = (0..p.len()).collect();
                 l.sort_by_key(|i| state(*i).wrapping_add(1));
                 of.resize(p.len(), 0);
-                let (mut size, mut align, mut head) = (0, 1, None);
+                let (mut size, mut align, mut head) = (0, 0, None);
                 for l in l.chunk_by(|a, b| state(*a) == state(*b)) {
                     let mut o = vec![];
                     let r = layout::fields(&l.iter().map(|i| p[*i]).collect::<Vec<_>>(), 0, head.map_or(Shape::Sized, |(s, a)| Shape::After(s, a)), &mut o);
                     for (i, o) in l.iter().zip(o) { of[*i] = o; }
-                    if head.is_none() { head = Some((r.size, r.align)); }
-                    (size, align) = (r.size.max(size), r.align.max(align));
+                    if head.is_none() { head = Some((r.size, r.lg)); }
+                    (size, align) = (r.size.max(size), r.lg.max(align));
                 }
-                if let Some((t, o)) = self.room(ty) { let r = self.layout(t); let al = r.align.max(self.pw as u8); size = up(size, al); of.push(size as u32); size += o as u64 + r.size as u64; align = align.max(al); }
+                if let Some((t, o)) = self.room(ty) { let r = self.layout(t); let al = r.lg.max(self.pk & 3); size = up(size, al); of.push(size as u32); size += o as u64 + r.size as u64; align = align.max(al); }
                 self.appoff.publish(i, self.offs.extend(&of));
                 self.lay_ok(up(size, align), align)
             }
@@ -1874,9 +1878,9 @@ impl G {
                 let l = layout::fields(&p, 0, Shape::Sized, &mut of);
                 self.appoff.publish(i, self.offs.extend(&of));
                 (x.niche, x.un) = (l.niche, p.iter().any(|f| f.un));
-                self.lay_ok(l.size, l.align)
+                self.lay_ok(l.size, l.lg)
             }
-            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok((f.size as u64).saturating_mul(self.count(n)), f.align) }
+            Tk::Array(e, n) => { let f = self.layout(e); if n != 0 { let y = self.lx(e); (x.niche, x.un) = (y.niche, y.un); } self.lay_ok((f.size as u64).saturating_mul(self.count(n)), f.lg) }
             Tk::Struct(a) | Tk::Enum(a) => {
                 crate::ceval::fields(self, a);
                 let ad = self.adts[a as usize];
@@ -1898,9 +1902,9 @@ impl G {
                 l
             }
             // Only as the last field of a struct is this asked: nothing, and then the elements.
-            Tk::Slice(e) => Layout { size: 0, align: self.layout(e).align, kind: 0 },
-            Tk::Prim if ty == t::STR => Layout { size: 0, align: 1, kind: 0 },
-            Tk::Dyn(..) => Layout { size: 0, align: 1, kind: 0 },
+            Tk::Slice(e) => Layout { size: 0, lg: self.layout(e).lg, kind: 0 },
+            Tk::Prim if ty == t::STR => Layout { size: 0, lg: 0, kind: 0 },
+            Tk::Dyn(..) => Layout { size: 0, lg: 0, kind: 0 },
             // A field with the opaque type of an alias: the fn that defines it was checked before all others, or is one of another crate.
             Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty()) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
             _ => fail(0, "type has no size"),
@@ -1941,11 +1945,11 @@ impl G {
             _ => 0,
         }
     }
-    fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, if size >= 1 << 61 { "values of this type are too big for the target architecture" } else { "unsupported: a type of 2 GiB or more" }); } return Layout { size: TOO_LARGE as u32, align, kind: 0 }; } Layout { size: size as u32, align, kind: 0 } }
+    fn lay_ok(&self, size: u64, lg: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, if size >= 1 << 61 { "values of this type are too big for the target architecture" } else { "unsupported: a type of 2 GiB or more" }); } return Layout { size: TOO_LARGE as u32, lg, kind: 0 }; } Layout { size: size as u32, lg, kind: 0 } }
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>, ty: Ty) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];
-        if ad.repr & attr::UNION != 0 { let l = layout::overlaid(p, ad.repr, of); return (self.lay_ok(l.size, l.align), PLAIN); }
+        if ad.repr & attr::UNION != 0 { let l = layout::overlaid(p, ad.repr, of); return (self.lay_ok(l.size, l.lg), PLAIN); }
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
@@ -1959,19 +1963,19 @@ impl G {
             // An integer or `char` that is not 0.
             else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size.min(8)) }, |n| Niche { lo: 1, ..n })); }
             else if a == self.lang[La::NANOS as usize] { x.niche = Some(Niche { off: 0, lg: 2, lo: 0, hi: 999_999_999 }); }
-            return (self.lay_ok(l.size, l.align), x);
+            return (self.lay_ok(l.size, l.lg), x);
         }
         let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
         let ps: Vec<&[Part]> = vs.iter().map(|v| &p[(v.fields - ad.f0) as usize..][..v.nfields as usize]).collect();
         // The only one may ask for the size of its own type.
-        let ds: Vec<i64> = if ad.nvariants == 1 && ad.repr & !attr::ALIGNED & !7 == 0 { vec![0] } else { (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect() };
-        let (l, x) = layout::variants(&ps, &ds, ad.repr, if ad.repr >> 8 != 0 { self.layout(ad.repr >> 8).kind } else { 0 }, of);
-        let mut y = self.lay_ok(l.size, l.align);
+        let ds: Vec<i64> = if ad.nvariants == 1 && ad.repr & !attr::ALIGNED & !attr::LOG == 0 { vec![0] } else { (ad.variants..ad.variants + ad.nvariants).map(|v| self.disc(v as usize)).collect() };
+        let (l, x) = layout::variants(&ps, &ds, ad.repr, if ad.repr >> attr::INT != 0 { self.layout(ad.repr >> attr::INT).kind } else { 0 }, of);
+        let mut y = self.lay_ok(l.size, l.lg);
         if vs.iter().all(|v| v.nfields == 0) && ad.drop == 0 && ad.repr & attr::ALIGNED == 0 { y.kind = x.enc.kind; }
         (y, x)
     }
     #[inline]
-    pub fn field_align(&self, al: u8, repr: u32) -> u8 { if repr & attr::PACKED != 0 { al.min(1 << (repr & 7)) } else { al } }
+    pub fn field_align(&self, al: u8, repr: u32) -> u8 { if repr & attr::PACKED != 0 { al.min((repr & attr::LOG) as u8) } else { al } }
     pub fn tyname(&self, t: Ty) -> String {
         if t == NONE { return "?".into(); }
         if is_ptr(t) { let (k, i) = self.deref(t); return format!("{}{}", ["", "&", "&mut ", "*const ", "*mut "][k as usize], self.tyname(i)); }
@@ -2288,7 +2292,7 @@ pub fn prim(sym: u32) -> Def {
     match sym { s::BOOL => mkdef(d::TYPE, t::BOOL), s::TCHAR => mkdef(d::TYPE, t::CHAR), s::TSTR => mkdef(d::TYPE, t::STR), s::F32 | s::F64 => mkdef(d::TYPE, sym - s::F32 + t::F32), s::I128..=s::U128 => mkdef(d::TYPE, sym - s::I128 + t::I128), s::COPY => mkdef(d::TRAIT, COPY), s::CLONE => mkdef(d::TRAIT, CLONE), s::FNONCE => mkdef(d::TRAIT, FNONCE), s::FNMUT => mkdef(d::TRAIT, FNMUT), s::TFN => mkdef(d::TRAIT, FN), s::TDROP => mkdef(d::TRAIT, DROP), _ => 0 }
 }
 #[inline]
-pub fn up(x: u64, a: u8) -> u64 { (x + a as u64 - 1) & !(a as u64 - 1) }
+pub fn up(x: u64, lg: u8) -> u64 { (x + (1 << lg) - 1) & !((1 << lg) - 1) }
 impl std::ops::Index<std::ops::RangeFull> for VArr<u32> { type Output = VArr<u32>; fn index(&self, _: std::ops::RangeFull) -> &VArr<u32> { self } }
 
 /// Resolves inferred types and those that depend on generic parameters (see `Body::keep`).

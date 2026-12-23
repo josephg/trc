@@ -431,7 +431,7 @@ impl<'g> Collect<'g> {
                     if dd && !given { fail(start, "`#[derive(Default)]` on enum with no `#[default]`"); }
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     let vs = &self.o.variants[a.variants as usize..];
-                    if vs.iter().any(|v| v.kind != 2) && a.repr >> 8 == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
+                    if vs.iter().any(|v| v.kind != 2) && a.repr >> attr::INT == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
                 } else {
                     if uni {
                         if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }

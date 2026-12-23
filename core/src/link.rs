@@ -258,7 +258,7 @@ pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr
 pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }
 /// Where everything goes, as offsets from the start of the image, which is also the file up to `dend`: code of each batch, `extra`,
 /// constants from `cstart` to `at`; a new page at `text`: data from there to `dat`, zeros from `dend` to `vend`. `oaddr`: per object, 0 if left out.
-pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub oaddr: Vec<u64> }
+pub struct Place { pub batches: Vec<Batch>, pub bases: Vec<usize>, pub ipos: Vec<u32>, pub extra: usize, pub cstart: usize, pub at: usize, pub text: usize, pub dat: usize, pub dend: usize, pub vend: usize, pub most: usize /* that a static is aligned to, or 0 */, pub oaddr: Vec<u64> }
 /// Large and all zeros: takes no room in the file.
 pub fn zero(o: &Obj) -> bool { o.bytes.len() > 4096 && o.relocs.is_empty() && o.bytes.iter().all(|b| *b == 0) }
 /// The address of the code `t` (`Reloc::target`); of an imported fn, that of its stub.
@@ -305,13 +305,13 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &lits { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
-    let mut zeros = vec![];
-    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
+    let (mut zeros, mut most) = (vec![], 0);
+    for i in first..lit { let o = ob(i); if oaddr[i] != 0 { continue; } if zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); }
     // Values of associated consts, evaluated for instances, and of consts and statics of other crates.
-    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } most = most.max(o.align as usize); dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, s.page);
     let mut vend = dend;
-    for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
+    for &i in &zeros { let al = ob(i).align; most = most.max(al as usize); vend = a(vend, al.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
     for &(i, j) in &same { oaddr[i] = oaddr[j]; }
-    Place { bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
+    Place { most, bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }

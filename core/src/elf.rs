@@ -162,7 +162,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let nph = 7 + bsd as usize;
     let phdrs: [(u32, u32, usize, usize, usize, usize, usize); 8] = [ // type, flags, file offset, address, size in the file, in memory, alignment
         (6, 4, 64, 64, 56 * nph, 56 * nph, 8), (3, 4, mfile, maddr, os.interp.len(), os.interp.len(), 1),
-        (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE), (1, 4, mfile, maddr, msize, msize, PAGE),
+        (1, 5, 0, 0, p.at, p.at, PAGE), (1, 6, p.text, p.text, p.dat - p.text, p.vend - p.text, PAGE.max(p.most)), (1, 4, mfile, maddr, msize, msize, PAGE),
         (2, 6, got + n * 8, got + n * 8, ndyn * 16, ndyn * 16, 8), (0x6474_e551, 6, 0, 0, 0, 0, 16), (4, 4, mfile + note, maddr + note, 24, 24, 4),
     ];
     h.extend(3u16.to_le_bytes()); h.extend(62u16.to_le_bytes()); h.extend(1u32.to_le_bytes());

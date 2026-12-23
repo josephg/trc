@@ -55,7 +55,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
     let (code_n, ptrs) = (around + uw.map_or(if o.tries { AROUND } else { 0 }, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    // The loader moves a program by any number of pages.
+    if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }

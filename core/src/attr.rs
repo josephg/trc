@@ -316,14 +316,14 @@ pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
     });
     if all { None } else { Some(l) }
 }
-/// `Adt::repr`: in the low bits log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit 8 on the
+/// `Adt::repr`: in the bits `LOG` log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most for fields; from bit `INT` on the
 /// integer type for the discriminant, or 0.
-pub const ALIGNED: u32 = 8; pub const PACKED: u32 = 16; pub const C: u32 = 32; pub const TRANSPARENT: u32 = 64; /// Not from an attribute: it is a union.
-pub const UNION: u32 = 128;
+pub const LOG: u32 = 31; pub const ALIGNED: u32 = 32; pub const PACKED: u32 = 64; pub const C: u32 = 128; pub const TRANSPARENT: u32 = 256; /// Not from an attribute: it is a union.
+pub const UNION: u32 = 512; pub const INT: u32 = 10;
 /// Nor is this: there is an impl of `CoerceUnsized` for it.
-pub const COERCE: u32 = 256;
+pub const COERCE: u32 = 1 << INT;
 /// One of `LegacyReceiver`.
-pub const RECV: u32 = 512;
+pub const RECV: u32 = 2 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
@@ -343,22 +343,21 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 let e = q + (g.tok(q) >> 6);
                 while g.tok(q + 1) & 63 == k::NTO { q += 1; }
                 let t = g.tok(q + 1);
-                if t & 63 == k::INTBIG { fail(at, "unsupported: large argument of `repr`"); }
-                if t & 63 != k::INT || !(t >> 6).is_power_of_two() { fail(at, format!("invalid `repr({n})` attribute: not a power of two")); }
-                (arg, q) = (Some((t >> 6).trailing_zeros()), e + 1);
+                let v = match t & 63 { k::INT => (t >> 6) as u128, k::INTBIG => match int_lit(g.lit(t >> 6), 0) { Some((v, 0)) => v, _ => fail(at, format!("invalid `repr({n})` attribute: not an unsuffixed integer")) }, _ => 0 };
+                if !v.is_power_of_two() { fail(at, format!("invalid `repr({n})` attribute: not a power of two")); }
+                (arg, q) = (Some(v.trailing_zeros()), e + 1);
             }
             match n {
                 "packed" => {
                     if en { fail(at, "attribute should be applied to a struct or union"); }
-                    let x = PACKED | arg.unwrap_or(0).min(7);
-                    if r & PACKED != 0 && r & (PACKED | 7) != x { fail(at, "type has conflicting packed representation hints"); }
+                    let x = PACKED | arg.unwrap_or(0).min(29);
+                    if r & PACKED != 0 && r & (PACKED | LOG) != x { fail(at, "type has conflicting packed representation hints"); }
                     r |= x;
                 }
                 "align" => match arg {
                     None => fail(at, "invalid `repr(align)` attribute: `align` needs an argument"),
                     Some(x) if x > 29 => fail(at, "invalid `repr(align)` attribute: larger than 2^29"),
-                    Some(x) if x > 7 => fail(at, "unsupported: alignment above 128"),
-                    Some(x) => { if r & PACKED == 0 { r = r & !7 | ALIGNED | x.max(r & 7); } else { r |= ALIGNED; } }
+                    Some(x) => { if r & PACKED == 0 { r = r & !LOG | ALIGNED | x.max(r & LOG); } else { r |= ALIGNED; } }
                 },
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
                 "C" => r |= C, "Rust" => rust = true, "transparent" => r |= TRANSPARENT,
@@ -366,8 +365,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 _ => {
                     let x = match n { "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
                     if !en { fail(at, "attribute should be applied to an enum"); }
-                    if r >> 8 != 0 && r >> 8 != x { fail(at, "conflicting representation hints"); }
-                    r |= x << 8;
+                    if r >> INT != 0 && r >> INT != x { fail(at, "conflicting representation hints"); }
+                    r |= x << INT;
                 }
             }
             if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
@@ -375,7 +374,7 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     });
     if r & PACKED != 0 && r & ALIGNED != 0 { fail(p, "type has conflicting packed and align representation hints"); }
     if r & TRANSPARENT != 0 && r != TRANSPARENT { fail(p, "transparent type cannot have other repr hints"); }
-    if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
+    if rust && r & !(ALIGNED | PACKED | LOG) != 0 { fail(p, "conflicting representation hints"); }
     if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
     if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
     if r & PACKED != 0 { g.packed.store(true, Relaxed); }
@@ -391,7 +390,7 @@ impl G {
     #[cold]
     fn empty(&self, t: Ty) -> bool {
         if self.hasj(t) { return true; }
-        if mods(t) != 0 || self.plain(t) && { let l = self.layout(t); (l.size, l.align) != (0, 1) } { return false; }
+        if mods(t) != 0 || self.plain(t) && { let l = self.layout(t); (l.size, l.lg) != (0, 0) } { return false; }
         match self.tys[t as usize] {
             Tk::Array(e, n) => n == 0 && self.plain(e) || self.empty(e),
             Tk::Tuple(a, n) => (a..a + n).all(|i| self.empty(self.tylist[i as usize])),

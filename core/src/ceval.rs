@@ -240,7 +240,7 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 let loose = loose || matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize]);
                 for (ft, mut at) in live(g, t, ob, off) {
                     // The place of an object depends on its alignment.
-                    if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL { at = off + (at - off).next_multiple_of(object_layout(g, ft, n as u32).0.min(g.packed_to(t) as u32)); }
+                    if n != 0 && mods(ft) == 0 && g.tail(ft) == DYN_TAIL { at = off + (at - off).next_multiple_of(object_layout(g, ft, n as u32).0.min(g.packed(t))); }
                     todo.push((ft, ob, at, loose, n));
                 }
             }
@@ -253,8 +253,8 @@ fn object_layout(g: &G, t: Ty, vt: u32) -> (u32, u64) {
     if g.is_dyn(t) { let b = &g.ob(vt as usize).bytes; let at = |i: u32| { let mut x = [0; 8]; let n = g.pw as usize; x[..n].copy_from_slice(&b[i as usize * n..(i as usize + 1) * n]); u64::from_le_bytes(x) }; return (at(2) as u32, at(1)); }
     let (i, n) = g.last_field(t);
     let (al, sz) = object_layout(g, n, vt);
-    let end = al.min(g.packed_to(t) as u32);
-    let al = end.max(g.layout(t).align as u32);
+    let end = al.min(g.packed(t));
+    let al = end.max(g.layout(t).align());
     (al, ((g.field_off(t, i) as u64).next_multiple_of(end as u64) + sz).next_multiple_of(al as u64))
 }
 /// Is there nothing to say against any value of type `t` in `ob`: it is a number, all bytes are set, and none belongs to an address?
@@ -391,7 +391,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 pub fn disc(g: &G, v: usize) -> i64 {
     let a = g.adts[g.variants[v].adt as usize];
     let cycle = |v: usize| fail(g.variants[v].tok.max(a.tok), format!("cycle detected when evaluating the discriminant of `{}::{}`", g.name(a.name), g.name(g.variants[v].name)));
-    let ty = if a.repr >> 8 != 0 { a.repr >> 8 } else { t::ISIZE };
+    let ty = if a.repr >> crate::attr::INT != 0 { a.repr >> crate::attr::INT } else { t::ISIZE };
     // The last one at or before `v` that is known or written.
     let mut i = v;
     while g.variants[i].state != 2 && g.variants[i].tok == 0 && i > a.variants as usize { i -= 1; }
@@ -739,7 +739,7 @@ impl Vm<'_> {
         let (size, pw) = (l.size as usize, self.g.pw as usize);
         let mut words = vec![];
         let mut o = 0;
-        while o < size { let st = if (l.align as usize >= pw || self.relocated(src, o)) && size - o >= pw { pw } else { 1 }; words.push((o, st, self.get(src, o, st, false))); o += st; }
+        while o < size { let st = if (l.align() as usize >= pw || self.relocated(src, o)) && size - o >= pw { pw } else { 1 }; words.push((o, st, self.get(src, o, st, false))); o += st; }
         for _ in 0..n { for &(o, st, v) in &words { self.put(d, o, st, v); } d.v += size as i64; }
     }
     fn step(&mut self) { self.steps += 1; if self.steps > STEPS { self.bad("constant evaluation is taking a long time"); } }
@@ -797,7 +797,7 @@ impl Vm<'_> {
         let b = &c.ir;
         let base = self.mem.len();
         let rt = |t: Ty| if t != NONE && t & LOCAL != 0 { res(g, b.ltres, t) } else { t };
-        for l in b.locals { let m = if l.flags & MEM == 0 { Mem::default() } else { let y = g.layout(rt(l.ty)); let n = if l.flags & PAIR != 0 { 2 * g.pw } else { y.size } as usize; Mem { bytes: vec![0; n], unset: vec![true; n], relocs: vec![], align: y.align as u32, id: 0, heap: 0 } }; self.mem.push(m); }
+        for l in b.locals { let m = if l.flags & MEM == 0 { Mem::default() } else { let y = g.layout(rt(l.ty)); let n = if l.flags & PAIR != 0 { 2 * g.pw } else { y.size } as usize; Mem { bytes: vec![0; n], unset: vec![true; n], relocs: vec![], align: y.align(), id: 0, heap: 0 } }; self.mem.push(m); }
         let mut loc = vec![Cv::default(); b.locals.len()];
         let mut tmp = vec![Cv::default(); b.insts.len()];
         let mem = |l: usize| Cv { v: 0, obj: (base + l) as u32 + 1, un: 0 };

@@ -323,7 +323,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                                     let x = g.clos[(ins.f & !CLOF) as usize];
                                     let y = g.clos[g.wclos.lock().unwrap()[&(fun, x.nth)] as usize];
                                     // Callers know the first closure: the second must have the same captures.
-                                    let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.align) }).collect::<Vec<_>>() };
+                                    let caps = |c: &Clo| { let l = g.tuple_of(ins.args); g.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| { let l = g.layout(g.subst(*t, l)); (l.size, l.lg) }).collect::<Vec<_>>() };
                                     if x.kind != y.kind || caps(&x) != caps(&y) { fail(x.tok, "unsupported: this closure with a type that has no size"); }
                                     y.kept
                                 }
@@ -415,8 +415,8 @@ fn builtin(g: &G) {
     let (pw, pk) = (g.pw, g.pk);
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM { g.tys.push(Tk::Prim); g.gp.push(0); }
-    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, align: if sz == u32::MAX { 2 } else { sz.max(1) as u8 }, kind: kd }.pack()); }
-    for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, align: 0, kind: 0 }.pack()); }
+    for (sz, kd) in [(0, 0), (0, 0), (1, 8), (4, 10), (16, 0), (1, 12), (2, 13), (4, 14), (8, 15), (pw, pk | 4), (1, 8), (2, 9), (4, 10), (8, 11), (pw, pk), (16, 0), (0, 0), (4, KF32), (8, KF64)] { g.lay.push(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }.pack()); }
+    for i in 0..t::NPARAM { g.tys.push(Tk::Param(i)); g.gp.push(1); g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack()); }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
     let own = Trait { lang: 0, name: lex::s::COPY, module: 0, gt: 0, lt: 0, tok: 0, np: 1, f0: 0, nf: 0, c0: 0, nc: 0, t0: 0, nt: 0, b0: g.bounds.push(Bound { tr: CLONE, args: t::PARAM0 }), ns: 1, na: 1, nb: 1, state: 2, sized: true, auto: false, uns: false, konst: true, spec: 0 };
@@ -1305,7 +1305,7 @@ fn coercions(g: &'static G, fx: &mut fx::Fx) {
             let (x, y) = (fx.nz(g.subst(f.ty, args(from))), fx.nz(g.subst(f.ty, args(to))));
             if adt_no(g, x) == Some(g.lang[La::PHANTOM as usize]) { continue; }
             if x != y { new.push((x, y)); }
-            else if disp && (x & LOCAL != 0 || g.layout(x).size != 0 || g.layout(x).align != 1) { fail(im.tok, format!("the trait `DispatchFromDyn` does not allow a field like `{}`, of type `{}`, besides the one being coerced: only one without size, alignment or type parameters", g.name(f.name), g.tyname(x))); }
+            else if disp && (x & LOCAL != 0 || g.layout(x).size != 0 || g.layout(x).lg != 0) { fail(im.tok, format!("the trait `DispatchFromDyn` does not allow a field like `{}`, of type `{}`, besides the one being coerced: only one without size, alignment or type parameters", g.name(f.name), g.tyname(x))); }
         }
         let [(x, y)] = new[..] else { fail(im.tok, format!("implementing `{name}` requires {} field to be coerced", if new.is_empty() { "a" } else { "only one" })) };
         fx.enter_wf(im.b0, im.nb, None, im.tok - 1);
@@ -1596,7 +1596,7 @@ fn each<R: Send>(g: &'static G, fx: &mut fx::Fx, threads: usize, n: usize, f: im
 fn discs(g: &G, a: &Adt) {
     for v in a.variants..a.variants + a.nvariants { g.disc(v as usize); }
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
-    if a.repr & attr::C != 0 && a.repr >> 8 != 0 && vs.iter().all(|v| v.kind == 2) { fail(a.tok - 1, "conflicting representation hints"); }
+    if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == 2) { fail(a.tok - 1, "conflicting representation hints"); }
     if vs.iter().all(|v| v.tok == 0) { return; }
     let mut l: Vec<(i64, u32)> = vs.iter().map(|v| (v.disc, v.tok)).collect();
     l.sort_unstable();
