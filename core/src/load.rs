@@ -165,12 +165,22 @@ fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'
 /// Text must be UTF-8, and a CR must be before a LF. The lexer sees that only outside of comments and literals, the CR also not in documentation.
 fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
     let t = &g.src[s..e];
-    let (or, cr) = t.iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
-    if cr != 0 && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
+    let (mut cr, mut bad, mut i) = (0, false, 0);
+    while i < t.len() {
+        let mut j = (i + 4096).min(t.len());
+        // Not within a character.
+        while j < t.len() && t[j] & 0xc0 == 0x80 { j += 1; }
+        let (a, b) = t[i..j].iter().fold((0, 0), |(a, b), c| (a | c, b | (*c == b'\r') as u8));
+        cr |= b;
+        // Few places have any other character.
+        if a >= 128 && std::str::from_utf8(&t[i..j]).is_err() { bad = true; break; }
+        i = j;
+    }
+    if (cr != 0 || bad) && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
         let mut buf: Vec<u32> = Vec::with_capacity(e - s + 130);
         if let Err(x) = lex::lex(&g.src[..e + PAD], s, e, buf.as_mut_ptr(), &g.syms, Some(&mut vec![]), Some(&mut Default::default())) { if x.1.starts_with("bare CR") { return Err(x); } }
     }
-    if or < 128 { return Ok(()); }
+    if !bad { return Ok(()); }
     std::str::from_utf8(t).map(|_| ()).map_err(|x| LexErr(s + x.valid_up_to(), "the file is not valid UTF-8"))
 }
 /// The error with its place, which for some takes another go.
