@@ -2061,19 +2061,21 @@ pub const BUILTIN: u32 = 1 << 24;
 /// The same: a `macro` with the hygiene of a `macro_rules!`.
 pub const SEMI: u32 = 1 << 25;
 
-/// Resolves imports of macros; is there progress?
-pub fn macro_imports(g: &G) -> bool {
+/// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
+pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }
+fn imports_of(g: &G, prel: bool) -> bool {
     let mut any = false;
     let macs = &g.mac;
     for i in 0..g.imports.len() {
         let im = &g.imports[i];
         let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 { continue; }
+        if im.flags & GLOB != 0 || im.up != 0 && macs.paths.raw_get(sym) == 0 || prel && (im.up != 0 || im.name == sym) { continue; }
         let (mut v, mut new) = (0, false);
         let x = if im.up == 0 {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
+            if x == 0 && prel && g.root15(im.module).is_none() { let p = g.prel_in(im.module); if p != 0 && p != NONE { x = g.lookup(p, MACSYM | sym, 0); } if x == 0 { x = g.names.get(CORE, MACSYM | sym).ty; } new = x != 0; }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
