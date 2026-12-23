@@ -442,6 +442,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let more = threads == 0;
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
+    // Our core, or another one: with its code, which is made for the usual options. Nobody has it with others.
+    let making = o.lib && o.name == "core" && !o.core && base.is_none() && (trusted || !o.rlib.is_empty() && o.loud && o.libopt);
     let one = trusted || o.repro && o.lib;
     let wanted = if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     let mut threads = if one { 1 } else { wanted };
@@ -455,7 +457,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, ub: o.asserts, opt: o.opt, target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), galloc: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
+        pbatch: VArr::new(1 << 26), old: Phase::new(pre::Old::default()), libopt: o.libopt, ub: o.asserts || making, opt: if making { opt::Opt { on: o.opt.on & !opt::WRAP } } else { o.opt }, target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), galloc: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), flats: Default::default(), testing: Phase::new(o.test), tests: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
@@ -476,7 +478,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if *g.mac.procs { g.note_foreign(); }
         let n = |l: usize| l as u32;
         *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: n(g.objs.len()).max(1), insts: n(g.insts.len()), clos: n(g.clos.len()), kinsts: n(g.kinsts.len()), cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
-        g.old.get_mut().making = trusted && o.name == "core";
+        g.old.get_mut().making = making;
         // No code of an image fits if the program is made otherwise.
         if o.opt.has(opt::WRAP) || !o.asserts { g.old.mask.fetch_or(pre::CHECKS, Relaxed); }
         if !o.pre || !o.loud { g.old.mask.fetch_or(pre::ALL, Relaxed); }
@@ -495,7 +497,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         g.names.set(0, dollar, 0, mkdef(d::MOD, root));
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
-        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts)); }
+        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making)); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());

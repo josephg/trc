@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""precompiled.py [--target T] [-j N] [--run] COMPILER FILE.. [-- FLAG..]: compiles every program twice, with the code of the library that is in its image and without
+"""precompiled.py [--target T] [-j N] COMPILER FILE.. [-- FLAG..]: compiles every program twice, with the code of the library that is in its image and without
 (--no-precompiled), and compares the bytes; and that with it one thread makes the same as eight. A program that is wrong must be so both ways, with the same message.
 A test may be a directory with a main.rs, and may say `// flags: ..`. Design: docs/design/precompiled.md."""
 import os, re, subprocess, sys, tempfile
@@ -21,7 +21,7 @@ def one(f):
     for more in (['-j8'], ['--no-precompiled', '-j8'], ['-j1']):
         try: r = subprocess.run([cc, src, '-o', out] + flags + more, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired: res.append(('endless', b'')); continue
-        if r.returncode: res.append((r.returncode, r.stderr))
+        if r.returncode: res.append((r.returncode, re.sub(rb'\(\d+\) panicked', b'panicked', r.stderr)))
         else: res.append((0, open(out, 'rb').read())); os.unlink(out)
     if res[0] == res[1] == res[2]: return 'same' if res[0][0] == 0 else 'same error', f, ''
     if res[1] != res[0]:

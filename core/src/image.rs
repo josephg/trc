@@ -237,7 +237,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     marks.sort_unstable();
     marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 1024; if near { a.1 = a.1.max(b.1); } near });
     for s in marks { let (at, b) = part(g.syms.blocks as *const u8, s); l.push((BLOCKS as u32, at, b)); }
-    if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); l.push((TEXT as u32 + 2, at, b)); } }
+    // Tokens that are not from macros have none: all zero, as memory is anyhow.
+    if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); if !list::<u64>(b).iter().all(|x| *x == 0) { l.push((TEXT as u32 + 2, at, b)); } } }
     let (l, patches) = news(&below, l, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
     // Text ends with whole pages, so what is free begins at one.
