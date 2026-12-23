@@ -31,7 +31,7 @@ Behind the code, made by `places::Table`, one part per fn that has records:
 - per part 12 bytes: how far before the table its code begins, its records, its file and flags;
 - records: distance from the last call (varint), kind, line (difference) and column, then operands or a text.
 
-`rt_report` (core/rt/routines.rs, compiled into the compiler by tools/routines.sh) looks for the return address of the call of the panic stub. If the fn is `track_caller`, its part says how to find its own return address, and the search goes on with that. So nothing is passed to such fns, and none costs more than others. This only works because we know the frames of all code in between: a `track_caller` fn that is called through a pointer or by foreign code has no record, and the place is that of nothing (rustc names the fn itself).
+`rt_report` (core/rt/routines.rs, compiled into the compiler by tools/routines.sh) looks for the return address of the call of the panic stub. If the fn is `track_caller`, its part says how to find its own return address, and the search goes on with that. So nothing is passed to such fns, and none costs more than others. This only works because we know the frames of all code in between: a `track_caller` fn that is called through a pointer or by foreign code has no record; then the place is that of the fn itself, which stands before its records, as rustc has it by a shim. Only a pointer to a fn declared in an `extern` block names the definition where rustc names the declaration (rustc's test track-caller-ffi).
 
 `panic::Location::caller` asks the same reader, and keeps each answer in a table of 4096, so that it is `&'static`.
 
@@ -39,7 +39,7 @@ A panic while the message of another is being made (`panics/panic-in-message-fmt
 
 ## wasm
 
-No program sees its return address there. A check that fails passes a record to the runtime (`places::record`: an object with the place and the text), and a call of a `track_caller` fn sets a global to the place first, which that fn reads when it begins. That is cheap, but not nothing. Called through a pointer, such a fn sees the place of the last direct call. Only `wasm32-wasip1` prints; on `wasm32-unknown-unknown` a panic is a trap, and `Location::caller` works.
+No program sees its return address there. A check that fails passes a record to the runtime (`places::record`: an object with the place and the text), and a call of a `track_caller` fn sets a global to the place first, which that fn reads when it begins. That is cheap, but not nothing. The fn sets the global back to 0, so that if it is called through a pointer it finds 0 there and takes its own place. Only `wasm32-wasip1` prints; on `wasm32-unknown-unknown` a panic is a trap, and `Location::caller` works.
 
 The runtime of a wasm program is always all there, so an empty program is larger by the part that prints.
 

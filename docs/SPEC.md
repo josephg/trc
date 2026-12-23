@@ -510,7 +510,7 @@ Messages of panics are the full ones.
 - `print!` and `eprint!` behave as in std, though there is no `std::io` yet: standard output is buffered by lines, also into a file or pipe, and flushed at the end of `main` and by `process::exit`, not by `abort` or a signal; standard error is not buffered. A write error of standard output panics, but one of a file that was closed
   before is ignored. On wasm32-wasip1 through `fd_write`; on wasm32-unknown-unknown nothing is printed. The buffer has no lock: there are no threads yet.
 - `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
-- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, called through a pointer, no hooks, no backtrace). `--no-panic-messages` turns it off;
+- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, pointers to fns of `extern` blocks, no hooks, no backtrace). `--no-panic-messages` turns it off;
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).

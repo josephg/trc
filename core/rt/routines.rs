@@ -254,21 +254,26 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
     let (mut kind, mut what) = (0u8, t);
     let (mut file, mut line, mut col) = (0u32, 0u64, 0u64);
     let (mut first, mut over) = (true, false);
+    // The place of the last fn that tells that of its caller, if it is known.
+    let (mut dfile, mut dline, mut dcol) = (0u32, 0u64, 0u64);
+    let mut lost = false;
     loop {
         // The last part that begins more than `d` before the table.
         let d = base.wrapping_sub(at);
         let (mut lo, mut hi) = (0u32, *head);
         while lo != hi { let m = lo.wrapping_add(hi) >> 1; if *at!(t, 16 + m as usize * 12, *const u32) as u64 > d { lo = m.wrapping_add(1); } else { hi = m; } }
-        if lo == 0 { break; }
+        if lo == 0 { lost = true; break; }
         let e = at!(t, 4 + lo as usize * 12, *const u32);
         let flags = *at!(e, 8, *const u32);
         let mut r = at!(t, *at!(e, 4, *const u32), *const u8);
         let end = at!(t, *at!(e, 16, *const u32), *const u8);
         let up = if flags & 1 != 0 { rt_next(&mut r) } else { 0 };
+        let mut l = 0u64;
+        let (mut nline, mut ncol) = (0u64, 0u64);
+        if flags & 5 == 1 { l = rt_next(&mut r); nline = l; ncol = rt_next(&mut r); }
         if flags & 4 != 0 { if flags & 8 != 0 && first { over = true; } }
         else if !(first && asks) {
             let mut a = base.wrapping_sub(*e as u64);
-            let mut l = 0u64;
             let mut found = false;
             while r != end && !found {
                 a = a.wrapping_add(rt_next(&mut r));
@@ -279,15 +284,18 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
                 else if k >= 12 && k <= 17 { if k > 15 { r = at!(r, 1, *const u8); } rt_operand(&mut r, 0 as *const u64, 0); rt_operand(&mut r, 0 as *const u64, 0); }
                 else if k == 18 || k == 19 { let n = rt_next(&mut r); r = at!(r, n, *const u8); }
             }
-            if !found { if what == t && !asks { return 0; } break; }
+            if !found { if what == t && !asks { return 0; } lost = true; break; }
         }
         if flags & 1 == 0 { break; }
+        if flags & 4 == 0 { dfile = flags >> 4; dline = nline; dcol = ncol; }
         if arm {
             if flags & 2 != 0 && first { at = *(st as usize as *const u64); }
             else { let f = fp as usize as *const u64; at = *at!(f, 8, *const u64); fp = *f; }
         } else { let f = st.wrapping_add(up); at = *(f as usize as *const u64); st = f.wrapping_add(8); }
         first = false;
     }
+    // It was called through a pointer.
+    if lost && dline != 0 { file = dfile; line = dline; col = dcol; }
     let mut name = rt_nth(at!(t, *at!(t, 8, *const u32), *const u8), file as u64);
     let nn = rt_next(&mut name);
     if asks && out != 0 {

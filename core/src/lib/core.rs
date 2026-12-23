@@ -222,6 +222,7 @@ pub mod convert {
     impl<T> AsMut<[T]> for [T] { #[inline(always)] fn as_mut(&mut self) -> &mut [T] { self } }
     impl AsRef<str> for str { #[inline(always)] fn as_ref(&self) -> &str { self } }
     impl AsMut<str> for str { #[inline(always)] fn as_mut(&mut self) -> &mut str { self } }
+    impl<T, const N: usize> crate::borrow::Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { self } } impl<T, const N: usize> crate::borrow::BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { self } }
     impl<T, const N: usize> AsRef<[T]> for [T; N] { #[inline] fn as_ref(&self) -> &[T] { self } }
     impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
@@ -743,7 +744,6 @@ pub mod ptr {
     impl<T: ?Sized> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
     impl<T: ?Sized> super::fmt::Pointer for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
-    impl<T> NonNull<T> { #[inline] pub const fn without_provenance(addr: super::num::NonZero<usize>) -> NonNull<T> { unsafe { NonNull::new_unchecked(without_provenance_mut(addr.get())) } } #[inline] pub const fn cast_array<const N: usize>(self) -> NonNull<[T; N]> { self.cast() } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
@@ -789,6 +789,7 @@ pub mod ptr {
         #[inline] pub fn with_exposed_provenance(addr: super::num::NonZero<usize>) -> Self { NonNull { pointer: addr.get() as *const T } }
     }
     impl<T> NonNull<T> {
+        #[inline] pub const fn cast_array<const N: usize>(self) -> NonNull<[T; N]> { self.cast() }
         #[inline] pub const fn cast_slice(self, len: usize) -> NonNull<[T]> { NonNull { pointer: slice_from_raw_parts(self.pointer, len) } }
         #[inline] pub const unsafe fn write_bytes(self, val: u8, count: usize) { write_bytes(self.as_ptr(), val, count) }
     }
@@ -970,7 +971,6 @@ mod slice_ {
     impl<'a, T> Iterator for IterMut<'a, T> { type Item = &'a mut T;
         #[inline] fn next(&mut self) -> Option<&'a mut T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&mut *p) } } }
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (self.n, Some(self.n)) } }
-    impl<'a, T> ExactSizeIterator for IterMut<'a, T> { #[inline] fn len(&self) -> usize { self.n } }
     impl<'a, T> DoubleEndedIterator for IterMut<'a, T> { #[inline] fn next_back(&mut self) -> Option<&'a mut T> { if self.n == 0 { None } else { unsafe { self.n -= 1; Some(&mut *self.p.add(self.n)) } } } }
     impl<'a, T> IntoIterator for &'a [T] { type Item = &'a T; type IntoIter = Iter<'a, T>; #[inline] fn into_iter(self) -> Iter<'a, T> { self.iter() } }
     impl<'a, T> IntoIterator for &'a mut [T] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }

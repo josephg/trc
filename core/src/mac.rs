@@ -1762,6 +1762,20 @@ impl G {
         if q != NONE && q > 2 && self.tok(q) & 63 == k::MACID { while self.tok(q - 1) & 63 == k::PATH { q -= 1; if matches!(self.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } }
         q
     }
+    /// Where the fn whose name or parameters are at `sig` begins: at its first qualifier.
+    #[cold]
+    pub fn fn_start(&self, sig: u32) -> u32 {
+        // The compiler's own have no text.
+        if sig == 0 { return 0; }
+        let mut q = sig;
+        while self.tok(q) != kw(s::FN) { q -= 1; }
+        loop {
+            let t = self.tok(q - 1);
+            if t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB) || t & 63 == k::STR || t & 63 == k::IDENT && matches!(self.name(t >> 6), "safe" | "default") { q -= 1; }
+            else if t & 63 == k::RP { let mut p = q - 1; while self.tok(p) & 63 != k::LP { p -= 1; } if self.tok(p - 1) != kw(s::PUB) { return q; } q = p - 1; }
+            else { return q; }
+        }
+    }
     /// The edition of the crate where the token at `q` was written.
     pub fn edition_of(&self, mut q: u32) -> &str {
         while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }

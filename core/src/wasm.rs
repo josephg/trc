@@ -110,7 +110,13 @@ impl Gen for Wasm {
         let sig = self.homes(g, b, rt);
         self.enter(g, b);
         self.place = NONE;
-        if b.track && g.loud { let l = self.new_local(I32); self.op2(GGET, CALLER); self.set(l); self.place = l; }
+        if b.track && g.loud { 
+            // Who calls through a pointer tells nothing: then it is the place of this fn. So nothing may be left for the next one.
+            let l = self.new_local(I32); let o = crate::places::caller(g, b.def);
+            self.op2(GGET, CALLER); self.set(l); self.cons(I32, 0); self.op2(GSET, CALLER);
+            self.op(0x41); self.rel(ROBJ | o, 5); self.get(l); self.get(l); self.op(0x45); self.op(SELECT); self.set(l);
+            self.place = l;
+        }
         self.ctrl.clear(); self.ctrl.push(NONE);
         if self.cold { self.op2(BLOCK, 0x40); self.ctrl.push(NONE); }
         self.start.sort_unstable();
