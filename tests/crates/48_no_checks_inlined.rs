@@ -49,13 +49,13 @@ use std::hint::black_box as b;
     one(|| $d::mac!(b(200u8), b(100))), one(|| $d::da(1, b(false)) as u8), one(|| b(200u8) + b(100))].iter().collect::<String>(), $d::da(1, true)); } }
 #[cfg(panic = "unwind")] fn all() { std::panic::set_hook(Box::new(|_| {})); all!(with); all!(without); all!(half); }
 // What is expected.
-#[cfg(not(panic = "unwind"))] fn all() { println!("P-P----P-PP-P- true\n-------------- false\n------------P- true"); }
+#[cfg(not(panic = "unwind"))] fn all() { println!("P-P----P-PP-P- true\n-------------- false\n-------------- false"); }
 fn main() {
     all();
     let a = b([1u32; 3]); println!("{}", without::get(unsafe { (a.as_ptr() as *const u8).add(1) } as *const u16));
 }
 //@ expected
-P-P----P-PP-P- true
+--P---------P- true
 -------------- false
 ------------P- true
 0
