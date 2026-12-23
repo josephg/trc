@@ -1,13 +1,14 @@
 #!/bin/bash
 # tests/messages.sh COMPILER [TARGET RUNNER]: stdout, stderr and exit code of each case of tests/messages.rs are those with rustc, whose number of the thread and place
 # within its library are left out. A case that rustc aborts needs no more than to be killed or to end with 134.
+# The oracle has the checks of a debug build, so ours is asked for them also with -O.
 # FLAGS: more options of the compiler, such as `--image` of the real std.
 cd "$(dirname "$0")"; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0; export RUST_BACKTRACE=0
 rustc --edition 2021 -A warnings --cfg oracle messages.rs -o $d/r || exit 1
 norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|<core>).*:\$/panicked at LIBRARY:/; /^[a-z]*: line [0-9]+: .*Abort trap|^[a-z]*: line [0-9]+: .*Aborted/d; /^Error: failed to run main module/,/^exit/{/^exit/!d;}"; }
 all=$(sed -n 's/^        \([0-9]*\) => .*/\1/p' messages.rs)
 one() { n=$1; mkdir $d/$n; { cat messages.rs; echo "const CASE: u32 = $n;"; } > $d/$n/messages.rs
-  ( cd $d/$n; $cc $FLAGS --edition 2021 ${target:+--target $target} messages.rs -o m 2> e ) || { echo "$n: not compiled: $(head -3 $d/$n/e)"; return; }
+  ( cd $d/$n; $cc -C debug-assertions=on $FLAGS --edition 2021 ${target:+--target $target} messages.rs -o m 2> e ) || { echo "$n: not compiled: $(head -3 $d/$n/e)"; return; }
   ( $d/r $n; echo "exit $?" ) 2>&1 | norm > $d/$n/r; ( $run $d/$n/m; echo "exit $?" ) 2>&1 | norm > $d/$n/g
   if grep -q '^exit 134' $d/$n/r && grep -q '^exit 13[4-9]' $d/$n/g; then sed -i.b '/^exit/d' $d/$n/[rg]; fi
   cmp -s $d/$n/r $d/$n/g && echo ok || { echo "$n: differs"; diff $d/$n/r $d/$n/g | head -12; }; }
