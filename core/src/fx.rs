@@ -124,6 +124,8 @@ pub struct Fx<'g> {
     pub p: u32,
     /// Where the expression begins that is being made: the place that a panic in it tells.
     st: u32,
+    /// The last `fmt::Arguments` made that is only a text: where it is, and the object with the text.
+    last_text: (Ref, u32),
     /// The last expression in the block read last, or its `}`: for messages.
     tail: u32,
     macs: bool, // are there any?
@@ -359,7 +361,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
-        Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
+        Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, last_text: (NOREF, 0), macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
@@ -5757,7 +5759,6 @@ impl<'g> Fx<'g> {
         let mut ty = NONE;
         if self.eat(k::COLON) { ty = self.ty(); }
         if self.eat(k::SEMI) {
-            if !simple && self.g.tok(pe - 1) & 63 == k::RC { return self.let_shape(ty, pat); }
             if !simple { let end = std::mem::replace(&mut self.p, pat); let t = self.let_names(DR); self.p = end; if ty != NONE { self.must(ty, t); } return; }
             if ty == NONE || ty & LOCAL != 0 { if ty == NONE { ty = self.newvar(false); } let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l)); if DR { self.declare(ty, Var(l), false); } return; }
             let v = self.storage(ty); let n = self.bsym(q, nt >> 6); self.push_var(n, ty, v); if DR { self.declare(ty, v, false); } return;
@@ -5807,19 +5808,6 @@ impl<'g> Fx<'g> {
         }
         if self.t() != k::SEMI && simple { let sch = if DR { self.due_now()[..m].to_vec() } else { vec![] }; self.let_else(pat, 0, self.undo.len() - 1, m, sch); return; }
         self.want(k::SEMI, "`;`");
-    }
-    /// `let S { field: _, .. };` asks whether there is such a field.
-    #[cold]
-    fn let_shape(&mut self, ty: Ty, pat: u32) {
-        let end = std::mem::replace(&mut self.p, pat);
-        let ty = if ty == NONE { self.newvar(false) } else { ty };
-        let l = self.newlocal(ty, MEM); self.newlocal(t::USIZE, 0);
-        (self.bind_base, self.tagc) = (self.undo.len(), NOTAG);
-        let k0 = self.pn.len();
-        self.pattern(E::new(ty, M(mk(ADDR, l), 0)), 0, 0);
-        if self.undo.len() != self.bind_base { self.p = pat; self.err("a pattern of this kind needs an initialiser"); }
-        self.irrefutable(ty, k0, pat, exh::LET);
-        self.p = end;
     }
     /// Declares what the pattern at the cursor binds, without values, and returns its type.
     #[cold]
