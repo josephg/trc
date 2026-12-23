@@ -559,7 +559,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
                 });
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
             }
-            lib = image::save(g, base.as_ref(), threads);
+            lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
         }) { report(g, &e); return 1; }
         mark!("image");
         if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }

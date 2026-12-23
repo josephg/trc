@@ -305,7 +305,7 @@ pub struct G {
     pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
     pub shapes: VArr<u32>, pub shapemap: Mutex<HashMap<Vec<u32>, u32>>, /** Per type, memoised: the address of the list `dyn_bounds`. */ pub dynb: VArr<u64>, pub vtabs: Mutex<HashMap<(Ty, u32, Ty), u32>>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<u32>, pub lxs: VArr<Lx>,
+    pub lxi: VArr<u32>, pub lxs: VArr<LxKept>,
     pub insts: VArr<Instance>,
     /// The code of each instance, by its number.
     pub pbatch: VArr<crate::link::Batch>,
@@ -1745,7 +1745,7 @@ impl G {
         if t < t::NPRIM { return PLAIN; }
         if let Tk::FnPtr(_) = self.tys[t as usize] { return Lx { niche: self.nonnull(0), ..PLAIN }; }
         self.layout(t);
-        match self.lxi.read(t) { 0 => PLAIN, i => self.lxs[i as usize - 1] }
+        match self.lxi.read(t) { 0 => PLAIN, i => self.lxs[i as usize - 1].lx() }
     }
     fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: (self.pk & 3) as u32, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
     #[inline]
@@ -1857,7 +1857,7 @@ impl G {
             Tk::Dyn(..) => Layout { size: 0, align: 1, kind: 0 },
             _ => fail(0, "type has no size"),
         };
-        if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x]) + 1); }
+        if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x.keep()]) + 1); }
         // `align > 1 || size != MAX` marks completion. One that is too large is never complete: it is an error for the instance.
         if l.size as u64 != TOO_LARGE { self.lay.publish(i, l.pack()); }
         l
@@ -1903,7 +1903,7 @@ impl G {
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
-            let mut x = Lx { pad: [0; 7], niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
+            let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
             // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
             if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
             // An integer or `char` that is not 0. A niche of 16 bytes does not exist, so `Option<NonZero<u128>>` is larger than with rustc.
