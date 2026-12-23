@@ -592,6 +592,10 @@ impl G {
     /// What the linker calls a fn from outside.
     pub fn link_name(&self, f: &Func) -> &str { if f.import & (LINK | OWN) != LINK { self.name(f.name) } else { self.linked(f.name, f.import & !LINK) } }
     pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
+    /// May a back end have instructions for calls of the intrinsic `f`, see `SIMDC`? All others are fns as any.
+    #[cold]
+    #[inline(never)]
+    pub fn in_vectors(&self, f: &Func) -> bool { self.llvm_name(f).is_some() || { let n = self.name(f.name); n.starts_with("simd_") || n == "asm_" } }
     /// LLVM's name of a fn that `llvm` found.
     pub fn llvm_name(&self, f: &Func) -> Option<&str> { (f.intr == intr::OTHER && f.import & (LINK | OWN) == LINK | OWN).then(|| self.linked(f.name, f.import & !(LINK | OWN))) }
     fn linked(&self, name: u32, lit: u32) -> &str {
