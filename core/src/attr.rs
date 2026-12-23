@@ -7,7 +7,9 @@ pub const SYMBOL: u32 = 1 << 2;
 /// From `attrs`: `#[rustc_intrinsic]`.
 pub const INTR: u32 = 1 << 4;
 /// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
-pub const INERT: u32 = 1 << 15;
+pub const INERT: u32 = 1 << 15; // before a type: `#[non_exhaustive]`, see `OPEN`
+/// In `Adt::der`.
+pub const OPEN: u8 = 1 << 7;
 /// Of a trait: that impls may specialize on it. `MARK` ones have no items, impls of `ALWAYS` ones are held to it by themselves.
 pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
 /// From `attrs`: `#[repr]`.
@@ -76,6 +78,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => { g.needs(p, crate::mac::RUSTC); *r |= MARK; }
         "rustc_drops_only_contents" if g.core.1 == u32::MAX => *r |= INERT,
+        "non_exhaustive" => *r |= INERT,
         "link" => link(g, p, end),
         // `opts` has read them.
         "crate_type" | "crate_name" => { value(g, p, end); }

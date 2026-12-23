@@ -47,7 +47,7 @@ def dbg(s):  # Debug and Display have no methods yet
         t=item(s[m.start():],'impl'); body=m[0][:-1].rstrip()
         out+=s[:m.start()]+(body+' {}\n' if m[1]=='Debug' else ''); s=t
 nodef='#[stable(feature = "allocator_api", since = "1.100.0")] '
-FMT = 'fmt' in sys.argv
+FMT = True
 def fin(s): return comments((lambda s: s if FMT else dbg(s))(re.sub(r'#\[stable\([^\]]*\)\] ?','',s)))
 # --- raw_vec
 r=rd('raw_vec/mod.rs'); r=re.sub(r'#\[cfg\(test\)\]\nmod tests;\n','',r); r=nouse(r)

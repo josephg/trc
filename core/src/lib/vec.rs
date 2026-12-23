@@ -41,6 +41,23 @@ pub mod collections {
             TryReserveErrorKind::CapacityOverflow
         }
     }
+    impl fmt::Display for TryReserveError {
+        fn fmt(
+            &self,
+            fmt: &mut crate::fmt::Formatter<'_>,
+        ) -> crate::result::Result<(), crate::fmt::Error> {
+            fmt.write_str("memory allocation failed")?;
+            let reason = match self.kind {
+                TryReserveErrorKind::CapacityOverflow => {
+                    " because the computed capacity exceeded the collection's maximum"
+                }
+                TryReserveErrorKind::AllocError { .. } => {
+                    " because the memory allocator returned an error"
+                }
+            };
+            fmt.write_str(reason)
+        }
+    }
     pub(crate) mod retain {
         use crate::{cmp, hint, mem, ptr};
         #[inline]
@@ -302,7 +319,26 @@ pub mod borrow {
     }
     impl<B: ?Sized> fmt::Debug for Cow<'_, B>
     where
-        B: fmt::Debug + ToOwned, {}
+        B: fmt::Debug + ToOwned<Owned: fmt::Debug>,
+    {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match *self {
+                Borrowed(ref b) => fmt::Debug::fmt(b, f),
+                Owned(ref o) => fmt::Debug::fmt(o, f),
+            }
+        }
+    }
+    impl<B: ?Sized> fmt::Display for Cow<'_, B>
+    where
+        B: fmt::Display + ToOwned<Owned: fmt::Display>,
+    {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match *self {
+                Borrowed(ref b) => fmt::Display::fmt(b, f),
+                Owned(ref o) => fmt::Display::fmt(o, f),
+            }
+        }
+    }
     impl<B: ?Sized> Default for Cow<'_, B>
     where
         B: ToOwned<Owned: Default>,
@@ -1670,7 +1706,11 @@ pub mod vec {
             Vec::new()
         }
     }
-    impl<T: fmt::Debug, A: Allocator> fmt::Debug for Vec<T, A> {}
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for Vec<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(&**self, f)
+        }
+    }
     impl<T, A: Allocator> AsRef<Vec<T, A>> for Vec<T, A> {
         fn as_ref(&self) -> &Vec<T, A> {
             self
@@ -1948,7 +1988,11 @@ pub mod vec {
     > {
         vec: &'a mut Vec<T, A>,
     }
-    impl<T: fmt::Debug, A: Allocator> fmt::Debug for PeekMut<'_, T, A> {}
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for PeekMut<'_, T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("PeekMut").field(self.deref()).finish()
+        }
+    }
     impl<'a, T, A: Allocator> PeekMut<'a, T, A> {
         fn new(vec: &'a mut Vec<T, A>) -> Option<Self> {
             if vec.is_empty() { None } else { Some(Self { vec }) }
@@ -2043,7 +2087,22 @@ pub mod vec {
     impl<T, F, A> fmt::Debug for ExtractIf<'_, T, F, A>
     where
         T: fmt::Debug,
-        A: Allocator, {}
+        A: Allocator,
+    {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let start = self.vec.as_ptr();
+            let retained = unsafe { slice::from_raw_parts(start, self.idx - self.del) };
+            let valid_tail =
+                unsafe { slice::from_raw_parts(start.add(self.idx), self.old_len - self.idx) };
+            let (remainder, skipped_tail) =
+                unsafe { valid_tail.split_at_unchecked(self.end - self.idx) };
+            f.debug_struct("ExtractIf")
+                .field("retained", &retained)
+                .field("remainder", &remainder)
+                .field("skipped_tail", &skipped_tail)
+                .finish_non_exhaustive()
+        }
+    }
     pub struct Drain<
         'a,
         T: 'a,
@@ -2054,7 +2113,11 @@ pub mod vec {
         iter: slice::Iter<'a, T>,
         vec: NonNull<Vec<T, A>>,
     }
-    impl<T: fmt::Debug, A: Allocator> fmt::Debug for Drain<'_, T, A> {}
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for Drain<'_, T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("Drain").field(&self.iter.as_slice()).finish()
+        }
+    }
     impl<'a, T, A: Allocator> Drain<'a, T, A> {
         pub fn as_slice(&self) -> &[T] {
             self.iter.as_slice()
@@ -2278,7 +2341,11 @@ pub mod vec {
         ptr: NonNull<T>,
         end: *const T,
     }
-    impl<T: fmt::Debug, A: Allocator> fmt::Debug for IntoIter<T, A> {}
+    impl<T: fmt::Debug, A: Allocator> fmt::Debug for IntoIter<T, A> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("IntoIter").field(&self.as_slice()).finish()
+        }
+    }
     impl<T, A: Allocator> IntoIter<T, A> {
         pub fn as_slice(&self) -> &[T] {
             unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len()) }

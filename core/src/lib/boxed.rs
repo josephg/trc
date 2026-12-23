@@ -67,6 +67,8 @@ pub mod boxed {
     impl<T: ?Sized, A: Allocator> Deref for Box<T, A> { type Target = T; #[inline] fn deref(&self) -> &T { unsafe { &*(self.0.as_ptr() as *const T) } } }
     impl<T: ?Sized, A: Allocator> DerefMut for Box<T, A> { #[inline] fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.0.as_ptr() } } }
     impl<T: ?Sized, A: Allocator> LegacyReceiver for Box<T, A> {}
+    unsafe impl<T: ?Sized, A: Allocator> crate::pin::PinSafePointer for Box<T, A> {}
+    impl<F: ?Sized + crate::future::Future + Unpin, A: Allocator> crate::future::Future for Box<F, A> { type Output = F::Output; fn poll(mut self: Pin<&mut Self>, cx: &mut crate::task::Context<'_>) -> crate::task::Poll<F::Output> { F::poll(Pin::new(&mut *self), cx) } }
     impl<T: ?Sized + Unsize<U>, U: ?Sized, A: Allocator> CoerceUnsized<Box<U, A>> for Box<T, A> {}
     impl<T: ?Sized + Unsize<U>, U: ?Sized> DispatchFromDyn<Box<U>> for Box<T> {}
     impl<T: Default> Default for Box<T> { fn default() -> Self { Box::new(T::default()) } }
@@ -94,7 +96,6 @@ pub mod boxed {
     impl<T: ?Sized + Eq, A: Allocator> Eq for Box<T, A> {}
     impl<T: ?Sized + Hash, A: Allocator> Hash for Box<T, A> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state); } }
     impl<T: ?Sized + Hasher, A: Allocator> Hasher for Box<T, A> { fn finish(&self) -> u64 { (**self).finish() } fn write(&mut self, bytes: &[u8]) { (**self).write(bytes) } }
-    impl<T: ?Sized, A: Allocator> crate::fmt::Debug for Box<T, A> {}
     impl<T> From<T> for Box<T> { fn from(t: T) -> Self { Box::new(t) } }
     impl<T: ?Sized, A: StaticAllocator> From<Box<T, A>> for Pin<Box<T, A>> { fn from(boxed: Box<T, A>) -> Self { Box::into_pin(boxed) } }
     impl<T: Clone> From<&[T]> for Box<[T]> { fn from(s: &[T]) -> Self { copy_in(s, Global) } }
@@ -104,11 +105,15 @@ pub mod boxed {
     impl<A: Allocator> From<Box<str, A>> for Box<[u8], A> { fn from(s: Box<str, A>) -> Self { let (p, a) = Box::into_raw_with_allocator(s); unsafe { Box::from_raw_in(p as *mut [u8], a) } } }
     impl<T, const N: usize> From<[T; N]> for Box<[T]> { fn from(a: [T; N]) -> Self { Box::new(a) } }
     impl<T, const N: usize> TryFrom<Box<[T]>> for Box<[T; N]> { type Error = Box<[T]>; fn try_from(b: Box<[T]>) -> Result<Self, Box<[T]>> { if b.len() == N { unsafe { Ok(Box::from_raw(Box::into_raw(b) as *mut [T; N])) } } else { Err(b) } } }
+    impl<I: Iterator + ?Sized, A: Allocator> Iterator for Box<I, A> { type Item = I::Item; fn next(&mut self) -> Option<I::Item> { (**self).next() } fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } fn nth(&mut self, n: usize) -> Option<I::Item> { (**self).nth(n) } }
+    impl<I: DoubleEndedIterator + ?Sized, A: Allocator> DoubleEndedIterator for Box<I, A> { fn next_back(&mut self) -> Option<I::Item> { (**self).next_back() } }
+    impl<I: ExactSizeIterator + ?Sized, A: Allocator> ExactSizeIterator for Box<I, A> { fn len(&self) -> usize { (**self).len() } }
+    use crate::fmt;
+    impl<T: fmt::Debug + ?Sized, A: Allocator> fmt::Debug for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, f) } }
+    impl<T: fmt::Display + ?Sized, A: Allocator> fmt::Display for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&**self, f) } }
+    impl<T: ?Sized, A: Allocator> fmt::Pointer for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let ptr: *const T = &**self; fmt::Pointer::fmt(&ptr, f) } }
     /// Of `str`.
     pub unsafe fn from_boxed_utf8_unchecked(v: Box<[u8]>) -> Box<str> { Box::from_raw(Box::into_raw(v) as *mut str) }
     impl<T: ?Sized, A: Allocator> AsRef<T> for Box<T, A> { fn as_ref(&self) -> &T { &**self } }
     impl<T: ?Sized, A: Allocator> AsMut<T> for Box<T, A> { fn as_mut(&mut self) -> &mut T { &mut **self } }
-    impl<I: Iterator + ?Sized, A: Allocator> Iterator for Box<I, A> { type Item = I::Item; fn next(&mut self) -> Option<I::Item> { (**self).next() } fn size_hint(&self) -> (usize, Option<usize>) { (**self).size_hint() } fn nth(&mut self, n: usize) -> Option<I::Item> { (**self).nth(n) } }
-    impl<I: DoubleEndedIterator + ?Sized, A: Allocator> DoubleEndedIterator for Box<I, A> { fn next_back(&mut self) -> Option<I::Item> { (**self).next_back() } }
-    impl<I: ExactSizeIterator + ?Sized, A: Allocator> ExactSizeIterator for Box<I, A> { fn len(&self) -> usize { (**self).len() } }
 }

@@ -105,7 +105,7 @@ A `derive` becomes an impl and one fn entry with no text; the body is made as IR
 At about 18 derives per 1000 lines, as in real code: about 2% of r100 against 20% [I]. 22% of all fns in real crates are derived [M]. Text wins nothing: the generic path for bounds, selection and drops is the same. Bounds are rustc's
 (`T: Trait` per parameter; projections of parameters in fields are still missing). Proc macros will be text, of course.
 
-`Debug` waits for formatting. It is the most frequent (5.2 per 1000 lines) and is made the same way: calls of `debug_struct_field2_finish` and the like, as rustc does.
+`Debug` is the most frequent (5.2 per 1000 lines) and is made the same way: a call of `debug_struct_field2_finish` or the like, as rustc does (`fmtc.rs`).
 
 ## 4. Our core
 `core/src/lib/core.rs`, 369 lines, 39 KB, 1,140 fns after macros. By calls in real crates (23 crates, 45,174 calls of 1,365 names of core and alloc outside of impls that are mostly derived) [M]:
@@ -139,6 +139,20 @@ Prefer this to writing by hand: what is missing in the plan is mostly there beca
 
 **`wasmrt.rs`** is not part of it. It is what libc is elsewhere (`malloc`, `memcpy`, `write`): C names, one target. Later it is a crate of its own beside core, like `compiler_builtins`, through the same mechanism: bodies on demand, in the image of the wasm target. Core must not refer to
 it, since on the other targets the same names come from the system.
+
+## 4a. Formatting
+**Form.** That of rustc: `fmt::Arguments` is a pointer to a template and one to an array of `fmt::rt::Argument`; `fmt/mod.rs` of the real core says how the template is encoded (bytes below 0x80: so much text follows; 0xC0: a placeholder; ..). So all of `fmt` is the real files, with `num_fmt`,
+`flt2dec`, `Formatter`, the builders. `core/src/fmtc.rs` reads the string when the call is compiled, checks it against the arguments, writes the template as a constant and the array into the frame, both straight as IR, and `println!` is then a call of `_print`. A string without arguments has
+no array. `{{`, `{}` with a literal: joined with the text as in rustc, so that `as_str()` gives the same.
+**Temporaries** in the arguments of `format_args!` live to the end of the statement, or as long as the variable in `let a = format_args!(..)` (`Drops::extm`).
+**Printing** is `pub mod stdio` in `core.rs` until there is `std::io`: a buffer of 1024 bytes in a static, `write` of libc, `__cxa_atexit` at the first print. `_print` and `_eprint` are the only entries, so std can take their place. Panics have one entry too, `panic_fmt(Arguments, Location)`:
+with `--panic-messages` all macros go there, without it their arguments are only evaluated and `unwrap` needs no `Debug` code. If std turns messages on for good, a program without any other formatting grows from 33 to 50 KB, and r100n costs 1.5% more instructions of the compiler.
+**`Debug` as a bound** is that of the real core: `unwrap`, `expect_err`, `assert_eq!` ask for it, `derive` asks it of all fields.
+
+## 4b. `?`, futures
+`Option` and `Result` in a fn that returns the same are taken apart directly (`ops.rs`, `question`). All else calls `Try::branch` and `FromResidual::from_residual` (`question_by`), so that `ControlFlow`, `Poll<Result<..>>` and types of the program behave as in rustc, for the price of two calls.
+`pin.rs`, `task/`, `future/` are the real files. `pin!` is the old form, a struct literal with a public field that nobody should name (`__pointer`), since `super let` does not exist here; `Context` has no `ext`, which needs `Any`; `Future for Box<F>` is beside `Box`.
+A constant may be named in a closure within itself (`RawWaker::NOOP` does it): in such a closure all constants are looked up by the instance, as those with parameters are (`Fx::kclo`, `const_late`).
 
 ## 5. Selection and inference
 **The memoised selection holds.** Chains of adapters are ordinary types with closures as arguments; projections (`<Map<I, F> as Iterator>::Item`) are memoised like impls. The chains in `pat.py` and `tests/core/02_iter.rs` need nothing new.
@@ -222,10 +236,8 @@ indexing through `Index` 61%. Until `Vec` exists, a local `Buf<T>` with `Deref` 
 
 Known gaps:
 - **Accepted wrongly**: 76 tests of tests/ui more than main, 523 in all. Most of the 76 were rejected before for another reason; 15 had passed.
-- **`Debug`** is a trait without methods: a bound, needed by `unwrap`, `expect`, `unwrap_err` of `Result`. Their panics and those of `assert_eq!` do not show the value. `assert_eq!` does not ask for it, `derive` does not ask it of the fields (arrays and fn pointers lack it), and without core the derive is
-  ignored. By hand it cannot be implemented.
 - **Rejected wrongly**: arrays wherever a trait of core is asked of them, as in derives and `for` by value (const generics); unsized types as type arguments outside of core; `#[default]`.
-- `?` for `Option` and `Result` only. `a op= b` for library types evaluates `b` first. The other lines under Risks.
+- `a op= b` for library types evaluates `b` first. The other lines under Risks.
 
 | Elsewhere | |
 |---|---|

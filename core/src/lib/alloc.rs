@@ -88,12 +88,16 @@ pub(crate) mod alignment {
             self.as_usize().hash(state)
         }
     }
+    impl crate::fmt::Debug for Alignment {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            write!(f, "{} (1 << {})", self.as_usize(), self.log2())
+        }
+    }
     impl Default for Alignment {
         fn default() -> Alignment {
             Alignment::MIN
         }
     }
-    impl crate::fmt::Debug for Alignment {}
     macro_rules! shifts { ($($n:ident $x:literal)*) => { #[derive(Copy, Clone, PartialEq, Eq)] #[repr(usize)] enum AlignmentEnum { $($n = 1 << $x),* } } }
     #[cfg(target_pointer_width = "32")] shifts! { _Align1Shl0 0 _Align1Shl1 1 _Align1Shl2 2 _Align1Shl3 3 _Align1Shl4 4 _Align1Shl5 5 _Align1Shl6 6 _Align1Shl7 7 _Align1Shl8 8 _Align1Shl9 9 _Align1Shl10 10 _Align1Shl11 11 _Align1Shl12 12 _Align1Shl13 13 _Align1Shl14 14 _Align1Shl15 15 _Align1Shl16 16 _Align1Shl17 17 _Align1Shl18 18 _Align1Shl19 19 _Align1Shl20 20 _Align1Shl21 21 _Align1Shl22 22 _Align1Shl23 23 _Align1Shl24 24 _Align1Shl25 25 _Align1Shl26 26 _Align1Shl27 27 _Align1Shl28 28 _Align1Shl29 29 _Align1Shl30 30 _Align1Shl31 31 }
     #[cfg(target_pointer_width = "64")] shifts! { _Align1Shl0 0 _Align1Shl1 1 _Align1Shl2 2 _Align1Shl3 3 _Align1Shl4 4 _Align1Shl5 5 _Align1Shl6 6 _Align1Shl7 7 _Align1Shl8 8 _Align1Shl9 9 _Align1Shl10 10 _Align1Shl11 11 _Align1Shl12 12 _Align1Shl13 13 _Align1Shl14 14 _Align1Shl15 15 _Align1Shl16 16 _Align1Shl17 17 _Align1Shl18 18 _Align1Shl19 19 _Align1Shl20 20 _Align1Shl21 21 _Align1Shl22 22 _Align1Shl23 23 _Align1Shl24 24 _Align1Shl25 25 _Align1Shl26 26 _Align1Shl27 27 _Align1Shl28 28 _Align1Shl29 29 _Align1Shl30 30 _Align1Shl31 31 _Align1Shl32 32 _Align1Shl33 33 _Align1Shl34 34 _Align1Shl35 35 _Align1Shl36 36 _Align1Shl37 37 _Align1Shl38 38 _Align1Shl39 39 _Align1Shl40 40 _Align1Shl41 41 _Align1Shl42 42 _Align1Shl43 43 _Align1Shl44 44 _Align1Shl45 45 _Align1Shl46 46 _Align1Shl47 47 _Align1Shl48 48 _Align1Shl49 49 _Align1Shl50 50 _Align1Shl51 51 _Align1Shl52 52 _Align1Shl53 53 _Align1Shl54 54 _Align1Shl55 55 _Align1Shl56 56 _Align1Shl57 57 _Align1Shl58 58 _Align1Shl59 59 _Align1Shl60 60 _Align1Shl61 61 _Align1Shl62 62 _Align1Shl63 63 }
@@ -268,6 +272,7 @@ pub mod alloc {
         #[non_exhaustive]
         #[derive(Clone, PartialEq, Eq, Debug)]
         pub struct LayoutError;
+        impl crate::fmt::Display for LayoutError { fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result { f.write_str("invalid parameters to Layout::from_size_align") } }
     }
     mod global {
         use super::{AllocError, Allocator, GlobalAllocator, Layout};
@@ -343,6 +348,7 @@ pub mod alloc {
     }
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct AllocError;
+    impl crate::fmt::Display for AllocError { fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result { f.write_str("memory allocation failed") } }
     pub unsafe trait Allocator {
         fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError>;
         fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {

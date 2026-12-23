@@ -32,7 +32,7 @@ const FITS: [&[u8; 15]; 15] = [
 
 /// One step of a matcher. Repetitions: `Seq`, what is repeated, then `Again` or `Sep`, `After`.
 #[derive(Clone, Copy, Debug)]
-enum Op { Tok(u32), Open(u32), Seq { end: u32, id: u32, opt: bool }, Again { first: u32, id: u32, once: bool }, Sep(u32), After { first: u32, id: u32 }, Frag(u32, u32), End }
+enum Op { Tok(u32), /* the same, where some name is raw: with its place, for `G::rawed` */ Name(u32, u32), Open(u32), Seq { end: u32, id: u32, opt: bool }, Again { first: u32, id: u32, once: bool }, Sep(u32), After { first: u32, id: u32 }, Frag(u32, u32), End }
 /// One step of a transcriber. `Run`: tokens copied as they are, brackets with their partners. `Rep` ends before `end`; `sep` is the
 /// position of the separator, or 0. `Nt`: an invisible group within the macro's body. `Count`, `Index`, `Len`: variable, depth, where it is. `Concat`: its name.
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +110,14 @@ macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { 
 macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
 macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
 macro_rules! vec { () => { $crate::vec::Vec::new() }; ($elem:expr; $n:expr) => { $crate::vec::from_elem_global($elem, $n) }; ($($x:expr),+ $(,)?) => { $crate::vec::from_array([$($x),+]) } }
+macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
+macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
+macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
+macro_rules! println { ($($t:tt)*) => { $crate::stdio::_print(~[~ $($t)*]) } }
+macro_rules! eprint { ($($t:tt)*) => { $crate::stdio::_eprint(~[$($t)*]) } }
+macro_rules! eprintln { ($($t:tt)*) => { $crate::stdio::_eprint(~[~ $($t)*]) } }
+macro_rules! write { ($d:expr, $($t:tt)*) => { $d.write_fmt(~[$($t)*]) } }
+macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t:tt)*) => { $d.write_fmt(~[~ $($t)*]) } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(v) => v, $crate::result::Result::Err(e) => { return $crate::result::Result::Err($crate::convert::From::from(e)); } } } }
 "#;
@@ -650,7 +658,7 @@ impl Def_<'_> {
                 self.arm.ops.push(Op::Tok(g.tok(q)));
                 q += 1;
             } else if t == odd::SUFFIX { fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
-            } else { self.arm.ops.push(Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) })); q += 1; }
+            } else { self.arm.ops.push(if norm(t) & 63 == k::IDENT && g.syms.raws.load(Relaxed) { Op::Name(norm(t), q) } else { Op::Tok(if t & 63 == k::NTO { u32::MAX } else { norm(t) }) }); q += 1; }
         }
     }
     /// Can everything from step `i` on match nothing?
@@ -673,7 +681,7 @@ impl Def_<'_> {
             let mut l = vec![];
             self.next(i as u32 + 1, &mut l);
             for j in l {
-                let (t, f) = match self.arm.ops[j as usize] { Op::Tok(t) | Op::Sep(t) => (t, NONE), Op::Open(t) => (t, NONE), Op::Frag(f, _) => (0, f), _ => continue };
+                let (t, f) = match self.arm.ops[j as usize] { Op::Tok(t) | Op::Name(t, _) | Op::Sep(t) => (t, NONE), Op::Open(t) => (t, NONE), Op::Frag(f, _) => (0, f), _ => continue };
                 if closes(t) { continue; }
                 let ok = match kind {
                     fr::EXPR | fr::EXPR21 | fr::STMT => matches!(t, k::FATARROW | k::COMMA | k::SEMI),
@@ -977,6 +985,18 @@ impl<'g> X<'g> {
     /// The first token of the expansion, after `n` contexts, and its end.
     fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); (self.start + 2 * n as u32, self.pos - 1) }
 
+    /// The name `s` as an expression of its own, seen from the string at `q`; and its end.
+    #[cold]
+    pub fn word(&mut self, q: u32, s: &str) -> (u32, u32) {
+        let g = self.g;
+        let mut q = q;
+        while g.tok(q) & 63 == k::NTO { q += 1; }
+        let Some(sym) = g.new_name(s) else { fail(q, "invalid format string") };
+        self.begin(q, GLOBAL, 0, &[0]);
+        self.push(tok(if sym < NKW { k::KW } else { k::IDENT }, sym), if q < X0 { q } else { g.sidew(q) });
+        self.done(1)
+    }
+
     // ------------------------------------------------------------ names
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
@@ -1065,7 +1085,7 @@ impl<'g> X<'g> {
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | name).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "println" | "print" | "eprintln" | "eprint" | "format" | "format_args" | "write" | "writeln" | "vec" | "dbg" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "format" | "vec" | "dbg" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
@@ -1119,7 +1139,7 @@ impl<'g> X<'g> {
             if self.cur.len() == 1 && !sk.half {
                 let mut th = self.cur[0];
                 loop {
-                    let t = if q == e { k::EOF } else { norm(g.tok(q)) };
+                    let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) if x == t => q += 1,
                         Op::Open(x) if x == t & 63 => q += 1,
@@ -1130,7 +1150,8 @@ impl<'g> X<'g> {
                             th.ev = self.event(th.ev, v, a, q | if sk.half { HALF } else { 0 });
                             if sk.half { th.ip += 1; break; }
                         }
-                        Op::Tok(_) | Op::Open(_) | Op::Frag(..) => return false,
+                        Op::Name(x, p) if g.rawed(x, p) == t => q += 1,
+                        Op::Tok(_) | Op::Name(..) | Op::Open(_) | Op::Frag(..) => return false,
                         Op::Sep(x) if x != t => th.ip += 1,
                         Op::End => { if q == e { self.matched(arm, th.ev); } return q == e; }
                         _ => break,
@@ -1139,7 +1160,7 @@ impl<'g> X<'g> {
                 }
                 self.cur[0] = th;
             }
-            let t = if q == e { k::EOF } else { norm(sk.t(q)) };
+            let t = if q == e { k::EOF } else { g.rawed(norm(sk.t(q)), q) };
             let mut ends = 0;
             let mut end = NONE;
             self.nxt.clear(); self.bb.clear();
@@ -1147,6 +1168,7 @@ impl<'g> X<'g> {
                 loop {
                     match arm.ops[th.ip as usize] {
                         Op::Tok(x) => { if x == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Name(x, p) => { if g.rawed(x, p) == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Open(x) => { if x == t & 63 { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Frag(kind, _) => { if q != e && sk.starts(kind, q) { self.bb.push(th); } break; }
                         Op::Seq { end, id, opt } => {
@@ -1424,7 +1446,7 @@ impl X<'_> {
             Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
             Native::Line => { none(); number(g.place(g.srcpos(call)).0) }
             Native::Column => { none(); number(g.place(g.srcpos(call)).1) }
-            Native::File => { none(); string(g.cut(g.srcpos(call)).map_or(&g.path, |c| &c.file.path).as_bytes()) }
+            Native::File => { none(); let q = g.srcpos(call); string(g.shown_path(g.cut(q).map_or(&g.path, |c| &c.file.path), q).as_bytes()) }
             Native::ModulePath => { none(); string(g.module_path(self.module).as_bytes()) }
             Native::Cfg => { let mut q = s; let r = g.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
             Native::CompileError => { let mut b = vec![]; let q = self.piece(s, false, &mut b); if q < e && (q + 1 != e || g.tok(q) != k::COMMA) { fail(q, "compile_error! takes 1 argument"); } fail(call, String::from_utf8_lossy(&b).into_owned()) }
@@ -1669,6 +1691,11 @@ impl G {
             q = self.tok(w & !CTX);
         }
     }
+    /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
+    #[inline]
+    fn rawed(&self, t: u32, q: u32) -> u32 { if t & 63 == k::IDENT && self.syms.raws.load(Relaxed) && self.is_raw(q) { t | 1 << 31 } else { t } }
+    #[cold]
+    fn is_raw(&self, q: u32) -> bool { let r = if q < X0 { q } else { self.sidew(q) }; r & CTX == 0 && self.tok(r) & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#") }
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 { unsafe { *self.side.add(q as usize) } }
@@ -1767,7 +1794,7 @@ impl G {
         v.push(b'"');
         self.new_text(&v)
     }
-    fn module_path(&self, m: u32) -> String {
+    pub fn module_path(&self, m: u32) -> String {
         let x = &self.modules[self.real(m) as usize];
         if x.parent != 0 { return format!("{}::{}", self.module_path(x.parent), self.name(x.name)); }
         self.crates.iter().find(|c| c.root == m).map_or(String::new(), |c| c.name.clone())
