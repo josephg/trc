@@ -40,19 +40,24 @@ fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub unsafe fn volatile_copy_memory<T>(dst: *mut T, src: *const T, count: usize) { copy(src, dst, count) }
 #[rustc_intrinsic] pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize) { write_bytes(dst, val, count) }
 #[repr(Rust, packed)] struct Loose<T>(T);
-/// `n` bytes, 16 at a time. What a constant copies are values, as there may be addresses in them.
-#[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) {
+/// Bytes in a running program: libc has the fns for it. What a constant copies are values, as there may be addresses in them.
+#[cfg(not(target_family = "wasm"))] mod bytes { extern "C" { pub fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8; pub fn memset(d: *mut u8, v: i32, n: usize) -> *mut u8; pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
+#[cfg(not(target_family = "wasm"))] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
+#[cfg(not(target_family = "wasm"))] #[inline] unsafe fn back(s: *const u8, d: *mut u8, n: usize) { bytes::memmove(d, s, n); }
+/// 16 at a time.
+#[cfg(target_family = "wasm")] #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) {
     let mut i = 0;
-    while i + 16 <= n { let p = d.wrapping_add(i) as *mut [u64; 2]; let v = read_via_copy(s.wrapping_add(i) as *const [u64; 2]); *p = v; i += 16; }
-    while i < n { *d.wrapping_add(i) = *s.wrapping_add(i); i += 1; }
+    while i + 16 <= n { let p = offset(d, i) as *mut [u64; 2]; let v = read_via_copy(offset(s, i) as *const [u64; 2]); *p = v; i += 16; }
+    while i < n { *offset(d, i) = *offset(s, i); i += 1; }
 }
-unsafe fn back(s: *const u8, d: *mut u8, n: usize) {
+#[cfg(target_family = "wasm")] unsafe fn back(s: *const u8, d: *mut u8, n: usize) {
     let mut i = n;
-    while i >= 16 { i -= 16; let v = read_via_copy(s.wrapping_add(i) as *const [u64; 2]); *(d.wrapping_add(i) as *mut [u64; 2]) = v; }
-    while i > 0 { i -= 1; *d.wrapping_add(i) = *s.wrapping_add(i); }
+    while i >= 16 { i -= 16; let v = read_via_copy(offset(s, i) as *const [u64; 2]); *(offset(d, i) as *mut [u64; 2]) = v; }
+    while i > 0 { i -= 1; *offset(d, i) = *offset(s, i); }
 }
 #[rustc_intrinsic] pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-    if !in_const() { return ahead(src as *const u8, dst as *mut u8, count * size_of::<T>()); }
+    // Mostly it is one value.
+    if !in_const() { if count == 1 { *(dst as *mut MU<T>) = read_via_copy(src as *const MU<T>); } else { ahead(src as *const u8, dst as *mut u8, count * size_of::<T>()); } return; }
     // Bytes may be those of addresses, which are read as a whole.
     if size_of::<T>() == 1 {
         let (s, d, mut i) = (src as *const u8, dst as *mut u8, 0);
@@ -62,19 +67,21 @@ unsafe fn back(s: *const u8, d: *mut u8, n: usize) {
     let mut i = 0; while i < count { *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); i += 1; }
 }
 #[rustc_intrinsic] pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
-    if !in_const() { let n = count * size_of::<T>(); return if (dst as usize).wrapping_sub(src as usize) >= n { ahead(src as *const u8, dst as *mut u8, n) } else { back(src as *const u8, dst as *mut u8, n) }; }
+    if !in_const() { if count == 1 { *(dst as *mut MU<T>) = read_via_copy(src as *const MU<T>); return; } let n = count * size_of::<T>(); return if (dst as usize).wrapping_sub(src as usize) >= n { ahead(src as *const u8, dst as *mut u8, n) } else { back(src as *const u8, dst as *mut u8, n) }; }
     if (dst as *const T) < src { let mut i = 0; while i < count { *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); i += 1; } return; }
     let mut i = count; while i > 0 { i -= 1; *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); }
 }
 #[rustc_intrinsic] pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
     let (d, n) = (dst as *mut u8, count * size_of::<T>());
+    #[cfg(not(target_family = "wasm"))] if !in_const() { bytes::memset(d, val as i32, n); return; }
     let mut i = 0;
-    if !in_const() { let v = val as u64 * 0x0101_0101_0101_0101; while i + 16 <= n { *(d.wrapping_add(i) as *mut [u64; 2]) = [v, v]; i += 16; } }
+    #[cfg(target_family = "wasm")] if !in_const() { let v = val as u64 * 0x0101_0101_0101_0101; while i + 16 <= n { *(d.wrapping_add(i) as *mut [u64; 2]) = [v, v]; i += 16; } }
     while i < n { *d.wrapping_add(i) = val; i += 1; }
 }
 #[rustc_intrinsic] pub const unsafe fn compare_bytes(left: *const u8, right: *const u8, bytes: usize) -> i32 {
+    #[cfg(not(target_family = "wasm"))] if !in_const() { return bytes::memcmp(left, right, bytes); }
     let mut i = 0;
-    if !in_const() { while i + 8 <= bytes && read_via_copy(left.wrapping_add(i) as *const u64) == read_via_copy(right.wrapping_add(i) as *const u64) { i += 8; } }
+    #[cfg(target_family = "wasm")] if !in_const() { while i + 8 <= bytes && read_via_copy(left.wrapping_add(i) as *const u64) == read_via_copy(right.wrapping_add(i) as *const u64) { i += 8; } }
     while i < bytes { let (x, y) = (*left.wrapping_add(i), *right.wrapping_add(i)); if x != y { return x as i32 - y as i32; } i += 1; }
     0
 }

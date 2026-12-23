@@ -7,7 +7,7 @@ pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
     /// Print the routines instead of writing a program, see tools/routines.sh.
     pub routines: bool,
-    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
+    pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `ub_checks()` */ pub ub: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::natives`.
@@ -48,7 +48,7 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, opt: crate::opt::Opt::level(false), libopt: true, pre: true, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, abort: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, opt: crate::opt::Opt::level(false), libopt: true, pre: true, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, abort: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, ub: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const CODEGEN: &str = "opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode \
@@ -196,6 +196,8 @@ pub fn parse(args: &[String]) -> Opts {
     let on = |n: &str| all("-C").iter().rev().find_map(|x| { let (a, b) = x.split_once('=').unwrap_or((x, "on")); (a == n).then(|| match b { "on" | "yes" | "y" | "true" => true, "off" | "no" | "n" | "false" => false, v => bad(format!("`-C {n}={v}`: on or off")) }) });
     // Both are on also with `-O`; as in rustc, the checks for overflow go where the assertions go.
     let asserts = on("debug-assertions").unwrap_or(true);
+    // But the library's checks of what `unsafe` code promises are off with `-O`, unless asked for.
+    let ub = on("debug-assertions").unwrap_or(level == "0");
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
     match codegen("panic").as_str() { "" | "abort" | "immediate-abort" => {} "unwind" if target.unwinds() => {} "unwind" => bad("unsupported: `-C panic=unwind` for this target".into()), v => bad(format!("`-C panic={v}`: abort, unwind or immediate-abort")) }
     // How a compiler of ours finds things; any other `-Z` means nothing here.
@@ -205,7 +207,7 @@ pub fn parse(args: &[String]) -> Opts {
     let mut o = Opts {
         pre: !has("--no-precompiled") && (libopt || opt.on & !crate::opt::WRAP == crate::opt::Opt::level(true).on), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind: codegen("panic") == "unwind", abort: !matches!(&codegen("panic")[..], "" | "unwind"), loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
-        asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
+        asserts, ub, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], libs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
