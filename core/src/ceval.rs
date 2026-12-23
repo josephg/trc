@@ -1123,6 +1123,18 @@ impl Vm<'_> {
             self.heaps += 1;
             return Some(Cv { v: 0, obj: self.mem.len() as u32, un: 0 });
         }
+        if name.starts_with("type_") {
+            let named = |p: Cv| if p.obj >= GLOB && p.v == 0 { self.g.type_named(p.obj - GLOB) } else { None };
+            let t = |i: usize| named(l[i]).unwrap_or_else(|| self.bad("this `TypeId` does not name a type"));
+            let at = |o| Cv { v: 0, obj: GLOB + o, un: 0 };
+            return Some(match name {
+                "type_about" => Cv { v: self.g.facts_of(l[1].v, t(0)), obj: 0, un: 0 },
+                "type_part" => at(self.g.name_obj(self.g.dyn_parts(t(0))[l[1].v as usize].0).0),
+                "type_auto" => Cv { v: self.g.dyn_parts(t(0))[l[1].v as usize].1 as i64, obj: 0, un: 0 },
+                "type_vtable" => self.g.vtable_if(t(0), t(1)).map_or(Cv::default(), at),
+                _ => return None,
+            });
+        }
         if name != "const_deallocate" && name != "const_make_global" { return None; }
         let (p, free) = (l[0], name == "const_deallocate");
         let i = (p.obj as usize).wrapping_sub(1);
