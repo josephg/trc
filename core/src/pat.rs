@@ -330,6 +330,7 @@ impl Fx<'_> {
             k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
+            k::BANG => self.err("`!` patterns are experimental"),
             _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
         }
     }

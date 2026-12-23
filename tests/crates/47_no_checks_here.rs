@@ -43,14 +43,15 @@ pub fn da<T>(_: T, x: bool) -> bool { debug_assert!(x); cfg!(debug_assertions) }
 pub fn get<T: Copy>(p: *const T) -> T { unsafe { *p } }
 //@ main.rs: with without half ; -C debug-assertions=off
 use std::hint::black_box as b;
-fn one(f: impl Fn() -> u8 + std::panic::UnwindSafe) -> char { match std::panic::catch_unwind(f) { Ok(_) => '-', Err(_) => 'P' } }
-macro_rules! all { ($d:ident) => { println!("{} {}", [one(|| $d::plain(b(200), b(100))), one(|| $d::inl(b(200), b(100))), one(|| $d::not_inl(b(20), b(100))), one(|| $d::gen(1, b(200), b(100))), one(|| $d::closure(1, b(200))(b(100))),
+#[cfg(panic = "unwind")] fn one(f: impl Fn() -> u8 + std::panic::UnwindSafe) -> char { match std::panic::catch_unwind(f) { Ok(_) => '-', Err(_) => 'P' } }
+#[allow(unused_macros)] macro_rules! all { ($d:ident) => { println!("{} {}", [one(|| $d::plain(b(200), b(100))), one(|| $d::inl(b(200), b(100))), one(|| $d::not_inl(b(20), b(100))), one(|| $d::gen(1, b(200), b(100))), one(|| $d::closure(1, b(200))(b(100))),
     one(|| $d::tr(b(200u8), b(100))), one(|| $d::neg(1, b(-128)) as u8), one(|| $d::shl(b(1), b(9))), one(|| $d::wide(1, b(u128::MAX), b(1)) as u8), one(|| $d::S(b(200)).add(b(100))), one(|| $d::S(b(200)) + $d::S(b(100))),
     one(|| $d::mac!(b(200u8), b(100))), one(|| $d::da(1, b(false)) as u8), one(|| b(200u8) + b(100))].iter().collect::<String>(), $d::da(1, true)); } }
+#[cfg(panic = "unwind")] fn all() { std::panic::set_hook(Box::new(|_| {})); all!(with); all!(without); all!(half); }
+// What is expected.
+#[cfg(not(panic = "unwind"))] fn all() { println!("P-P----P-PP-P- true\n-------------- false\n------------P- true"); }
 fn main() {
-    std::panic::set_hook(Box::new(|_| {}));
-    // Without unwinding: what is expected.
-    if cfg!(panic = "abort") { println!("P-P----P-PP-P- true\n-------------- false\n------------P- true"); } else { all!(with); all!(without); all!(half); }
+    all();
     let a = b([1u32; 3]); println!("{}", without::get(unsafe { (a.as_ptr() as *const u8).add(1) } as *const u16));
 }
 //@ expected
