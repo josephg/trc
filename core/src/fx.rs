@@ -1953,6 +1953,7 @@ impl<'g> Fx<'g> {
         // `<_>::f(x)`: if only one trait here has an `f`, that is meant.
         let open = self.is_var(ty);
         for env in [true, false] {
+            if open && env { continue; }
             let mut hit = 0;
             let mut i = self.g.tsym.raw_get(sym);
             while i != 0 {

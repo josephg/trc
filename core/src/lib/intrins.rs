@@ -36,6 +36,7 @@ fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub unsafe fn volatile_copy_nonoverlapping_memory<T>(dst: *mut T, src: *const T, count: usize) { copy_nonoverlapping(src, dst, count) }
 #[rustc_intrinsic] pub unsafe fn volatile_copy_memory<T>(dst: *mut T, src: *const T, count: usize) { copy(src, dst, count) }
 #[rustc_intrinsic] pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize) { write_bytes(dst, val, count) }
+#[repr(Rust, packed)] struct Loose<T>(T);
 /// `n` bytes, 16 at a time. What a constant copies are values, as there may be addresses in them.
 #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) {
     let mut i = 0;
@@ -49,6 +50,12 @@ unsafe fn back(s: *const u8, d: *mut u8, n: usize) {
 }
 #[rustc_intrinsic] pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
     if !in_const() { return ahead(src as *const u8, dst as *mut u8, count * size_of::<T>()); }
+    // Bytes may be those of addresses, which are read as a whole.
+    if size_of::<T>() == 1 {
+        let (s, d, mut i) = (src as *const u8, dst as *mut u8, 0);
+        while i < count { if count - i >= size_of::<usize>() { write_via_move(d.wrapping_add(i) as *mut Loose<MU<usize>>, read_via_copy(s.wrapping_add(i) as *const Loose<MU<usize>>)); i += size_of::<usize>(); } else { *(d.wrapping_add(i) as *mut MU<u8>) = read_via_copy(s.wrapping_add(i) as *const MU<u8>); i += 1; } }
+        return;
+    }
     let mut i = 0; while i < count { *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); i += 1; }
 }
 #[rustc_intrinsic] pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
@@ -95,7 +102,8 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub const fn assert_inhabited<T>() {}
 #[rustc_intrinsic] pub const fn assert_zero_valid<T>() {}
 #[rustc_intrinsic] pub const fn assert_mem_uninitialized_valid<T>() {}
-#[rustc_intrinsic] pub fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
+#[rustc_intrinsic] pub const fn type_id_eq(a: crate::any::TypeId, b: crate::any::TypeId) -> bool { a.data[0] == b.data[0] }
+#[rustc_intrinsic] pub const fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
 #[rustc_intrinsic] pub const fn discriminant_value<T>(v: &T) -> <T as DiscriminantKind>::Discriminant {
     let n = number_of(v);
     unsafe { match size_of::<<T as DiscriminantKind>::Discriminant>() { 1 => cut(&(n as u8)), 2 => cut(&(n as u16)), 4 => cut(&(n as u32)), 8 => cut(&n), _ => cut(&(n as i64 as i128)) } }

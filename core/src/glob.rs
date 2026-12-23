@@ -1415,7 +1415,8 @@ impl G {
                 }
                 c = im.next;
             }
-            if any || r != 0 { return r; }
+            // For fn pointers core has one of `Unpin`, for `fn(*const T)`.
+            if any && !matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) || r != 0 { return r; }
         }
         let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen)); if r == 0 { break; } } r };
         if mods(t) != 0 { return all(&[self.deref(t).1]); }
