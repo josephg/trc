@@ -1043,6 +1043,13 @@ impl G {
         if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed); } }
         r
     }
+    /// Does it depend on an associated type if dropping a value of the generic type `t` does anything, as that of `Peekable<I>` with an `I::Item`? What the arguments need does not tell then.
+    #[cold]
+    pub fn nd_items(&self, t: Ty, seen: &mut Vec<Ty>) -> bool {
+        if self.nd(t) != 1 || seen.contains(&t) { return false; }
+        seen.push(t);
+        match self.tys[t as usize] { Tk::Proj(..) => true, Tk::Param(_) => false, Tk::Array(e, _) | Tk::Slice(e) => self.nd_items(e, seen), _ => self.drop_fields(t).iter().any(|x| self.nd_items(x.2, seen)) }
+    }
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
         let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
