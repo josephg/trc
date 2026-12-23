@@ -131,7 +131,7 @@ impl Inl {
             if (0..4).any(|i| g.lang[La::RALLOC as usize + i] == f) || matches!(x.import, 5..=9) { return None; }
             // These look at who calls them, or are something else than what is written there.
             if x.intr == intr::CALLER || g.of_linker(x.intr) { return None; }
-            if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }
+            if f < NBF || x.body == 0 || x.cabi || x.vari || x.opaques != 0 && f >= g.base.fns /* see `callee1` */ || x.inl & NEVER != 0 && g.tok(x.body) >> 6 > 1 /* `cold_path` has nothing in it */ || self.volatile.contains(&x.name) { return None; }
             if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 { return None; }
             let p = g.gbodies.raw_get(f);
             if (p as usize) < 3 { if let Some(k) = g.old_ir(crate::pre::FNIR, f) { g.gbodies.set(f as usize, k); return Some(unsafe { &*k }); } if f >= g.base.fns && f < *g.dfn0 { return None; } let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g)); crate::dep_body(g, f, fx) } else { p }
