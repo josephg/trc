@@ -23,8 +23,8 @@ pub mod unwind_ {
     #[cfg(panic = "unwind")] pub(crate) mod imp {
         use super::*;
         use crate::{fmt, mem, process, ptr, slice, str, stdio::_eprint, vec::Vec};
-        /// Will what `raise` sends be caught by anything, at least by the start of the program? Made by the linker. A program that asks has all that is here.
-        fn unwinds() -> bool { false }
+        /// 1: what `raise` sends is caught, at least by the start of the program. 2: a panic aborts, with `-C panic=abort`. Made by the linker. A program that asks has all that is here.
+        fn unwinds() -> u32 { 0 }
 
         // After library/std/src/panicking.rs. There is one thread.
         static mut COUNT: usize = 0; static mut IN_HOOK: bool = false; static mut NOTED: bool = false;
@@ -144,7 +144,7 @@ pub mod unwind_ {
         }
         pub(crate) fn fatal(m: &str) -> ! { crate::stdio::_eprint(format_args!("fatal runtime error: {m}, aborting\n")); crate::process::abort() }
         fn raise(payload: Box<dyn Any + Send>) -> ! {
-            if !unwinds() { if let Some(f) = unsafe { LAST } { f(&*payload); } process::exit(101) }
+            match unwinds() { 0 => { if let Some(f) = unsafe { LAST } { f(&*payload); } process::exit(101) } 2 => process::abort(), _ => {} }
             unsafe {
                 let r = _Unwind_RaiseException(Box::into_raw(Box::new(Exception { class: CLASS, cleanup: Some(deleted), private: [0; 2], own: &OWN, payload })));
                 crate::stdio::_eprint(format_args!("fatal runtime error: failed to initiate panic, error {r}, aborting\n"));

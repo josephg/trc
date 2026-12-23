@@ -9,7 +9,7 @@ index out of bounds: the len is 3 but the index is 7
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 ```
 
-Then the program ends with 101. With `-C panic=unwind` (arm64 macOS so far, unwind.md) it goes up to `catch_unwind` or the start of the program, and what is due is dropped; without it a panic is the end. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101. `tests/messages.sh` compares output, place and exit code of 80 programs with rustc, natively and on wasm.
+Then the program ends with 101. Where a program can unwind (unwind.md) it goes up to `catch_unwind` or the start of the program, and what is due is dropped; without it a panic is the end. `--no-panic-messages` leaves the messages out, and so does `-C panic=immediate-abort`, which ends with SIGABRT as `-C panic=abort` does. `tests/messages.sh` compares output, place and exit code of 80 programs with rustc, natively and on wasm.
 
 ## What it costs
 
