@@ -546,11 +546,13 @@ impl Emit for Cg<Arm64> {
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1], b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
-        if l.kind != 0 && ins.x == 0 {
-            let lg = (l.kind & 3) as u32;
+        // One of the size of a number that is in memory is loaded.
+        let mem = ins.x != 0 && matches!(l.size, 1 | 2 | 4 | 8);
+        if mem || l.kind != 0 && ins.x == 0 {
+            let lg = l.size.trailing_zeros();
             let bytes = cnt as u64 * l.size as u64;
             // Splat into q0, then store in the widest units; the tail uses a single overlapping store.
-            if b.cval(val) == Some(0) { self.w(0x6f00e400); } else { let v = self.ireg(b, val, A); self.w(0x4e000c00 | v << 5 | 1 << (16 + lg)); }
+            if !mem && b.cval(val) == Some(0) { self.w(0x6f00e400); } else { let v = if mem { let (s, so) = self.base(b, val, A); self.mem(false, 8 | lg as u8, A, s, so); A } else { self.ireg(b, val, A) }; self.w(0x4e000c00 | v << 5 | 1 << (16 + lg)); }
             let (n, off) = self.base(b, dp, B);
             if bytes < 16 { let mut o = 0; let mut left = bytes as u32; while left > 0 { let g = (31 - left.leading_zeros()).min(3); self.addi(X8, n, (off + doff as i32) as i64 + o); self.w(g << 30 | 0x3d000000 | X8 << 5); left -= 1 << g; o += 1 << g; } return; }
             self.addi(X8, n, (off + doff as i32) as i64);
