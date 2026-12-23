@@ -38,7 +38,7 @@ derust must produce programs for all of these. A program accepted for one target
 
 A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
-`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures and ABIs other than C's are errors.
+`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in the signature of one that is defined or called are errors. `"system"`, `"cdecl"`, `"sysv64"`, `"efiapi"` and their `-unwind` forms are called as C's, but fn pointers with different ones are different types.
 
 Declared fns may be **variadic**, `fn printf(f: *const c_char, ...) -> c_int;`, and so may pointers to them, `unsafe extern "C" fn(*const c_char, ...) -> c_int`. Behind the parameters a call passes any number of integers of 32 or 64 bits, `char`s, `f64`s, enums like C's, thin pointers and references;
 `f32`, `bool`, integers of 8 and 16 bits and fn items are errors as in rustc (E0617), which wants casts, not promotions. Unsupported, though valid: other types there (128 bits, aggregates), and
@@ -277,7 +277,7 @@ A `macro_rules!` has no say in this: a name is checked as seen from the module i
 Attributes stand before items, fields, variants, statements, expressions, arms, elements of lists (arguments, arrays, tuples but for the first element, fields in literals and patterns), parameters and generic parameters.
 `#[cfg]` that is off removes what follows it, but not an expression that is no element of a list. A name that rustc does not know is an error, also after a tool other than `rustfmt clippy diagnostic miri rust_analyzer`. What it does (`attr.rs`):
 - *nothing*: lints, hints, `deprecated`, `must_use`, `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
-- `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep;
+- `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep; auto traits count neither async blocks nor opaque types as a step, as rustc's next solver does and its old one does not;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
 - `link(name = .., kind = ..)`, and `-l [KIND=]NAME`: dynamic and static libraries and, on macOS, frameworks (docs/design/targets.md, "Other libraries"; not with wasm). `c m pthread dl rt util System` are there anyway; `crate_type`: `bin`, `lib`, `rlib`;
 - most `rustc_..` that rustc's own library uses (`RUSTC_IGNORED`), with the feature `rustc_attrs`: nothing. Not those that change layout, calls, symbols or which method is found (`rustc_layout_..`,
@@ -495,15 +495,15 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 ### 7.1 Numbers and atomics in core
 - `f32`, `f64`: constants (also in `core::f32`, `core::f64::consts`) and methods as in core, `sqrt floor ceil round trunc mul_add powi ..` too, which rustc has in std. `mul_add` is exact, but slow: no target uses its instruction. `sin exp ln powf cbrt ..` are those of the target's libm, as with rustc; `cbrt` on Linux and FreeBSD, and all of them on wasm, are those of rust-lang/libm (`core/src/lib/libm.rs`, written by `tools/libm.py`, with its license). On wasm the last digit can differ from rustc's, which takes wasi-libc's. Missing: `gamma`, `ln_gamma`, `erf`, `erfc` (unstable), `f16`, `f128`.
 - All integer types: the stable methods of core; those that are `const fn` in core can be used in constants.
-- `NonZero<T>` and its names are from the real core (7.2), with `Option<NonZero<T>>` as large as `T`. Not for `u128` and `i128`: niches of 16 bytes are missing.
+- `NonZero<T>` and its names are from the real core (7.2), with `Option<NonZero<T>>` as large as `T`. For `u128` and `i128` the `Option` has 32 bytes, with rustc 16: niches of 16 bytes are missing.
 - `core::sync::atomic`: `AtomicBool`, `AtomicPtr`, `AtomicI8` to `AtomicU64`, `AtomicIsize`, `AtomicUsize`, `fence`, `compiler_fence`, `Ordering`. Loads, stores and fences are as strong as asked; operations that read and write are always sequentially consistent.
   wasm32 has no threads and gets plain operations. Not in constants, except `new`. Orderings that make no sense (a load with `Release`) panic; rustc rejects them if they are constant.
 - `#[rustc_intrinsic]`: fns with the names in `glob::INTRINSICS` are made by the compiler if their parameters fit, others are what their bodies say. Without a body (`fn name(..);`) the name means the fn of `core::intrinsics` or, in core itself, the one in `crate::intrinsics_`; only the compiler's own can be called if there is none. In a program it must be one that rustc knows, with the same safety and numbers of generics, parameters and results (`intrinsics.txt`, made from the real core); types are not compared, and the bounds are those of our fn. Atomic ones take the ordering as a const parameter, `AtomicOrdering`, as in the real core; if it is not known where the body is read, the strongest is used.
 
 ### 7.2 Taken from the real core
-`core::str`, `slice`, `char`, `ascii`, `unicode`, `num` (`NonZero`, errors, `FromStr` of integers and what our own integer methods lack), `mem::SizedTypeProperties` and `ops::range` are, for the most part, the files of rust-lang/rust, `library/core`, at the commit named at the top
-of `core/src/lib/real.rs`, so they do what they do there. Also `core::fmt` (7.3), `FromStr` of floats, `CStr`, `pin`, `task`, `future`, `ops::ControlFlow` and the traits behind `?`. Missing: `Error`, `u128` and `i128` in `NonZero`, `advance_by` and `TrustedLen`, sorting, `Context::ext`. Where the real core has one path for constants and one for running programs, ours takes that for constants.
-Messages of panics are the short ones, those for constants.
+`core::str`, `slice`, `char`, `ascii`, `unicode`, `num` (`NonZero`, `Wrapping`, `Saturating`, errors, `FromStr` of integers and what our own integer methods lack), `mem::SizedTypeProperties` `time::Duration` and `ops::range` are, for the most part, the files of rust-lang/rust, `library/core`, at the commit named at the top
+of `core/src/lib/real.rs`, so they do what they do there. Also `core::fmt` (7.3), `FromStr` of floats, `CStr`, `pin`, `task`, `future`, `ops::ControlFlow` and the traits behind `?`. Also `net`. Missing: `Error`, `advance_by` and `TrustedLen`, sorting, `Context::ext`, `any`. Where the real core has one path for constants and one for running programs, ours takes that for constants.
+Messages of panics are the full ones.
 
 ### 7.3 Formatting and printing
 - `format_args! write! writeln! print! println! eprint! eprintln!`, `#[derive(Debug)]` and all of `core::fmt`, with the text that rustc's give. `format!` and `ToString` come with `String`. Format strings: a literal, or what `concat!`, `stringify!` and macros make of literals;
@@ -511,7 +511,7 @@ Messages of panics are the short ones, those for constants.
 - `print!` and `eprint!` behave as in std, though there is no `std::io` yet: standard output is buffered by lines, also into a file or pipe, and flushed at the end of `main` and by `process::exit`, not by `abort` or a signal; standard error is not buffered. A write error of standard output panics, but one of a file that was closed
   before is ignored. On wasm32-wasip1 through `fd_write`; on wasm32-unknown-unknown nothing is printed. The buffer has no lock: there are no threads yet.
 - `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
-- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, called through a pointer, no hooks, no backtrace). `--no-panic-messages` turns it off;
+- **Panics** print what std does, with the place, also those that the compiler makes and with `#[track_caller]`: docs/design/panics.md, with the few differences (places in core, pointers to fns of `extern` blocks, no hooks, no backtrace). `--no-panic-messages` turns it off;
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
@@ -579,7 +579,7 @@ Each has a name and can be switched alone.
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). The library's own assertions are not concerned |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
-| `-C panic=abort` | how it is anyhow. `-C panic=unwind` is an error: nothing unwinds |
+| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: arm64 macOS only; `catch_unwind` works, but nothing is dropped on the way up yet; elsewhere an error |
 
 | Name | Without `-O` | What it does |
 |---|---|---|
