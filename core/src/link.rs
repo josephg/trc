@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, pub f0: u32, pub f1: u32 }
+pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, pub f0: u32, pub f1: u32 }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 /// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
 pub const LATE: u32 = u32::MAX;
@@ -116,7 +116,7 @@ pub fn weak(g: &G, cells: &[(usize, usize)], n: usize) -> Vec<usize> {
     cells.iter().filter(|c| c.1 >= n && cells.iter().all(|x| x.1 != c.1 || is(x.0))).map(|c| c.1).collect()
 }
 /// Names that are in every libc, so that nobody need look for whether they are used.
-const LIBC: [&str; 73] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
+const LIBC: [&str; 75] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dlopen", "dlsym", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
     "getchar", "getenv", "getpid", "gettimeofday", "isatty", "kill", "labs", "lseek", "malloc", "memchr", "memcmp", "memcpy", "memmove", "memset", "mmap", "munmap", "nanosleep", "open", "perror", "pipe", "posix_memalign", "pthread_create", "pthread_join",
     "putchar", "puts", "qsort", "rand", "read", "realloc", "sbrk", "signal", "sleep", "snprintf", "sprintf", "srand", "strcmp", "strcpy", "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf"];
 /// Those of the imported fns `ext` and slots `cells` that something refers to that `main` gets to. A program does not start if an import does not
@@ -126,7 +126,9 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     use std::collections::{HashMap, HashSet};
     let cells: HashMap<u32, u32> = g.cells.lock().unwrap().iter().copied().collect();
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
-    if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
+    // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
+    let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
+    if cells.values().all(|&c| sure(g.link_name_of(&g.consts[c as usize]))) && ext.iter().all(|&f| sure(g.link_name(&g.fns[f as usize]))) { return; }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
@@ -271,6 +273,32 @@ fn reach(g: &G, o: usize, lit: usize, seen: &mut [bool], lits: &mut Vec<usize>) 
 }
 /// Objects backing `static`s must stay writable/addressable in data.
 pub fn g_static(g: &G, i: usize) -> bool { i >= *g.nstr0 as usize && i < *g.nstr1 as usize }
+/// Where the image is made: around the code of the first `kept` batches, which one worker made one behind the other, in the room that `Code` keeps in front of its buffer
+/// and after it. The rest of its code is put aside: between its instances there may be some of the library's image. Without such batches it is a new place.
+pub struct Around { pub img: Img, kept: usize, by: u32, from: usize, aside: Vec<u8> }
+impl Around {
+    pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], total: usize, room: bool, threads: usize) -> Self {
+        let (by, c) = (batches[0].worker, cgs[batches[0].worker as usize].code());
+        if room && batches[0].start == 0 && total <= c.bytes() {
+            let kept = 1 + batches.windows(2).take_while(|w| w[1].worker == by && w[1].start == w[0].end).count();
+            let from = batches[kept - 1].end as usize;
+            if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
+        }
+        let img = reserve(total);
+        all_used(threads, &[(img, total)]);
+        Around { img: Img(img), kept: 0, by: NONE, from: 0, aside: vec![] }
+    }
+    /// Copies the code of batch `i` to its place, offset `at`, if it is not there.
+    #[inline]
+    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) -> *mut u8 {
+        let to = unsafe { self.img.0.add(at) };
+        if i >= self.kept {
+            let from = if b.worker == self.by { self.aside[b.start as usize - self.from..].as_ptr() } else { unsafe { cgs[b.worker as usize].code().p.add(b.start as usize) } };
+            unsafe { std::ptr::copy_nonoverlapping(from, to, (b.end - b.start) as usize); }
+        }
+        to
+    }
+}
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
 pub struct Shape { pub hdr: usize, pub stub: usize, pub extra: usize, pub dhead: usize, pub page: usize }

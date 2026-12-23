@@ -166,14 +166,13 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         // The panic routine, where it goes on with `__unwind_start`, has the frame of `push rbp; mov rbp, rsp`.
         let l = [(stubs, 0, vec![]), (panic, 0x42, vec![]), (entry, NONE, vec![]), (around, 1 << 7, vec![kind::TRY, 8]), (around + 32, 1 << 7 | 5, vec![kind::TRY, 28]), (around + 80, 0, vec![]), (own_end, NONE, vec![])].map(|x| (x.0 as u32, x.1, x.2));
         let at = over + versym.len();
-        let (t, hdr) = Tables::new(cgs, batches, bases, &l, own_end as u32).eh_frame(maddr + at, part_of(2), &code);
+        let (t, hdr) = Tables::new(cgs, batches).place(bases, &l, own_end as u32).eh_frame(maddr + at, part_of(2), &code);
         versym.extend(t); ehf = at..at + hdr;
     }
     let msize = over + versym.len();
     let total = mfile + msize;
-    let c0 = cgs[batches[0].worker as usize].code();
-    let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
-    let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(crate::macho::HDR) } } else { let p = reserve(total); all_used(threads, &[(p, total)]); p });
+    let site = Around::new(cgs, batches, total, true, threads);
+    let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     let put64 = |off: usize, v: &[u64]| for (i, x) in v.iter().enumerate() { put(off + i * 8, &x.to_le_bytes()); };
     // Headers.
@@ -260,7 +259,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if i >= batches.len() { break; }
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
-        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); if !inplace { std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, (b.end - b.start) as usize); } o };
+        let o = site.copy(cgs, b, i, bases[i]);
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;

@@ -132,6 +132,8 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
             _ => { no(of(&from, i.a)); no(of(&from, i.b)); }
         }
     }
+    // What a panic would drop, or put in its place, has to be in the frame.
+    for n in &b.nodes { let k = of(&from, n.p); if k != 0 { bad[k - 1] = true; } }
     let data: Vec<Ref> = whole.iter().map(|w| b.extra[b.insts[w.1 as usize].a as usize + 2]).collect();
     let new = |r: Ref| if rk(r) == ADDR { whole.iter().position(|w| w.0 == ri(r) as u32).filter(|k| !bad[*k]).map(|k| data[k]) } else { None };
     for (k, w) in whole.iter().enumerate() {
