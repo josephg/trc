@@ -60,6 +60,20 @@ BOX_HEAD = '''impl<T: Val> Val for Box<T> { fn v(&self) -> i32 { (**self).v() } 
 trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
 impl<T: Val> Any_ for T { fn w(&self) -> i32 { self.v() } fn eaten(self: Box<Self>) -> i32 { let x = *self; x.v() } }
 fn dy<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Any_ + 'a> = b; if c() { d.eaten() } else { d.w() } }
+struct Q<'a> { n: D, o: Box<dyn Any_ + 'a>, s: Box<[D]> }
+fn dc<'a, T: Val + 'a>(b: Box<T>) -> i32 {
+    let mut d: Box<dyn Any_ + 'a> = b; let f = || d.w(); let mut n = f(); if c() { let g = || { let h = || d.w() + f(); h() }; n += g(); }
+    if c() { let mut k = || d = Box::new(mk(701)); k(); if c() { k(); } } if c() { let m = move || d.w(); n + m() } else if c() { call(|| d.eaten()) } else { n } }
+fn dd<'a, T: Val + 'a>(b: Box<T>) -> i32 {
+    let d: Box<dyn Any_ + 'a> = Box::new(b); let e = Box::new(d); let f = || e.w(); let n = f(); if c() { return call(move || e.eaten()); } if c() { let d = *e; return n + (|| d.w())(); } n }
+fn dq<'a, T: Val + 'a>(b: Box<T>) -> i32 {
+    let mut q = Q { n: mk(702), o: if c() { b } else { Box::new(b) }, s: if c() { Box::new([mk(703), mk(704)]) } else { Box::new([]) } };
+    let f = || q.o.w() + q.s.len() as i32 + q.n.0; let n = f(); { let r = &q; let g = || r.o.w() + (|| r.s.len() as i32)(); say(g()); }
+    if c() { let mut g = || { for x in q.s.iter_mut() { *x = mk(705); } q.o = Box::new(mk(706)); }; g(); }
+    if c() { let g = move || q.o.w() + n; g() } else if c() { let g = || { let o = q.o; o.eaten() }; g() } else { n } }
+fn dt<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Two + 'a> = Box::new((mk(707), b)); let f = || d.two(); f() + d.two() }
+trait Two { fn two(&self) -> i32; }
+impl<T: Val> Two for (D, T) { fn two(&self) -> i32 { self.0.0 + self.1.v() } }
 '''
 BOXED = ['P', '(D, P)', 'G<D>']
 BOX = False
@@ -221,7 +235,7 @@ class Gen:
         return s.pick(o)
     def scalar(s, d):
         """An `i32` from temporaries."""
-        if BOX and s.p(.15): return 'dy(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
+        if BOX and s.p(.2): return s.pick(['dy', 'dc', 'dd', 'dq', 'dt']) + '(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
         t = s.pick(TYPES); k = s.r.random()
         if k < .3:
             l = s.places()
