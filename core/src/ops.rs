@@ -25,7 +25,7 @@ impl<'g> Fx<'g> {
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { let e = if let M(..) | L(..) = e.v() { self.temp(e) } else { e }; if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } else { self.push_arg(e); } }
-    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
+    fn push_ref(&mut self, e: E) { let v = self.addr_of(e); if self.incl { self.note_ref(v, REF, e.ty()); } let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
     /// A left operand must stay what it is while the right one is evaluated.
     #[cold]
     #[inline(never)]
@@ -125,6 +125,8 @@ impl<'g> Fx<'g> {
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
         if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
+        // The operands are borrowed as they stand, however far the comparison looks through them.
+        if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)
     }
@@ -138,7 +140,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
         // `[T; N]`, until core has impls for it.
-        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
+        if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
         let base = self.args.len();
         self.push_ref(l); self.push_ref(r);
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };

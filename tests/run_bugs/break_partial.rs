@@ -1,0 +1,25 @@
+// A `break` with a value out of the middle of the value that would go to the same place: what is made of that is dropped, not overwritten.
+#![allow(warnings)]
+struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn mk(n: i32) -> D { println!("m{n}"); D(n) } fn t() -> bool { true } fn id<T>(x: T) -> T { x } struct S { a: D, b: D } #[derive(Clone, Copy, Debug)] struct C { a: [u32; 4], b: u32 }
+fn cp(n: u32) -> [u32; 4] { [n; 4] }
+mod p0 { use super::*; pub fn main() { let x = 'b: { (mk(1), { if t() { break 'b (mk(2), mk(3)); } mk(4) }) }; println!("end"); } }
+mod p1 { use super::*; pub fn main() { let x = 'b: { (mk(1), { if t() { break 'b ({ if t() { break 'b (mk(5), mk(6)) } mk(2) }, mk(3)); } mk(4) }) }; println!("end"); } }
+mod p2 { use super::*; fn f() -> (D, D) { (mk(1), { if t() { return (mk(2), mk(3)); } mk(4) }) } pub fn main() { let x = f(); println!("end"); } }
+mod p3 { use super::*; pub fn main() { let x = loop { break (mk(1), { if t() { break (mk(2), mk(3)); } mk(4) }); }; println!("end"); } }
+mod p4 { use super::*; pub fn main() { let x = 'b: { S { a: mk(1), b: { if t() { break 'b S { b: mk(2), a: mk(3) }; } mk(4) } } }; println!("end"); } }
+mod p5 { use super::*; pub fn main() { let x = 'b: { [mk(1), { if t() { break 'b [mk(2), mk(3)]; } mk(4) }] }; println!("end"); } }
+mod p6 { use super::*; pub fn main() { let x = 'b: { let y = (mk(1), { if t() { break 'b (mk(2), mk(3)); } mk(4) }); println!("no"); y }; println!("end"); } }
+mod p7 { use super::*; pub fn main() { let x = 'b: { Some((mk(1), { if t() { break 'b None; } mk(4) })) }; println!("{} end", x.is_none()); } }
+mod p8 { use super::*; pub fn main() { let x = 'b: { Some((mk(1), { if t() { break 'b Some((mk(7), mk(8))); } mk(4) })) }; println!("{} end", x.is_none()); } }
+mod p9 { use super::*; pub fn main() { let x = ('b: { (mk(1), { if t() { break 'b (mk(2), mk(3)); } mk(4) }) }, mk(9)); println!("end"); } }
+mod p10 { use super::*; pub fn main() { let c = || 'b: { (mk(1), { if t() { return (mk(2), mk(3)); } mk(4) }) }; let x = c(); println!("end"); } }
+mod p11 { use super::*; pub fn main() { let mut x = (mk(8), mk(9)); x = 'b: { (mk(1), { if t() { break 'b (mk(2), mk(3)); } mk(4) }) }; println!("end"); } }
+mod p12 { use super::*; pub fn main() { let z = [7u32; 4]; let x = 'b: { C { a: cp(1), b: { let y = 3; if t() { break 'b C { b: y, a: cp(2) }; } 4 } } }; println!("{x:?}"); let x = 'b: { (cp(1), { let r = 5; if t() { break 'b (cp(r), z); } cp(3) }) }; println!("{x:?}"); } }
+mod p13 { use super::*; pub fn main() { let x = 'b: { (id(mk(1)), 'c: { if t() { break 'c ({ let (y, true) = (mk(5), false) else { break 'b (mk(2), S { a: mk(3), b: mk(4) }) }; S { a: y, b: mk(7) } }); } S { a: mk(8), b: mk(9) } }) }; println!("end"); } }
+mod p14 { use super::*; fn f(s: S) -> S { S { a: s.b, b: { if t() { return S { a: s.a, b: mk(3) }; } mk(4) } } } pub fn main() { let x = f(S { a: mk(1), b: mk(2) }); println!("end {} {}", x.a.0, x.b.0); } }
+mod p15 { use super::*; pub fn main() { let mut i = 0; let x = loop { i += 1; let k = (mk(i), { if i > 1 { break (mk(20), mk(30)); } mk(4) }); }; println!("end"); } }
+mod p16 { use super::*; struct G<T> { a: T, b: T } fn f<T>(a: T, b: T, c: T, d: T) -> G<T> { G { a, b: { if t() { return G { a: b, b: c }; } d } } } fn g<T>(a: T, b: T, c: T, d: T) -> (T, T) { (a, { if t() { return (b, c); } d }) } fn h<T>(a: T, b: T, c: T, d: T) -> [T; 2] { let x = 'q: { [a, { if t() { break 'q [b, c]; } d }] }; x } pub fn main() { let x = f(mk(1), mk(2), mk(3), mk(4)); let y = g(mk(5), mk(6), mk(7), mk(8)); let z = h(mk(9), mk(10), mk(11), mk(12)); println!("end"); } }
+mod p17 { use super::*; struct G<T> { a: T, b: D, c: T } fn f<T>(a: T, b: T, c: T, d: T, e: T) { let x = 'q: { G { a, b: mk(1), c: { if t() { break 'q G { c: b, a: c, b: mk(2) }; } d } } }; println!("in"); let x = 'q: { (x.a, mk(5), { if t() { break 'q (x.c, mk(6), e); } e }) }; println!("in"); } pub fn main() { f(mk(10), mk(20), mk(30), mk(40), mk(50)); println!("end"); } }
+mod p18 { use super::*; pub fn main() { let a = mk(50); let k = 'b: { let c = move || a.0; (c, { if t() { println!("x"); } mk(4) }) }; println!("{} end", k.0()); } }
+mod p19 { use super::*; async fn v() {} pub fn main() { let x = 'b: { ((mk(1), mk(2)), { if t() { break 'b ((mk(3), mk(4)), mk(5)); } mk(6) }) }; println!("in"); let x = 'b: { ((mk(1), { if t() { break 'b ((mk(3), mk(4)), mk(5)); } mk(2) }), mk(6)) }; println!("end"); } }
+fn main() { println!("0"); p0::main(); println!("1"); p1::main(); println!("2"); p2::main(); println!("3"); p3::main(); println!("4"); p4::main(); println!("5"); p5::main(); println!("6"); p6::main(); println!("7"); p7::main(); println!("8"); p8::main(); println!("9"); p9::main(); println!("10"); p10::main(); println!("11"); p11::main(); println!("12"); p12::main(); println!("13"); p13::main(); println!("14"); p14::main(); println!("15"); p15::main(); println!("16"); p16::main(); println!("17"); p17::main(); println!("18"); p18::main(); println!("19"); p19::main(); }

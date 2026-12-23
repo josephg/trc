@@ -1,0 +1,1 @@
+trait H {} impl<F, Fut> H for F where Fut: Send, F: FnOnce() -> Fut {} async fn fut() {} async fn h() { let a = &1 as *const i32; fut().await; let b = a; } fn need<X: H>(x: X) {} fn main() { need(h) }

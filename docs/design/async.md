@@ -69,6 +69,7 @@ only if the body is async; layouts and drop glue ask for the kind only within `T
 1. Blocks and `async fn`, `.await`, no drops; executors by hand in tests; three targets. 2. Drops, with a generator that cancels at each point and compares with rustc (dropfuzz).
 3. `Send`, layout, sizes, errors. 4. Traits, `dyn Future`, recursion. 5. Async closures. Needs `Future`, `Pin`, `Poll`, `Context`, `Waker` of aafbb.
 
-## As built (steps 1 to 3)
+## As built (steps 1 to 4)
+A trait's `async fn` has an associated type without a name, as `-> impl` has; its place is that of the parameters (`collect::rets`, `Fx::future_of`). The rest is what opaque.rs does for any `impl Trait` in the result of a trait's fn.
 coro.rs. `coroutine` reads the body, `suspend` writes an `.await`, `states` is the pass over the finished IR, `drop_coro` the drop glue (`FCORO`), `in_scope` and `scope_ends` note what `Send` and the layout need to know.
 Decided: a captured argument is the variable. Panics do not unwind yet, so there is no poisoned state (2); the number is kept free, and drop flags that only unwinding needs are not saved.
