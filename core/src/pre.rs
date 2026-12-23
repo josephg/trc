@@ -142,9 +142,9 @@ impl G {
         j
     }
     pub fn again_of(&self, i: u32) -> Option<u32> { if !self.old.some.load(Acquire) { return None; } self.old.again.lock().unwrap().0.get(&i).copied() }
-    /// Is instance `i` one of the library, whose code is in the image or could be?
+    /// Is instance `i` one of the library, whose code is in the image or could be? What stands for its allocator is of the program.
     #[inline]
-    pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.contains_key(&i)) }
+    pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.get(&i).is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0)) }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
     /// Instance `i` of the image being made has something for `mask`.
