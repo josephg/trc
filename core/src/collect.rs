@@ -1442,7 +1442,7 @@ fn intrinsics(g: &G) {
     for f in l {
         let x = g.fns.at(f as usize);
         // One of the real core with a body has another here only where that is for run time alone, as `type_id_eq`.
-        if x.body != 0 { if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
+        if x.body != 0 { if g.in_core(x.module) && g.name(x.name) == "const_eval_select" { x.intr = intr::CHOOSE; } if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
         if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
             let n = g.name(x.name);

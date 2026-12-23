@@ -98,7 +98,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let state = n * 8 + ndyn * 16 + vars.len() * 8;
     let ptrs = state + pan.is_some() as usize * 8;
     let around = entry + 48 + parts.len() * 24;
-    let own_n = around + if full { AROUND } else { 0 };
+    let own_n = around + if tries || full { AROUND } else { 0 };
     let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: own_n + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(p.extra + own_n, c.align), p.text + a(ptrs, c.align));

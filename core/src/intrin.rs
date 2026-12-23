@@ -21,6 +21,30 @@ pub fn fold_ror(v: i64, n: i64, k: u8) -> i64 { if k & 3 == 3 { (v as u64).rotat
 const RELAXED: u32 = 0; const ACQUIRE: u32 = 2; const SEQ_CST: u32 = 4;
 
 impl Fx<'_> {
+    /// `const_eval_select(args, a, b)`: a call of `b`, or of `a` in a constant (`CHOICE`), without the two calls and the tuple between. `None`: the long way.
+    fn choice(&mut self, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        let g = self.g;
+        let [a, f, h] = [0, 1, 2].map(|i| self.sh(self.ltl[(gv + i) as usize]));
+        if self.dead || (a | f | h) & LOCAL != 0 || g.hasp(a) || g.hasc(a) || self.nd(a) { return None; }
+        let (Tk::FnDef(f, fa), Tk::FnDef(h, ha)) = (g.tys[(f & BASE) as usize], g.tys[(h & BASE) as usize]) else { return None };
+        let (s, n) = match g.tys[(a & BASE) as usize] { Tk::Tuple(s, n) => (s, n), _ if g.is_unit(a) => (0, 0), _ => return None };
+        let plain = |f: u32| { let f = &g.fns[f as usize]; !f.cabi && !f.vari && !f.unsaf && f.tr == 0 && f.intr == 0 && f.opaques == 0 };
+        if mods(a) != 0 || !plain(f) || !plain(h) { return None; }
+        // The tuple is in memory, and so are the fn items, which have no size.
+        let some = !g.is_unit(a);
+        if self.args.len() != base + 2 + some as usize || self.args[base..].iter().any(|x| x.1 < ARGT) { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        let p = self.args[base].0;
+        self.args.truncate(base);
+        if some {
+            for i in 0..n { let t = g.tylist[(s + i) as usize]; let e = E::new(t, L(p, g.field_off(a, i) as u32)); match self.cls(t) { Cls::Unit => {} Cls::Agg => { let q = self.addr(p, g.field_off(a, i) as u32); self.push_mem(q, t); } _ => { let e = self.rv(e); self.push_arg(e); } } }
+        }
+        let c = self.b.gcalls.len() as u32;
+        for (f, a) in [(h, ha), (f, fa)] { let l = g.tuple_of(a); self.b.gcalls.push((f, self.b.gargs.len() as u32, l.len() as u32)); self.b.gargs.extend(l); }
+        let e = self.emit_call(GENF | c, ret, base, ND, CHOICE);
+        if g.loud && g.fns[h as usize].track { let i = self.last_call; self.tell_at(i, pn::CALL); }
+        Some(e)
+    }
     /// `panic::Location` of the expression that is being compiled.
     /// `None`: call its body.
     #[cold]
@@ -35,6 +59,7 @@ impl Fx<'_> {
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
+            intr::CHOOSE => return self.choice(ret, base, gv),
             intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
         }
@@ -44,6 +69,8 @@ impl Fx<'_> {
         }
         if fun.intr == intr::OTHER { return None; }
         // What the program is made with, also in the library. Assertions for debugging are always on.
+        // The own code of a real crate is without these checks, as that of rustc's std is, but what a program calls of its generic fns has them if it wants to: see `pre::LAX`.
+        if fun.intr == intr::UB && (crate::inside() || self.g.in_lib(self.module) && self.g.asking()) { self.b.lib |= crate::pre::ASKS; let r = self.raw(op::SIZEOF, 0, t::U8, intr::UB as u32, 0); return Some(E::new(ret, S(r))); }
         if matches!(fun.intr, intr::OFLOW | intr::UB) { self.b.lib |= crate::pre::DEPENDS; let v = self.imm(if fun.intr == intr::UB { self.g.ub } else { self.cmode || !self.g.opt.has(crate::opt::WRAP) } as i64); return Some(E::new(ret, S(v))); }
         if (intr::WADD..=intr::READ).contains(&fun.intr) { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.

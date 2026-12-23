@@ -108,11 +108,11 @@ struct Alias { t: u32, slot: u32, next: u32 }
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: [Vec<(u32, Ty, usize, (u32, u32))>; 2], /** See `pre::quiet`. */ quiet: usize, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0, (0, 0)); 4096], vec![]], quiet: 0, volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -147,11 +147,11 @@ impl Inl {
     fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
-        let e = self.seen[c];
+        let e = self.seen[self.quiet][c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { match e.2 { 1 => if e.3 >= self.s.rank { return None; }, 2 => return None, p => return Some(unsafe { &*(p as *const Kept) }).filter(|k| k.rank < self.s.rank) } }
         match self.callee1(f, t) {
-            Err(rank) => { self.seen[c] = (f, t, 1, rank); None }
-            Ok(r) => { self.seen[c] = (f, t, r, (0, 0)); if r == 2 { None } else { Some(unsafe { &*(r as *const Kept) }) } }
+            Err(rank) => { self.seen[self.quiet][c] = (f, t, 1, rank); None }
+            Ok(r) => { self.seen[self.quiet][c] = (f, t, r, (0, 0)); if r == 2 { None } else { Some(unsafe { &*(r as *const Kept) }) } }
         }
     }
     /// As `seen` has it; an error is the place in the order of one that comes later.
@@ -161,7 +161,7 @@ impl Inl {
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() { return Ok(2); }
         let rank = self.rank(f, k);
         if rank >= self.s.rank { return Err(rank); }
-        let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
+        let slot: &'static AtomicUsize = self.g.done[self.quiet].maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
         loop { match slot.load(Acquire) {
             0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
                 struct Fail(&'static AtomicUsize);
@@ -187,7 +187,8 @@ impl Inl {
         } }
     }
     /// The body for code of its own, where a call of it is left.
-    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.s.rank = (u32::MAX, 0); self.nest = 0; self.callee(f, t) }
+    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(); self.callee(f, t) }
+    fn start(&mut self) { self.s.rank = (u32::MAX, 0); self.nest = 0; self.quiet = crate::pre::quiet() as usize; if self.seen[self.quiet].is_empty() { self.seen[self.quiet] = vec![(0, 0, 0, (0, 0)); 4096]; } }
 
     // ------------------------------------------------------------ making instructions
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
@@ -1160,7 +1161,7 @@ impl Inl {
     /// Makes code of `b` better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || busy(self.g, b) { return None; }
-        self.s.rank = (u32::MAX, 0); self.nest = 0;
+        self.start();
         if !self.worth(b) { return None; }
         self.run(b);
         if self.s.took == 0 && !self.s.split && !self.s.known { return None; }
@@ -1184,7 +1185,7 @@ impl Inl {
         }
         let o = &mut s.out;
         o.clear();
-        (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & crate::pre::DEPENDS);
+        (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS));
         o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
         o.ret = if b.ret == NONE { NONE } else { word(g, res(g, b.ltres, b.ret)) };
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });

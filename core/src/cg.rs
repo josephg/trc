@@ -194,6 +194,7 @@ pub struct Cg<I> {
     pub live_lazy: Vec<u32>,
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
+    /** See `pre::quiet`. */ quiet: bool,
     pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
     pub busy: u64, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
@@ -204,7 +205,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
@@ -213,7 +214,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn sites(&self) -> &Sites { &self.sites }
     fn unw(&self) -> &Unw { &self.unw }
     fn stats(&self) -> &Stats { &self.stats }
-    fn depth(&mut self, d: u32) { self.depth = d; }
+    fn depth(&mut self, d: u32) {
+        self.depth = d;
+        // Then a fn may mean another instance: see `pre::LAX`.
+        let q = crate::pre::quiet(); if q != self.quiet { self.quiet = q; self.icache.fill((0, 0, 0)); }
+    }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.cap { fail(0, "program too large"); }
@@ -844,7 +849,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
         let e = self.icache[c];
         if e.2 != 0 && (e.0, e.1) == (f, t) { return e.2 - 1; }
-        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].vari { g.plain_fn(f) } else if g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
+        let r = if f & CLOF != 0 { RINST | g.instance(f, t, self.depth + 1) } else if g.fns[f as usize].vari || g.fns[f as usize].np == 0 { g.plain_fn(f) } else if g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, t) { RVIRT | g.slot_of(f, t) } else { match g.resolve(f, t, self.depth + 1) { Ok(f) => g.plain_fn(f), Err(i) => RINST | i } } } else { RINST | g.instance(f, t, self.depth + 1) };
         self.icache[c] = (f, t, r + 1);
         r
     }

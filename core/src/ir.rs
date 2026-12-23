@@ -91,7 +91,7 @@ pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, p
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
 /// There too: the callee is a certain `extern "C"` fn. `NARGS`: the number itself.
-pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = CCALL - 1;
+pub const CCALL: u32 = 1 << 30; /** A constant calls the next one of `gcalls` instead, see `Fx::choice`. */ pub const CHOICE: u32 = 1 << 29; pub const NARGS: u32 = CHOICE - 1;
 pub const TUPLE: u32 = u32::MAX;
 /// `CALL`: the callee is generic, see `Body::gcalls`.
 pub const GENF: u32 = 1 << 29;

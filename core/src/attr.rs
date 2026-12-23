@@ -128,6 +128,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
+        "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
         "track_caller" => *r |= TRACK,
         "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
