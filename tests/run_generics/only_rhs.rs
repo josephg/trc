@@ -1,7 +1,8 @@
 // The right side of an operator is coerced if there is one impl for the left side.
 use std::ops::*;
-extern "C" { fn printf(f: *const u8, ...) -> i32; }
-fn n(x: i64) { unsafe { printf(b"%lld\n\0".as_ptr(), x); } }
+extern "C" { fn putchar(c: i32) -> i32; }
+fn d(x: i64) { if x > 9 { d(x / 10); } unsafe { putchar(48 + (x % 10) as i32); } }
+fn n(x: i64) { d(x); unsafe { putchar(10); } }
 struct V { a: [i64; 4], n: usize }
 impl Deref for V { type Target = [i64]; fn deref(&self) -> &[i64] { &self.a } }
 impl DerefMut for V { fn deref_mut(&mut self) -> &mut [i64] { &mut self.a } }
