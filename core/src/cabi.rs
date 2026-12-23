@@ -101,7 +101,7 @@ pub fn sig_of(g: &G, f: u32, args: &[Ty]) -> (Vec<Ty>, Ty) { let f = &g.fns[f as
 /// The same for the fn `c` of a call in `b`.
 #[inline(never)]
 pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
-    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); if g.fns[c as usize].body == 0 && !g.in_core(g.fns[c as usize].module) { no_soft(g, 0, &p, r); } return (p, r, NONE); }
+    if c & GENF == 0 { let (p, r) = sig_of(g, c, &[]); let x = &g.fns[c as usize]; if x.body == 0 && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") { no_soft(g, 0, &p, r); } return (p, r, NONE); }
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
     let l = if n == TUPLE { g.tuple_of(res(g, b.ltres, s)) } else { &b.gargs[s as usize..(s + n) as usize] };
     // For a variadic fn they are the types of what is behind its parameters.

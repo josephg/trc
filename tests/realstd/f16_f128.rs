@@ -13,7 +13,7 @@ fn many(a: f16, b: f128, c: u8, d: f128, e: f16, f: f64, g: f128, i: f16) -> (f1
 fn kind(x: f16) -> u32 { match x { 0.0 => 0, 1.0..=2.0 => 1, f16::INFINITY => 2, ..-1.0 => 3, _ => 4 } } fn kindq(x: f128) -> u32 { match x { 0.0 => 0, 1.0..=2.0 => 1, f128::INFINITY => 2, ..-1.0 => 3, PI => 5, _ => 4 } }
 // rustc takes the routines for `long double` of macOS for these, and those are for 64 bits.
 fn rem(a: f128, b: f128) -> String { if cfg!(target_vendor = "apple") { String::new() } else { q(a % b) } }
-extern "C" fn c(a: f128, b: f16) -> f128 { a * b as f128 }
+fn c(a: f128, b: f16) -> f128 { a * b as f128 }
 fn main() {
     println!("{} {} {} {}", size_of::<f16>(), align_of::<f128>(), size_of::<P>(), size_of::<Option<f128>>());
     println!("{} {} {} {LESS} {} {}", q(PI), q(THIRD), h(H), q(SUM), q(f128::EPSILON)); let k = CASTS; println!("{} {} {} {} {} {}", k.0, k.1, k.2, k.3, h(k.4), q(k.5));
