@@ -107,8 +107,7 @@ fn source(given: Option<&str>) -> Result<PathBuf, String> {
 const NAME: &str = "derust-std-";
 /// Path of the image of std, on which programs stand; makes it and those below it if they are not there. Other compilers may ask for it at the same time.
 pub fn image(target: &'static Target, src: Option<&str>) -> Result<String, String> {
-    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    extern "C" { fn geteuid() -> u32; fn flock(f: i32, how: i32) -> i32; }
+    use std::{io::Write, os::{fd::AsRawFd, unix::fs::MetadataExt}};
     if !PATCH.lines().any(|l| l.strip_prefix("? ").is_some_and(|l| l.split(' ').any(|t| t == target.name))) { return Err(format!("`--std real` is not supported for {}", target.name)); }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (name, own) = (format!("{NAME}{:016x}-{}", crate::image::ID, target.name), exe.parent().map(|p| p.to_path_buf()).unwrap_or_default());
@@ -120,10 +119,12 @@ pub fn image(target: &'static Target, src: Option<&str>) -> Result<String, Strin
         let last = d.join("libstd");
         let done = || last.exists().then(|| last.to_string_lossy().into_owned());
         if mine() { if let Some(p) = done() { return Ok(p); } } else if let Err(e) = std::fs::create_dir(&d) { if !mine() { why = format!("cannot write to `{}`: {e}", dir.display()); continue; } }
-        let lock = match std::fs::File::create(d.join("lock")) { Ok(f) => f, Err(e) => { why = format!("cannot write to `{}`: {e}", d.display()); continue; } };
+        let mut lock = match std::fs::File::options().create(true).append(true).open(d.join("lock")) { Ok(f) => f, Err(e) => { why = format!("cannot write to `{}`: {e}", d.display()); continue; } };
         // 2: alone, 4: do not wait.
         if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 { eprintln!("derust: waiting for another compiler that makes the images of std"); unsafe { flock(lock.as_raw_fd(), 2); } }
         if let Some(p) = done() { return Ok(p); }
+        // Makes it new, too: `old` looks at its time.
+        lock.set_len(0).and_then(|_| lock.write_all(MARK)).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
         make(&exe, target, &source(src)?, &d)?;
         if dir == own { old(&own, target, &name); }
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
@@ -153,14 +154,31 @@ fn make(exe: &Path, target: &Target, src: &Path, d: &Path) -> Result<(), String>
     }
     Ok(())
 }
-/// Takes away the images that other builds of this compiler have made next to it, a day ago or more: 100 MB each.
+/// Takes away the images that other builds of this compiler have made next to it, a day ago or more: 100 MB each. Only a directory of ours with nothing in it but what we
+/// have made: its `lock` says so, and images begin as such. Links are not followed; if anything else is there, all stays.
 fn old(dir: &Path, target: &Target, name: &str) {
+    use std::{io::Read, os::unix::fs::MetadataExt};
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    // `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
+    let image = |n: &str| n.strip_prefix("lib").is_some_and(|n| { let (n, r) = n.split_once('.').unwrap_or((n, "0-0")); CRATES.iter().any(|c| c.0 == n) && r.split_once('-').is_some_and(|(a, b)| digits(a) && digits(b)) });
+    let begins = |p: &Path, with: &[u8]| { let mut b = vec![0; with.len()]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name(); let Some(n) = n.to_str() else { continue };
         let hex = n.strip_prefix(NAME).and_then(|r| r.strip_suffix(target.name)?.strip_suffix('-')).is_some_and(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()));
-        let day = e.path().join("lock").metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 24 * 3600);
-        if !hex || !day || n == name || !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }
-        for f in CRATES.iter().map(|c| format!("lib{}", c.0)).chain(["lock".into()]) { let _ = std::fs::remove_file(e.path().join(f)); }
-        let _ = std::fs::remove_dir(e.path());
+        let d = e.path();
+        let Ok(m) = std::fs::symlink_metadata(&d) else { continue };
+        let Ok(l) = std::fs::symlink_metadata(d.join("lock")) else { continue };
+        let day = l.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 24 * 3600);
+        if !hex || n == name || !m.is_dir() || m.uid() != unsafe { geteuid() } || !l.is_file() || !day || !begins(&d.join("lock"), MARK) { continue; }
+        let Ok(all) = std::fs::read_dir(&d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else { continue };
+        let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || image(n) && begins(&f.path(), &crate::image::MAGIC.to_le_bytes()));
+        if !all.iter().all(ours) { continue; }
+        // The mark goes last.
+        for f in all.iter().filter(|f| f.file_name() != "lock") { let _ = std::fs::remove_file(f.path()); }
+        let _ = std::fs::remove_file(d.join("lock"));
+        let _ = std::fs::remove_dir(&d);
     }
 }
+extern "C" { fn geteuid() -> u32; fn flock(f: i32, how: i32) -> i32; }
+/// What `lock` begins with.
+const MARK: &[u8] = b"images of the library of Rust, made by derust\n";

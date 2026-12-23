@@ -92,10 +92,6 @@ def whole(m, f):
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
     return f.docs(p), q, ''
-def sizes(m, f):
-    """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
-    b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
-    return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 ASYNC = """use crate::future::Future; use crate::marker::Tuple;
 #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
 #[lang = "async_fn_mut"] pub trait AsyncFnMut<Args: Tuple>: AsyncFnOnce<Args> + FnMut<Args> {}
@@ -107,7 +103,6 @@ impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/raw.rs') else whole(m, f)),
-    ('`PointeeSized` and `MetaSized` in bounds: `?Sized`', r'(?:(?<=[^:]:)|(?<=\+))\s*(?P<x>(?:marker::)?(?:PointeeSized|MetaSized)\b)', sizes),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
