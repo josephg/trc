@@ -608,16 +608,16 @@ impl Fx<'_> {
         let x = self.inst(x, gv);
         Some(self.sh(x))
     }
-    /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
+    /// A method called `name`, inherent if `own` and else of a trait, whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
     #[cold]
     #[inline(never)]
-    pub(super) fn odd_method(&mut self, c: Ty, adj: u32, name: u32, nt: u32) -> Option<(usize, Ty)> {
+    pub(super) fn odd_method(&mut self, c: Ty, adj: u32, name: u32, nt: u32, own: bool) -> Option<(usize, Ty)> {
         let g = self.g;
         let want = if adj == 0 { c } else { self.ptr_to(c, adj) };
         // What `Self` may be: whatever `c` is around.
         let mut l = vec![c];
         while let Some(t) = self.within_ptr(*l.last().unwrap()) { l.push(t); }
-        for own in [true, false] { for &x in &l {
+        for &x in &l {
             if self.is_var(x) { continue; }
             let mut hit = None;
             if own {
@@ -638,7 +638,7 @@ impl Fx<'_> {
                 }
             }
             if let Some(f) = hit { let y = &g.fns[f]; if y.has_self && g.odd_self(y) && (!own || self.takes(y, want, x)) { return Some((f, x)); } }
-        } }
+        }
         None
     }
     /// What a pointer, or a struct around one, points to.
