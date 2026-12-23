@@ -62,6 +62,14 @@ impl Fx<'_> {
             intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
             intr::CHOOSE => return self.choice(ret, base, gv),
+            // Two scalars that are one fat pointer.
+            intr::PAIR | intr::META => {
+                let (meta, &[(p, t0), (n, t1)]) = (fun.intr == intr::META, &self.args[base..]) else { return None };
+                if self.dead || t0 >= ARGT || t1 >= ARGT || self.cls(ret) != (if meta { Cls::Scalar } else { Cls::Fat }) { return None; }
+                self.args.truncate(base);
+                self.hz(p, t0); self.hz(n, t1);
+                return Some(E::new(ret, if meta { S(n) } else { F(p, n) }));
+            }
             intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
         }
