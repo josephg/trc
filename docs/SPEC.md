@@ -575,7 +575,7 @@ Each has a name and can be switched alone.
 |---|---|
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name |
-| `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
+| `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. On by default, **also with `-O`** (unlike rustc). As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
 
 | Name | Without `-O` | What it does |
 |---|---|---|

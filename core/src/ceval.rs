@@ -745,9 +745,10 @@ impl Vm<'_> {
         let mut pc = 0;
         let r = loop {
             if pc == b.insts.len() { break [Cv::default(); 2]; }
-            let i = b.insts[pc];
+            let mut i = b.insts[pc];
             if self.depth == 0 { self.at = pc as u32; }
             let ty = rt(i.ty);
+            if b.wrap && kd(ty) & FL == 0 { i.op = crate::cg::wraps(i.op); }
             match i.op {
                 op::MUL..=op::GE => {
                     let (x, y) = (val!(i.a), val!(i.b));
@@ -765,6 +766,7 @@ impl Vm<'_> {
                             _ => None,
                         };
                         if let Some(v) = r { tmp[pc] = Cv { v, obj: 0, un: 0 }; pc += 1; continue; } if y.obj != 0 || y.v != 0 || i.op != op::OR && i.op != op::WADD { self.bad("pointers cannot be compared or computed with in constants"); } tmp[pc] = x; pc += 1; continue; }
+                    let y = if b.wrap && matches!(i.op, op::SHL | op::SHR) { Cv { v: y.v & ((8 << (kd(ty) & 3)) - 1), ..y } } else { y };
                     tmp[pc] = Cv { v: fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.fails()), obj: 0, un: 0 } }
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv { v: num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1), obj: 0, un: 0 },
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),

@@ -609,6 +609,12 @@ impl Fx<'_> {
             s.expr(ret, d)
         })
     }
+    /// Has the closure at `tk`, in the library, no `#[rustc_inherit_overflow_checks]`?
+    #[cold]
+    fn unmarked_closure(&self, tk: u32) -> bool {
+        let g = self.g;
+        !(g.tok(tk - 1) & 63 == k::RB && g.tok(tk - 2) & 63 == k::IDENT && g.name(g.tok(tk - 2) >> 6) == "rustc_inherit_overflow_checks")
+    }
     /// A closure whose body `f` compiles, given the places of the parameters.
     pub(super) fn closure_with(&mut self, tk: u32, mv: bool, tys: &[Ty], ret: Ty, dst: Dst, f: impl FnOnce(&mut Self, &[V]) -> E) -> E {
         use std::mem::{replace, take};
@@ -627,7 +633,7 @@ impl Fx<'_> {
         let old_coro = if coro { None } else { Some(replace(&mut self.coro, NO_CORO)) };
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if self.bdr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
-        self.b.ret = ret;
+        self.b.ret = ret; self.b.wrap = outer.wrap && self.unmarked_closure(tk);
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
         let mut vals = Vec::with_capacity(tys.len());
         for &ty in tys {

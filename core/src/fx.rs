@@ -5782,6 +5782,14 @@ impl<'g> Fx<'g> {
             self.p += 1;
         }
     }
+    /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made with. Those of its fns and closures that have
+    /// `#[rustc_inherit_overflow_checks]`, such as `pow` and `+` as a method, do as the program does. Is it missing before the item whose name is before `q`?
+    #[cold]
+    pub(super) fn unmarked(&self, q: u32) -> bool {
+        let Some(n) = self.g.syms.find("rustc_inherit_overflow_checks") else { return true };
+        let mut q = q - 1;
+        loop { q -= 1; match self.g.tok(q) & 63 { k::SEMI | k::LC | k::RC => return true, k::IDENT if self.g.tok(q) >> 6 == n => return false, _ => {} } }
+    }
     fn func1(&mut self, f: usize) {
         self.reset();
         self.late.clear(); self.fast = crate::load::X0;
@@ -5802,7 +5810,7 @@ impl<'g> Fx<'g> {
         (self.inner, self.kctx) = (fun.inner, fun.konst);
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); }
-        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track;
+        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if g.in_core(fun.module) { self.b.wrap = self.unmarked(fun.sig); }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
         if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { self.start(); } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }

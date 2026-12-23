@@ -451,7 +451,7 @@ impl Emit for Cg<X64> {
         }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.wrap || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
