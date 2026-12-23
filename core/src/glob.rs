@@ -388,6 +388,8 @@ pub struct G {
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
     pub has_externs: Phase<bool>,
+    /// Edition 2015, in which `use a::b` and `::a::b` start at the root: is this crate of it, and is any crate?
+    pub e15: Phase<(bool, bool)>,
     /// If the crate is read from an image and not from files: their text.
     pub given: Option<std::collections::HashMap<String, &'static [u8]>>,
 }
@@ -720,6 +722,8 @@ impl G {
     /// Skips the name of an ABI. Is it C's? Else it is that of all fns.
     pub fn abi(&self, p: u32) -> (u32, bool) {
         let t = self.tok(p);
+        // `$abi:literal`, `$abi:expr`.
+        if t & 63 == k::NTO && self.tok(p + 1) & 63 == k::STR && t >> 6 == 2 { return (p + 3, self.abi(p + 1).1); }
         if t & 63 != k::STR { return (p, true); }
         let s = str_bytes(self.lit(t >> 6), 0);
         let (s, un) = match s.strip_suffix(b"-unwind") { Some(s) => (s, true), _ => (&s[..], false) };
@@ -1017,11 +1021,11 @@ impl G {
     }
     /// Does parameter `i` occur in `t`?
     pub fn occurs(&self, t: Ty, i: u32) -> bool {
-        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, n) => self.occurs(e, i) || n >= LEN && self.occurs(n & !LEN, i), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) => self.occurs(e, i), Tk::Proj(..) => false, Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
+        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => i == j, Tk::Array(e, n) => self.occurs(e, i) || n >= LEN && self.occurs(n & !LEN, i), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) => self.occurs(e, i), Tk::Proj(..) => false, Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.occurs(*e, i)), _ => false }
     }
     /// Does a parameter for which `f` holds occur in `t`, also in associated types?
     fn mentions(&self, t: Ty, f: &dyn Fn(u32) -> bool) -> bool {
-        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
+        self.hasp(t) && match self.tys[(t & BASE) as usize] { Tk::Param(j) => f(j), Tk::Array(e, n) => self.mentions(e, f) || n >= LEN && self.mentions(n & !LEN, f), Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::Dyn(_, e) | Tk::Proj(_, e) => self.mentions(e, f), Tk::Tuple(a, n) | Tk::App(_, a, n) => self.tylist.slice(a as usize, n as usize).iter().any(|e| self.mentions(*e, f)), _ => false }
     }
     /// Is every parameter of an impl settled by its header `args`, or by what its bounds say about those that are?
     pub fn settled(&self, args: Ty, np: u32, l: &[Bound]) -> bool {
@@ -1762,6 +1766,16 @@ impl G {
     pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r, _ => self.outside(m, sym) } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
+    /// The root of the crate of module `m` if that is of edition 2015.
+    #[inline]
+    pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }
+    #[cold]
+    fn root15_(&self, m: u32) -> Option<u32> { let r = self.crate_of(m); self.crates.iter().any(|c| c.root == r && c.edition == "2015").then_some(r) }
+    /// What `::sym` is in module `m`, in namespace `ns`.
+    pub fn colons(&self, m: u32, sym: u32, ns: usize) -> Def { match self.root15(m).map_or(0, |r| self.lookup(r, sym, ns)) { 0 if ns == 0 => self.outside(m, sym), x => x } }
+    /// The edition of the crate with the token `q`; that of our core for the macros that are built in.
+    #[cold]
+    pub fn edition(&self, q: u32) -> &str { self.crates.iter().rev().find(|c| q >= if q >= crate::load::X0 { c.xtok } else { c.tok }).map_or("2021", |c| &c.edition) }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool { crate::mac::dollar(t) && self.names.get(0, t >> 6).ty == mkdef(d::MOD, *self.root) }
     /// The root of the crate that module `m` is in.

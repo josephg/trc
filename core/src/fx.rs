@@ -2349,6 +2349,10 @@ impl<'g> Fx<'g> {
         if self.incl { self.trim(m.n); }
         self.p = m.p;
     }
+    /// The start of a range was made in the place of the range: once more, on its own.
+    #[cold]
+    #[inline(never)]
+    fn start_again(&mut self, m: &Mark) -> E { self.rewind(m); self.binary(1, NONE, ND) }
     /// Full expression, including assignment.
     #[inline]
     pub fn expr(&mut self, want: Ty, dst: Dst) -> E { if self.dr { self.expr1::<true>(want, dst) } else { self.expr1::<false>(want, dst) } }
@@ -2358,7 +2362,7 @@ impl<'g> Fx<'g> {
         let d0 = if DR { (self.due(), self.recs(), self.b.ndrops) } else { (0, 0, 0) };
         let mut e = self.binary1::<DR>(1, want, dst);
         let t = self.t();
-        if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ { if (t == k::DOT2 || t == k::DOT2EQ) && self.on() { self.range_from(&mut e, want); } return e; }
+        if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ { if (t == k::DOT2 || t == k::DOT2EQ) && self.on() { if matches!(e.v(), Done) { let m = Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 }; e = self.start_again(&m); } self.range_from(&mut e, want); } return e; }
         // Assignment. The right side is evaluated before the place, so if parsing the place emitted
         // code, drop that code and parse the place again afterwards.
         if !matches!(e.v(), Var(_) | L(..) | F(..) | Unit) || matches!(e.v(), Unit) && (matches!(self.lk_any(e.ty()), Lt::FnDef(..)) || self.g.tok(self.p - 1) & 63 == k::RP && !matches!(self.g.tok(p0) & 63, k::LP | k::STAR)) { self.err("invalid left-hand side of assignment"); }
@@ -3282,8 +3286,8 @@ impl<'g> Fx<'g> {
     #[cold]
     fn crate_path(&mut self, start: u32) -> P {
         let sym = self.ident();
-        let cur = self.g.outside(self.module, sym);
-        if self.t() != k::PATH { return P::Def(cur, 0); }
+        let cur = self.g.colons(self.module, sym, 0);
+        if self.t() != k::PATH { return P::Def(cur, self.g.colons(self.module, sym, 1)); }
         self.segments(start, sym, cur)
     }
     /// `Self` as the constructor of tuple struct `a`, which is not of this module.
@@ -3395,7 +3399,7 @@ impl<'g> Fx<'g> {
         let t = self.t();
         if t == k::SHREQ && !self.half { self.half = true; return; }
         if self.eqp != self.p && (t == k::GE || t == k::SHREQ) { self.half = false; self.eqp = self.p; return; }
-        self.err("expected `>`")
+        self.err(if t == k::PLUS { "expected a path on the left-hand side of `+`" } else { "expected `>`" })
     }
     /// `<.. as b>::sym`, a type.
     fn item_ty(&mut self, b: Bound, sym: u32, tk: u32) -> Ty {
@@ -4117,6 +4121,7 @@ impl<'g> Fx<'g> {
     fn let_cond(&mut self) -> u32 {
         let pat = self.p;
         self.skip_to(k::EQ);
+        let eq = self.p;
         self.p += 1;
         // Not `&&` and what binds less.
         let e = match if self.refs(pat, self.p) { self.held_all(k::LC) } else { None } { Some(e) => e, _ => self.binary(3, NONE, ND) };
@@ -4130,6 +4135,7 @@ impl<'g> Fx<'g> {
         self.d.top = true;
         let k0 = self.pn.len();
         self.pattern(e, 0, f);
+        if self.p != eq { self.err("expected `=`"); }
         self.pn.truncate(k0);
         self.matched(b0);
         self.p = end;
@@ -4144,12 +4150,17 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn let_chain_on(&mut self, start: u32, guard: bool, m: usize, mut l: Vec<(u32, usize)>) -> u32 {
         if self.t() == k::ANDAND {
-            if !guard && !self.g.since2024() { let mut q = start; if self.g.tok(q) != kw(s::LET) { q = self.p; while self.g.tok(q) != kw(s::LET) { q += 1; } } fail(q, "let chains are only allowed in Rust 2024 or later"); }
+            if !guard {
+                // The `if` and each `let` must be written in 2024: macros of other crates may give some of them.
+                let old = |q: u32| self.g.edition_of(q) < "2024";
+                let first = (start..).find(|q| self.g.tok(*q) == kw(s::LET)).unwrap();
+                if old(start - 1) || old(first) { fail(first, "let chains are only allowed in Rust 2024 or later"); }
+            }
             let mut q = start; while q < self.p { let t = self.g.tok(q); if t == k::OROR { fail(q, "`||` operators are not supported in let chain conditions"); } q += if matches!(t & 63, k::LP | k::LB | k::LC | k::NTO) { t >> 6 } else { 0 } + 1; }
         }
         let div = self.div;
         while self.eat(k::ANDAND) {
-            if self.eat(kw(s::LET)) { let f = self.let_cond(); l.push((f, self.d.scr)); } else {
+            if self.eat(kw(s::LET)) { if !guard && self.g.edition_of(self.p - 1) < "2024" { fail(self.p - 1, "let chains are only allowed in Rust 2024 or later"); } let f = self.let_cond(); l.push((f, self.d.scr)); } else {
                 let n = self.due(); self.d.tail = n as u32;
                 let mut e = self.binary(3, t::BOOL, ND);
                 if self.due() > n { e = self.rv(e); self.leave(n); }
@@ -4519,7 +4530,9 @@ impl<'g> Fx<'g> {
         let from = if self.macs { self.range_in() } else { vec![] };
         let a = self.binary(1, NONE, ND);
         let a = self.given(a);
-        let a = self.rv(a);
+        let mut a = self.rv(a);
+        // `1.. {`: no end.
+        if self.on() && self.t() == k::DOT2 && (self.peek(1) & 63 == k::LC || close > 0 && self.peek(1) == k::RP) { self.range_from(&mut a, NONE); }
         if self.on() && self.t() != k::DOT2 && self.t() != k::DOT2EQ { self.range_out(from); for _ in 0..close { self.want(k::RP, "`)`"); } self.nostruct = ns; return self.for_iter(label, pat, a, pat); }
         let i = self.newlocal(a.ty(), 0);
         if self.is_open(a.ty()) || self.wide(a.ty()) { self.b.locals[i as usize].flags |= MEM; self.put(Dst { p: mk(ADDR, i), off: 0 }, a); } else { let av = self.s(a); self.set(i, av); }
@@ -4877,10 +4890,13 @@ impl<'g> Fx<'g> {
         if self.nolazy { self.deferred = true; return t::UNIT; }
         if al.state == 1 { fail(al.tok, "cycle in type alias"); }
         al.state = 1;
+        // It may be inside of a `>>`.
+        let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), std::mem::take(&mut self.psc));
         (self.module, self.holes, self.inbody) = (al.module, false, false);
         let ty = self.read_alias(a);
         (self.p, self.module, self.self_ty, self.holes, self.inbody, (self.own, self.trown, self.kb, self.pl, self.wh), self.psc) = save;
+        (self.half, self.halfo, self.eqp) = half;
         al.ty = ty; al.state = 2;
         self.see_ty(ty, self.p - 1);
         ty
@@ -4966,6 +4982,7 @@ impl<'g> Fx<'g> {
             k::KW if t == kw(s::DYN) => self.dyn_ty(false),
             k::KW if matches!(t >> 6, s::FN | s::FOR | s::UNSAFE | s::EXTERN) => {
                 self.for_lifetimes();
+                if t == kw(s::FOR) && !matches!(self.t(), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)) { return self.bare_dyn(start); }
                 let u = self.eat(kw(s::UNSAFE));
                 let mut c = self.eat(kw(s::EXTERN)); if c { (self.p, c) = self.g.abi(self.p); }
                 self.want(kw(s::FN), "`fn`");
@@ -4997,6 +5014,7 @@ impl<'g> Fx<'g> {
                 }
                 let cur = self.tpath(t);
                 if self.t() == k::BANG && self.g.tok(self.p - 1) & 63 == k::MACID { self.p = start; return self.mac_ty(); }
+                if dk(cur) == d::TRAIT { return self.bare_dyn(start); }
                 let l = if self.at_lt(0) { let n = self.binds.len(); self.argof = cur; let l = self.targ_list(); if self.binds.len() != n { fail(start, "associated type constraints are only allowed on traits"); } if l.is_empty() && dk(cur) == d::TYPE && di(cur) < t::NPRIM as usize && self.g.tok(self.p - 2) != k::LT { fail(start, "generic arguments are not allowed on a builtin type"); } l } else { vec![] };
                 match dk(cur) { d::TYPE => if di(cur) < t::NPRIM as usize && l.is_empty() { di(cur) as u32 } else { self.apply(start, di(cur) as u32, &l) }, d::ALIAS => self.applied_alias(di(cur), l, start, false), d::MOD if self.p == start + 1 && dk(prim(self.g.tok(start) >> 6)) == d::TYPE => di(prim(self.g.tok(start) >> 6)) as u32, _ if self.argat == start && matches!(self.t(), k::COMMA | k::GT | k::SHR) => { self.p = start; self.carg(0, 0) } _ if t == kw(s::IMPL) => self.impl_ty(start), _ => { let mut q = start + (t == k::PATH) as u32; while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) & 63 == k::IDENT { q += 2; } fail(start, format!("cannot find type `{}` in this scope", self.g.name(self.g.tok(q) >> 6))) } }
             }
@@ -5008,7 +5026,7 @@ impl<'g> Fx<'g> {
     fn tpath(&mut self, t: u32) -> Def { if self.p > self.sited { self.p -= 1; return self.at_site(|s| { s.p += 1; s.tpath1(t) }); } self.tpath1(t) }
     fn tpath1(&mut self, t: u32) -> Def {
         let sym = t >> 6;
-        let mut cur = if t == k::PATH { let n = self.ident(); self.g.outside(self.module, n) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
+        let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };
         let mut sup = t == kw(s::SUPER) || t == kw(s::SELF);
         while self.t() == k::PATH { if self.at_lt(1) { self.p += 1; break; } let t = self.peek(1); self.p += 2; if sup && t == kw(s::SUPER) { cur = self.up(cur); continue; } sup = false; if cur == 0 { break; } cur = self.member(cur, t >> 6, 0); }
         cur

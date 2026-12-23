@@ -47,13 +47,16 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         if n & 63 == k::IDENT && matches!(g.name(n >> 6), "inline" | "cold" | "derive" | "repr" | "allow" | "warn" | "deny" | "expect" | "test" | "must_use" | "macro_use" | "macro_export" | "doc" | "path") || n & 63 == k::IDENT && IGNORED.contains(&g.name(n >> 6)) { refuse(g, end, p + 2, format!("`{}` is not an unsafe attribute", g.name(n >> 6))); }
         return attr(g, p + 2, p + 1 + (g.tok(p + 1) >> 6), r);
     }
-    if t & 63 != k::IDENT { fail(p, "expected identifier"); }
-    let n = g.name(t >> 6);
-    if g.tok(p + 1) == k::PATH {
+    let first = p + (t == k::PATH) as u32;
+    if g.tok(first) & 63 != k::IDENT { fail(first, "expected identifier"); }
+    let n = g.name(g.tok(first) >> 6);
+    if first != p || g.tok(p + 1) == k::PATH {
         if matches!(n, "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") { return; }
         if n == "lint" { return g.needs(p, crate::mac::TOOL); }
-        if matches!(n, "core" | "std") { fail(p, "unsupported: path to an attribute of the library"); }
-        fail(p, format!("cannot find `{n}`, of which an attribute is used here"));
+        // `core::prelude::v1::derive`: as if it were there without the path.
+        if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.syms.find("derive_macro_global_path").is_some() || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
+        if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
+        refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
     form(g, p, end, n);
     match n {
@@ -87,6 +90,19 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
 }
 /// Fails at `p`, unless a later `cfg` cuts out what the attribute that ends before `end` is of.
 #[cold]
+/// For a path at `p` into the library: where its last name is, and the module before that with where it is.
+pub fn lib_path(g: &G, p: u32, end: u32) -> Option<(u32, String)> {
+    let mut q = p + (g.tok(p) == k::PATH) as u32;
+    if g.tok(q) & 63 != k::IDENT || !matches!(g.name(g.tok(q) >> 6), "core" | "std") { return None; }
+    let mut m = String::new();
+    loop {
+        if g.tok(q + 1) != k::PATH || g.tok(q + 2) & 63 != k::IDENT || q + 2 >= end { return None; }
+        q += 2;
+        if g.tok(q + 1) != k::PATH { return Some((q, m)); }
+        if !m.is_empty() { m += "::"; }
+        m += g.name(g.tok(q) >> 6);
+    }
+}
 fn refuse(g: &G, end: u32, p: u32, e: impl Into<String>) {
     let end = end + (g.tok(end) & 63 == k::RP && g.tok(end + 1) & 63 == k::RB) as u32;
     let (mut q, mut on) = (end + 1, g.tok(end) & 63 == k::RB && g.tok(p - 1) & 63 != k::BANG);
@@ -203,19 +219,19 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
     if g.tok(p + 1) != k::EQ || g.tok(q) & 63 != k::STR || q >= end { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
     g.tok(q) >> 6
 }
-/// `#[link(name = "..")]`: only what is linked anyway.
+/// `#[link(name = "..")]`: only what is linked anyway. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
-    let (mut q, mut name) = (p + 2, None);
+    let (mut q, mut name, mut wasm) = (p + 2, None, false);
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
-        if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind") { fail(q, "unsupported argument of `link`"); }
+        if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
-        if n == "name" { name = Some(v); } else if v != b"dylib" { fail(q, "unsupported: kind of library"); }
+        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if v != b"dylib" { fail(q, "unsupported: kind of library"); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
-    match name { None => fail(p, "link attribute must include a `name`"), Some(n) => if !matches!(&n[..], b"c" | b"m" | b"pthread" | b"dl" | b"rt" | b"util" | b"System") { fail(p, "unsupported: only the C library can be linked") } }
+    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => if !matches!(&n[..], b"c" | b"m" | b"pthread" | b"dl" | b"rt" | b"util" | b"System") { fail(p, "unsupported: only the C library can be linked") } }
 }
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
 #[cold]
@@ -232,6 +248,13 @@ fn each(g: &G, mut p: u32, end: u32, f: &mut dyn FnMut(u32, u32)) {
 pub fn symbol(g: &G, p: u32, end: u32, ext: bool) -> Option<u32> {
     let mut r = None;
     each(g, p, end, &mut |p, end| match g.name(g.tok(p) >> 6) { "no_mangle" if !ext && r.is_none() => r = Some(NONE), "export_name" if !ext => r = Some(value(g, p, end)), "link_name" if ext => r = Some(value(g, p, end)), _ => {} });
+    r
+}
+/// The module of a wasm program's imports that the attributes at `p..end` of an `extern` block name.
+#[cold]
+pub fn import_module(g: &G, p: u32, end: u32) -> Option<u32> {
+    let mut r = None;
+    each(g, p, end, &mut |p, end| if g.name(g.tok(p) >> 6) == "link" { for q in p + 2..end { if g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "wasm_import_module" { r = Some(value(g, q, end)); } } });
     r
 }
 /// The names in the `#[macro_use(..)]` at `p..end`; `None` if there is one without a list.
@@ -355,6 +378,15 @@ impl G {
         // `\x01` says that nothing may be put in front, as `_` on macOS.
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
     }
+    /// The fns that can be called from outside: `main` and, of a wasm program, those with a name for the linker.
+    pub fn roots(&self) -> Vec<u32> { let mut l = self.exported(); if *self.main != u32::MAX { l.push(*self.main); } l }
+    pub fn exported(&self) -> Vec<u32> {
+        if self.target.arch != crate::target::Arch::Wasm32 { return vec![]; }
+        let rt = |f: u32| f < self.base.fns && self.in_core(self.fns[f as usize].module) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
+        self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
+    }
+    /// The name of exported fn `f`.
+    pub fn export_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(self.fns[f as usize].name, n) }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {

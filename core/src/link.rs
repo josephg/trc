@@ -61,7 +61,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     if cells.is_empty() && ext.iter().all(|&f| LIBC.contains(&g.link_name(&g.fns[f as usize]))) { return; }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
-    let mut todo = vec![*g.main];
+    let mut todo = g.roots();
     while let Some(t) = todo.pop() {
         let x = t & 0x3fff_ffff;
         match t >> 30 {

@@ -34,11 +34,24 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
     }
 }
 /// What to compile. `externs`: names and ids of the crates it may use, all in `base`. `given`: the text of its files, if it was compiled before: then nothing is checked again.
-struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>> }
+/// `assets`: see `G::assets`.
+#[derive(Clone)]
+struct Job<'a> { o: &'a opts::Opts, base: Option<Arc<Image>>, externs: Vec<(String, u64)>, given: Option<HashMap<String, &'static [u8]>>, assets: Vec<String> }
 fn drive(o: &opts::Opts) -> i32 {
-    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
+    match stand(o) { Ok((base, externs)) => run(Job { o, base, externs, given: None, assets: vec![] }), Err(e) => { if !e.is_empty() { opts::error(&e, ""); } 1 } }
 }
-fn run(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
+fn run(mut j: Job) -> i32 {
+    loop {
+        let r = once(j.clone());
+        let l = std::mem::take(&mut *load::WANTED.lock().unwrap());
+        // Each go knows more, so there is an end.
+        if r != AGAIN { return r; }
+        j.assets.extend(l);
+    }
+}
+/// What `compile` returns if bodies needed files that were not read before.
+const AGAIN: i32 = -1;
+fn once(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
 fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
@@ -55,7 +68,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         if let Ok(m) = image::open(&p, target) { return Ok(m); }
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/libm.rs")).as_bytes())]);
         let o = opts::Opts { input: "<core>".into(), name: "core".into(), cfgs: target.cfgs(), rlib: p.to_string(), ..opts::Opts::none(target) };
-        if run(Job { o: &o, base: None, externs: vec![], given: Some(given) }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
+        if run(Job { o: &o, base: None, externs: vec![], given: Some(given), assets: vec![] }) == 0 { if let Ok(m) = image::open(&p, target) { return Ok(m); } }
     }
     Err("cannot write the image of the library".into())
 }
@@ -101,7 +114,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>), Str
             if found.is_some() { break; }
             let (input, given) = m.sources();
             let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
-            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given) }) == 0 { found = good(&p); }
+            if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), given: Some(given), assets: vec![] }) == 0 { found = good(&p); }
             if found.is_some() { break; }
         }
         cur = found.ok_or_else(|| format!("cannot put crate `{}` and `{}` together", c.name, cur.path))?;
@@ -386,7 +399,7 @@ fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
     for f in files { s(&f.path); s(&image::hash(&g.src[f.s..f.e]).to_string()); }
     image::hash(&b)
 }
-fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
+fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
     let (target, input, threads, time, trusted) = (o.target, o.input.as_str(), o.threads, o.time, given.is_some());
     let at = base.as_ref().map_or(image::Free::default(), |b| b.free());
     let t0 = Instant::now();
@@ -416,11 +429,11 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), given,
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
-        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021");
+        g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let n = |l: usize| l as u32;
         *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
@@ -442,6 +455,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
+        *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
     });
@@ -465,7 +479,9 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         else if let Some(t) = (g.base.traits as usize..g.traits.len()).map(|i| &g.traits[i]).filter(|t| t.lang != 0).map(|t| t.tok).chain((g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.lang != 0).map(|a| a.tok)).next() { fail(t, "the attribute `lang` is for the library only"); }
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
-        if *g.main == u32::MAX && !o.lib { fail(0, "`main` function not found in crate"); }
+        *g.files.known.get_mut() = assets; g.assets();
+        *g.nsym.get_mut() = g.syms.count();
+        if *g.main == u32::MAX && !o.lib && !o.cdylib { fail(0, "`main` function not found in crate"); }
         *g.dfn0.get_mut() = g.fns.len() as u32;
         *g.direct.get_mut() = if g.connect() { u32::MAX } else { g.base.fns };
         subt("imports");
@@ -474,7 +490,9 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
     let nt: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.n as usize).sum();
     let len: usize = g.files.cuts[g.base.cuts as usize..].iter().map(|c| c.e - c.s).sum();
     mark!("collect");
+    let again = || !load::WANTED.lock().unwrap().is_empty();
     let r = guard(|| signatures(g, threads, o.lib));
+    if again() { return AGAIN; }
     if let Err(e) = r { report(g, &e); return 1; }
     mark!("sigs");
     if one { threads = wanted; }
@@ -553,6 +571,7 @@ fn compile<C: Gen>(Job { o, base, externs, given }: Job) -> i32 {
         }
     }
     subt("instances");
+    if again() { return AGAIN; }
     let mut errs = errs.into_inner().unwrap();
     if !errs.is_empty() { errs.sort_by_cached_key(|e| (g.order(e.tok), e.msg.clone())); for e in errs.iter().take(20) { report(g, e); } return 1; }
     if check {
@@ -962,7 +981,7 @@ fn occur(g: &G) {
             Tk::Param(i) => 1 << i,
             Tk::App(d, a, n) if d >= g.base.adts => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize])),
             Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) => of(g, seen, e),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => of(g, seen, e),
             _ => 0,
         }
     }
@@ -1181,7 +1200,7 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
     fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE);
     let np = if im.gt != 0 { fx.enter_impl(im, NONE, 0); fx.generics(im.gt, 0, false).1 } else { 0 };
     let own = g.core.0 == *g.root;
-    let ty = if own || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
+    let ty = if own || g.edition(fx.p) < "2021" || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
     let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
     if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
@@ -1330,7 +1349,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     copy_fields(g, &mut fx);
     if g.unions.load(Relaxed) { unions(g, &mut fx); }
     if *g.hc || g.packed.load(Relaxed) { copies(g, &mut fx); }
-    if !lib { let mf = g.fns[*g.main as usize]; 
+    if !lib && *g.main != u32::MAX { let mf = g.fns[*g.main as usize]; 
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 || mf.ret != t::UNIT && mf.ret != t::NEVER { fail(mf.sig, "`main` must take no arguments and return `()`"); } }

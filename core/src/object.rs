@@ -327,10 +327,20 @@ impl Fx<'_> {
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]
+    /// Until 2018, a trait at `start` where a type is due is one without the `dyn`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn bare_dyn(&mut self, start: u32) -> Ty {
+        let g = self.g;
+        if g.edition_of(start) >= "2021" { fail(start, "expected a type, found a trait"); }
+        self.p = start;
+        let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
+        self.dyn_ty(near)
+    }
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
         let start = self.p;
-        self.p += 1;
+        if self.t() == kw(s::DYN) { self.p += 1; }
         let (binds, sized, relaxes) = (std::mem::take(&mut self.binds), self.sized, std::mem::take(&mut self.relaxes));
         let mut l = vec![];
         // `!` stands for `Self`, which has no name here.

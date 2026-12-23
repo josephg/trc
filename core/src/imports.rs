@@ -17,7 +17,7 @@ pub struct Imports { more: Vec<Open>, globs: Vec<u32>, none: Vec<u32>, wide: Vec
 type Seen = (Def, u32);
 /// What `sym` is in module `m` for module `from`: 0 if it is private there. `strict`: `WAIT` if that may change; otherwise whatever is found now.
 fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
-    if m == 0 { return (if ns == 0 { g.outside(from, sym) } else { 0 }, 0); }
+    if m == 0 { if let Some(r) = g.root15(from).filter(|r| *r != 0) { let x = look(g, r, sym, ns, strict, from); if x.0 != 0 { return x; } } return (if ns == 0 { g.outside(from, sym) } else { 0 }, 0); }
     let e = g.names.get(m, sym);
     let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
     let x = &g.modules[m as usize];
@@ -27,6 +27,7 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
 }
 /// `sym`, not qualified, in namespace `ns`.
 fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
+    if !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { if let Some(r) = g.root15(m) { return match look(g, r, sym, ns, strict, m) { (0, _) if ns == 0 => (g.global(m, sym), 0), x => x }; } }
     // Blocks see what is around them.
     if g.modules[m as usize].block && !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) { let r = look(g, m, sym, ns, strict, m); return if r.0 != 0 { r } else { first(g, g.modules[m as usize].parent, sym, ns, strict) }; }
     match sym {
