@@ -906,7 +906,8 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
 /// One of these must occur in a program that gets hold of a value of core with a `Drop`.
-const HOLDS: &[&str] = &["Box", "Waker", "LocalWaker", "waker", "local_waker"];
+/// `await`: the future of an `async fn` counts as one that has something to drop, which tells if it is kept until its scope ends.
+const HOLDS: &[&str] = &["Box", "Waker", "LocalWaker", "waker", "local_waker", "await"];
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
