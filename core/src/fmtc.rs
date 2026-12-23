@@ -128,6 +128,8 @@ impl Fx<'_> {
                 let s = if what < 4 { WHAT[what as usize] } else { eq[what as usize - 4] };
                 if !s.is_empty() { out.insert(0, Piece::Text(format!("{s}{}", if given { ": " } else { "" }).into_bytes())); }
                 if let Some((l, r)) = shown { for (s, e) in [("\n  left: ", l), ("\n right: ", r)] {
+                    // Its halves are no pointer with a length.
+                    let e = match e.v() { F(a, b) if self.wide(e.ty()) => self.wjoin(e.ty(), a, b), _ => e };
                     let S(p) = self.addr_of(e) else { let ty = self.ptr_to(self.sh(e.ty()), REF); let v = self.addr_of(e); let e = self.temp(E::new(ty, v)); let L(p, _) = e.v() else { unreachable!() }; out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No }); args.push((ty, p)); lits.push(None); continue };
                     out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No });
                     args.push((self.sh(e.ty()), p)); lits.push(None);
