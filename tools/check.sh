@@ -1,15 +1,15 @@
 #!/bin/bash
 # check.sh [--pgo] [--leaf] : builds (with --pgo the profile-guided binary of tools/pgo.sh), then: differential tests for this host's
 # target and for wasm32-wasip1, programs that must be rejected, the tests of tests/spec_*, large outputs, the same output for every thread count and for every cut of the source, also into files, and one hash per target over
-# all outputs. --leaf: the same on the Linux machine at the same time, with the working tree as it is, and the hashes of both hosts must agree.
+# all outputs. --leaf: the same on the Linux machine (tools/host.sh) at the same time, with the working tree as it is, and the hashes of both hosts must agree.
 # Nothing runs for FreeBSD here, only its hashes are compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
 unset REMOTE; cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
 for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
 if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
-  ( ssh leaf "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests leaf:src/derust/$dir/ && ssh leaf "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
-cd ~/src/derust; r=$PWD; exec 9>> target/build.lock; flock 9; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
-export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=8; taskset -c 8-15,24-31 timeout 600 tools/check.sh "$@"
+  ( . tools/host.sh; put_locks; ssh $host "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests $host:src/derust/$dir/ && ssh $host "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
+cd ~/src/derust; r=$PWD; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
+export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=12; "$r/busy" timeout 1500 tools/check.sh "$@"
 R
   ) > $T/leaf 2>&1; echo "exit $?" >> $T/leaf & fi
 M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/null && pwd); export ORACLE=${ORACLE:-${M:-$PWD}/target/oracle}
@@ -27,9 +27,9 @@ here=(); for f in "${all[@]}"; do case $host$f in *darwin*tests/run_linux/*|*tes
 big=(target/bench/{r100,r100cd,r100m,m1}.rs); bad=(tests/reject*/*.rs tests/reject_files/*); cuts=(tests/*_{chunks,privacy,lex}/*.rs tests/{run,reject}_files/* tests/run_macros/*.rs tests/run_cfg/*.rs tests/run/*.rs tests/core/*.rs)
 for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { echo "MISSING $f (for target/bench see bench/inputs/README.md)"; touch $T/bad; }; done
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
-own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err cargo upstream "
+own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2284 "${bad[@]}"; need tests 759 "${here[@]}"; need wasm 745 "${wasm[@]}"; need cuts 598 "${cuts[@]}"
+need rejects 2326 "${bad[@]}"; need tests 776 "${here[@]}"; need wasm 762 "${wasm[@]}"; need cuts 610 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -46,7 +46,8 @@ for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 cat core/src/lib/core.rs core/src/lib/[!c]*.rs > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
-tests/volatile.sh $D || touch $T/bad; tests/stdio.sh $D || touch $T/bad; tests/first.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad
+python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
+tests/volatile.sh $D || touch $T/bad; tests/stdio.sh $D || touch $T/bad; tests/first.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 n=$( (perl -e 'alarm 10; exec @ARGV' $D target/bench/r100.rs -o $T/whole -j 1; shasum < $T/whole; for j in 1 2 8; do for k in 999999999 5000; do rm -f $T/cut; CHUNK=$k perl -e 'alarm 10; exec @ARGV' $D $T/tree/main.rs -o $T/cut -j $j; shasum < $T/cut; done; done) | sort -u | wc -l)
 echo "r100 as a tree of files: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad

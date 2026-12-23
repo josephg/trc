@@ -1,5 +1,5 @@
 //! Direct Mach-O executable writer (arm64 macOS), including the ad-hoc signature. No linker.
-use crate::{cg::*, glob::*, link::*, par::par, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;
@@ -14,6 +14,15 @@ impl W {
     fn seg(&mut self, n: &str, va: u64, vs: u64, fo: u64, fs: u64, prot: u32, nsec: u32) { self.u32(0x19); self.u32(72 + 80 * nsec); self.n16(n); self.u64(va); self.u64(vs); self.u64(fo); self.u64(fs); self.u32(prot); self.u32(prot); self.u32(nsec); self.u32(0) }
     fn sect(&mut self, n: &str, s: &str, va: u64, sz: u64, off: u32, al: u32, fl: u32) { self.n16(n); self.n16(s); self.u64(va); self.u64(sz); for v in [off, al, 0, 0, fl, 0, 0, 0] { self.u32(v) } }
 }
+/// The install name of a library: of all its architectures, which have the same.
+fn id(b: &[u8]) -> Option<String> {
+    let n = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().unwrap()));
+    if n(0)? == 0xBEBA_FECA { let at = n(16)?.swap_bytes() as usize; return b.get(at..).filter(|_| at != 0).and_then(id); }
+    if n(0)? != 0xFEED_FACF { return None; }
+    let mut at = 32;
+    for _ in 0..n(16)? { if n(at)? == 0xD { let s = b.get(at + n(at + 8)? as usize..at + n(at + 4)? as usize)?; return Some(String::from_utf8_lossy(s.split(|c| *c == 0).next()?).into()); } at += n(at + 4)? as usize; }
+    None
+}
 /// Room for the Mach-O header in front of the code.
 pub const HDR: usize = 0x400;
 
@@ -26,9 +35,17 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut imp_names);
+    let (natives, archives) = natives(g, &id);
+    let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| unsafe { &*g.objs[i] };
+    let mut libs = W(vec![]);
+    for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
+    // Without other libraries there is room for all in front of the code where that is made.
+    let hdr = a(HDR + libs.0.len(), HDR);
     let ni = imp_names.len();
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr: HDR, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { ni * 12 + 8 } else { ni * 12 + 8 + c.align + c.text }, dhead: a(ni * 8, c.align) + c.data, page: PAGE });
+    if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
+    (c.tb, c.db) = (a(stubs + ni * 12 + 8, c.align), text + a(ni * 8, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
     let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
@@ -36,17 +53,26 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     // Linkedit: chained fixups.
     let npages = (dend - text) / PAGE;
     let mut names = vec![0u8];
-    let noff: Vec<u32> = imp_names.iter().map(|n| { let o = names.len() as u32; names.push(b'_'); names.extend(n.as_bytes()); names.push(0); o }).collect();
+    // The loader looks for all of them, used or not: in place of those that are in the program a name that there is.
+    if !c.local.is_empty() { names.extend(b"_exit\0"); }
+    let noff: Vec<u32> = imp_names.iter().enumerate().map(|(i, n)| { if c.local.contains_key(&i) { return 1; } let o = names.len() as u32; names.push(b'_'); names.extend(n.as_bytes()); names.push(0); o }).collect();
     let mut fx = W(vec![]);
     let segsz = 22 + 2 * npages;
     let imp_off = a(56 + segsz, 4);
     for v in [0, 32, imp_off as u32, (imp_off + 4 * noff.len()) as u32, noff.len() as u32, 1, 0, 0, 4, 0, 0, 24, 0, 0] { fx.u32(v); }
     debug_assert_eq!(fx.0.len(), 56);
-    let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, 1 << 63 | i as u64)).collect();
+    // An import, or what is in the program under its name.
+    let own = |f: u32| owned(g, f, fnpos, &code, &oaddr);
+    let bind = |i: usize, add: i64| -> u64 { match c.local.get(&i) {
+        Some(l) => match l { Spot::Sec(s, o) => (c.at(*s, *o) + add) as u64, Spot::Own(f) => (own(*f) + add) as u64, Spot::Zero => fail(0, "unsupported: symbol with a fixed address in a C library") },
+        None => { if !(0..256).contains(&add) { fail(0, "unsupported: address far inside a static from an `extern` block in a constant"); } 1 << 63 | (add as u64) << 24 | i as u64 }
+    } };
+    let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, bind(i, 0))).collect();
+    for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as usize; if at % 4 != 0 { fail(0, "unsupported: pointer in a C library that is not aligned"); }
+        slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
     for i in 0..nobj { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
-            if add > 255 { fail(0, "unsupported: address far inside a static from an `extern` block in a constant"); }
-            slots.push((oaddr[i] as usize + o as usize, 1 << 63 | (add as u64) << 24 | c.1 as u64)); continue;
+            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
         }
         slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
     slots.sort_unstable();
@@ -56,7 +82,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     if npages > 0xffff { fail(0, "data segment too large"); }
     for s in &starts { fx.0.extend(s.to_le_bytes()); }
     fx.0.resize(imp_off, 0);
-    for o in &noff { fx.u32(1 | o << 9); }
+    // All are in libSystem; with others, whichever has the name.
+    for o in &noff { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | o << 9); }
     fx.0.extend(&names);
     let le = dend;
     let sig = a(le + fx.0.len(), 16);
@@ -67,16 +94,17 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     // Code that is already contiguous and in order (one worker) stays where it was generated: the image is
     // built around it, in the room `Code` keeps in front of its buffer and after it.
     let c0 = cgs[batches[0].worker as usize].code();
-    let inplace = batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
+    let inplace = hdr == HDR && batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
     let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(HDR) } } else { let p = reserve(total); crate::util::all_used(threads, &[(p, total)]); p });
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
-    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11, 0, 0x00200085, 0] { h.u32(v); }
+    let nlibs = natives.len() as u32;
+    for v in [0xFEEDFACF, 0x0100000C, 0, 2, 11 + nlibs, 0, 0x00200085, 0] { h.u32(v); }
     let main = code(*g.main);
     h.seg("__PAGEZERO", 0, BASE, 0, 0, 0, 0);
     h.seg("__TEXT", BASE, text as u64, 0, text as u64, 5, 2);
-    h.sect("__text", "__TEXT", BASE + HDR as u64, (cstart - HDR) as u64, HDR as u32, 2, 0x80000400);
+    h.sect("__text", "__TEXT", BASE + hdr as u64, (cstart - hdr) as u64, hdr as u32, 2, 0x80000400);
     h.sect("__const", "__TEXT", BASE + cstart as u64, (at - cstart) as u64, cstart as u32, 0, 0);
     h.seg("__DATA", BASE + text as u64, (vend - text) as u64, text as u64, (dend - text) as u64, 3, 1);
     h.sect("__data", "__DATA", BASE + text as u64, (dat - text) as u64, text as u32, 3, 0);
@@ -85,13 +113,14 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     h.u32(0xE); h.u32(32); h.u32(12); h.0.extend(b"/usr/lib/dyld\0\0\0\0\0\0\0");
     h.u32(0x80000028); h.u32(24); h.u64(main as u64); h.u64(0);
     for v in [0xC, 56, 24, 2, 0x10000, 0x10000] { h.u32(v); } h.0.extend(b"/usr/lib/libSystem.B.dylib\0\0\0\0\0\0");
+    h.0.extend(&libs.0);
     let uuid_at = h.0.len() + 8;
     h.u32(0x1B); h.u32(24); h.u64(0); h.u64(0);
     for v in [0x32, 24, 1, 11 << 16, 11 << 16, 0] { h.u32(v); }
     for v in [0x1D, 16, sig as u32, (total - sig) as u32] { h.u32(v); }
     let cmds = h.0.len() as u32 - 32;
     h.0[20..24].copy_from_slice(&cmds.to_le_bytes());
-    assert!(h.0.len() <= HDR);
+    assert!(h.0.len() <= hdr);
     put(0, &h.0);
     // Stubs and panic routine.
     let adr = |pc: usize, t: u64, r: u32| { let d = (t as i64 >> 12) - (pc as i64 >> 12); 0x90000000 | r | (d as u32 & 3) << 29 | ((d >> 2) as u32 & 0x7ffff) << 5 };
@@ -99,6 +128,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let d = (stubs + exit * 12) as i64 - (panic + 4) as i64;
     put(panic, &0x52800ca0u32.to_le_bytes()); put(panic + 4, &(0x94000000 | (d / 4) as u32 & 0x3ffffff).to_le_bytes());
     for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
+    c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
     put(le, &fx.0);
     // Code: copy and relocate per batch.

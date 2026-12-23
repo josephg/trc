@@ -61,6 +61,20 @@ trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
 impl<T: Val> Any_ for T { fn w(&self) -> i32 { self.v() } fn eaten(self: Box<Self>) -> i32 { let x = *self; x.v() } }
 impl Val for Vec<D> { fn v(&self) -> i32 { let mut n = self.len() as i32; for x in self { n += x.0; } n } fn me(mut self) -> Vec<D> { if self.len() > 1 { let x = self.remove(0); self.push(x); } if c() { self.pop(); } if c() { self.insert(0, mk(800)); } if c() { return self.into_iter().rev().collect(); } self } fn eat(self) { for x in self { if x.0 % 2 == 0 { break; } } } }
 fn dy<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Any_ + 'a> = b; if c() { d.eaten() } else { d.w() } }
+struct Q<'a> { n: D, o: Box<dyn Any_ + 'a>, s: Box<[D]> }
+fn dc<'a, T: Val + 'a>(b: Box<T>) -> i32 {
+    let mut d: Box<dyn Any_ + 'a> = b; let f = || d.w(); let mut n = f(); if c() { let g = || { let h = || d.w() + f(); h() }; n += g(); }
+    if c() { let mut k = || d = Box::new(mk(701)); k(); if c() { k(); } } if c() { let m = move || d.w(); n + m() } else if c() { call(|| d.eaten()) } else { n } }
+fn dd<'a, T: Val + 'a>(b: Box<T>) -> i32 {
+    let d: Box<dyn Any_ + 'a> = Box::new(b); let e = Box::new(d); let f = || e.w(); let n = f(); if c() { return call(move || e.eaten()); } if c() { let d = *e; return n + (|| d.w())(); } n }
+fn dq<'a, T: Val + 'a>(b: Box<T>) -> i32 {
+    let mut q = Q { n: mk(702), o: if c() { b } else { Box::new(b) }, s: if c() { Box::new([mk(703), mk(704)]) } else { Box::new([]) } };
+    let f = || q.o.w() + q.s.len() as i32 + q.n.0; let n = f(); { let r = &q; let g = || r.o.w() + (|| r.s.len() as i32)(); say(g()); }
+    if c() { let mut g = || { for x in q.s.iter_mut() { *x = mk(705); } q.o = Box::new(mk(706)); }; g(); }
+    if c() { let g = move || q.o.w() + n; g() } else if c() { let g = || { let o = q.o; o.eaten() }; g() } else { n } }
+fn dt<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Two + 'a> = Box::new((mk(707), b)); let f = || d.two(); f() + d.two() }
+trait Two { fn two(&self) -> i32; }
+impl<T: Val> Two for (D, T) { fn two(&self) -> i32 { self.0.0 + self.1.v() } }
 '''
 BOXED = ['P', '(D, P)', 'G<D>']
 BOX = False
@@ -224,7 +238,7 @@ class Gen:
         return s.pick(o)
     def scalar(s, d):
         """An `i32` from temporaries."""
-        if BOX and s.p(.15): return 'dy(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
+        if BOX and s.p(.2): return s.pick(['dy', 'dc', 'dd', 'dq', 'dt']) + '(%s)' % s.expr('Box<%s>' % s.pick(BOXED), d - 1)
         t = s.pick(TYPES); k = s.r.random()
         if k < .3:
             l = s.places()
@@ -468,7 +482,7 @@ def run(cmd, timeout=None):
     """Output and CPU time are limited: some programs never end."""
     with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
         r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout)
-        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: raise subprocess.TimeoutExpired(cmd, 20)
+        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: o.seek(0); raise subprocess.TimeoutExpired(cmd, 20, o.read(1 << 20))
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
@@ -486,9 +500,14 @@ def one(a, seed):
         m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
-            try: x, y = run(a.ref + [b + '.ref'], timeout=20), run(a.run + [b + '.out'], timeout=20); res = ('ok', '') if same(a, (x.returncode, x.stdout), (y.returncode, y.stdout)) else ('DIFF', '')
-            except subprocess.TimeoutExpired as e: res = 'timeout', ''
-    if res[0] in ('ok', 'rejected') and not a.keep:
+            def end(cmd):
+                try: x = run(cmd, timeout=20); return x.returncode, x.stdout
+                except subprocess.TimeoutExpired as e: return None, e.output or b''
+            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'])
+            # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
+            if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if n and x[1][:n] == y[1][:n] else ('DIFF', '')
+            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
+    if res[0] in ('ok', 'rejected', 'endless') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
             if os.path.exists(b + e): os.remove(b + e)
     return seed, res
@@ -507,5 +526,5 @@ if __name__ == '__main__':
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):
             count[k] = count.get(k, 0) + 1
-            if k not in ('ok', 'rejected') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
-    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE')))
+            if k not in ('ok', 'rejected', 'endless') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
+    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE', 'HANG')))

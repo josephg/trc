@@ -136,6 +136,10 @@ pub const DERIVES: [(&str, La); 7] = [("PartialEq", La::EQ), ("Eq", La::TEQ), ("
 pub const IMPLF: u32 = 1 << 31;
 /// In `patsym`: the name of a method with an unusual `self`, see `G::odd_self`.
 pub const ODD: u8 = 4;
+/// In `patsym`: a name of our core that leads to types that need drop.
+pub const DROPS: u8 = 128;
+/// The same of a method.
+pub const DROPM: u8 = 64;
 /// In `AType::tr`.
 pub const OPAQUE: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
@@ -301,8 +305,14 @@ pub struct G {
 
     /// Is there any impl of `Drop`? If not, no table or list about drops is ever touched.
     pub dr: Phase<bool>,
+    /// May a value that needs drop occur in the bodies of this crate? Our core has such types; whoever names nothing through which one gets at them, see `names_that_drop`, does not pay for it.
+    pub mayd: Phase<bool>,
+    /// While core is made: its types with an impl of `Drop` that does something.
+    pub noisy: Mutex<Vec<u32>>,
     /// Is any struct `repr(packed)`?
     pub packed: AtomicBool,
+    /// Has this crate an `extern crate alloc`? Only then does it know the name.
+    pub alloc: AtomicBool,
     /// Is there a union in this crate?
     pub unions: AtomicBool,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
@@ -357,6 +367,10 @@ pub struct G {
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
     pub galloc: std::sync::atomic::AtomicU32, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    /// Libraries that `#[link]` names, see `link::LIB`, and where.
+    pub libs: Mutex<Vec<(u32, String, u64)>>,
+    /// Are there static libraries, which may call fns of ours?
+    pub has_static: Phase<bool>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
@@ -776,6 +790,7 @@ impl G {
         let x64 = self.target.arch == crate::target::Arch::X64;
         match s {
             b"C" | b"system" | b"cdecl" => {}
+            b"efiapi" if self.target.arch == crate::target::Arch::Arm64 => {}
             b"sysv64" if x64 => {}
             b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
             b"Rust" if !un => return (p + 1, false),
@@ -940,8 +955,8 @@ impl G {
         RINST | self.instance(f, s.iargs, depth)
     }
     #[inline]
-    /// The fn of trait `t` that has the `impl Trait` for which `x` stands.
-    pub fn fn_around(&self, t: &Trait, x: &AType) -> u32 { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig).unwrap() }
+    /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
+    pub fn fn_around(&self, t: &Trait, x: &AType) -> Option<u32> { (t.f0..t.f0 + t.nf).filter(|f| self.fns[*f as usize].sig < x.tok).max_by_key(|f| self.fns[*f as usize].sig) }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 { self.field_off(t, self.adts[self.lang[La::BOX as usize] as usize].fields) as i32 }
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.
@@ -950,7 +965,7 @@ impl G {
     /// What is in a box of type `t`.
     pub fn boxed(&self, t: Ty) -> Ty { let Tk::App(_, s, _) = self.tys[t as usize] else { unreachable!() }; self.tylist[s as usize] }
     /// What to call to drop a box with what is in it. Its `drop` only frees the memory.
-    fn box_drop(&self, t: Ty, depth: u32) -> u32 {
+    pub fn box_drop(&self, t: Ty, depth: u32) -> u32 {
         let s = self.select(self.lang[La::BOXDROP as usize], t, 0).unwrap();
         RINST | self.instance(di(self.iitems[self.timpls[s.im as usize - 1].items as usize]) as u32, s.iargs, depth)
     }
@@ -1816,7 +1831,10 @@ impl G {
     pub fn real(&self, mut m: u32) -> u32 { while self.modules[m as usize].block { m = self.modules[m as usize].parent; } m }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let r = self.lexical(m, sym, ns); if r == 0 && *self.prel != 0 { self.lookup(*self.prel, sym, ns) } else { r } }
+    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def { let mut r = self.lexical(m, sym, ns); if r == 0 && ns == 0 && self.crates.len() > 2 { r = self.other_crate(m, sym); } if r == 0 && *self.prel != 0 { self.lookup(*self.prel, sym, ns) } else { r } }
+    /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
+    #[cold]
+    pub fn other_crate(&self, m: u32, sym: u32) -> Def { self.names.get(self.crate_of(m), EXT | sym).ty }
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
@@ -1835,7 +1853,7 @@ impl G {
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
     pub fn global(&self, m: u32, sym: u32) -> Def { match prim(sym) { r if r != 0 && !(dk(r) == d::TRAIT && self.traits[di(r)].module != 0) => r, _ => self.outside(m, sym) } }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
-    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 => self.names.get(0, sym).ty, r => r } }
+    pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
     pub fn root15(&self, m: u32) -> Option<u32> { if self.e15.1 { self.root15_(m) } else { None } }

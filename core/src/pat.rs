@@ -277,7 +277,7 @@ impl Fx<'_> {
                 let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i128, 0) } else { self.pnote(pn::REC, ty, n as i128, 0) };
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
                     let c = self.imm(self.g.disc(di(x)));
-                    if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+                    if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }
                 if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
@@ -340,7 +340,7 @@ impl Fx<'_> {
         let start = self.p;
         let from = !matches!(self.t(), k::DOT2 | k::DOT2EQ);
         if self.is_var(e.ty()) { let q = self.p; if !from { self.p += 1; } self.patval(e.ty()); self.p = q; }
-        let v = if self.wide(e.ty()) { self.pre0(e) } else { E::new(e.ty(), S(self.held(e))) };
+        let v = if self.wide(e.ty()) { self.pre0::<false>(e) } else { E::new(e.ty(), S(self.held(e))) };
         let lo = from.then(|| self.patval(e.ty()));
         let mut t = self.t();
         let ty = self.sh(e.ty());
@@ -413,6 +413,8 @@ impl Fx<'_> {
     /// `[a, .., b @ ..]` for an array or a slice.
     #[inline(never)]
     fn slice_pat(&mut self, e: E, mode: u32, fl: u32) {
+        // What it binds is moved out of the array, not an element.
+        self.d.el.0 = NOREF;
         let (e, mode) = self.strip(e, mode);
         let open = self.p;
         let end = open + (self.t() >> 6);
@@ -617,7 +619,7 @@ impl Fx<'_> {
             let v = if wide { let Cv::Num(v) = self.wide_cv(c) else { unreachable!() }; v } else { num(c, l.kind) as i128 };
             if is_float(ty) && fold(op::EQ, v as i64, v as i64, l.kind) == Some(0) { fail(tk, "cannot use NaN in patterns"); }
             self.num_node(ty, v);
-            let r = if wide { self.pre0(e) } else { E::new(ty, S(self.held(e))) };
+            let r = if wide { self.pre0::<false>(e) } else { E::new(ty, S(self.held(e))) };
             return self.is_num(r, ty, v, fl);
         }
         let part = |c: Cv, o: u32| if let Cv::At(q, off) = c { Cv::At(q, off + o) } else { c };
@@ -696,7 +698,7 @@ impl Fx<'_> {
         let v = self.g.variants[x as usize];
         if self.g.adts[v.adt as usize].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
-            if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+            if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
             else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, x); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, x, fl); } }
         }
         pl

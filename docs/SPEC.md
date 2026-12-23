@@ -279,7 +279,7 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - *nothing*: lints, hints, `deprecated`, `must_use`, `track_caller` (our panics name no place), `non_exhaustive` (also for users of the crate, where rustc rejects), `target_feature`, `no_std` and others, see `IGNORED`;
 - `test`, `bench`: the fn does not exist. `derive(...)` accepts `Clone` and `Copy`. `recursion_limit`: for macros as rustc; instances may nest at least 128 deep;
 - `no_mangle`, `export_name` (also in `unsafe(..)`): a declaration in an `extern` block of the same name, or `link_name`, is this fn, which must be `extern "C"`. Two of one name: error. Executables export nothing, so the name has no other effect;
-- `link(name = ..)`: only what is linked anyway (`c m pthread dl rt util System`); `crate_type`: `bin`, `lib`, `rlib`;
+- `link(name = .., kind = ..)`, and `-l [KIND=]NAME`: dynamic and static libraries and, on macOS, frameworks (docs/design/targets.md, "Other libraries"; not with wasm). `c m pthread dl rt util System` are there anyway; `crate_type`: `bin`, `lib`, `rlib`;
 - most `rustc_..` that rustc's own library uses (`RUSTC_IGNORED`), with the feature `rustc_attrs`: nothing. Not those that change layout, calls, symbols or which method is found (`rustc_layout_..`,
   `rustc_paren_sugar`, `rustc_scalable_vector`, `rustc_pass_indirectly_in_non_rustic_abis`, `rustc_std_internal_symbol`, `rustc_legacy_const_generics`, `rustc_skip_during_method_dispatch`), nor `marker`, `may_dangle`: "unsupported".
   `rustc_macro_transparency`: `opaque` and `semiopaque`, of a `macro`. `lint::..` with the feature `register_tool`: nothing;
@@ -770,7 +770,8 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - **Built in**: `stringify! concat! line! column! file! module_path! cfg! cfg_select! compile_error! matches! assert! assert_eq! assert_ne! debug_assert! debug_assert_eq! debug_assert_ne! panic! unreachable! todo! unimplemented!`,
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated, not formatted; the message is not printed.
-- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), procedural macros, `include!`, `asm!`.
+- **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
+- **Not there**: formatting (`print! println! format! format_args! write!` .. are "unsupported"), `include!`, `asm!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;

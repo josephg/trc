@@ -13,7 +13,7 @@ pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
 /// From `attrs`: `#[repr]`.
 pub const REPR: u32 = 1 << 3;
 /// From `attrs`: `#[global_allocator]`.
-pub const GALLOC: u32 = 1 << 28;
+pub const GALLOC: u32 = 1 << 29;
 /// Before a variant; there was `#[default]`.
 pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
@@ -60,6 +60,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.syms.find("derive_macro_global_path").is_some() || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
+        if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
     form(g, p, end, n);
@@ -92,6 +93,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
+        // Of a derive, or a macro.
+        _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
         _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
     }
 }
@@ -234,19 +237,19 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
     if g.tok(p + 1) != k::EQ || g.tok(q) & 63 != k::STR || q >= end { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
     g.tok(q) >> 6
 }
-/// `#[link(name = "..")]`: only what is linked anyway. `wasm_import_module` matters on wasm only, see `import_module`.
+/// `#[link(name = "..")]`: see `link::natives`. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
-    let (mut q, mut name, mut wasm) = (p + 2, None, false);
+    let (mut q, mut name, mut wasm, mut kind) = (p + 2, None, false, 0);
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
-        if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
+        if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
-        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if v != b"dylib" { fail(q, "unsupported: kind of library"); }
+        if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
-    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => if !matches!(&n[..], b"c" | b"m" | b"pthread" | b"dl" | b"rt" | b"util" | b"System") { fail(p, "unsupported: only the C library can be linked") } }
+    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => { if n.is_empty() { fail(p, "link name must not be empty"); } g.libs.lock().unwrap().push((p, String::from_utf8_lossy(&n).into(), kind)); } }
 }
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
 #[cold]
@@ -399,15 +402,19 @@ impl G {
         // `\x01` says that nothing may be put in front, as `_` on macOS.
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
     }
-    /// The fns that can be called from outside: `main` and, of a wasm program, those with a name for the linker.
+    /// The fns that can be called from outside: `main` and, of a wasm program or one with static libraries, those with a name for the linker.
     pub fn roots(&self) -> Vec<u32> { let mut l = self.exported(); if *self.main != u32::MAX { l.push(*self.main); } l }
     pub fn exported(&self) -> Vec<u32> {
-        if self.target.arch != crate::target::Arch::Wasm32 { return vec![]; }
+        if self.target.arch != crate::target::Arch::Wasm32 && !*self.has_static { return vec![]; }
         let rt = |f: u32| f < self.base.fns && self.in_core(self.fns[f as usize].module) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
         self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
     }
+    /// Fns and statics of other crates with a name for the linker.
+    pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }
     /// The name of exported fn `f`.
     pub fn export_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(self.fns[f as usize].name, n) }
+    /// What the linker calls something in `G::exports`.
+    pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {

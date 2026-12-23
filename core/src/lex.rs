@@ -79,6 +79,8 @@ pub struct Syms {
     pub names: VArr<u32>,
     /// The symbols of images. Asked only about names that are new here.
     old: Vec<crate::image::OldSyms>,
+    /// `G::patsym`, and the names with `DROPS` that occur here.
+    marks: *const u8, pub drops: std::sync::Mutex<Vec<u32>>,
     /// Was there a `MACID`?
     pub macs: std::sync::atomic::AtomicBool, /* a `macro_rules` within brackets */ pub rules: std::sync::atomic::AtomicBool,
     /// Room for names that are not in the source as they should be, where macros put their text: how much of it is used, and all text up to its end.
@@ -132,7 +134,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], marks: std::ptr::null(), drops: Default::default(), macs: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -145,7 +147,7 @@ impl Syms {
         }
     }
     /// The symbols of an image keep their numbers; new ones go behind.
-    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>) { self.next.0.store(n as u32, Relaxed); self.old = l; }
+    pub fn stand_on(&mut self, n: usize, l: Vec<crate::image::OldSyms>, marks: *const u8) { self.next.0.store(n as u32, Relaxed); self.old = l; self.marks = marks; }
     /// The names that occur here, by their keys.
     pub fn each(&self, mut f: impl FnMut(u64, u32)) {
         for (t, mask) in self.tabs { let mut any = false; for i in 0..mask + WIN { let s = unsafe { &*t.add(i as usize) }; let key = s.key.load(Relaxed); if key != 0 { any = true; f(key, s.id.load(Relaxed) - 1); } } if !any { break; } }
@@ -181,7 +183,7 @@ impl Syms {
             }
             if cur == 0 {
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() { continue; }
-                if !self.old.is_empty() { if let Some(id) = self.older(key) { s.id.store(id + 1, Release); return Some(id); } }
+                if !self.old.is_empty() { if let Some(id) = self.older(key) { if unsafe { *self.marks.add(id as usize) } & crate::glob::DROPS != 0 { self.drops.lock().unwrap().push(id); } s.id.store(id + 1, Release); return Some(id); } }
                 let id = self.next.0.fetch_add(1, Relaxed);
                 self.names.set(id as usize, off);
                 s.id.store(id + 1, Release);
@@ -368,6 +370,8 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
     macro_rules! pop { () => {{ n -= 1; if POS { if let Some(v) = &mut pos { v.pop(); } } }}; }
     // Behind a literal that ended at `$e`: a suffix?
     macro_rules! suffix { ($e:expr) => {{ let p = $e; if CLASS[at!(p) as usize] & 2 != 0 || at!(p) > 127 { let e = suffix(src, p)?; if e > p { push!(odd::SUFFIX, p); } e } else { p } }}; }
+    // The name right before a quote or `#`, if it is not the suffix of another literal.
+    macro_rules! before { ($st:expr) => { if n > 0 && unsafe { *out.add(n - 1) } == odd::SUFFIX { None } else { prefix(src, begin, $st) } }; }
     let mut mac = (0u32, u32::MAX / 2); // the outermost `name!` that something open belongs to: how many brackets were open, and its token
     let mut about = (NONE, 0); // the number of tokens before the last doc comment, and where that is
     macro_rules! doc { ($s:expr, $e:expr) => {{
@@ -464,7 +468,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             b'/' => if d == b'=' { two!(k::DIVEQ) } else { push!(k::SLASH, st) },
             b'"' => {
                 let (mut s, mut p) = (st, 0);
-                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st) {
+                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = before!(st) {
                     let lit = match &src[q..st] { b"c" => syms.strict, w @ (b"r" | b"br" | b"cr") if w[0] != b'c' || syms.strict => { p = skip_raw(src, q, st, end)?; true } _ => false };
                     if lit { pop!(); s = q; } else if syms.strict { return Err(LexErr(q, PREFIX)); }
                 } }
@@ -473,7 +477,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
             }
             b'\'' => {
                 let mut p = st + 1;
-                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st).filter(|_| syms.strict) { return Err(LexErr(q, PREFIX)); } }
+                if st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = before!(st).filter(|_| syms.strict) { return Err(LexErr(q, PREFIX)); } }
                 if CLASS[d as usize] & 2 != 0 && at!(st + 2) != b'\'' {
                     while CLASS[at!(p) as usize] & 1 != 0 { p += 1; }
                     let mut sym = 0;
@@ -500,7 +504,7 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 }
                 let t = PUNCT[c as usize];
                 if t[0] == 0 {
-                    if c == b'#' && st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = prefix(src, begin, st) {
+                    if c == b'#' && st > begin && CLASS[at!(st - 1) as usize] & 1 != 0 { if let Some(q) = before!(st) {
                         let w = &src[q..st];
                         let e = if w == b"r" && named(src, st + 1) { let (sym, e) = raw_name(src, st + 1, syms)?; pop!(); push!(tok(k::IDENT, sym), q); e }
                             else if matches!(w, b"r" | b"br") || w == b"cr" && syms.strict { let e = skip_raw(src, q, st, end)?; pop!(); push!(tok(if w == b"r" { k::STR } else { k::BSTR }, syms.intern(key_of(src, q, e - q) | 1 << 63, q as u32)), q); suffix!(e) }
@@ -568,8 +572,7 @@ fn named(src: &[u8], p: usize) -> bool { let c = src[p]; if c < 128 { CLASS[c as
 /// The end of the suffix at `p` of a literal, if there is one.
 #[cold]
 fn suffix(src: &[u8], p: usize) -> Result<usize, LexErr> {
-    let e = if named(src, p) { p + unicode::more(&src[p..]) } else { p };
-    if e > p && matches!(src[e], b'"' | b'\'' | b'#') { Err(LexErr(p, SUFFIX)) } else { Ok(e) }
+    Ok(if named(src, p) { p + unicode::more(&src[p..]) } else { p })
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Lit { Str, Byte, C }

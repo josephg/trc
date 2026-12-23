@@ -74,11 +74,11 @@ pub mod boxed {
     impl Default for Box<str> { fn default() -> Self { Box::from("") } }
     impl<T: Clone, A: AllocatorClone> Clone for Box<T, A> { fn clone(&self) -> Self { Box::new_in((**self).clone(), self.1.clone()) } fn clone_from(&mut self, source: &Self) { (**self).clone_from(&**source); } }
     impl<T: Clone, A: AllocatorClone> Clone for Box<[T], A> {
-        fn clone(&self) -> Self { copied(&**self, self.1.clone()) }
+        fn clone(&self) -> Self { copy_in(&**self, self.1.clone()) }
         fn clone_from(&mut self, source: &Self) { if self.len() == source.len() { let mut i = 0; while i < source.len() { self[i].clone_from(&source[i]); i += 1; } } else { *self = source.clone(); } }
     }
     impl Clone for Box<str> { fn clone(&self) -> Self { Box::from(&**self) } }
-    fn copied<T: Clone, A: Allocator>(s: &[T], alloc: A) -> Box<[T], A> {
+    fn copy_in<T: Clone, A: Allocator>(s: &[T], alloc: A) -> Box<[T], A> {
         /// What there is so far, if a `clone` panics.
         struct Part<'a, T, A: Allocator> { to: &'a mut Box<[MaybeUninit<T>], A>, n: usize }
         impl<T, A: Allocator> Drop for Part<'_, T, A> { fn drop(&mut self) { let mut i = 0; while i < self.n { unsafe { self.to[i].assume_init_drop(); } i += 1; } } }

@@ -368,7 +368,7 @@ impl G {
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
         bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
-        if self.needs_drop(t) { relocs.push((0, self.fn_obj(RINST | self.instance(FDROP, t, depth + 1)), 0)); }
+        if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | self.instance(FDROP, t, depth + 1) }), 0)); }
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
                 Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }
@@ -610,16 +610,16 @@ impl Fx<'_> {
         let x = self.inst(x, gv);
         Some(self.sh(x))
     }
-    /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
+    /// A method called `name`, inherent if `own` and else of a trait, whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
     #[cold]
     #[inline(never)]
-    pub(super) fn odd_method(&mut self, c: Ty, adj: u32, name: u32, nt: u32) -> Option<(usize, Ty)> {
+    pub(super) fn odd_method(&mut self, c: Ty, adj: u32, name: u32, nt: u32, own: bool) -> Option<(usize, Ty)> {
         let g = self.g;
         let want = if adj == 0 { c } else { self.ptr_to(c, adj) };
         // What `Self` may be: whatever `c` is around.
         let mut l = vec![c];
         while let Some(t) = self.within_ptr(*l.last().unwrap()) { l.push(t); }
-        for own in [true, false] { for &x in &l {
+        for &x in &l {
             if self.is_var(x) { continue; }
             let mut hit = None;
             if own {
@@ -641,7 +641,7 @@ impl Fx<'_> {
                 }
             }
             if let Some(f) = hit { let y = &g.fns[f]; if y.has_self && g.odd_self(y) && (!own || self.takes(y, want, x)) { return Some((f, x)); } }
-        } }
+        }
         None
     }
     /// What a pointer, or a struct around one, points to.
@@ -751,6 +751,7 @@ impl Fx<'_> {
     fn shim_body(&mut self, once: bool, t: Ty) {
         let g = self.g;
         self.reset();
+        if *g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, ps, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
@@ -858,6 +859,7 @@ impl Fx<'_> {
     fn meta_body(&mut self, f: u32, t: Ty) {
         let g = self.g;
         self.reset();
+        if *self.g.dr { self.drops_on(); }
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         self.ret = if f == FDROPM { t::UNIT } else { t::USIZE };

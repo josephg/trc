@@ -33,7 +33,7 @@ def one(x):
     for j in '1', '8':
         r, _, e = run([cc, 'main.rs', '--crate-type', 'lib', '-o', 'l' + j, '-j', j] + target + flags, d)
         if r: return f'{f}: library, -j {j}: {r} {e[:300]}'
-        r, _, e = run([cc, 'user_.rs', '--extern', 'main=l' + j, '-o', 'p' + j, '-j', j] + target, d)
+        r, _, e = run([cc, 'user_.rs', '--extern', 'main=l' + j, '-o', 'p' + j, '-j', j] + target + flags, d)
         if r: return f'{f}: program, -j {j}: {r} {e[:300]}'
         out.append(open(f'{d}/p{j}', 'rb').read())
     if out[0] != out[1]: return f'{f}: -j changes the program'
