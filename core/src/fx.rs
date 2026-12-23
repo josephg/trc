@@ -187,6 +187,10 @@ pub struct Fx<'g> {
     uasg: u32, // the `=` that makes a field of a union a place to write to
     /// See `ubchk.rs`.
     pub raws: Vec<(Ref, Ty, u32)>,
+    /// The macro whose argument is being borrowed, or 0.
+    pub fmt: u32,
+    /// The one whose arguments are being read.
+    pub fmtm: u32,
     /// Pointers that have been checked: for which alignment, and where.
     pub good: Vec<(Ref, u32, u32)>,
     rawp: u32, // here begins the operand of a `&raw`, which may be `*p` or a static
@@ -371,7 +375,7 @@ impl<'g> Fx<'g> {
             cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, unsz: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, argin: (0, 0), kpath: (0, 0), reps: vec![], anys: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), held: vec![], unheld: Default::default(), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
-            chk: vec![], eqp: NONE, uns: false, raws: vec![], good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
+            chk: vec![], eqp: NONE, uns: false, raws: vec![], fmt: 0, fmtm: 0, good: vec![], rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
             bhd: 0, within: None, seenp: vec![], said: false, saids: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, ufld: (0, vec![]), whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,

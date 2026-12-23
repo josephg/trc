@@ -35,7 +35,7 @@ impl Fx<'_> {
         let g = self.g;
         // `&*p`, `&mut *p`
         let amp = tk - 1 - (g.tok(tk - 1) == kw(s::MUT)) as u32;
-        let st = std::mem::replace(&mut self.st, if borrow && g.tok(amp) == k::AND { amp } else { tk });
+        let st = std::mem::replace(&mut self.st, if !borrow { tk } else if self.fmt != 0 { self.fmt } else if g.tok(amp) == k::AND { amp } else { tk });
         self.good(p, ty, borrow);
         self.st = st;
     }
@@ -63,7 +63,7 @@ impl Fx<'_> {
             let one = self.imm(1);
             let mut x = if known { self.ror(u, p, n) } else { self.e2(op::ROR, u, p, n) };
             if none { x = self.bin(op::OR, u, x, one); }
-            else if !known && !borrow && !self.kctx {
+            else if !known && !borrow {
                 let (n, z) = (self.raw(op::SIZEOF, 0, ty, 0, 0), self.imm(0));
                 let no = self.bin(op::EQ, t::USIZE, n, z);
                 x = self.e2(op::OR, u, x, no);

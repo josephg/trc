@@ -11,9 +11,9 @@ pub fn runtime(t: &crate::target::Target) -> &'static str {
     if t.arch != crate::target::Arch::Wasm32 { return ""; }
     if t.name == "wasm32-wasip1" { RT } else { RT.split_once("//---").unwrap().0 }
 }
-const OWN: [&str; 8] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over"];
+const OWN: [&str; 9] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over", "__stop"];
 
-const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3, 0];
+const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3, 0, 0];
 
 fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
 /// A constant expression or operand: `i32.const v`.
@@ -131,7 +131,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
         let mut f = vec![0];
-        match i { 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
+        match i { 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), 8 => f.push(0), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();

@@ -191,13 +191,14 @@ impl Fx<'_> {
     }
     #[inline(never)]
     fn format_args(&mut self) -> E {
-        let end = self.p + (self.t() >> 6);
+        let (end, at) = (self.p + (self.t() >> 6), self.p);
         self.p += 1;
         let line = self.eat(odd::TRAP);
         if self.p == end && !line { self.err("requires at least a format string argument"); }
         let ns = std::mem::replace(&mut self.nostruct, false);
+        let old = std::mem::replace(&mut self.fmtm, at);
         let (out, args, lits) = self.format(end, line, true);
-        self.nostruct = ns;
+        (self.nostruct, self.fmtm) = (ns, old);
         self.p += 1;
         if self.dead { let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty; let v = self.poison(ty); return E::new(ty, v); }
         match self.template(&out, &args, &lits) { Ok(e) => e, Err(text) => { let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty); self.fmt_text(d, text) } }
@@ -313,7 +314,9 @@ impl Fx<'_> {
         // Nobody reads it.
         if !make && !self.incl && !self.pk && matches!(e.v(), Var(_)) { return (ty, NOREF); }
         if self.pk { self.aligned(e); }
+        self.fmt = self.fmtm;
         let v = self.addr_of(e);
+        self.fmt = 0;
         if self.incl { self.note_ref(v, REF, e.ty()); }
         let r = match v { S(r) => r, _ => self.no_size(ty, self.p - 1) };
         if !make || rk(r) != TMP { return (ty, r); }

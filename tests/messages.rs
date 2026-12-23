@@ -112,9 +112,29 @@ fn main() {
         88 => { let k = std::hint::black_box(2u32); assert_eq!(1u128 << k, 5); }
         89 => { let k = std::hint::black_box(2u32); assert_eq!(7, -1i128 << (k + 70), "k {k}"); }
         90 => { fn f<T: std::ops::Add<Output = T> + PartialEq + std::fmt::Debug + Copy>(a: T, b: T) { assert_eq!(a + b, a); } f(std::hint::black_box(1u128 << 70), 3) }
+        91 => { unsafe { println!("{}", *(id(0x1001usize) as *const u32)); } }
+        92 => { unsafe { *(id(0x1002usize) as *mut u64) = 5; } }
+        93 => { let r = unsafe { &*(id(0x1003usize) as *const u16) }; println!("one"); }
+        94 => { let r = unsafe { &mut *(id(0usize) as *mut u16) }; println!("one"); }
+        95 => { unsafe { *(id(0usize) as *mut u8) = 1; } }
+        96 => { let r = unsafe { &*(id(0usize) as *const u8) }; println!("one"); }
+        97 => { unsafe { println!("{}", raw(&3u32) + raw(id(0x1006usize) as *const u32)); } }
+        98 => { raw(id(0usize) as *const ()); raw(id(0usize) as *const u64); }
+        99 => { let (a, mut p) = (7u32, id(0usize) as *const u32); if id(true) { p = &a; } unsafe { println!("{}", *p); p = id(0x1001usize) as *const u32; println!("{}", *p); } }
+        100 => { let (a, p) = ([1u64; 4], id(0usize)); for i in 0..3 { let q = if i < 2 { &a[i] as *const u64 } else { p as *const u64 }; if i == 7 { unsafe { println!("{}", *q); } } unsafe { println!("{} {}", *q, *q); } } }
+        101 => { let p = id(0x1002usize) as *const u32; unsafe { let q = p as *const u16; let r = &*q; if z == 0 { println!("{}", *p); } } }
+        102 => { let p = id(0x1004usize) as *const En2; let q = unsafe { &raw const (*p).1 }; println!("{:?}", q); let q = unsafe { &(*p).1 }; }
+        103 => { let e: En = unsafe { std::mem::transmute(id(7u8)) }; println!("one"); }
+        104 => { let e: Option<bool> = unsafe { std::mem::transmute(id(3u8)) }; println!("one"); }
+        105 => { let e: std::cmp::Ordering = unsafe { std::mem::transmute(id(2i8)) }; println!("one"); }
+        106 => { let r = std::panic::catch_unwind(|| unsafe { *(id(0usize) as *const u32) }); println!("never {}", r.is_err()); }
         _ => {}
     }
 }
+// What is behind a raw pointer: see core/src/ubchk.rs.
+#[inline(never)] fn raw<T: Copy>(p: *const T) -> T { unsafe { *p } }
+#[repr(u8)] #[derive(Debug, Clone, Copy)] enum En { A = 1, B = 2, C = 5 }
+#[repr(C)] struct En2(u32, u64);
 const fn said(x: Result<u8, &'static str>) -> u8 { match x { Ok(v) => v, Err(e) => panic!("{}", e) } }
 #[track_caller] fn ptrd(x: bool) { println!("{:?}", place()); let g: fn() -> (u32, u32) = place; println!("{:?} {:?}", g(), place()); assert!(!x, "called through a pointer"); }
 #[track_caller]
