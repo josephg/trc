@@ -9,12 +9,14 @@ pub fn own<T: Copy>(x: i32, _: T) -> i64 { x.try_into() }
 extern crate new; extern crate old;
 pub fn both<T: Copy>(t: T) -> i64 { ::new::size(77i32) + ::old::own(1, t) }
 //@ main.rs: new old mid io; --edition 2018
-fn main() { io::n(new::size(300i32)); io::n(new::size(200u64)); io::n(new::from(5)); io::n(new::from(-5)); io::n(old::own(5, 'a')); io::n(mid::both(2u8)); println!("{:?}", [1u8, 2]); }
+use std::fmt::Write;
+struct W; impl Write for W { fn write_str(&mut self, s: &str) -> std::fmt::Result { io::s(s); Ok(()) } }
+fn main() { io::n(new::size(300i32)); io::n(new::size(200u64)); io::n(new::from(5)); io::n(new::from(-5)); io::n(old::own(5, 'a')); io::n(mid::both(2u8)); writeln!(W, "{:?}", [1u8, 2]).unwrap(); }
 //@ expected
-[1, 2]
 -1
 200
 5
 -2
 1005
 1078
+[1, 2]

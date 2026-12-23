@@ -19,7 +19,7 @@ fn main() {
     bag(it().skip_while(|x| *x != 4)); bag(it().map_while(|x| if x < 5 { Some(x * 2) } else { None })); bag(it().scan(0, |s, x| { *s += x; if *s > 20 { None } else { Some(*s) } }));
     let seen = Cell::new(0); bag(it().inspect(|x| seen.set(seen.get() + *x)).take(3)); println!("{}", seen.get());
     bag(it().rev().inspect(|x| seen.set(*x)).filter(|x| x % 2 == 0)); println!("{}", seen.get());
-    bag((1..4).cycle().take(10)); println!("{:?} {:?}", (0..0).cycle().next(), (0..3).cycle().size_hint());
+    bag((1..4).cycle().take(10)); println!("{:?} {}", (0..0).cycle().next(), (0..3).cycle().size_hint() == (usize::MAX, None));
     bag([[1, 2], [3, 4]].into_iter().flatten()); bag([Some(1), None, Some(3)].into_iter().flatten().rev()); bag((1..4).flat_map(|n| 0..n)); bag((1..4).flat_map(|n| 0..n).rev());
     let mut f = (1..5).flat_map(|n| (0..n).map(move |k| n * 10 + k)); println!("{:?} {:?} {:?} {:?}", f.next(), f.next_back(), f.next(), f.size_hint()); println!("{} {:?}", f.clone().count(), f.last());
     let mut h = Holes(0); println!("{:?} {:?} {:?} {:?}", h.next(), h.next(), h.next(), h.next()); let mut h = Holes(0).fuse(); println!("{:?} {:?} {:?} {:?} {:?}", h.next(), h.next(), h.next(), h.next(), h); fused(&h);

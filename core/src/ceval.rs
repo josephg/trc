@@ -68,7 +68,7 @@ pub fn eval(g: &G, c: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
-        fx.lf = 0; kc.ty = NONE;
+        fx.lf = 0;
         kc.ty = head(g, fx, kc);
         if fx.lf & 1 != 0 { g.note_life(3, c); }
         if kc.import != 0 { return None; }
@@ -282,7 +282,7 @@ pub fn type_of(g: &G, c: usize) -> Ty {
         if kc.state == 0 {
             let g: &'static G = unsafe { &*(g as *const G) };
             let mut fx = evaluator(g);
-            (kc.state, kc.ty) = (1, NONE);
+            kc.state = 1; // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
             kc.state = 0;
             POOL.with(|p| p.borrow_mut().push(fx));
