@@ -1439,7 +1439,7 @@ impl<'g> Fx<'g> {
         match self.lk(t) {
             Lt::Ptr(_) => unreachable!(), Lt::Var => 1, Lt::IntVar | Lt::FloatVar => 2, Lt::Slice(_) | Lt::Dyn(..) => 0,
             Lt::Array(e, _) => self.builtin(tr, e), Lt::Tuple(s, n) => list(s, n),
-            Lt::App(d, s, n) => { let a = &self.g.adts[d as usize]; if a.derive >> tr & 1 == 0 { 0 } else if a.repr & crate::attr::PACKED != 0 { (0..n).map(|i| self.builtin(COPY, self.telem(t, s, i))).min().unwrap_or(2) } else { list(s, n) } }
+            Lt::App(d, s, n) => { let a = &self.g.adts[d as usize]; let r = if a.derive >> tr & 1 == 0 { 0 } else if a.repr & crate::attr::PACKED != 0 { (0..n).map(|i| self.builtin(COPY, self.telem(t, s, i))).min().unwrap_or(2) } else { list(s, n) } ; if r != 0 { r } else { self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) as u8 * 2 } }
             Lt::FnDef(..) | Lt::FnPtr(_) => 2,
             Lt::Opq(..) => self.env.iter().any(|b| b.tr == tr && self.same(b.args, t) == 2) as u8 * 2,
             Lt::Link(_) if matches!(self.g.tys[t as usize], Tk::Closure(..)) => self.clo_of(t).caps.iter().map(|c| self.builtin(tr, *c)).min().unwrap_or(2),
