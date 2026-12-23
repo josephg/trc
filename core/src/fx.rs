@@ -1075,7 +1075,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn agree(&mut self, v: Ty) -> bool {
         let v = self.sh(v);
-        let hit = self.pending.iter().find_map(|o| if o.tr & BIND != 0 { let (a, x) = self.pair(o.args); let it = o.tr & !BIND; let y = &self.g.atys[it as usize]; if self.sh(x) == v && y.np == 0 { self.agreed(it, y.tr, a) } else { None } } else { None });
+        let hit = self.pending.iter().find_map(|o| if o.tr & BIND != 0 && o.tr < OPQ { let (a, x) = self.pair(o.args); let it = o.tr & !BIND; let y = &self.g.atys[it as usize]; if self.sh(x) == v && y.np == 0 { self.agreed(it, y.tr, a) } else { None } } else { None });
         hit.is_some_and(|t| self.unify(v, t))
     }
     /// The associated type `it`, if several of the bounds here may be meant which all say the same of it, as of `T: Shl<i32, Output = T> + Shl<u32, Output = T>`.
@@ -3818,7 +3818,7 @@ impl<'g> Fx<'g> {
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
-        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && (tr > CLONE || self.g.feat(crate::mac::BARE) && *self.g.prel != 0) && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 && !self.by_alias(tr) { return false; }
+        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && (tr > CLONE || *self.g.prel != 0 && self.g.prel_in(self.module) == NONE) && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 && !self.by_alias(tr) { return false; }
         if env { return true; }
         if self.g.traits[tr as usize].np == 1 && *self.g.ready >= 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
         let (l, m, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));

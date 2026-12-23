@@ -1980,7 +1980,7 @@ impl G {
     pub fn in_prel(&self, m: u32, sym: u32, ns: usize) -> Def { if *self.prel == 0 { return 0; } let p = self.prel_in(m); if p == NONE { 0 } else { self.lookup(p, sym, ns) } }
     /// The prelude of module `m`, or `NONE`.
     #[inline]
-    fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { if self.feat(crate::mac::BARE) && self.bare(m) { NONE } else { *self.prel } } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
+    pub fn prel_in(&self, m: u32) -> u32 { if m >= *self.root { if self.feat(crate::mac::BARE) && self.bare(m) { NONE } else { *self.prel } } else if self.in_core(m) { self.prels[3] } else { self.prel_of(m) } }
     #[cold]
     fn prel_of(&self, m: u32) -> u32 { let r = self.crate_of(m); self.crates.iter().find(|c| c.root == r).map_or(*self.prel, |c| if c.feats & crate::mac::BARE != 0 && self.bare(m) { NONE } else { self.prels[edition_ix(&c.edition)] }) }
     /// Is module `m` in one with `#![no_implicit_prelude]`?
