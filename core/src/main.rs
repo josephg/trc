@@ -817,7 +817,8 @@ pub fn trait_bounds(g: &G, i: usize) {
     let t = *g.traits.at(i);
     if t.state != 0 { return; }
     g.traits.at(i).state = 1;
-    let mut fx = fx::Fx::new(g);
+    let mut fx = ceval::evaluator(g);
+    (fx.rlx, fx.szd, fx.sized) = (0, 0, false); fx.implied.clear();
     fx.enter_trait(i as u32, &t);
     let mut l = vec![];
     let (t0, me) = (t, fx.identity(i as u32));
@@ -847,7 +848,7 @@ pub fn trait_bounds(g: &G, i: usize) {
         let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
         let id = g.timpls.push(TImpl { tr: i as u32, args: me, np: t.np, b0: x.b0, nb: x.nb, items: 0, next: 0, tok: t.tok, neg: false, konst: t.konst, rlx, dfl: false, par: 0 });
         g.names.set(TROWN | i as u32, HEAD | g.head(t::PARAM0), 1, id + 1);
-        return;
+        return ceval::done(fx);
     }
     let (b0, nb) = (x.b0 + na, x.nb - na);
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
@@ -863,6 +864,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         }
     }
+    ceval::done(fx);
 }
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that of the way so far.
 fn sup_cycle(g: &G, i: usize, at: usize, min: usize, seen: &mut Vec<u32>) -> Option<usize> {
