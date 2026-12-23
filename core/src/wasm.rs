@@ -169,7 +169,7 @@ impl Gen for Wasm {
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
-                op::ACONST | op::ACADDR if ins.uses == 0 => { crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); }
+                op::ACONST | op::ACADDR if ins.uses == 0 => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.i32(1); self.trap(); } }
                 _ => {
                     if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
@@ -366,6 +366,7 @@ impl Wasm {
                     continue;
                 }
                 op::MUL..=op::SHR | op::NEG | op::CHKIDX | op::CHKLE => self.cold = true,
+                op::ACADDR if !self.cold => self.cold = g.kinsts[crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)) as usize].over,
                 _ => {}
             }
             p += 1;
@@ -653,6 +654,7 @@ impl Wasm {
             op::SIZEOF => { self.i32(g.about(ins.a, res(g, b.ltres, ins.ty)) as i32); return self.out(b, i, I32, 0); }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
+                if g.kinsts[v as usize].over { self.i32(1); self.trap(); }
                 let ty = if ins.op == op::ACONST { let ty = wt(self.k(g, b, ins.ty)); self.cons(ty, g.kinsts[v as usize].val); ty } else { let o = crate::ceval::obj(g, v); self.op(0x41); self.rel(ROBJ | o, 5); I32 };
                 return self.out(b, i, ty, 0);
             }
@@ -897,7 +899,7 @@ impl Wasm {
         match g.tys[t as usize] {
             Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, rest); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
-            Tk::Dyn(..) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
+            _ if g.is_dyn(t) || g.is_box(t) => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => { if d != 0 { self.fl[0].2 = g.pk; } (self.callee(g, CLOF | c, args), (NOREF, 0), if d > 1 { d - 1 } else { 0 }) }
             Tk::Closure(c, args) => { self.fl.remove(0); self.drop1(b, a); (self.callee(g, CLOF | c, args), (NOREF, 0), 0) }
             Tk::FnDef(f, args) => { self.fl.remove(0); self.drop1(b, a); (if g.fns[f as usize].np == 0 { g.plain_fn(f) } else { self.callee(g, f, args) }, (NOREF, 0), 0) }
@@ -959,7 +961,7 @@ impl Wasm {
     fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].kind == 1) { return self.drop1(b, ins.a); }
+        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
         let at = self.at(b, ins.a);
         let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
@@ -982,6 +984,18 @@ impl Wasm {
         let (path, own) = st[q];
         if !g.needs_drop(t) { return; }
         if !st[q + 1..].iter().any(|x| b.paths[x.0 as usize].par == path) { if own != ST_DEAD { self.drop_at(g, t, own, at, al); } return; }
+        if g.is_box(t) {
+            if own == ST_DEAD { return; }
+            let l = self.local(I32);
+            self.get(at.0); self.mem(false, g.pk, at.1); self.set(l);
+            self.rest(g, b, st, q + 1, g.boxed(t), (l, 0), u8::MAX);
+            self.free(l, I32);
+            if own != ST_LIVE { self.get(self.home[own as usize] as u32); self.op2(IF, 0x40); }
+            let target = g.own_drop(g.adt(t).unwrap(), t, self.depth + 1);
+            self.get(at.0); self.addi(at.1); self.bl(target);
+            if own != ST_LIVE { self.op(END); }
+            return;
+        }
         let al = al.min(g.packed_to(t));
         let kid = |i: u32| (q + 1..st.len()).find(|&k| { let p = b.paths[st[k].0 as usize]; p.par == path && p.fld == i });
         for f in g.open_fields(t, |i| kid(i).is_some()).chunk_by(|x, y| x.0 == y.0) {

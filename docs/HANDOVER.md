@@ -30,10 +30,24 @@ Goal: Rust's real standard library, preprocessed into a mapped blob with bodies 
    layouts and the blob format all depend on the target, and the backend is at its smallest now.
 2. Several files and crates, `cfg`, dependency bodies on demand, blob format. Designed together with 1, built alongside the backends.
 3. A small core of our own: `?`, `for`, operator traits, derives, ranges, items in fns, `const fn`. 4. Inlining of tiny fns.
-5. `dyn`, unsized types, Box/Vec/String/Rc. 6. Formatting, floats, i128, const generics, `impl Trait`. 7. The real core/alloc/std.
+5. Vec/String/Rc (`dyn`, unsized types and Box are done). 6. Formatting, floats, i128, const generics, `impl Trait`. 7. The real core/alloc/std.
 8. The rest of the language by what upstream tests and real crates need: threads, atomics, unwinding, async, proc macros. 9. Borrow checker.
 From 3 on, every feature is done when it works on all three targets. The share of upstream tests that pass is measured from now on.
 
+
+## Order of work for the optimiser (decided by the user 2026-12-23; docs/research/runtime.md has the reasons and the numbers of the items)
+Items 1 to 8 are to be supported, each with a flag of its own for on and off (one table; the spelling in SPEC), `-O` for the whole set, the limit of
+inlining a number that one can set. Without `-O` at most +0.5% of compile time and the same output, but for items that cost nothing and are on by default.
+`-C overflow-checks=on|off` (8) is separate: checks stay on by default, also with `-O`. One hand-over each:
+1. The flags; floats (3), division by constants (4), overflow checks (8).
+2. Constant arrays to read-only data (part of 6).
+3. Inlining (1) and splitting of structs (2) as one pass in a file of its own; its design is reviewed before the code.
+4. The rest of 6, then 5 and 7.
+5. The optimiser itself faster, by profile; PGO training with `-O`. Then items 9 to 12 again with new numbers.
+
+Goal for the set: 1.4 to 1.5 times the time of rustc with checks, for +25% to +60% of compile time. Each hand-over: bench/runtime for each flag alone and
+for all, compile time with and without `-O` at -j 1,8, code size, three back ends; `tools/regfuzz.py` and the other fuzzers and the tests with none, all,
+each alone and all but one. Locals that live over a suspension of an `async` fn must not be split or inlined through.
 
 ## Where things stand
 `core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
@@ -134,11 +148,13 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
+- **Wrong code**: in `p.s[i]`, `(*p.r)[i]`, `x.s[i]`, `(*p[1])[i]`, `(&&T).b[i]` whose index changes `p` or `x`, rustc loads what lies between the variable and the element after `i`, we before (`fx.rs`, `index`; `lazy_base` handles only `r[i]`; `p.b[i]` without a load between is right). E.g. `p.s[(g(p.a, { p = q; 0 }) & 3) as usize]`. `tools/regfuzz.py` leaves such programs out (`Gen.fixed`); take that away when it is fixed.
 - Several crates: what waits is listed in docs/design/crates.md, "As built". Not rejected: `non_exhaustive` for users of a crate, duplicate `no_mangle` statics.
 - Each use of a method that is built in (`clone` of a primitive) as a fn pointer makes a new fn, so two such pointers differ.
 - Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
 - Constants as generic arguments are types (`Tk::Val`), lengths of arrays numbers or types (`LEN`): never compare or compute with the `n` of `Array(e, n)` without `len_of`/`ln`/`flen`. `gt` of an item may have the bit `GC`.
-- `dyn`: core/src/object.rs, steps 3 and 4 of docs/design/dyn.md. Missing: `Box<dyn A>` and other smart pointers of the library, `self: Box<Self>`, alignment above 16; in generic bodies coercions by a bound `T: Unsize<U>` or `P: CoerceUnsized<Q>`. `let p: Pin<&mut dyn A> = Pin::new(&mut s)` is accepted: rustc makes the argument `&mut dyn A` first, because of the type wanted, and then asks for `dyn A: Unpin`. `tools/latefuzz.py COMPILER -d` compares random traits behind `dyn` with rustc. Not rejected yet, as it takes lifetimes: E0228 (lifetime of an object not clear), E0283 for bounds that differ only in lifetimes. Endless generic recursion ends at the depth of `recursion_limit` or, where it branches, by `G::exploding`; a program that sets a limit above 128 can still fill the memory.
+- `dyn`: core/src/object.rs, steps 3 to 5 of docs/design/dyn.md. Missing: in generic bodies coercions by a bound `T: Unsize<U>` or `P: CoerceUnsized<Q>`. `tools/latefuzz.py COMPILER -d` compares random traits behind `dyn` with rustc. Not rejected yet, as it takes lifetimes: E0228 (lifetime of an object not clear), E0283 for bounds that differ only in lifetimes. Endless generic recursion ends at the depth of `recursion_limit` or, where it branches, by `G::exploding`; a program that sets a limit above 128 can still fill the memory.
+- `Box`: `pub mod boxed` in core/src/lib/core.rs, over `malloc` and `free`; what the language knows of it is in ops.rs (`unbox`), drops.rs (`CONTENT`) and docs/design/dyn.md, step 5. No allocator parameter yet. Accepted, but not by rustc: calls of a `Box` around a closure that is `FnOnce` only by what it does, where the bound is not written (E0525); moves out of a box behind a reference (E0507, with the borrow checker).
 - `impl Trait`: core/src/opaque.rs, EXPERIMENTS 37. Traits: docs/design/traits.md; closures and fn values: docs/design/closures.md; `Drop`: docs/design/drop.md; macros: docs/design/macros.md.
 - `unsafe`: `Fx::uns` is set in unsafe blocks and fns, `Fx::risky` reports what needs it. A fn pointer type ends in as many `t::CABI` as `marks` says: `extern "C"`, `unsafe`, or both.
 - `?Sized`: parameters, associated types and last fields of structs, for `str` and slices (steps 1 and 2 of docs/design/dyn.md; the second reading of a body is `Fx::wide`). 
@@ -159,6 +175,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Macros: names of items that a `macro` writes itself are not hygienic (two calls clash, others can see them): docs/design/macros.md. Other differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
+- `tools/regfuzz.py --cc COMPILER -n N -s SEED -j J [-t TARGET,..]` presses the register allocator and addresses that wait, about 1,000 programs in 40 s on leaf for two targets; `--reduce SEED:FN` cuts one down; `--save` and `--expect` carry the answers of rustc to another machine.
 - `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field.
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).

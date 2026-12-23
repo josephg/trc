@@ -1,0 +1,1 @@
+#![allow(warnings)] trait X { type Y: Clone; fn m(&self) {} } trait Z { type Y; fn m(&self) {} } trait W { type Y: ?Sized; } trait S2: X {} struct N; trait G { type Y: C2<u8>; } trait C2<T> {} impl C2<u8> for i32 {} fn f<T: X + ?Sized>() {} fn main() { f::<dyn S2<Y = N>>(); }
