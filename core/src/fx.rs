@@ -450,7 +450,7 @@ impl<'g> Fx<'g> {
         self.opqs = false; self.hid.clear(); self.hidt.clear();
         self.cur = u32::MAX; self.asked.get_mut().clear(); self.pn.clear(); self.chk.clear(); self.iconsts.clear(); self.roots.clear(); self.early.clear(); self.cmut = false; self.marks.clear(); self.cold = NONE;
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed); if self.pk { self.unal.clear(); }
-        if self.dr { self.reset_drops(); }
+        self.d.els.clear(); if self.dr { self.reset_drops(); }
         self.b.clear(); self.jl.truncate(1); self.lt.clear(); self.kept.clear(); self.ltl.clear(); self.vars.clear(); self.loopstack.clear(); self.cx.clear(); self.args.clear(); self.negs.clear(); self.lits.clear(); self.narrow.clear(); self.whalf.0 = NOREF; if !self.wides.is_empty() { self.first_wide(); } self.uns = false;
         self.pop_scope(0); if self.macs { self.reset_mac(); } self.psc.clear(); self.half = false; self.targs.clear(); self.pty = NONE; self.rdst = ND; self.gret = NOREF; self.opent.set(0); self.inbody = false; self.holes = false; self.gener = false; self.halfo = false; if self.used { self.untrait(); } self.plain = false;
         self.reps.clear(); self.block_start = 0; self.last_call = 0; self.last_side = 0; self.dead = false; self.div = false; self.nostruct = false; self.inner = false; self.need_safe = false; self.hints.clear(); self.mwant = NONE; self.hinted = 0; self.guess = false; self.alt_lo = usize::MAX; self.choosing = false; self.cmode = false; self.kctx = false; self.tagc = NOTAG; self.bind_base = 0;
@@ -2113,6 +2113,7 @@ impl<'g> Fx<'g> {
     #[inline]
     fn pre(&mut self, e: E) -> E {
         if self.dr { match e.v() { L(p, o) => self.moved(p, o, e.ty()), Var(l) if self.b.locals[l as usize].flags & MEM != 0 => self.moved(mk(ADDR, l), 0, e.ty()), _ => {} } }
+        if let L(p, o) = e.v() { if e.ty() >= t::NPRIM && mods(e.ty()) == 0 && !self.dead { self.unowned(p, o, e.ty()); } }
         self.pre0(e)
     }
     /// The same, whoever uses the value: the place keeps it.
@@ -2447,6 +2448,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn rewind(&mut self, m: &Mark) {
         if self.dr { self.forget(m.due); self.trim_recs(m.recs); self.trim_paths(m.n); let n = self.b.ndrops - m.drops; self.b.ndrops -= n; self.b.ncalls -= n; }
+        if !self.d.els.is_empty() { self.d.els.retain(|x| rk(x.0) != TMP || (ri(x.0) as u32) < m.n); }
         self.b.insts.truncate(m.n as usize); self.b.extra.truncate(m.x); self.block_start = m.bs; self.dead = m.dead;
         self.last_call = self.last_call.min(m.n); self.last_side = self.last_side.min(m.n);
         while self.b.loops.last().is_some_and(|l| l.start >= m.n && l.end != 0) { self.b.loops.pop(); }
@@ -2920,10 +2922,12 @@ impl<'g> Fx<'g> {
             let (p, off, ln) = parts(self, e.v());
             self.chk(op::CHKIDX, i, ln);
             let ne = self.norm(el, false);
-            match self.b.cval(i) {
+            let e = match self.b.cval(i) {
                 Some(c) if self.conc(ne) => { let o = (c as u64).wrapping_mul(self.g.layout(ne).size as u64); if o < 1 << 30 { E::new(el, L(p, off + o as u32)) } else { E::new(el, L(self.e2(op::ELEM, ne, p, i), off)) } }
                 _ => E::new(el, L(self.e2(op::ELEM, ne, p, i), off)),
-            }
+            };
+            if let L(p, o) = e.v() { if ne >= t::NPRIM && !self.dead && self.builtin(COPY, ne) == 0 { self.d.els.push((p, o, ne)); } }
+            e
         };
         self.nostruct = ns;
         self.range_out(from);
@@ -4878,7 +4882,11 @@ impl<'g> Fx<'g> {
         if z >= end { e } else { end }
     }
     /// Force side effects of a pending bool.
-    fn discard<const DR: bool>(&mut self, e: E) { if DR { return self.drop_unused(e); } if let J(..) = e.v() { self.rv(e); } }
+    fn discard<const DR: bool>(&mut self, e: E) {
+        if let L(p, o) = e.v() { if !self.dead && mods(e.ty()) == 0 { self.unowned(p, o, e.ty()); } }
+        if DR { return self.drop_unused(e); }
+        if let J(..) = e.v() { self.rv(e); }
+    }
     fn is_tail(&self, end: u32) -> bool { let mut q = self.p; while q < end { let t = self.g.tok(q); match t & 63 { k::LP | k::LB | k::LC => q += t >> 6, k::SEMI => return false, _ => {} } q += 1; } true }
     /// The same, when a block-like expression at the cursor may be a statement without `;`.
     fn is_last(&self, end: u32) -> bool { if self.is_blocklike(self.p) { let q = self.stmt_end(self.p); return q == end || matches!(self.g.tok(q), k::DOT | odd::QUEST) && self.is_tail(end); } self.is_tail(end) }
@@ -5339,7 +5347,7 @@ impl<'g> Fx<'g> {
         let mut pls = std::mem::take(&mut self.pls);
         pls.clear();
         for &ty in ptys {
-            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) || self.is_open_ptr(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) } };
+            let v = match self.cls(ty) { Cls::Unit => Unit, Cls::Agg if cabi => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32); L(d.p, 0) } Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) } Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) } Cls::Agg if self.is_param(ty) || self.is_open_ptr(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) } Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) } };
             pls.push(v);
         }
         pls
@@ -5435,6 +5443,8 @@ impl<'g> Fx<'g> {
         let d = Dst { p: mk(ADDR, 0), off: 0 };
         let e = if block { self.primary(ty, d) } else if !one || std::mem::take(&mut self.whole) { self.expr(ty, d) } else if self.dr { self.unary::<true>(ty, d) } else { self.unary::<false>(ty, d) };
         let e = if one { let e = self.behind(e); self.b.locals[0].ty = e.ty(); e } else { self.coerce(e, ty) };
+        // What is borrowed is the place: its value is no move out of it.
+        let e = if self.prom && !self.nd(e.ty()) { self.pre0(e) } else { e };
         let e = self.rv(e);
         self.leave(0);
         self.cinit = e.v();

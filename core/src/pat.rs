@@ -277,7 +277,7 @@ impl Fx<'_> {
                 let nd = if dk(x) == d::VARIANT { self.pnote(pn::VAR, ty, di(x) as i128, 0) } else { self.pnote(pn::REC, ty, n as i128, 0) };
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt as usize].nvariants > 1 {
                     let c = self.imm(self.g.disc(di(x)));
-                    if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+                    if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
                     else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, di(x) as u32); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl); } }
                 }
                 if nx != k::LP && nx != k::LC { if kind != 2 { self.err("expected fields in pattern"); } return; }
@@ -413,6 +413,8 @@ impl Fx<'_> {
     /// `[a, .., b @ ..]` for an array or a slice.
     #[inline(never)]
     fn slice_pat(&mut self, e: E, mode: u32, fl: u32) {
+        // What it binds is moved out of the array, not an element.
+        self.d.els.clear();
         let (e, mode) = self.strip(e, mode);
         let open = self.p;
         let end = open + (self.t() >> 6);
@@ -696,7 +698,7 @@ impl Fx<'_> {
         let v = self.g.variants[x as usize];
         if self.g.adts[v.adt as usize].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
-            if scalar { let e = if self.incl { self.leaf(e) } else { e }; let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
+            if scalar { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0(e); let a = self.s(e); if self.incl { self.peek_at(Some(a)); } self.test(op::EQ, ty, a, c, fl); }
             else { if self.incl { self.note_all(pl.0, pl.1, ty); } let c = self.has(ty, pl.0, pl.1, x); if fl != 0 { self.br(false, c, fl); } if self.dr { self.is_variant(pl.0, pl.1, ty, x, fl); } }
         }
         pl

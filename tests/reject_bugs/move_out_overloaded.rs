@@ -1,0 +1,1 @@
+#![allow(warnings)] struct N(u8); #[derive(Clone, Copy)] struct C(u8); enum E { P, Q } static S: N = N(1); static A: [N; 1] = [N(1)]; struct M(N); impl std::ops::Deref for M { type Target = N; fn deref(&self) -> &N { &self.0 } } fn f(a: M) -> N { *a } fn main() {}

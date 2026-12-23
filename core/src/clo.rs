@@ -521,7 +521,7 @@ impl Fx<'_> {
                 Cls::Scalar => { let l = self.newlocal(ty, 0); self.b.params.push(l); Var(l) }
                 Cls::Fat => { let l = self.newlocal(t::USIZE, 0); self.newlocal(t::USIZE, 0); self.b.params.extend([l, l + 1]); Var(l) }
                 Cls::Agg if self.is_open(ty) => { let d = self.memlocal(ty); self.b.params.push(ri(d.p) as u32 | PARAMT); L(d.p, 0) }
-                Cls::Agg => { let l = self.newlocal(t::USIZE, 0); self.b.params.push(l); L(mk(LOC, l), 0) }
+                Cls::Agg => { let l = self.newlocal(t::USIZE, OWNED); self.b.params.push(l); L(mk(LOC, l), 0) }
             };
             vals.push(v);
         }
