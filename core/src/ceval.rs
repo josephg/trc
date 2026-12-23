@@ -68,7 +68,7 @@ pub fn eval(g: &G, c: usize) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = twice(&mut fx, |fx| {
-        fx.lf = 0;
+        fx.lf = 0; kc.ty = NONE;
         kc.ty = head(g, fx, kc);
         if fx.lf & 1 != 0 { g.note_life(3, c); }
         if kc.import != 0 { return None; }
@@ -271,6 +271,25 @@ pub fn declare(g: &G, c: usize) {
     reserve(g, c);
     g.declared.lock().unwrap().push(c as u32);
     POOL.with(|p| p.borrow_mut().push(fx));
+}
+/// Is this thread evaluating const `c`?
+pub fn active(g: &G, c: usize) -> bool { HELD.get() && state(g, c).load(Acquire) == 1 }
+/// The type of const `c`, which may be the one being evaluated: what a closure in it names is needed when that runs.
+pub fn type_of(g: &G, c: usize) -> Ty {
+    if state(g, c).load(Acquire) != 2 {
+        let _held = hold(g);
+        let kc = g.consts.at(c);
+        if kc.state == 0 {
+            let g: &'static G = unsafe { &*(g as *const G) };
+            let mut fx = evaluator(g);
+            (kc.state, kc.ty) = (1, NONE);
+            crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+            kc.state = 0;
+            POOL.with(|p| p.borrow_mut().push(fx));
+        }
+        if kc.ty == NONE { cycle(g, c as u32); }
+    }
+    g.consts[c].ty
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
 pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }

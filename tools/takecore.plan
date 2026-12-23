@@ -46,6 +46,7 @@ def ints(kind, names):
     have = {title(b[h:x]) for _, _, h, x in items(b)}; assert names <= have, (kind, names - have)
     return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
 def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
+TRY = 'Output Residual TryType from_output branch from_residual'
 PLAN = [
     ('', MACROS),
     ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
@@ -201,4 +202,19 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         impl ops::Index<range::
         as_c_str display Display*''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
             ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1)])),
+    ('try_', ('', 'use crate::{ops, convert};\n' + file('ops/try_trait.rs', 'use crate::ops::ControlFlow\nwrap_mut_1 wrap_mut_2', change=[('pub trait FromResidual', '#[lang = "FromResidual"]\npub trait FromResidual', 1)]) + 'pub use self::flow::ControlFlow;\n' + write('flow', ('', file('ops/control_flow.rs', change=[('pub enum ControlFlow', '#[lang = "ControlFlow"]\npub enum ControlFlow', 1)])))
+        + file('option.rs', 'impl<T> ops::FromResidual<ops::Yeet', only=TRY) + file('result.rs', 'impl<T, E, F: From<E>> ops::FromResidual<ops::Yeet', only=TRY))),
+    # `pin!` as it was before `super let`.
+    ('pin_', '#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _> { __pointer: &mut { $value } } }; }\n' + file('pin.rs', FMT + '''
+        unsafe_pinned
+        use self::unsafe_pinned
+        impl<Ptr: DerefPure> DerefPure for
+        use crate::{ cell::
+        pin PinMacroHelper pin_new_unchecked_in_helper''').replace('pointer', '__pointer').replace('    __pointer: Ptr', '    #[doc(hidden)] pub __pointer: Ptr', 1).replace('DerefMut, DerefPure, ', 'DerefMut, ')),
+    ('task_', 'pub use self::{poll::Poll, wake::{Context, ContextBuilder, LocalWaker, RawWaker, RawWakerVTable, Waker}};\n#[macro_export] macro_rules! __ready { ($e:expr $(,)?) => { match $e { $crate::task::Poll::Ready(t) => t, $crate::task::Poll::Pending => { return $crate::task::Poll::Pending; } } }; }\n'
+        + write('poll', ('', file('task/poll.rs')))
+        # Without `ext`, which needs `Any`.
+        + write('wake', ('', file('task/wake.rs', 'use crate::any::Any\nuse crate::panic::\nExtData ext', change=[('    ext: AssertUnwindSafe<ExtData<\'a>>,\n', '', 1), ('    ext: ExtData<\'a>,\n', '', 1), ('            ext: ExtData::None(()),\n', '', 1), ('local_waker, ext: AssertUnwindSafe(ext), _marker', 'local_waker, _marker', 1), ('local_waker, ext, _marker', 'local_waker, _marker', 1),
+            ('        let ext = match &mut cx.ext.0 {\n            ExtData::Some(ext) => ExtData::Some(*ext),\n            ExtData::None(()) => ExtData::None(()),\n        };\n', '', 1), ('            ext,\n', '', 1)])))),
+    ('future_', file('future/mod.rs', 'async_drop join \nuse async_drop::\nuse self::join::join') + ''.join(write(n, ('', file(f'future/{n}.rs'))) for n in ('future', 'into_future', 'pending', 'poll_fn', 'ready'))),
 ]
