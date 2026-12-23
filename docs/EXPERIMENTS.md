@@ -1364,12 +1364,18 @@ and `elab` from which node on the state of a path has. ms on an M1 (plain build,
 | `let b = Box::new(..); let v = Vec::new(); drop((b, v));` | 4000 | 2603 | 14 | 8 (61 before) |
 | `let a = g();`, all alive at the end | 4000 | 210 | 4 | 4 |
 | `let a = match h() { Some(s) => s, None => return };` (the code itself is quadratic) | 500 | 840 | 39 | 9 |
-| the first in an `async fn` | 2000 | 70 | 12 | 2.5 |
+| the second in an `async fn` | 2000 | 70 | 2.7 | 2.5 |
 
-On `n100l`, whose fns are small, unwinding costs 65 instead of 80 of 1,060 million instructions. The rest is spread: larger code, tables, linking. In a long `async fn` `Fx::states` still walks the list for each instruction (`asks`).
+On `n100l`, whose fns are small, unwinding costs 65 instead of 80 of 1,060 million instructions. The rest is spread: larger code, tables, linking.
 
 **Constants per type** (`ceval::depends`). With the real library a program evaluates `SizedTypeProperties::LAYOUT` for each type that it puts in a `Box` or `Vec`: 690 times 18 us on `n100l`. Its value depends on the size and alignment alone.
 Constants whose parameters reach them only through such numbers are now looked up by these. 12,000 types with a `Layout` each: 204 -> 26 ms for bodies; `n100l` with `--image` 200 -> 188 ms in all (M1, plain build, `-j 1`).
+
+**Lookups that the real library makes longer.** Millions of instructions with the real std, `-j 1` (`n100l`; `lay`, which asks layouts of many types):
+which names are raw somewhere is a bit per name (`r#try` in the library made each name of a pattern look at the text): 1378 -> 1362; what the prelude
+has, globs of globs there, and which fns are unstable go through `Fx::cached`: 1362 -> 1345, `lay` 354 -> 341.
+Counted, but not built: substituting the types of an instance only when they are read (86 % of them are), and remembering what they become (14 % would be
+found among the last 4096). What `n100l` still pays over our own core is 1.34 times the instances and 1.47 times the code, else spread below 1 ms per fn.
 
 **Still more than linear.** Programs written for it, ms on an M1 (plain build, `-j 1`), before and after:
 

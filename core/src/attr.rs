@@ -130,6 +130,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
+        "rustc_no_mir_inline" => { g.needs(p, crate::mac::RUSTC); if *r & HELPER == 0 { *r |= NEVER; } }
         "track_caller" => *r |= TRACK,
         "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
@@ -562,6 +564,10 @@ impl G {
     /// What the linker calls a fn from outside.
     pub fn link_name(&self, f: &Func) -> &str { if f.import & (LINK | OWN) != LINK { self.name(f.name) } else { self.linked(f.name, f.import & !LINK) } }
     pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
+    /// May a back end have instructions for calls of the intrinsic `f`, see `SIMDC`? All others are fns as any.
+    #[cold]
+    #[inline(never)]
+    pub fn in_vectors(&self, f: &Func) -> bool { self.llvm_name(f).is_some() || { let n = self.name(f.name); n.starts_with("simd_") || n == "asm_" } }
     /// LLVM's name of a fn that `llvm` found.
     pub fn llvm_name(&self, f: &Func) -> Option<&str> { (f.intr == intr::OTHER && f.import & (LINK | OWN) == LINK | OWN).then(|| self.linked(f.name, f.import & !(LINK | OWN))) }
     fn linked(&self, name: u32, lit: u32) -> &str {
@@ -590,17 +596,20 @@ impl G {
     /// What the linker calls something in `G::exports`.
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static.
-    fn declared(&self, names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> Vec<(u32, u32)> {
+    /// And of `exports` all with one of these names.
+    fn declared(&self, exports: &[(u32, u32)], names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> [Vec<(u32, u32)>; 2] {
+        // What std has for alloc, see `connect`.
+        let mut asked = std::collections::HashSet::from(["__rdl_alloc", "__rdl_alloc_error_handler"]);
         let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
-            if names.contains_key(n) || matches!(n, "__rust_alloc_error_handler" | "__rust_no_alloc_shim_is_unstable_v2" | "__rust_alloc" | "__rust_dealloc" | "__rust_realloc" | "__rust_alloc_zeroed") { l.push((i as u32, import)); }
+            if names.contains_key(n) || matches!(n, "__rust_alloc_error_handler" | "__rust_no_alloc_shim_is_unstable_v2" | "__rust_alloc" | "__rust_dealloc" | "__rust_realloc" | "__rust_alloc_zeroed") { l.push((i as u32, import)); asked.insert(n); }
         }
-        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return vec![]; }
-        l
+        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return Default::default(); }
+        [l, exports.iter().copied().filter(|&(f, lit)| lit == ALLOCATOR || asked.contains(self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, lit))).collect()]
     }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
@@ -614,6 +623,10 @@ impl G {
         // Of what is connected in an image: as which it was declared.
         let mut lits: std::collections::HashMap<u32, u32> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
+        let is_open = |x: &Func| x.body == 0 && x.tr == 0 && x.intr != intr::OTHER && x.gt & !GC == 0;
+        // A program that declares nothing either: only the names that the library declares are looked up.
+        let plain = known && !(lib.0 as usize..self.fns.len()).any(|i| i as u32 != *self.start && is_open(&self.fns[i])) && !(lib.1 as usize..self.consts.len()).any(|i| self.consts[i].import != 0);
+        let l = if plain { &self.old.named } else { &*l };
         let mut names = std::collections::HashMap::new();
         // While the library is made, that is the one that most programs get. The later one of them is made on the other.
         let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
@@ -641,10 +654,10 @@ impl G {
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.
         let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
-        if making { *self.old.found.lock().unwrap() = self.declared(&names, &lits); }
+        if making { *self.old.found.lock().unwrap() = self.declared(l, &names, &lits); }
         for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
             let x = &self.fns[i];
-            if x.body != 0 || x.tr != 0 || x.intr == intr::OTHER || x.gt & !GC != 0 { continue; }
+            if !is_open(x) { continue; }
             let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
