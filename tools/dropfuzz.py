@@ -570,8 +570,12 @@ def one(a, seed):
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
             x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
+            # `SLOW`: rustc's alone ran out of time, which says nothing.
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
-            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
+            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'SLOW' if x[0] is None else 'DIFF', '')
+            if res[0] in ('DIFF', 'HANG', 'SLOW'):   # both are kept, as not every run may differ
+                for e, (c, o) in (('.want', x), ('.got', y)): open(b + e, 'wb').write(o + f'\nexit {c}\n'.encode())
+                res = res[0], f'rustc: exit {x[0]}, {len(x[1])} bytes; ours: exit {y[0]}, {len(y[1])} bytes'
     if res[0] in ('ok', 'rejected', 'endless') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
             if os.path.exists(b + e): os.remove(b + e)

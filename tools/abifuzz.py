@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
-WRAPS = [('W', 'W(', ')', '.0'), ('V', 'V { z: (), w: W(', '), p: PhantomData }', '.w.0'), ('U', 'U(PhantomData, V { z: (), w: W(', '), p: PhantomData }, [])', '.1.w.0')]
+WRAPS = [('W', 'W(', ')', '.0'), ('V', 'V { z: (), w: W(', '), p: PhantomData }', '.w.0'), ('U', 'U(PhantomData, V { z: (), w: W(', '), p: PhantomData }, [])', '.1.w.0'),
+  ('ManuallyDrop', 'ManuallyDrop::new(', ')', '.un()'), ('MaybeUninit', 'MaybeUninit::new(', ')', '.un()'), ('Reverse', 'Reverse(', ')', '.un()'), ('X', 'X::X(', ')', '.un()')]
 class Gen:
     def __init__(s, seed, wide):
         s.r, s.pw, s.structs, s.fl = random.Random(seed), 8 if wide else 4, [], [0, .3, .5, .8][seed % 4]
@@ -36,7 +37,14 @@ class Gen:
         s.fl = fl; t.al = max(f.al for _, f in t.f); t.size = (at + t.al - 1) // t.al * t.al; return t
     def ty(s): t = s.r.choice(s.structs) if s.r.random() < .5 else s.scalar(); return s.wrap(t) if s.r.random() < .15 else t
     def wrap(s, i): t = T(); (n, t.pre, t.post, t.at), t.k, t.i, t.c, t.size, t.al = s.r.choice(WRAPS), 'tr', i, i.c, i.size, i.al; t.rs = f'{n}<{i.rs}>'; return t
-    def other(s, t): return t.i if t.k == 'tr' else s.wrap(t)
+    def other(s, t):
+        """A type that is passed like `t`."""
+        if t.k == 'tr': return t.i
+        # Enums like `Option` around what cannot be null; two words too.
+        if t.k == 'str' and s.r.random() < .6: return s.odd('ostr')
+        if t.k == 'int' and t.rs[0] in 'iu' and t.size < 16 and s.r.random() < .5: o = T(); o.__dict__.update(t.__dict__); o.rs = s.r.choice(['Option<NonZero<@>>', 'Option<W<NonZero<@>>>', 'Result<(), NonZero<@>>']).replace('@', t.rs); o.nz = t; return o
+        if t.k == 'int' and t.rs[0] in '*O' and s.r.random() < .6: o = T(); o.__dict__.update(t.__dict__); o.rs = s.r.choice(['Option<NonNull<u32>>', "Option<&'static u8>", "Option<W<&'static u16>>", 'Option<fn()>', '*mut u16', "Result<(), &'static u64>"]); o.nz = t; return o
+        return s.wrap(t)
     def fn(s, i):
         f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16]))], s.ty() if s.r.random() < .85 else None
         f.pv, f.rv = [s.val(t) for t in f.p], f.ret and s.val(f.ret); f.how = s.r.choice(['plain', 'open', 'fwd'])
@@ -44,7 +52,7 @@ class Gen:
         f.q, f.qv = [*f.p], [*f.pv]
         for _ in range(s.r.choice([0, 1, 1, 2])): j, x = s.r.randint(0, len(f.q)), s.r.choice(['str', 'str', 'unit']); f.q.insert(j, s.wrap(s.odd(x)) if s.r.random() < .5 else s.odd(x)); f.qv.insert(j, s.r.randint(0, 9))
         f.u, f.uv = (s.odd('str'), s.r.randint(0, 9)) if s.r.random() < .15 else (f.ret, f.rv); return f
-    def odd(s, k): t = T(); t.k, t.rs = k, "&'static str" if k == 'str' else '()'; t.c = t.size = t.al = None; return t
+    def odd(s, k): t = T(); t.k, t.rs = k, "&'static str" if k == 'str' else "Option<&'static str>" if k == 'ostr' else '()'; t.c = t.size = t.al = None; return t
     def vari(s, i):
         f = T(); f.i, f.p, f.ret = i, [s.ty() for _ in range(s.r.choice([1, 1, 2, 3, 5, 8, 10]))], s.ty() if s.r.random() < .8 else None; f.x = []
         n = s.r.choice([0, 1, 2, 3, 6, 9, 14])
@@ -62,6 +70,8 @@ class Gen:
         if t.rs[0] == 'f': return s.r.choice([-3, 7, 1 << 20, 12345, -999999]) / 4 + s.r.randint(0, 99)
         n = 8 * t.size; v = s.r.choice([0] * (t.rs[0] == 'O') + [s.r.getrandbits(n), s.r.getrandbits(n), (1 << n) - 1, 1 << n - 1]); return v - (1 << n) if t.rs[0] == 'i' and v >> n - 1 else v
     def lit(s, t, v, rs):
+        if rs and hasattr(t, 'nz'): return f'cv::<{t.nz.rs}, {t.rs}>({s.lit(t.nz, v, 1)})'
+        if t.k == 'ostr': return 'Some(' + s.lit(s.odd('str'), v, 1) + ')'
         if t.k == 'tr': return t.pre + s.lit(t.i, v, 1) + t.post if rs else s.lit(t.i, v, 0)
         if t.k == 'str': return '"' + 'abcdefghi'[:v] + '"'
         if t.k == 'unit': return '()'
@@ -74,6 +84,8 @@ class Gen:
         v &= (1 << 128) - 1; h = f'({t.c})'
         return f'({h}{v >> 64:#x}ull << 64 | {h}{v & (1 << 64) - 1:#x}ull)' if t.size == 16 else f'({t.c}){v & (1 << 64) - 1:#x}ull'
     def checks(s, t, v, at, rs):
+        if rs and hasattr(t, 'nz'): return s.checks(t.nz, v, f'cv::<{t.rs}, {t.nz.rs}>({at})', 1)
+        if t.k == 'ostr': return s.checks(s.odd('str'), v, at + '.unwrap()', 1)
         if t.k == 'tr': return s.checks(t.i, v, at + t.at if rs else at, rs)
         if t.k == 'str': return [f'if {at}.len() != {v} {{ bad(@); }}'] + [f'if {at}.as_bytes()[{v - 1}] != {96 + v} {{ bad(@); }}'] * (v > 0)
         if t.k == 'unit': return []
@@ -100,7 +112,7 @@ class Gen:
             o.append(f'{f.ret.c if f.ret else "void"} c_v{f.i}({ps}, ...) {{ va_list l; va_start(l, a{len(f.p) - 1}); {ck} va_end(l); {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
         return '\n'.join(o) + '\n'
     def rs(s, dl):
-        o = ['#![allow(warnings)]\nuse std::{marker::PhantomData, mem::transmute};\n#[repr(transparent)] #[derive(Clone, Copy)] struct W<T>(T);\n#[repr(transparent)] #[derive(Clone, Copy)] struct V<T> { z: (), w: W<T>, p: PhantomData<u64> }\n#[repr(transparent)] #[derive(Clone, Copy)] struct U<T>(PhantomData<T>, V<T>, [u8; 0]);\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
+        o = ['#![allow(warnings)]\nuse std::{cmp::Reverse, marker::PhantomData, mem::{transmute, ManuallyDrop, MaybeUninit}, num::NonZero, ptr::NonNull};\n#[repr(transparent)] #[derive(Clone, Copy)] enum X<T> { X(T) }\ntrait Un<T> { fn un(&self) -> T; } impl<T: Copy> Un<T> for ManuallyDrop<T> { fn un(&self) -> T { **self } } impl<T: Copy> Un<T> for MaybeUninit<T> { fn un(&self) -> T { unsafe { self.assume_init() } } } impl<T: Copy> Un<T> for Reverse<T> { fn un(&self) -> T { self.0 } } impl<T: Copy> Un<T> for X<T> { fn un(&self) -> T { let X::X(x) = *self; x } }\nfn cv<A, B>(x: A) -> B { unsafe { std::mem::transmute_copy(&x) } }\n#[repr(transparent)] #[derive(Clone, Copy)] struct W<T>(T);\n#[repr(transparent)] #[derive(Clone, Copy)] struct V<T> { z: (), w: W<T>, p: PhantomData<u64> }\n#[repr(transparent)] #[derive(Clone, Copy)] struct U<T>(PhantomData<T>, V<T>, [u8; 0]);\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
         if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
         for t in s.structs: o.append(f'#[repr(C)] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
         d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
