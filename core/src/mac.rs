@@ -126,6 +126,7 @@ macro_rules! dbg { () => { $crate::stdio::_eprint(~[~ "[{}:{}:{}]", file!(), lin
 macro_rules! write { ($d:expr, $($t:tt)*) => { $d.write_fmt(~[$($t)*]) } }
 macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t:tt)*) => { $d.write_fmt(~[~ $($t)*]) } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
+macro_rules! pattern_type { ($($t:tt)*) => { ~8 ($($t)*) } }
 macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(v) => v, $crate::result::Result::Err(e) => { return $crate::result::Result::Err($crate::convert::From::from(e)); } } } }
 "#;
 
