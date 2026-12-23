@@ -8462,14 +8462,6 @@ pub fn element_offset(&self, element: &T) -> Option<usize> {
         let offset = byte_offset / size_of::<T>();
         if offset < self.len() { Some(offset) } else { None }
     }
-#[inline]
-    pub const fn as_slice(&self) -> &[T] {
-        self
-    }
-#[inline]
-    pub const fn as_mut_slice(&mut self) -> &mut [T] {
-        self
-    }
 }
 impl<T> [MaybeUninit<T>] {
 

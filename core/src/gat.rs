@@ -7,7 +7,8 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn own_args(&mut self, it: u32, a: Ty, tk: u32) -> Ty {
         let turbo = self.t() == k::PATH && self.at_lt(1);
-        if self.g.atys[it as usize].np == 0 && !self.at_lt(0) && !turbo { return a; }
+        let x = &self.g.atys[it as usize];
+        if x.np == 0 && !self.at_lt(0) && !turbo { if (x.sized || x.nw != 0) && self.inbody { self.own_where(it, a, tk); } return a; }
         self.own_args1(it, a, tk, turbo)
     }
     #[cold]
@@ -20,15 +21,22 @@ impl Fx<'_> {
         let mut l = if self.at_lt(0) { self.argof = 0; self.targ_list() } else { vec![] };
         if self.binds.len() != old { fail(tk, "associated item constraints are not allowed here"); }
         if l.len() as u32 != x.np { fail(tk, format!("associated type takes {} generic arguments but {} were supplied", x.np, l.len())); }
-        if x.np == 0 { return a; }
+        if x.np == 0 { if self.inbody { self.own_where(it, a, tk); } return a; }
         self.fit(x.gt, g.traits[x.tr as usize].module, &mut l, tk);
         let own = self.tuple(&l);
         let r = self.tuple(&[a, own]);
-        if self.inbody && x.nw != 0 {
-            let gv = self.gat_args(it, r);
-            for b in g.bounds.slice(x.w0 as usize, x.nw as usize) { let args = self.inst(b.args, gv); self.oblige(b.tr, args, tk); }
-        }
+        if self.inbody { self.own_where(it, r, tk); }
         r
+    }
+    /// Requires what the `where` of associated type `it` says; `a`: as in `Tk::Proj`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn own_where(&mut self, it: u32, a: Ty, tk: u32) {
+        let g = self.g;
+        let x = g.atys[it as usize];
+        let gv = self.gat_args(it, a);
+        for b in g.bounds.slice(x.w0 as usize, x.nw as usize) { let args = self.inst(b.args, gv); self.oblige(b.tr, args, tk); }
+        if x.sized { let t = self.inst(t::PARAM0, gv); let t = self.sh(t); if self.unsized_(t) || self.may_open(t) && !g.asks_size(t, &self.env) { self.no_size(t, tk); } }
     }
     /// The arguments of the trait and the type's own.
     pub(super) fn own_split(&self, it: u32, a: Ty) -> (Ty, Option<Ty>) { if self.g.atys[it as usize].np == 0 { (a, None) } else { let (a, o) = self.pair(a); (a, Some(o)) } }
@@ -134,10 +142,11 @@ impl Fx<'_> {
         self.relaxes = false;
         if self.eat(k::COLON) { self.bound_list(me, &mut l); }
         let rlx = self.relaxes;
+        self.sized = false;
         self.where_bounds(&mut w);
         if self.t() != k::SEMI { self.err("expected `;`"); }
         let x = g.atys.at(a as usize);
-        (x.b0, x.nb, x.rlx) = (g.bounds.extend(&l), l.len() as u32, rlx);
+        (x.b0, x.nb, x.rlx, x.sized) = (g.bounds.extend(&l), l.len() as u32, rlx, self.sized);
         (x.w0, x.nw) = (g.bounds.extend(&w), w.len() as u32);
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type. The bounds are kept for `check_impl`.
@@ -157,6 +166,7 @@ impl Fx<'_> {
         if m - n != x.np { fail(at - 1, format!("type `{}` has {} generic parameters but its trait declaration has {}", g.name(x.name), m - n, x.np)); }
         if (gt | x.gt) & GC != 0 && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.tr as usize].module) { fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name))); }
         let mut l = vec![];
+        self.szd = 0;
         self.where_bounds(&mut l);
         self.want(k::EQ, "`=`");
         let p = self.p;
@@ -166,6 +176,7 @@ impl Fx<'_> {
         self.where_bounds(&mut l);
         if self.t() != k::SEMI { self.err("expected `;`"); }
         self.p = p;
+        for i in 0..64 { if self.szd >> i & 1 != 0 { l.push(Bound { tr: g.lang[La::TSIZED as usize], args: t::PARAM0 + i }); } }
         if !l.is_empty() { g.wheres.lock().unwrap().push((id, it, l)); }
     }
     /// For `check_impl`: brings into scope what the trait says of the parameters of its associated type `it`, and returns the arguments of that type in the impl.
@@ -176,10 +187,22 @@ impl Fx<'_> {
         let mut l = g.trargs(im.tr, &im.args).to_vec();
         l.extend((0..x.np).map(|i| t::PARAM0 + im.np + i));
         let w: Vec<Bound> = g.bounds.slice(x.w0 as usize, x.nw as usize).iter().map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) }).collect();
-        // Of the impl itself they must hold, whatever the parameters are.
-        self.assume_all(&w);
+        // What does not depend on its parameters must hold of the impl, the rest is up to who names it.
+        let but: Vec<Ty> = (0..im.np + x.np).map(|i| if i < im.np { t::PARAM0 + i } else { t::UNIT }).collect();
         let own: Vec<Bound> = g.wheres.lock().unwrap().iter().filter(|w| (w.0, w.1) == (id, it)).flat_map(|w| w.2.clone()).collect();
-        for b in own { self.prove(b.tr, b.args, im.tok); }
+        let sized = g.lang[La::TSIZED as usize];
+        // What the item of the impl says itself holds for that.
+        let (e, s) = (self.env.len(), self.seenp.len());
+        self.assume_all(&own);
+        for b in &w { if g.subst(b.args, &but) == b.args { self.oblige(b.tr, b.args, im.tok); } }
+        self.env.truncate(e); self.seenp.truncate(s);
+        // What `Self` ends in, if that may have no size.
+        let tail = |mut t: Ty| { while mods(t) == 0 && g.tail_type(t) != t::UNIT { t = g.tail_type(t); } t };
+        let me = tail(l[0]);
+        let open = |t: Ty| t.wrapping_sub(t::PARAM0) < 64 && im.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, g.bounds.slice(im.b0 as usize, im.nb as usize));
+        if x.sized && (g.no_size(me) || open(me) && !g.asks_size(me, &own) && !g.asks_size(l[0], &own)) { self.no_size(l[0], im.tok); }
+        self.assume_all(&w);
+        for b in own { if b.tr != sized { self.prove(b.tr, b.args, im.tok); } else if !(x.sized && b.args == l[0]) && open(tail(b.args)) && !g.asks_size(b.args, &w) { fail(im.tok, format!("impl has stricter requirements than trait: `{}` must have a size", g.tyname(b.args))); } }
         l
     }
 }

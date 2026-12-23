@@ -22,14 +22,13 @@ macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel
   pub mod s { use super::S_; $(pub const $n: u32 = S_::$n as u32;)* pub const $cnt: u32 = S_::N_ as u32; }
   pub static PRE: &[&str] = &[$($s),*]; } }
 syms! { NPRE:
-  // The first 16: those that items begin with, and rare ones; see `itemlike`
-  CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type"
-  USE "use" MACRO "macro" BECOME "become" BOX "box" DO "do" FINAL "final"
   AS "as" ASYNC "async" AWAIT "await" BREAK "break" CONTINUE "continue" CRATE "crate" DYN "dyn" ELSE "else" FALSE "false" FOR "for" IF "if"
   IN "in" LET "let" LOOP "loop" MATCH "match" MOVE "move" MUT "mut" PUB "pub" REF "ref" RETURN "return" SELFTY "Self" SELF "self"
   SUPER "super" TRUE "true" UNSAFE "unsafe" WHERE "where" WHILE "while" ABSTRACT "abstract" OVERRIDE "override" PRIV "priv" TRY "try"
   TYPEOF "typeof" UNSIZED "unsized" VIRTUAL "virtual" YIELD "yield"
-  UNDERSCORE "_"
+  UNDERSCORE "_" BECOME "become" BOX "box" DO "do" FINAL "final"
+  // What items begin with; see `itemlike`. The last one is no keyword.
+  CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
   UNION "union"
   BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
@@ -48,10 +47,11 @@ syms! { NPRE:
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// What items begin with, as bits.
 pub const ITEMS: u64 = 1 << s::UNION | 1 << s::CONST | 1 << s::ENUM | 1 << s::EXTERN | 1 << s::FN | 1 << s::IMPL | 1 << s::MACRO | 1 << s::MOD | 1 << s::STATIC | 1 << s::STRUCT | 1 << s::TRAIT | 1 << s::TYPE | 1 << s::USE;
-/// Is `t` one of the first 16 keywords, as all in `ITEMS` are, or `union`? For many tokens at once.
+/// Is `t` among the last 15 keywords, as all in `ITEMS` are, or `union`? For many tokens at once, so in one step: identifiers and keywords differ in
+/// the lowest bit after the subtraction.
 #[inline]
-pub const fn itemlike(t: u32) -> bool { (t.wrapping_sub(k::KW) & !(15 << 6) == 0) | (t == UNI) }
-const _: () = assert!((ITEMS & !(1 << s::UNION)) >> 16 == 0);
+pub const fn itemlike(t: u32) -> bool { t.wrapping_sub(k::IDENT | (s::UNION - 15) << 6) & !(15 << 6 | 1) == 0 }
+const _: () = assert!(ITEMS >> (s::UNION - 15) << (s::UNION - 15) == ITEMS && ITEMS >> s::UNION == 1 && k::KW == k::IDENT + 1);
 pub const NKW: u32 = s::UNION; // `_` counts as a keyword
 
 #[inline]

@@ -217,7 +217,7 @@ impl Fx<'_> {
         if let Lt::FnDef(f, _) = self.lk_any(e.ty()) {
             let f = &self.g.fns[f as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
-            let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize; l.resize(n, t::CABI);
+            let n = l.len() + f.cabi as usize + 2 * f.unsaf as usize + 4 * f.vari as usize; l.resize(n, t::CABI);
         }
         let l = self.tuple(&l);
         E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
@@ -230,8 +230,8 @@ impl Fx<'_> {
         let (w, f) = (self.sh(w), self.sh(f));
         let Lt::FnPtr(a) = self.lk_any(w) else { return None };
         let mut a = self.elems(a);
-        let m = match self.lk_any(f) { Lt::FnPtr(b) => marks(&self.elems(b)).1, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.cabi as u8 + 2 * f.unsaf as u8 } _ => 0 };
-        if m != marks(&a).1 + 2 { return None; }
+        let m = match self.lk_any(f) { Lt::FnPtr(b) => marks(&self.elems(b)).1, Lt::FnDef(f, _) => { let f = &self.g.fns[f as usize]; f.cabi as u8 + 2 * f.unsaf as u8 + 4 * f.vari as u8 } _ => 0 };
+        if marks(&a).1 & 2 != 0 || m != marks(&a).1 + 2 { return None; }
         a.extend([t::CABI; 2]);
         let a = self.tuple(&a);
         Some(self.mkfnptr(a))
@@ -251,7 +251,7 @@ impl Fx<'_> {
             if let Lt::FnPtr(b) = self.lk_any(r.ty()) {
                 // Safe ones go where unsafe ones may be.
                 let (a, mut b) = (self.elems(a), self.elems(b));
-                let ty = if marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty() };
+                let ty = if marks(&b).1 & 2 == 0 && marks(&a).1 == marks(&b).1 + 2 { b.extend([t::CABI; 2]); let b = self.tuple(&b); self.mkfnptr(b) } else { r.ty() };
                 self.must(w, ty); return r.typed(w);
             }
         }
@@ -324,7 +324,8 @@ impl Fx<'_> {
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
         if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
-        if let Lt::FnPtr(l) = self.lk_any(ty) { if marks(&self.elems(l)).1 & 2 != 0 { self.risky("call to unsafe function", tk); } }
+        let mut vari = false;
+        if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
         let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         let (mut once, mut me) = (false, NOREF);
@@ -343,14 +344,15 @@ impl Fx<'_> {
         self.p += 1;
         let ps = self.elems(ps);
         self.args_from(&ps);
+        let rest = if vari { self.c_rest() } else { vec![] };
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
         self.nostruct = ns;
         if !self.pending.is_empty() { self.poll(false); self.learn(ret); }
         let ret = self.sh(ret);
         let a = self.b.gargs.len() as u32;
-        self.b.gargs.push(ty);
-        self.b.gcalls.push((f, a, 1));
+        self.b.gargs.push(ty); self.b.gargs.extend(&rest);
+        self.b.gcalls.push((f, a, 1 + rest.len() as u32));
         let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1);
         if once { self.drop_callee(ty, me); }
         r
