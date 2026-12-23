@@ -889,12 +889,12 @@ impl<'g> Collect<'g> {
             }
             if l.next().unwrap().2 == 2 { self.made(at); continue; }
             self.p = at;
-            let m = self.m;
-            if exp && *g.mac.decls && open.is_empty() { if let Some(w) = scribe_of(g, at) { self.m = self.veiled(w); } }
+            let mut m = NONE;
+            if exp && *g.mac.decls && open.is_empty() { if let Some(w) = scribe_of(g, at) { m = self.m; self.m = self.veiled(w); } }
             self.item();
-            self.m = m;
             // The items in a module that has begun.
             if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
+            if m != NONE { self.m = m; }
         }
     }
     /// The module for items of a block that a `macro` has named itself, which wrote the context `w`: only what it wrote there sees them.
@@ -1435,6 +1435,21 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         if opens(g.tok(p)) { for q in p + 1..p + (g.tok(p) >> 6) { if g.tok(q) == tok(k::MACID, s::MACRO_RULES) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } else if decl_macro && g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q))); } } p += g.tok(p) >> 6; }
         p += 1;
     } } }
+    // Calls between items, and impls that are holes, wait anyway.
+    let mut holes: Vec<(u32, u32)> = vec![];
+    for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
+        let mut q = h.p;
+        while g.tok(q) == k::HASH { q += (g.tok(q + 1) >> 6) + 2; }
+        holes.push((h.p, if at_mac(g, q) { while g.tok(q) & 63 != k::MACID { q += 1; } let o = call_group(g, q); o + (g.tok(o) >> 6) } else { g.skip_item(q) }));
+    }
+    holes.sort_unstable();
+    // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
+    if holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
+        let mut known = vec![false; names.len()];
+        for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
+        known[s::MACRO_RULES as usize] = true;
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { names[(t >> 6) as usize] = true; any = true; } }
+    }
     loop {
         let mut more = false;
         for m in chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| &m.0)))) { if !names[m.name as usize] && m.makes_items(&names) { names[m.name as usize] = true; more = true; } }
@@ -1450,14 +1465,6 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let calls = chunks.iter().any(|c| !c.calls.is_empty());
     if !any && !calls { return; }
     *g.mac.items.get_mut() = names;
-    // Calls between items, and impls that are holes, wait anyway.
-    let mut holes: Vec<(u32, u32)> = vec![];
-    for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
-        let mut q = h.p;
-        while g.tok(q) == k::HASH { q += (g.tok(q + 1) >> 6) + 2; }
-        holes.push((h.p, if at_mac(g, q) { while g.tok(q) & 63 != k::MACID { q += 1; } let o = call_group(g, q); o + (g.tok(o) >> 6) } else { g.skip_item(q) }));
-    }
-    holes.sort_unstable();
     for i in 0..chunks.len() {
         let Some(a) = &chunks[i].args else { continue };
         let p = chunks[i].from.0;

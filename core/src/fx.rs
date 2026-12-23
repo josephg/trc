@@ -3642,7 +3642,8 @@ impl<'g> Fx<'g> {
     #[cold]
     fn const_call(&mut self, fun: &Func, gv: u32) {
         let g = self.g;
-        if !fun.konst { if fun.tr & IMPLF != 0 && fun.tr != 0 && g.in_core(fun.module) && self.ctraits() { return; } self.non_const(fun); }
+        // Where the library does so all the same, it says `rustc_do_not_const_check`.
+        if !fun.konst { if crate::inside() { return; } if fun.tr & IMPLF != 0 && fun.tr != 0 && g.in_core(fun.module) && self.ctraits() { return; } self.non_const(fun); }
         let Some(tr) = fun.of_trait() else { return };
         if !self.ctraits() && g.in_core(fun.module) { self.non_const(fun); }
         let np = g.traits[tr as usize].np;
@@ -5713,10 +5714,27 @@ impl<'g> Fx<'g> {
         self.see_ty(ty, self.p - 1);
         ty
     }
+    /// The opaque types that aliases gave to `f`, see `read_alias`. Its signature may have been read before.
+    #[cold]
+    fn aliased(&self, f: &Func) -> u32 { let mut i = f.opaques; while i != 0 && (f.sig..f.body).contains(&self.g.atys[i as usize - 1].tok) { i = self.g.atys[i as usize - 1].name; } i }
     fn read_alias(&mut self, a: usize) -> Ty {
         let al = self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, NONE);
         self.unscope();
+        // `type A = impl Tr` is as if the fn that defines it had this in its result.
+        if crate::inside() {
+            let name = { let mut q = al.tok; while self.g.tok(q) != kw(s::TYPE) { q -= 1; } self.g.tok(q + 1) >> 6 };
+            if let Some(f) = crate::attr::definer(self.g, name) {
+                let old = (self.impls, self.chain);
+                (self.impls, self.chain) = (opaque::RET, (f, self.g.fns[f as usize].opaques));
+                if al.gt != 0 { self.used = true; self.pl = al.gt; self.generics(al.gt, 0, false); }
+                if !self.psc.is_empty() { fail(al.tok, "unsupported: an opaque type with parameters as alias"); }
+                let ty = self.ty_unsized();
+                self.g.fns.at(f as usize).opaques = self.chain.1;
+                (self.impls, self.chain) = old;
+                return ty;
+            }
+        }
         if al.gt == 0 { return self.ty_unsized(); }
         self.used = true; self.pl = al.gt;
         self.generics(al.gt, 0, false);
@@ -5891,7 +5909,7 @@ impl<'g> Fx<'g> {
         if g.feat(crate::mac::UNBOXED) && g.rust_call(fun.sig) && !(n == 1 + fun.has_self as u32 && { let t = out[out.len() - 1]; t == t::UNIT || t & LOCAL != 0 || mods(t) == 0 && matches!(g.tys[t as usize], Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..)) }) { fail(fun.sig, "functions with the \"rust-call\" ABI must take a single non-self tuple argument"); }
         if !self.apb.is_empty() || self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         self.p += 1;
-        (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
+        (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, if crate::inside() { self.aliased(fun) } else { 0 }));
         // What is left out in the result needs a look at the parameters, but mostly `&self` says what it is.
         self.lf &= 1;
         let mut own = t::UNIT;
@@ -6040,7 +6058,7 @@ impl<'g> Fx<'g> {
         self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track;
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
-        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { if *g.testing { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); self.tests(&l); } else { self.start(); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
+        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { if *g.testing { let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect(); self.tests(&l); } else { self.start(); } } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else if fun.import == 5 { self.ret_(Self::unit()); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
         if fun.asyn {
             let v0 = self.vars.len();
             for (ty, v) in ptys.iter().zip(&pls) { if self.dr { self.declare(*ty, *v, true); } self.vars.push(E::new(*ty, *v)); }
