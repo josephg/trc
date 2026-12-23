@@ -1402,6 +1402,8 @@ impl<'g> X<'g> {
                 if blocklike(t) && mode & STMT != 0 { return Skim { g, half: false, eq: false, halfo: false, cmp: false }.block_like(s) != e; }
                 mode & SAFE == 0
             }
+            // Behind `&` and `*`, `dyn A + B` is no type by itself.
+            fr::TY if t == kw(s::DYN) => mode & WRAP != 0 || (s..e).any(|q| g.tok(q) == k::PLUS),
             fr::TY | fr::PATH => mode & WRAP != 0,
             fr::BLOCK => mode & (WRAP | STMT) == WRAP | STMT,
             fr::PAT | fr::PATP => mode & WRAP != 0 && { let mut q = s; loop { if q >= e { break false; } let t = g.tok(q); if t == k::OR { break true; } q += if opens(t) { t >> 6 } else { 0 } + 1; } },

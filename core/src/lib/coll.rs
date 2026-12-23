@@ -515,11 +515,7 @@ pub(crate) mod btree {
         }
         impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A> {
             fn drop(&mut self) {
-                if let Some(root) = self.root.take() {
-                    unsafe { root.into_dying().drop_tree(ManuallyDrop::take(&mut self.alloc)) };
-                } else {
-                    unsafe { ManuallyDrop::drop(&mut self.alloc) };
-                }
+                drop(unsafe { ptr::read(self) }.into_iter())
             }
         }
         impl<K: Clone, V: Clone, A: AllocatorClone> Clone for BTreeMap<K, V, A> {

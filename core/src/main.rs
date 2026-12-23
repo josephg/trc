@@ -914,7 +914,7 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
 }
 /// Marks the names of core through which one gets at types that need drop: of these, and of fns and constants that have such a type somewhere in their
 /// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `DROPM`, and count when one is called, see `Fx::leads`.
-/// A type with only a private reference to one, as `Context` to a `Waker`, is not one: what its methods return is what counts.
+/// A type with only a private pointer to one, as `Context` to a `Waker`, is not one: what its methods return is what counts.
 fn names_that_drop(g: &'static G) {
     fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
         if t == NONE { return false; }
@@ -930,6 +930,36 @@ fn names_that_drop(g: &'static G) {
             _ => false,
         }
     }
+    // Does a value of type `t` have a value of a parameter in it?
+    fn carries(g: &G, carry: &[bool], t: Ty) -> bool {
+        if t == NONE || mods(t) != 0 || t < t::NPRIM { return false; }
+        match g.tys[t as usize] {
+            Tk::App(a, s, n) => carry[a as usize] && g.tylist.slice(s as usize, n as usize).iter().any(|t| carries(g, carry, *t)),
+            Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| carries(g, carry, *t)),
+            Tk::Array(e, _) | Tk::Slice(e) => carries(g, carry, e),
+            Tk::Param(_) | Tk::Proj(..) | Tk::Dyn(..) => true,
+            _ => false,
+        }
+    }
+    let mut carry = vec![false; g.adts.len()];
+    loop {
+        let mut more = false;
+        for i in 0..g.adts.len() { let a = &g.adts[i]; if !carry[i] && a.state == 2 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| carries(g, &carry, f.ty)) { carry[i] = true; more = true; } }
+        if !more { break; }
+    }
+    // Does one of type `t`, that of a private field, have one that needs drop in it, not only behind a pointer?
+    fn keeps(g: &G, own: &[bool], carry: &[bool], items: &[bool], t: Ty) -> bool {
+        if t == NONE || mods(t) != 0 || t < t::NPRIM { return false; }
+        let any = |s: u32, n: u32| g.tylist.slice(s as usize, n as usize).iter().any(|t| keeps(g, own, carry, items, *t));
+        match g.tys[t as usize] {
+            Tk::Struct(a) | Tk::Enum(a) => own[a as usize],
+            Tk::App(a, s, n) => own[a as usize] || carry[a as usize] && any(s, n),
+            Tk::Tuple(s, n) => any(s, n),
+            Tk::Array(e, _) | Tk::Slice(e) => keeps(g, own, carry, items, e),
+            Tk::Proj(..) | Tk::Dyn(..) => within(g, own, items, t),
+            _ => false,
+        }
+    }
     let (mut own, mut items) = (vec![false; g.adts.len()], vec![false; g.atys.len()]);
     for a in g.noisy.lock().unwrap().iter() { own[*a as usize] = true; }
     if g.lang[La::BOX as usize] != 0 { own[g.lang[La::BOX as usize] as usize] = true; }
@@ -937,7 +967,7 @@ fn names_that_drop(g: &'static G) {
         let mut more = false;
         for i in 0..g.adts.len() {
             let a = &g.adts[i];
-            if !own[i] && a.state == 2 && a.name != 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| !(is_ptr(f.ty) && f.vis & !glob::LEAK == a.module) && within(g, &own, &items, f.ty)) { own[i] = true; more = true; }
+            if !own[i] && a.state == 2 && a.name != 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| if g.open(f.vis & !glob::LEAK) { within(g, &own, &items, f.ty) } else { keeps(g, &own, &carry, &items, f.ty) }) { own[i] = true; more = true; }
         }
         for m in g.timpls.slice(0, g.timpls.len()) {
             let t = &g.traits[m.tr as usize];
@@ -951,7 +981,7 @@ fn names_that_drop(g: &'static G) {
     }
     let show = std::env::var("DERUST_DROPS").is_ok();
     let mark = |n: u32, what: &str, bit: u8| { if show { eprintln!("{what} {}", g.name(n)); } g.mark(n, bit); };
-    for i in 0..g.adts.len() { if own[i] && !g.modules[g.adts[i].module as usize].block { mark(g.adts[i].name, "type", glob::DROPS); } }
+    for i in 0..g.adts.len() { if own[i] && g.open(g.adts[i].vis & !glob::LEAK) && !g.modules[g.adts[i].module as usize].block { mark(g.adts[i].name, "type", glob::DROPS); } }
     for i in 0..g.consts.len() { if within(g, &own, &items, g.consts[i].ty) { mark(g.consts[i].name, "const", glob::DROPS); } }
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
