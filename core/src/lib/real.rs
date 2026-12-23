@@ -9127,7 +9127,7 @@ impl Debug for () {
 }
 impl<T: ?Sized> Debug for PhantomData<T> {
 fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.write_str("PhantomData")
+        write!(f, "PhantomData<{}>", crate::any::type_name::<T>())
     }
 }
 impl<T: ?Sized> Debug for UnsafeCell<T> {
