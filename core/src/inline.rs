@@ -76,7 +76,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { /** What is in memory since `cell0`: see `cell`. */ cells: Vec<Cell>, /** The block that they are of. */ cell0: u32, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, rank: (u32, u32), out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { snaps: Vec<(u32, Ref)>, /** What is in memory since `cell0`: see `cell`. */ cells: Vec<Cell>, /** The block that they are of. */ cell0: u32, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, rank: (u32, u32), out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, sets: Vec<u32>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -103,7 +103,7 @@ struct Run { start: u32, up: u32, end: u32, mem: u32 }
 struct Had { gen: u32, at: u32, v: Ref, a: u32, b: u32 }
 /// The first jump to a label: when (`tick`), how long `grave` was, and how many there are. `run`: behind what all of them are.
 #[derive(Clone, Copy, Default)]
-struct Jump { at: u32, grave: u32, n: u32, run: u32, end: u32, mem: u32, /** With one: what is known there, as in `facts`. */ fact: Fact }
+struct Jump { at: u32, grave: u32, n: u32, run: u32, end: u32, mem: u32, /** With one: what is known there, as in `facts`. */ fact: Fact, /** The same of the last locals that were set, in `snaps`, and of the last fact. */ snap: (u32, u32), last: Fact }
 /// `r` is `v`, or `not` that, from `at` (`tick`) on.
 #[derive(Clone, Copy)]
 struct Fact { r: Ref, v: i64, not: bool, at: u32 }
@@ -851,7 +851,9 @@ impl Inl {
         self.s.tick += 1;
         let (at, grave) = (self.s.tick, self.s.grave.len() as u32);
         let (run, end, mem) = (self.s.runs.len() as u32 - 1, self.s.ins.len() as u32, self.s.mem);
-        let j = &mut self.s.jumps[l as usize]; if j.n == 0 { *j = Jump { at, grave, n: 1, run, end, mem, fact: Fact::default() }; } else {
+        let j = &mut self.s.jumps[l as usize]; if j.n == 0 { let a = self.s.snaps.len() as u32;
+            for x in self.s.log.iter().rev().take(6) { let v = self.s.kn[x.0 as usize]; if v != NOREF && rk(v) != LOC { self.s.snaps.push((x.0, v)); } }
+            *j = Jump { at, grave, n: 1, run, end, mem, fact: Fact::default(), snap: (a, self.s.snaps.len() as u32), last: self.s.facts.last().copied().unwrap_or_default() }; } else {
             j.n += 1;
             // What all jumps are behind.
             let (mut x, mut y) = ((j.run, j.end), (run, end));
@@ -884,6 +886,11 @@ impl Inl {
         while self.s.facts.last().is_some_and(|f| f.at >= j.at) { self.s.facts.pop(); }
         if j.n == 1 && self.s.dead && j.fact.r != NOREF { self.s.facts.push(Fact { at: self.s.tick, ..j.fact }); }
         for k in j.grave as usize..g0 { let l = self.s.grave[k]; if self.s.kn[l as usize] != NOREF { self.note(l, NOREF); } }
+        // After a single jump all is as it was there, whatever comes in between here.
+        if j.n == 1 && self.s.dead {
+            for k in j.snap.0..j.snap.1 { let (l, v) = self.s.snaps[k as usize]; if self.s.kn[l as usize] == NOREF { self.note(l, v); } }
+            if j.last.r != NOREF { self.s.facts.push(Fact { at: self.s.tick, ..j.last }); }
+        }
         self.s.dead = false;
     }
     /// Takes a jump away that leads to label `l`, which comes next. True if nothing else jumps there: then nothing changes on the way.
@@ -1233,7 +1240,7 @@ impl Inl {
         for l in &mut s.locals { l.reads = 0; }
         for r in &mut s.refs { *r = 0; }
         s.kn.clear(); s.kn.resize(nl, NOREF); s.cph.clear(); s.cph.resize(nl, 0); s.alh.clear(); s.alh.resize(nl, 0);
-        s.log.clear(); s.grave.clear(); s.cps.clear(); s.als.clear(); s.after.clear(); s.aft = NONE; s.facts.clear(); s.jumps.clear(); s.jumps.resize(s.refs.len(), Jump::default());
+        s.log.clear(); s.grave.clear(); s.cps.clear(); s.als.clear(); s.after.clear(); s.aft = NONE; s.facts.clear(); s.snaps.clear(); s.jumps.clear(); s.jumps.resize(s.refs.len(), Jump::default());
         s.pos.clear(); s.pos.resize(s.refs.len(), 0);
         for (k, i) in s.old.iter().enumerate() { if i.op == op::LABEL { s.pos[i.a as usize] = k as u32; } }
         (s.dead, s.block, s.tick) = (false, 0, 0); s.cells.clear(); s.cell0 = 0;
