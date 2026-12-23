@@ -464,7 +464,7 @@ impl<'g> Fx<'g> {
         // All of a module around this one can be seen.
         if self.g.sees(m, self.module) { return Ok(self.lookup(m, sym, ns)); }
         // Not in what is cached: core's own fns may be read here before.
-        if m == *self.g.intrm && !self.g.in_core(self.module) && self.g.gated(m, sym) && self.g.lookup_vis(m, sym, ns, self.module).0 != 0 { fail(self.p.max(1) - 1, format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(sym))); }
+        if m == *self.g.intrm && !self.of_lib() && self.g.gated(m, sym) && self.g.lookup_vis(m, sym, ns, self.module).0 != 0 { fail(self.p.max(1) - 1, format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(sym))); }
         // Under a key of its own is what every module can see.
         let mut v = 0;
         let r = self.cached(m | FAR, sym, ns, || { let r; (r, v) = self.g.lookup_vis(m, sym, ns, self.module); self.one(m, sym, ns, r); if self.g.open(v) { r } else { 0 } });
