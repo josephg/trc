@@ -403,7 +403,7 @@ impl<'g> Collect<'g> {
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
                         if kind != 2 { self.skip_group(); }
                         let mut tok = 0;
-                        if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); }
+                        if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); self.body(tok - 1, 0); }
                         if self.p != end && self.t() != k::COMMA { fail(self.p, "expected one of `,` or `}`"); }
                         if dflt && kind != 2 { fail(at, "the `#[default]` attribute may only be used on unit enum variants"); }
                         self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, tok, kind, state: 0, dflt });

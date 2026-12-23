@@ -5605,7 +5605,7 @@ impl<'g> Fx<'g> {
     /// Constant initialiser: returns the value if it folded, else leaves the value for `store_init`.
     pub fn const_init(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, false, false).1 }
     /// The same for an operand.
-    pub fn const_one(&mut self, ty: Ty) -> Option<i64> { self.const_expr(ty, true, false).1 }
+    pub fn const_one(&mut self, ty: Ty) -> Option<i64> { let (t, v) = self.const_expr(ty, true, false); self.unify(t, ty); v }
     /// Reads an expression into local 0, or if `one` an operand, for which `ty` is but a hint, or just a `block`. Returns its type, and the value if that is a known number.
     fn const_expr(&mut self, ty: Ty, one: bool, block: bool) -> (Ty, Option<i64>) {
         (self.d.ext, self.d.lim) = (self.dr, 0);
