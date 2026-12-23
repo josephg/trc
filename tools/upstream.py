@@ -73,6 +73,7 @@ def flags(t):
         if x.startswith('--cfg'): out += ['--cfg', x[6:].strip("'").replace("\\\"", '"')]
         elif x.startswith('--crate-type'):
             if x[13:] in ('lib', 'rlib'): out += ['--crate-type', 'lib']
+            elif x[13:] == 'proc-macro' and real_std(): out += ['--crate-type', 'proc-macro']
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate'] or t.d['proc-macro']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name'): out.append(x)

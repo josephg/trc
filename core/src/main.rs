@@ -411,6 +411,13 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
         match k { Ok(k) => k as usize, Err(e) => std::panic::resume_unwind(Box::new(e)) }
     }) as *const ir::Kept
 }
+/// Where `const unsafe extern "C" fn` begins of the fn whose parameters are at `q`.
+fn quals(g: &G, mut q: u32) -> u32 {
+    use lex::{kw, s};
+    while g.tok(q) != kw(s::FN) { q -= 1; }
+    while g.tok(q - 1) & 63 == lex::k::STR || [s::UNSAFE, s::EXTERN, s::CONST, s::ASYNC].iter().any(|k| g.tok(q - 1) == kw(*k)) { q -= 1; }
+    q
+}
 /// Closure `nth` of fn `f`, as the body for arguments without a size has it. If that came from an image, the fn has to be read here first.
 fn wide_clo<'g>(g: &'g G, f: u32, nth: u32, fx: &mut fx::Fx<'g>) -> u32 {
     let find = || g.wclos.lock().unwrap().get(&(f, nth)).copied();
@@ -1822,11 +1829,16 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for (q, b) in flats { fx.reset(); let a = fx.nz(b.args); if !g.holds(b.tr, a, 0) { fail(q, if b.tr & BIND != 0 { "type mismatch resolving an associated type in a bound".into() } else { g.unmet(b.tr, a) }); } }
     if *g.procmac {
         let ts = g.crates.iter().find(|c| c.name == "proc_macro" && c.metadata == "std").and_then(|c| g.syms.find("TokenStream").map(|n| g.lookup(c.root, n, 0))).filter(|x| dk(*x) == d::TYPE).map_or(NONE, |x| di(x) as Ty);
-        for m in &g.mac_fns() {
+        let macs = g.mac_fns();
+        for (i, m) in macs.iter().enumerate() { if m.kind == 3 && macs[..i].iter().any(|x| x.kind == 3 && x.name == m.name) { fail(m.at, format!("the name `{}` is defined multiple times", m.name)); } }
+        let is_pub = |p: u32| g.tok(p) == lex::kw(lex::s::PUB) && g.tok(p + 1) & 63 != lex::k::LP;
+        let own = g.fns.slice(g.base.fns as usize, g.fns.len() - g.base.fns as usize).iter().enumerate().filter(|(i, f)| f.module == *g.root && f.self_ty == NONE && f.tr == 0 && f.import == 0 && f.body != 0 && is_pub(quals(g, f.sig) - 1) && !macs.iter().any(|m| m.f == g.base.fns + *i as u32)).map(|(_, f)| f.sig - 1)
+            .chain(g.adts.slice(g.base.adts as usize, g.adts.len() - g.base.adts as usize).iter().filter(|a| a.module == *g.root && a.vis == 0).map(|a| a.tok)).chain((0..g.imports.len()).map(|i| &g.imports[i]).filter(|i| i.module == *g.root && i.vis == 0 && i.flags & glob::XCRATE == 0).map(|i| i.tok)).min();
+        if let Some(p) = own { fail(p, "`proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`"); }
+        for m in &macs {
             let (mf, n) = (g.fns[m.f as usize], ["", "proc_macro", "proc_macro_attribute", "proc_macro_derive"][m.kind as usize]);
             if mf.module != *g.root || mf.self_ty != NONE || mf.tr != 0 { fail(m.at, format!("functions tagged with `#[{n}]` must currently reside in the root of the crate")); }
-            let mut q = mf.sig - 1; while g.tok(q) != lex::kw(lex::s::FN) { q -= 1; } while matches!(g.tok(q - 1) & 63, lex::k::STR) || [lex::s::UNSAFE, lex::s::EXTERN, lex::s::CONST, lex::s::ASYNC].iter().any(|k| g.tok(q - 1) == lex::kw(*k)) { q -= 1; }
-            if g.tok(q - 1) != lex::kw(lex::s::PUB) { fail(m.at, format!("functions tagged with `#[{n}]` must be `pub`")); }
+            if g.tok(quals(g, mf.sig) - 1) != lex::kw(lex::s::PUB) { fail(m.at, format!("functions tagged with `#[{n}]` must be `pub`")); }
             if mf.np != 0 || mf.unsaf || mf.cabi || mf.asyn { fail(mf.sig, format!("{} macro has incorrect signature", ["", "function-like proc", "attribute proc", "derive proc"][m.kind as usize])); }
             let l = g.tylist.slice(mf.params as usize, mf.nparams as usize);
             if l.len() != 1 + (m.kind == 2) as usize || l.iter().any(|t| *t != ts) || mf.ret != ts { fail(mf.sig, format!("{} macro has incorrect signature", ["", "function-like proc", "attribute proc", "derive proc"][m.kind as usize])); }
