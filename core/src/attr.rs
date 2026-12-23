@@ -413,6 +413,8 @@ impl G {
 pub const ALLOCATOR: u32 = u32::MAX - 1;
 /// The same of `#[panic_handler]`.
 const HANDLER: u32 = u32::MAX - 2;
+/// `Func::import` of what the real alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.
+pub const NOALLOC: u32 = 5; pub const TOALLOC: u32 = 6; pub const TOALLOC3: u32 = 9;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
@@ -461,16 +463,16 @@ impl G {
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }
         // The crates of the library find each other's symbols only in a program.
-        if crate::inside() { return true; }
+        if crate::inside() && !self.old.making { return true; }
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let n = self.link_name(x);
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
-            if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
+            if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
             // What rustc puts between alloc and std.
             let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
-            if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }
+            if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, NOALLOC); continue; }
             let Some(&f) = f else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }

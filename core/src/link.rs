@@ -179,7 +179,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
     let fnobjs = g.fnobjs.lock().unwrap().0.clone();
     let own = fnobjs.len();
-    let mut w = Walk { g, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, hook: NONE, unw: false, tries: false } };
+    let mut w = Walk { g, fnpos, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, hook: NONE, unw: false, tries: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { w.add(RINST | fnpos[f as usize].1); }
@@ -203,7 +203,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     }
     w.o
 }
-struct Walk<'g> { g: &'g G, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
+struct Walk<'g> { g: &'g G, fnpos: &'g VArr<(u32, u32)>, insts: *const Batch, miss: &'g mut Vec<u32>, /** Objects below it are of an image. */ base: usize, /** So many of `lits` are done. */ n: usize, code: crate::HashMap<u32, u32>, seen: Vec<bool>, o: Order }
 impl Walk<'_> {
     fn add(&mut self, t: u32) {
         let g = self.g;
@@ -214,11 +214,21 @@ impl Walk<'_> {
             if self.o.ipos[i] == u32::MAX { self.o.ipos[i] = self.o.all.len() as u32; self.o.all.push(unsafe { *self.insts.add(i) }); }
             self.o.ipos[id] = self.o.ipos[i];
         } else {
-            // What the image declares may be in this program.
+            // What the image declares may be in this program, or in another part of the library.
             let t = t & (RINST - 1);
             let f = &g.fns[t as usize];
-            self.o.ext.note(g, if t < g.base.fns && f.body == 0 && f.import & OWN != 0 { f.import & !OWN } else { t });
+            let t = if t < g.base.fns && f.body == 0 && f.import & OWN != 0 { f.import & !OWN } else { t };
+            if t < g.base.fns && g.fns[t as usize].body != 0 { self.far(t) } else { self.o.ext.note(g, t); }
         }
+    }
+    /// Fn `t` of an image, which code there names as itself: when that was made it was only declared.
+    #[cold]
+    fn far(&mut self, t: u32) {
+        let r = self.g.plain_fn(t);
+        let i = r & (RINST - 1);
+        if i as usize >= self.o.ipos.len() { self.miss.push(i); return; }
+        self.fnpos.set(t as usize, (LATE, i));
+        self.add(r);
     }
     /// The code behind what is new in `lits`.
     fn found(&mut self) {

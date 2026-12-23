@@ -298,7 +298,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
                     for i in i..i + k {
                         let ins = g.inst_at(i);
-                        let mut r = link::Batch { worker: w as u32 + g.old.raw.is_some() as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
+                        let mut r = link::Batch { worker: (w + g.old.parts.len()) as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, ..Default::default() };
                         let e = guard(|| {
                             if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let l = g.tuple_of(ins.args); let t = l[0]; if ins.f == FCORO { fx.drop_coro(t); } else if ins.f > FCORO { fx.lent_shim(ins.f, t); } else if ins.f == FSPREAD { fx.spread(l); } else if ins.f >= FSHIM { fx.shim(ins.f == FONCE, l); } else { fx.with_meta(ins.f, t); } if *DUMP { fx.b.ir().dump(g, &format!("builtin {}", ins.f)); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
                             let b = if ins.f & CLOF != 0 { g.clo_ir(ins.f & !CLOF, &mut fx) } else if ins.f >= g.base.fns && ins.f < *g.dfn0 { g.gbodies.raw_get(ins.f) } else {
@@ -476,7 +476,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     // With several threads, symbols, types and tokens get their numbers and places by chance. Programs do not show it, but images do; and those that anybody may
     // make again must fit what stands on them.
     // Our core, or another one: with its code, which is made for the usual options. Nobody has it with others.
-    let making = o.lib && o.name == "core" && !o.core && base.is_none() && (trusted || !o.rlib.is_empty() && o.loud && o.libopt);
+    let making = o.lib && if base.is_none() { o.name == "core" && !o.core } else { inside() && matches!(&o.name[..], "alloc" | "std") } && (trusted || !o.rlib.is_empty() && o.loud && o.libopt);
     let one = trusted || o.repro && o.lib;
     let wanted = if more { if len < 32 << 10 { 1 } else { 8.min(1 + len / (32 << 10)) } } else { threads };
     let mut threads = if one { 1 } else { wanted };
@@ -531,7 +531,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         g.names.set(0, dollar, 0, mkdef(d::MOD, root));
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
-        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, g.unwind)); }
+        if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, if base.is_none() { g.unwind } else { o.unwind })); }
         g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
@@ -593,7 +593,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             if g.old.making {
                 let errs = pre::make(g, C::new(1 << 28, 1 << 20), |c| {
                     let (l, errs) = (Mutex::new(vec![(0, c)]), Mutex::new(vec![]));
-                    instances(g, &l, &g.pbatch, &AtomicUsize::new(0), false, &errs);
+                    instances(g, &l, &g.pbatch, &AtomicUsize::new(g.base.insts as usize), false, &errs);
                     (l.into_inner().unwrap().pop().unwrap().1, errs.into_inner().unwrap())
                 });
                 if std::env::var_os("PRE").is_some() { eprintln!("{} instances, {} not made:", g.insts.len(), errs.len()); for e in &errs { report(g, e); } }
@@ -638,7 +638,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
             let i = next.fetch_add(1, Relaxed);
             if i >= batches.len() { break; }
             let mut b = batches[i];
-            (b.worker, b.start, b.r0) = (w as u32 + g.old.raw.is_some() as u32, c.code().n as u32, c.relocs().len() as u32);
+            (b.worker, b.start, b.r0) = ((w + g.old.parts.len()) as u32, c.code().n as u32, c.relocs().len() as u32);
             for f in b.f0..b.f1 {
                 if g.fns[f as usize].body == 0 || defs.contains(&f) { continue; }
                 if check { if let Err(mut e) = guard(|| { fx.func(f as usize); fx.publish(); }) { if e.tok == 0 { e.tok = g.fns[f as usize].sig; } e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); fx = fx.anew(); } continue; }
@@ -694,7 +694,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
     cgs.sort_by_key(|c| c.0);
     // Never dropped: what is from an image cannot be.
     let mut cgs = std::mem::ManuallyDrop::new(cgs.into_iter().map(|c| c.1).collect::<Vec<C>>());
-    if let Some(r) = &g.old.raw { cgs.insert(0, C::old(g, r)); }
+    cgs.splice(0..0, g.old.parts.iter().map(|p| C::old(g, &p.raw)));
     mark!("bodies");
     if o.routines { print_routines(g, &cgs, done.slice(0, batches.len()), &fnpos); return 0; }
     let order = loop {
@@ -703,8 +703,8 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if miss.is_empty() { break o; }
         // Only code and objects of an image have named these instances, whose own code does not do.
         miss.sort_unstable();
-        for i in miss { g.again(i, 0); }
-        let l = Mutex::new(vec![(cgs.len() - 2, cgs.pop().unwrap())]);
+        for i in miss { if i < g.base.insts { g.again(i, 0); } }
+        let l = Mutex::new(vec![(cgs.len() - 1 - g.old.parts.len(), cgs.pop().unwrap())]);
         instances(g, &l, ibatch, &first, false, &errs);
         if failed(&errs) { return 1; }
         cgs.push(l.into_inner().unwrap().pop().unwrap().1);

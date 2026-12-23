@@ -527,6 +527,7 @@ impl<const P: usize> Ids<P> {
         for e in l { let mut i = (e >> 32) as usize; while v[1 + (i & m)] != 0 { i += 1; } v[1 + (i & m)] = e; }
         v
     }
+    pub fn below(&self, i: usize) -> impl Iterator<Item = *const u64> + '_ { self.old.iter().map(move |t| t[i] as *const u64) }
     pub fn stand_on(&self, l: impl Iterator<Item = [*const u64; P]>) { *self.old.get_mut() = l.map(|t| t.map(|t| t as *const AtomicU64)).collect(); }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {

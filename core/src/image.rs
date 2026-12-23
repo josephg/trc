@@ -149,7 +149,7 @@ fn close(g: &G) {
     if !g.old.making { for i in b.atys as usize..g.atys.len() { if g.opaque(i as u32) { g.atys.at(i).hid = 0; } } }
     // Also those of other crates, which this one may have asked for. What has an object in an image is as it was there; with code, so are all.
     let old = |o: u32| o != 0 && o < b.objs;
-    for i in 0..b.kinsts as usize { let k = g.kinsts.at(i); if k.obj >= b.objs { k.obj = 0; } }
+    if !g.old.making { for i in 0..b.kinsts as usize { let k = g.kinsts.at(i); if k.obj >= b.objs { k.obj = 0; } } }
     for i in 0..g.consts.len() { let c = g.consts.at(i); if c.np == 0 && (g.old.making || i < b.consts as usize && old(c.obj)) { continue; } if (c.state != 0 || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind != 0) { (c.state, c.obj) = (0, 0); } }
     let gp = |t: Ty| if t == NONE || t & BASE >= LOCAL { 0 } else { g.gp.raw_get(t & BASE) & 128 };
     for t in b.tys as usize..g.tys.len() {
@@ -302,8 +302,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     for (r, at, b) in &patches { let mut o = Out(patch); o.n(*r as u64); o.n(*at as u64); o.n(b.len() as u64); patch = o.0; patch.extend(*b); }
     let mut im: Vec<u64> = vec![];
     let (mut parts, mut kmap) = (Default::default(), vec![]);
-    if g.old.making { for i in 0..16 { h.iparts[i] = im.len() as u64; im.extend(g.instmap.dump(i, std::iter::empty())); } parts = g.to_image(); kmap = g.kmap.dump(0, std::iter::empty()); }
-    if let Some(r) = &g.old.raw { if g.old.making { for (i, b) in parts.iter().map(|p| &p[..]).chain([r.code, r.relocs, r.parts, r.rec, bytes(r.files), r.sigs, r.isigs, bytes(&im), bytes(&kmap), r.unw[0], r.unw[1], r.unw[2]]).enumerate() { h.pre[i] = put(b); } } }
+    if g.old.making { for i in 0..16 { h.iparts[i] = im.len() as u64; im.extend(g.instmap.dump(i, g.instmap.below(i))); } parts = g.to_image(); kmap = g.kmap.dump(0, g.kmap.below(0)); }
+    if let Some(r) = &g.old.new { if g.old.making { for (i, b) in parts.iter().map(|p| &p[..]).chain([r.code, r.relocs, r.parts, r.rec, bytes(r.files), r.sigs, r.isigs, bytes(&im), bytes(&kmap), r.unw[0], r.unw[1], r.unw[2]]).enumerate() { h.pre[i] = put(b); } } }
     let info = info.pack();
     h.info = put(&info); h.secs = put(bytes(&secs)); h.symtab = put(bytes(&symtab)); h.keys = put(bytes(&keys)); h.names = put(bytes(&names)); h.types = put(bytes(&types)); h.patches = put(&patch);
     if std::env::var_os("SUBT").is_some() {
@@ -489,7 +489,7 @@ impl Image {
         self.regions(g, |r| !for_lexer(r))?;
         let tables = self.tables();
         if h.flags & 8 != 0 { g.syms.macs.store(true, Relaxed); }
-        if let Some(m) = row.iter().find(|m| m.head.pre[1].1 != 0) {
+        for m in row.iter().filter(|m| m.head.pre[1].1 != 0) {
             let (p, im) = (m.head.pre.map(|x| cut(m.map, x)), list::<u64>(cut(m.map, m.head.pre[17])));
             g.take(std::array::from_fn(|i| p[i]), crate::pre::Raw { code: p[10], relocs: p[11], parts: p[12], rec: p[13], files: list(p[14]), sigs: p[15], isigs: p[16], unw: [p[19], p[20], p[21]] });
             g.instmap.stand_on(std::iter::once(std::array::from_fn(|i| &im[m.head.iparts[i] as usize] as *const u64)));
