@@ -990,7 +990,7 @@ impl<'g> Fx<'g> {
         if self.said || !self.saids.is_empty() { let n = self.env.len() as u32; while self.saids.last().is_some_and(|x| *x >= n) { self.saids.pop(); } if self.said { self.saids.push(n); } }
         self.env.push(b);
         // What an associated type is may say more about the bounds before, as in `trait A: B<Self::T>` with `X: A<T = u8>`.
-        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if self.g.hasj(a) { self.env[i].args = self.nz(a); } } return; }
+        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if a & LOCAL == 0 && self.g.hasj(a) { self.env[i].args = self.nz(a); } } return; }
         let g = self.g;
         let t = g.traits[b.tr as usize];
         if b.args & LOCAL != 0 { return self.assume_more(b); }
@@ -4971,7 +4971,8 @@ impl<'g> Fx<'g> {
     /// The discriminant of the enum of type `ty` at `p` + `o`, and the type it has here.
     pub(super) fn disc_at(&mut self, ty: Ty, p: Ref, o: u32) -> (Ref, Ty) {
         let t = self.norm(ty, false);
-        let v0 = self.g.adts[self.adt_of(t).unwrap() as usize].variants;
+        let Adt { variants: v0, nvariants, .. } = self.g.adts[self.adt_of(t).unwrap() as usize];
+        if nvariants == 0 { return (mk(IMM, 0), t::I8 + 3); }
         if !self.incl && self.conc(t) {
             let e = self.g.enc(t);
             if e.one != NONE { return (self.imm(self.g.disc((v0 + e.one) as usize)), self.discty(v0)); }

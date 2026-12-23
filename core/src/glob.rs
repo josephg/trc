@@ -739,10 +739,10 @@ impl G {
     }
     /// Patterns must look `sym` up from now on. Racing workers write the same.
     #[inline]
-    pub fn mark(&self, sym: u32, bit: u8) { unsafe { AtomicU8::from_ptr(self.patsym.raw().add(sym as usize)).fetch_or(bit, Relaxed); } }
+    pub fn mark(&self, sym: u32, bit: u8) { unsafe { AtomicU8::from_ptr(self.patsym.spot(sym as usize)).fetch_or(bit, Relaxed); } }
     #[inline]
-    pub fn gp(&self, t: Ty) -> u8 { unsafe { AtomicU8::from_ptr(self.gp.raw().add(t as usize)).load(Relaxed) } }
-    fn set_gp(&self, t: Ty, b: u8) { unsafe { AtomicU8::from_ptr(self.gp.raw().add(t as usize)).store(b, Relaxed) } }
+    pub fn gp(&self, t: Ty) -> u8 { unsafe { AtomicU8::from_ptr(self.gp.spot(t as usize)).load(Relaxed) } }
+    fn set_gp(&self, t: Ty, b: u8) { unsafe { AtomicU8::from_ptr(self.gp.spot(t as usize)).store(b, Relaxed) } }
     /// Does a generic parameter occur in this (global) type?
     #[inline]
     pub fn hasp(&self, t: Ty) -> bool { self.gp(t & BASE) & 1 != 0 }
@@ -868,7 +868,7 @@ impl G {
         }
     }
     /// The depth of instance `i`, + 1: 0 until all of the instance is there. Only the list `insts` itself tells of it before.
-    fn inst_depth(&self, i: usize) -> &AtomicU32 { unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.raw().add(i)).depth) } }
+    fn inst_depth(&self, i: usize) -> &AtomicU32 { unsafe { AtomicU32::from_ptr(&raw mut (*self.insts.spot(i)).depth) } }
     /// Instance `i < insts.len()`, which another thread may just be adding.
     pub fn inst_at(&self, i: usize) -> Instance {
         let d = loop { match self.inst_depth(i).load(Acquire) { 0 => std::hint::spin_loop(), d => break d - 1 } };
@@ -1022,7 +1022,7 @@ impl G {
     #[inline]
     pub fn nd(&self, t: Ty) -> u8 {
         if mods(t) != 0 || t < t::NPRIM { return 0; }
-        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } & 3 { 0 => self.find_nd(t), x => x - 1 }
+        match unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).load(Relaxed) } & 3 { 0 => self.find_nd(t), x => x - 1 }
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool { self.nd(t) == 2 }
@@ -1043,12 +1043,12 @@ impl G {
         } };
         DEPTH.set(DEPTH.get() - 1);
         // A closure may hold an opaque type, which is known only later.
-        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).fetch_or(r + 1, Relaxed); } }
+        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)).fetch_or(r + 1, Relaxed); } }
         r
     }
     /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
     fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
-        let x = unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)) };
+        let x = unsafe { AtomicU8::from_ptr(self.nds.spot(t as usize)) };
         match x.load(Relaxed) >> at & 3 { 0 => {} n => return n == 2 }
         let r = f();
         if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) { x.fetch_or((1 + r as u8) << at, Relaxed); }
@@ -1748,7 +1748,7 @@ impl G {
     }
     /// What is at the end of values of the (global) type `t`, no pointer: `SIZED`, `LEN_TAIL`, `DYN_TAIL`, or `OPEN_TAIL` if that depends on an argument.
     #[inline]
-    pub fn tail(&self, t: Ty) -> u8 { let c = unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).load(Relaxed) }; if c != 0 { c } else { self.find_tail(t) } }
+    pub fn tail(&self, t: Ty) -> u8 { let c = unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).load(Relaxed) }; if c != 0 { c } else { self.find_tail(t) } }
     #[cold]
     #[inline(never)]
     fn find_tail(&self, t: Ty) -> u8 {
@@ -1767,7 +1767,7 @@ impl G {
                 _ => match self.tail_type(u) { t::UNIT => break SIZED, x if mods(x) != 0 => break SIZED, x if matches!(self.tys[x as usize], Tk::Param(_)) || self.open_proj(x) => break OPEN_TAIL, x => u = x },
             }
         };
-        unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).store(c, Relaxed); }
+        unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).store(c, Relaxed); }
         c
     }
     /// Does impl `im` not need item `k` of its trait, as that is `where Self: Sized` and its type has no size?
@@ -1778,7 +1778,7 @@ impl G {
     }
     /// Was `tail` asked in vain, before the fields are known or because it is endless?
     #[inline]
-    pub fn tail_unknown(&self, t: Ty) -> bool { unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).load(Relaxed) == 0 } }
+    pub fn tail_unknown(&self, t: Ty) -> bool { unsafe { AtomicU8::from_ptr(self.tails.spot(t as usize)).load(Relaxed) == 0 } }
     /// Does the struct `t` end in itself?
     #[cold]
     pub fn endless_tail(&self, mut t: Ty) -> bool { for _ in 0..200 { t = self.tail_type(t); if t == t::UNIT || mods(t) != 0 || t < t::NPRIM { return false; } } true }
@@ -1816,16 +1816,16 @@ impl G {
     #[inline]
     pub fn inner(&self, t: Ty) -> Ty { if t < t::NPRIM || mods(t) != 0 || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].thin != 0) { t } else { self.inner_of(t) } }
     #[inline]
-    fn inner_of(&self, t: Ty) -> Ty { match unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).load(Relaxed) } { 0 => self.find_inner(t), x => x - 1 } }
+    fn inner_of(&self, t: Ty) -> Ty { match unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).load(Relaxed) } { 0 => self.find_inner(t), x => x - 1 } }
     /// Is it known that `inner` gives type `t` itself?
     #[inline]
-    pub fn own_inner(&self, t: Ty) -> bool { unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).load(Relaxed) == t + 1 } }
+    pub fn own_inner(&self, t: Ty) -> bool { unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).load(Relaxed) == t + 1 } }
     #[inline(never)]
     fn find_inner(&self, t: Ty) -> Ty {
         let mut r = t;
         while let Some(x) = self.thin_field(r) { r = x; }
         // Not before all fields are known.
-        if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) { unsafe { AtomicU32::from_ptr(self.inners.raw().add(t as usize)).store(r + 1, Relaxed); } }
+        if self.adt(t).is_some_and(|a| a.state == 2) && self.plain(t) { unsafe { AtomicU32::from_ptr(self.inners.spot(t as usize)).store(r + 1, Relaxed); } }
         r
     }
     /// One step of `inner`.

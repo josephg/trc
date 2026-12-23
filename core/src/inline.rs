@@ -475,6 +475,7 @@ impl Inl {
                 let v = wrap(v, 8 | k & 3); let v = self.imm(v); self.store((a.0, a.1 + i.x as u32 + o), ut(k), v); Some(mk(IMM, 0))
             }
             _ => {
+                if g.no_enum(ty) { return Some(mk(IMM, 0)); }
                 let e = *g.enc(ty);
                 if e.one != NONE { let v = g.disc((g.adt(ty).unwrap().variants + e.one) as usize); return Some(self.imm(v)); }
                 if e.big != NONE { return None; }
