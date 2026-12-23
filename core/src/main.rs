@@ -532,7 +532,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
             let c = g.crates.get_mut().last_mut().unwrap();
             c.id = crate_id(g, c, &files);
             if g.core.0 == *g.root { names_that_drop(g); }
-            lib = image::save(g, base.as_ref(), threads);
+            lib = image::save(g, base.as_ref(), threads, trusted || o.repro);
         }) { report(g, &e); return 1; }
         mark!("image");
         if trusted { return match image::write(&o.rlib, lib, false) { Ok(()) => 0, Err(_) => 1 }; }
