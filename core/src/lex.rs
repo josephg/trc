@@ -165,12 +165,6 @@ impl Syms {
         let (t, mask) = self.tabs[0];
         self.probe(t, home(key) & mask, key, off).unwrap_or_else(|| self.higher(key, off))
     }
-    /// Does the name occur in this program? Those of libraries do not count.
-    pub fn occurs(&self, n: &str) -> bool {
-        let mut b = [0u8; 40]; b[..n.len()].copy_from_slice(n.as_bytes());
-        let key = key_of(&b, 0, n.len());
-        self.tabs.iter().any(|(t, mask)| { let i = home(key) & mask; (i..i + WIN).any(|i| unsafe { &*t.add(i as usize) }.key.load(Relaxed) == key) })
-    }
     /// Looks through the `WIN` slots from `i` on, and enters the name if one is free.
     #[inline(always)]
     fn probe(&self, t: *mut Slot, mut i: u64, key: u64, off: u32) -> Option<u32> {
@@ -215,12 +209,12 @@ impl Syms {
         }
     }
     /// The symbol of a name, if it occurs.
-    pub fn find(&self, n: &str) -> Option<u32> {
-        let mut b = [0u8; 40];
-        b[..n.len()].copy_from_slice(n.as_bytes());
-        let key = key_of(&b, 0, n.len());
+    pub fn find(&self, n: &str) -> Option<u32> { let key = Self::key(n); self.here(key).or_else(|| self.older(key)) }
+    /// Does the name occur in this crate? Without a library below, all names of `PRE` do.
+    pub fn occurs(&self, n: &str) -> bool { self.here(Self::key(n)).is_some() }
+    fn key(n: &str) -> u64 { let mut b = [0u8; 40]; b[..n.len()].copy_from_slice(n.as_bytes()); key_of(&b, 0, n.len()) }
+    fn here(&self, key: u64) -> Option<u32> {
         self.tabs.iter().find_map(|(t, mask)| { let h = home(key) & mask; (h..h + WIN).find_map(|i| { let s = unsafe { &*t.add(i as usize) }; (s.key.load(Acquire) == key).then(|| s.id.load(Acquire) - 1) }) })
-            .or_else(|| self.older(key))
     }
     #[cold]
     #[inline(never)]

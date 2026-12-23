@@ -1843,7 +1843,7 @@ pub mod vec {
         T: Clone,
     {
         default fn spec_extend(&mut self, iterator: I) {
-            self.spec_extend(iterator.cloned())
+            <Self as SpecExtend<T, iter::Cloned<I>>>::spec_extend(self, iterator.cloned())
         }
     }
     impl<'a, T: 'a, A: Allocator> SpecExtend<&'a T, slice::Iter<'a, T>> for Vec<T, A>
@@ -2414,7 +2414,7 @@ pub mod vec {
         A: Allocator + Default,
     {
         fn default() -> Self {
-            super::Vec::new_in(Default::default()).into_iter()
+            Vec::new_in(Default::default()).into_iter()
         }
     }
     impl<T: Clone, A: Allocator + Clone> Clone for IntoIter<T, A> {
@@ -2467,6 +2467,8 @@ pub mod vec {
     __impl_slice_eq1! { [] &mut [T], Cow<'_, [U]> where U: Clone }
     __impl_slice_eq1! { [A: Allocator, const N: usize] Vec<T, A>, [U; N] }
     __impl_slice_eq1! { [A: Allocator, const N: usize] Vec<T, A>, &[U; N] }
+    /// `vec![a, b]`
+    pub fn from_array<T, const N: usize>(a: [T; N]) -> Vec<T> { let mut v = Vec::with_capacity(N); unsafe { ptr::write(v.as_mut_ptr() as *mut [T; N], a); v.set_len(N); } v }
 }
 pub(crate) mod slice_alloc {
     use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, clone::TrivialClone, iter::Extend, ptr, vec::Vec};
