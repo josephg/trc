@@ -980,20 +980,23 @@ fn occur(g: &G) {
     if (b..g.adts.len()).all(|i| g.adts[i].np == 0) { return; }
     let mut seen = vec![0u64; g.adts.len() - b];
     if let Some(x) = seen.get_mut((g.lang[La::PHANTOM as usize] as usize).wrapping_sub(b)) { *x = !0; }
-    fn of(g: &G, seen: &[u64], t: Ty) -> u64 {
+    // What is behind something invariant, a projection or an object counts as used, whatever becomes of it there.
+    fn of(g: &G, seen: &[u64], t: Ty, inv: bool) -> u64 {
         if t & BASE < t::NPRIM || !g.hasv(t) { return 0; }
-        let all = |a: u32, n: u32| g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | of(g, seen, *t));
+        let inv = inv || { let mut m = mods(t); while m != 0 && m & 7 != MUTREF && m & 7 != CPTR + 1 { m >>= 3; } m != 0 };
+        let all = |a: u32, n: u32, inv| g.tylist.slice(a as usize, n as usize).iter().fold(0, |m, t| m | of(g, seen, *t, inv));
         match g.tys[(t & BASE) as usize] {
             Tk::Param(i) => 1 << i,
-            Tk::App(d, a, n) if d >= g.base.adts => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize])),
-            Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n),
-            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => of(g, seen, e),
+            Tk::App(d, a, n) if d >= g.base.adts && !inv => (0..n).filter(|i| seen[(d - g.base.adts) as usize] >> i & 1 != 0).fold(0, |m, i| m | of(g, seen, g.tylist[(a + i) as usize], false)),
+            Tk::App(_, a, n) | Tk::Tuple(a, n) => all(a, n, inv),
+            Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) => of(g, seen, e, inv),
+            Tk::Proj(_, e) | Tk::Dyn(_, e) => of(g, seen, e, true),
             _ => 0,
         }
     }
     loop {
         let mut more = false;
-        for i in b..g.adts.len() { let a = &g.adts[i]; if a.np != 0 { let m = g.fields.slice(a.f0 as usize, a.nf as usize).iter().fold(seen[i - b], |m, f| m | of(g, &seen, f.ty)); more |= m != seen[i - b]; seen[i - b] = m; } }
+        for i in b..g.adts.len() { let a = &g.adts[i]; if a.np != 0 { let m = g.fields.slice(a.f0 as usize, a.nf as usize).iter().fold(seen[i - b], |m, f| m | of(g, &seen, f.ty, false)); more |= m != seen[i - b]; seen[i - b] = m; } }
         if !more { break; }
     }
     for i in b..g.adts.len() {
@@ -1001,7 +1004,7 @@ fn occur(g: &G) {
         if a.np == 0 || seen[i - b].count_ones() >= a.np { continue; }
         // `F: Fn() -> T` says what `T` is, if there is an `F`.
         let any = vec![!0; seen.len()];
-        for _ in 0..a.nb { for x in g.bounds.slice(a.b0 as usize, a.nb as usize) { if x.tr & BIND != 0 { let (k, v) = g.pair(x.args); if of(g, &any, k) & !seen[i - b] == 0 { seen[i - b] |= of(g, &any, v); } } } }
+        for _ in 0..a.nb { for x in g.bounds.slice(a.b0 as usize, a.nb as usize) { if x.tr & BIND != 0 { let (k, v) = g.pair(x.args); if of(g, &any, k, false) & !seen[i - b] == 0 { seen[i - b] |= of(g, &any, v, false); } } } }
         let mut n = 0;
         g.generics(a.gt, |sym, q| { if seen[i - b] >> n & 1 == 0 && g.tok(q - 1) != lex::kw(lex::s::CONST) { fail(q, format!("type parameter `{}` is never used", g.name(sym))); } n += 1; });
     }

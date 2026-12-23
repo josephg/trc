@@ -169,7 +169,7 @@ impl Gen for Wasm {
                 op::CHKIDX | op::CHKLE => { self.cmp(b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins.a, ins.b); self.trap(); }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
-                op::ACONST | op::ACADDR if ins.uses == 0 => { crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); }
+                op::ACONST | op::ACADDR if ins.uses == 0 => { let v = crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)); if g.kinsts[v as usize].over { self.i32(1); self.trap(); } }
                 _ => {
                     if ins.uses == 0 && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR) && !(ins.op == op::SIZEOF && ins.a == intr::SAME as u32) { if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) { self.drop1(b, ins.a); } if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) { self.drop1(b, ins.b); } }
                     else if ins.x != FUSED { self.value(g, b, i); }
@@ -366,6 +366,7 @@ impl Wasm {
                     continue;
                 }
                 op::MUL..=op::SHR | op::NEG | op::CHKIDX | op::CHKLE => self.cold = true,
+                op::ACADDR if !self.cold => self.cold = g.kinsts[crate::ceval::inst(g, ins.a, res(g, b.ltres, ins.b)) as usize].over,
                 _ => {}
             }
             p += 1;
@@ -653,6 +654,7 @@ impl Wasm {
             op::SIZEOF => { self.i32(g.about(ins.a, res(g, b.ltres, ins.ty)) as i32); return self.out(b, i, I32, 0); }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, x, res(g, b.ltres, y));
+                if g.kinsts[v as usize].over { self.i32(1); self.trap(); }
                 let ty = if ins.op == op::ACONST { let ty = wt(self.k(g, b, ins.ty)); self.cons(ty, g.kinsts[v as usize].val); ty } else { let o = crate::ceval::obj(g, v); self.op(0x41); self.rel(ROBJ | o, 5); I32 };
                 return self.out(b, i, ty, 0);
             }

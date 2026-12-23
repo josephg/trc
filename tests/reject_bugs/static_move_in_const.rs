@@ -1,0 +1,1 @@
+#![allow(warnings)] struct D(i32); impl Drop for D { fn drop(&mut self) {} } struct N { a: D, b: [D; 2] } static S: N = N { a: D(1), b: [D(2), D(3)] }; static mut M: N = N { a: D(1), b: [D(2), D(3)] }; static O: Option<D> = None; static R: &D = &D(4); const C: D = S.a; fn main() {}
