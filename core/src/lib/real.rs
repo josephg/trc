@@ -5,7 +5,7 @@
 // The tables in `unicode_data` are made from the Unicode Character Database, (c) Unicode, Inc., Unicode License v3 <https://www.unicode.org/license.txt>.
 macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
 macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
-macro_rules! const_eval_select { (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
+macro_rules! const_eval_select { (@capture { $n:ident: $t:ty = $v:expr } -> $r:ty: if const $x:block else $($e:tt)*) => { { let $n: $t = $v; $x } }; (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
 pub mod unicode {
 #![allow(non_snake_case)]
 pub use unicode_data::conversions;
@@ -11341,5 +11341,242 @@ impl<'a, T: 'a, P> FusedIterator for ChunkByMut<'a, T, P> where P: FnMut(&T, &T)
 impl<'a, T: 'a + fmt::Debug, P> fmt::Debug for ChunkByMut<'a, T, P> {
 
 }
+}
+}
+pub mod c_str_ {
+use crate::iter::Iterator;
+use crate::cmp::Ordering;
+use crate::ffi::c_char;
+use crate::iter::FusedIterator;
+use crate::marker::PhantomData;
+use crate::ptr::NonNull;
+use crate::slice::memchr;
+use crate::{fmt, ops, slice, str};
+#[derive(Hash)]
+#[derive(PartialEq, Eq)]
+#[lang = "CStr"]
+#[repr(transparent)]
+pub struct CStr {
+    inner: [c_char],
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FromBytesWithNulError {
+    InteriorNul {
+        position: usize,
+    },
+    NotNulTerminated,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FromBytesUntilNulError(());
+impl fmt::Debug for CStr {
+
+}
+impl Default for &CStr {
+#[inline]
+    fn default() -> Self {
+        unsafe { CStr::from_bytes_with_nul_unchecked(b"\0") }
+    }
+}
+impl CStr {
+#[inline]
+    pub const unsafe fn from_ptr<'a>(ptr: *const c_char) -> &'a CStr {
+        let len = unsafe { strlen(ptr) };
+        unsafe {
+            Self::from_bytes_with_nul_unchecked(slice::from_raw_parts(
+                ptr.cast(),
+                len + 1,
+            ))
+        }
+    }
+pub const fn from_bytes_until_nul(bytes: &[u8]) -> Result<&CStr, FromBytesUntilNulError> {
+        let nul_pos = memchr::memchr(0, bytes);
+        match nul_pos {
+            Some(nul_pos) => {
+                let subslice = unsafe { crate::slice::from_raw_parts(bytes.as_ptr(), nul_pos + 1) };
+                Ok(unsafe { CStr::from_bytes_with_nul_unchecked(subslice) })
+            }
+            None => Err(FromBytesUntilNulError(())),
+        }
+    }
+pub const fn from_bytes_with_nul(bytes: &[u8]) -> Result<&Self, FromBytesWithNulError> {
+        let nul_pos = memchr::memchr(0, bytes);
+        match nul_pos {
+            Some(nul_pos) if nul_pos + 1 == bytes.len() => {
+                Ok(unsafe { Self::from_bytes_with_nul_unchecked(bytes) })
+            }
+            Some(position) => Err(FromBytesWithNulError::InteriorNul { position }),
+            None => Err(FromBytesWithNulError::NotNulTerminated),
+        }
+    }
+#[inline]
+    pub const unsafe fn from_bytes_with_nul_unchecked(bytes: &[u8]) -> &CStr {
+        const_eval_select!(
+            @capture { bytes: &[u8] } -> &CStr:
+            if const {
+                let mut i = bytes.len().saturating_sub(1);
+                assert!(!bytes.is_empty() && bytes[i] == 0, "input was not nul-terminated");
+                while i != 0 {
+                    i -= 1;
+                    let byte = bytes[i];
+                    assert!(byte != 0, "input contained interior nul");
+                }
+                unsafe { &*(bytes as *const [u8] as *const CStr) }
+            } else {
+                debug_assert!(!bytes.is_empty() && bytes[bytes.len() - 1] == 0);
+                unsafe { &*(bytes as *const [u8] as *const CStr) }
+            }
+        )
+    }
+#[inline]
+    pub const fn as_ptr(&self) -> *const c_char {
+        self.inner.as_ptr()
+    }
+#[inline]
+    const fn as_non_null_ptr(&self) -> NonNull<c_char> {
+        unsafe { NonNull::new_unchecked(&self.inner as *const [c_char] as *mut [c_char]) }
+            .as_non_null_ptr()
+    }
+#[inline]
+    pub const fn count_bytes(&self) -> usize {
+        unsafe { self.inner.len().unchecked_sub(1) }
+    }
+#[inline]
+    pub const fn is_empty(&self) -> bool {
+        unsafe { *self.inner.as_ptr() == 0 }
+    }
+#[inline]
+    pub const fn to_bytes(&self) -> &[u8] {
+        let bytes = self.to_bytes_with_nul();
+        unsafe { slice::from_raw_parts(bytes.as_ptr(), bytes.len() - 1) }
+    }
+#[inline]
+    pub const fn to_bytes_with_nul(&self) -> &[u8] {
+        let bytes = unsafe { &*((&raw const self.inner) as *const [u8]) };
+        unsafe { crate::hint::assert_unchecked(!bytes.is_empty()) };
+        bytes
+    }
+#[inline]
+    pub fn bytes(&self) -> Bytes<'_> {
+        Bytes::new(self)
+    }
+pub const fn to_str(&self) -> Result<&str, str::Utf8Error> {
+        str::from_utf8(self.to_bytes())
+    }
+#[inline]
+    pub fn display(&self) -> Display<'_> {
+        Display { c_str: self }
+    }
+}
+impl PartialEq<&Self> for CStr {
+#[inline]
+    fn eq(&self, other: &&Self) -> bool {
+        *self == **other
+    }
+#[inline]
+    fn ne(&self, other: &&Self) -> bool {
+        *self != **other
+    }
+}
+impl PartialOrd for CStr {
+#[inline]
+    fn partial_cmp(&self, other: &CStr) -> Option<Ordering> {
+        self.to_bytes().partial_cmp(other.to_bytes())
+    }
+}
+impl Ord for CStr {
+#[inline]
+    fn cmp(&self, other: &CStr) -> Ordering {
+        self.to_bytes().cmp(other.to_bytes())
+    }
+}
+impl ops::Index<ops::RangeFrom<usize>> for CStr {
+type Output = CStr;
+#[inline]
+    fn index(&self, index: ops::RangeFrom<usize>) -> &CStr {
+        let bytes = self.to_bytes_with_nul();
+        if index.start < bytes.len() {
+            unsafe { CStr::from_bytes_with_nul_unchecked(&bytes[index.start..]) }
+        } else {
+            panic!(
+                "index out of bounds"            );
+        }
+    }
+}
+impl AsRef<CStr> for CStr {
+#[inline]
+    fn as_ref(&self) -> &CStr {
+        self
+    }
+}
+#[inline]
+const unsafe fn strlen(ptr: *const c_char) -> usize {
+    const_eval_select!(
+        @capture { s: *const c_char = ptr } -> usize:
+        if const {
+            let mut len = 0;
+            while unsafe { *s.add(len) } != 0 {
+                len += 1;
+            }
+            len
+        } else {
+            unsafe extern "C" {
+                fn strlen(s: *const c_char) -> usize;
+            }
+            unsafe { UsizeNoHighBitMinusOne::new_unchecked(strlen(s)) }
+        }
+    )
+}
+#[derive(Clone, Debug)]
+pub struct Bytes<'a> {
+    ptr: NonNull<u8>,
+    phantom: PhantomData<&'a [c_char]>,
+}
+unsafe impl Send for Bytes<'_> {
+
+}
+unsafe impl Sync for Bytes<'_> {
+
+}
+impl<'a> Bytes<'a> {
+#[inline]
+    fn new(s: &'a CStr) -> Self {
+        Self { ptr: s.as_non_null_ptr().cast(), phantom: PhantomData }
+    }
+#[inline]
+    fn is_empty(&self) -> bool {
+        unsafe { self.ptr.read() == 0 }
+    }
+}
+impl Iterator for Bytes<'_> {
+type Item = u8;
+#[inline]
+    fn next(&mut self) -> Option<u8> {
+        unsafe {
+            let ret = self.ptr.read();
+            if ret == 0 {
+                None
+            } else {
+                self.ptr = self.ptr.add(1);
+                Some(ret)
+            }
+        }
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.is_empty() { (0, Some(0)) } else { (1, None) }
+    }
+#[inline]
+    fn count(self) -> usize {
+        unsafe { strlen(self.ptr.as_ptr().cast()) }
+    }
+}
+impl FusedIterator for Bytes<'_> {
+
+}
+pub struct Display<'a> {
+    c_str: &'a CStr,
+}
+impl fmt::Debug for Display<'_> {
+
 }
 }
