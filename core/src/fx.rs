@@ -1250,6 +1250,39 @@ impl<'g> Fx<'g> {
             self.together(l)
         }
     }
+    /// With `with_negative_coherence`: does a negative impl deny a bound of one of two impls, or what follows from it, for all types that both are for?
+    #[cold]
+    #[inline(never)]
+    pub fn denied(&mut self, a: &TImpl, b: &TImpl) -> bool {
+        let g = self.g;
+        if !g.feat(crate::mac::NEGCO) { return false; }
+        self.reset(); self.used = true; self.inbody = true; self.spec = true; self.fuel = FUEL; self.p = a.tok;
+        let (x, y) = (self.fresh(a.np), self.fresh(b.np));
+        let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
+        if !self.unify(s, t) { return false; }
+        // What is open is any type: a parameter, of which nothing is known.
+        for (k, gv) in (x..x + a.np).chain(y..y + b.np).enumerate() { let t = self.ltl[gv as usize]; if self.is_var(t) { self.unify(t, t::PARAM0 + k as u32); } }
+        // The bounds of an impl and what follows from them.
+        let mut all = |m: &TImpl, gv: u32| {
+            let mut l: Vec<Bound> = vec![];
+            for b in g.bounds.slice(m.b0 as usize, m.nb as usize) { if b.tr & BIND == 0 { let a = self.inst(b.args, gv); let a = self.norm(a, false); if a & LOCAL == 0 { l.push(Bound { tr: b.tr, args: a }); } } }
+            let mut i = 0;
+            while i < l.len() && i < 1000 {
+                let Bound { tr, args } = l[i];
+                let (t, up) = (g.traits[tr as usize], g.trargs(tr, &args).to_vec());
+                for b in g.bounds.slice(t.b0 as usize, t.ns as usize) { if b.tr & BIND == 0 { let n = Bound { tr: b.tr, args: g.subst(b.args, &up) }; if !l.contains(&n) { l.push(n); } } }
+                i += 1;
+            }
+            l
+        };
+        let (l, m) = (all(a, x), all(b, y));
+        let r = [(&l, &m), (&m, &l)].into_iter().any(|(env, l)| {
+            self.env.clear();
+            self.env.extend(env.iter().copied());
+            l.iter().any(|b| (0..g.timpls.len()).any(|j| { let m = g.timpls[j]; m.neg && m.tr == b.tr && self.is_for(&m, b.args, 0) }))
+        });
+        r
+    }
     /// The last word on a conflict: may all of these bounds hold together? Where one impl alone can prove a bound, its types are those of the impl.
     #[cold]
     #[inline(never)]
@@ -1303,7 +1336,7 @@ impl<'g> Fx<'g> {
         let mut up = g.trargs(a.tr, &args).to_vec();
         let (mut has, mut tells) = (vec![], false);
         if let Some(b) = &b {
-            if !crate::inside() && (0..t.nf + t.nc + t.nt).all(|k| g.iitems[(a.items + k) as usize] == 0) { fail(a.tok, "specialization impl does not specialize any associated items"); }
+            if (0..t.nf + t.nc + t.nt).all(|k| g.iitems[(a.items + k) as usize] == 0) { fail(a.tok, "specialization impl does not specialize any associated items"); }
             let gv = self.ltl.len() as u32;
             if !self.is_for(b, args, a.rlx) { return; }
             up = (gv..gv + b.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
@@ -1325,7 +1358,7 @@ impl<'g> Fx<'g> {
         // What the types in the head need holds too.
         let mut l = g.trargs(a.tr, &args).to_vec();
         while let Some(t) = l.pop() { let t = t & BASE; if let Tk::App(d, ..) = g.tys[t as usize] { let x = &g.adts[d as usize]; for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { has.push(Bound { tr: b.tr, args: g.subst(b.args, g.app_list(t)) }); } } l.extend(g.parts_of(t)); }
-        has.extend(own.iter().filter(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 2));
+        has.extend(own.iter().filter(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec & 3 == 2));
         let has = clause(self, &has);
         // Constants are always `Copy`.
         let (mut q, mut vals) = (a.tok, vec![]);
@@ -1335,7 +1368,7 @@ impl<'g> Fx<'g> {
             if b.tr <= CLONE && vals.contains(&b.args) { continue; }
             let mut l = vec![];
             g.params_in(b.args, &mut l);
-            if l.is_empty() || has.contains(&b) || b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 1 { continue; }
+            if l.is_empty() || has.contains(&b) || b.tr & BIND == 0 && g.traits[b.tr as usize].spec & 3 == 1 { continue; }
             if b.tr & BIND != 0 { let (x, y) = g.pair(b.args); fail(a.tok, format!("cannot specialize on associated type `{} == {}`", g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x))), g.tyname(y))); }
             fail(a.tok, format!("cannot specialize on trait `{}`", g.name(g.traits[b.tr as usize].name)));
         }
@@ -1583,6 +1616,7 @@ impl<'g> Fx<'g> {
                 if ok && n != 0 {
                     // Of several the one that specializes the others: like rustc even if that settles a variable. With none it must be proved.
                     let Pick::Impl(p, pgv) = hit else { unreachable!() };
+                    if g.traits[tr as usize].spec & 4 != 0 { if self.norm(args, false) & LOCAL != 0 { return Pick::Maybe; } self.ltl.truncate(gv as usize); self.lt.truncate(lv); c = im.next; continue; }
                     let down = g.descends(c, p + 1);
                     if !down && !g.descends(p + 1, c) { return Pick::Maybe; }
                     let a = self.norm(args, false);
@@ -6092,12 +6126,12 @@ impl<'g> Fx<'g> {
         if !self.nd(t) { return true; }
         let d = self.g.lang[La::DESTRUCT as usize];
         if self.is_param(t) { return d != 0 && self.env.iter().any(|b| b.tr == d && self.sh(b.args) == t); }
-        mods(t) == 0 && t & LOCAL == 0 && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)) && self.adt_of(t).is_none_or(|a| self.g.adts[a as usize].drop == 0) && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
+        mods(t) == 0 && t & LOCAL == 0 && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)) && self.adt_of(t).is_none_or(|a| { let a = &self.g.adts[a as usize]; a.drop == 0 || !self.g.in_core(a.module) && self.g.timpls[a.drop as usize - 1].konst }) && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
     }
     /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
     #[cold]
     fn const_drops(&self, tk: u32) {
-        if self.g.in_core(self.module) || crate::inside() { return; }
+        if self.g.in_core(self.module) { return; }
         for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.

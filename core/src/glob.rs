@@ -1483,7 +1483,7 @@ impl G {
                 let im = self.timpls[c as usize - 1];
                 if let Some(b) = self.fit(&im, args, depth) {
                     // Of several the one that specializes the others.
-                    if r.im != 0 && !self.descends(c, r.im) && !self.descends(r.im, c) { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
+                    if r.im != 0 && self.traits[tr as usize].spec & 4 == 0 && !self.descends(c, r.im) && !self.descends(r.im, c) { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
                     if r.im == 0 || self.descends(c, r.im) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); }
                 }
                 c = im.next;

@@ -157,7 +157,7 @@ def whole(m, f):
     return f.docs(p), q, ''
 # Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
 OVER = re.findall(r'"(\w+)"', re.search(r'RUSTC_IGNORED[^=]*=(.*?);', open(SRC + 'attr.rs').read(), re.S).group(1))
-IGN = r"rustc_(?!(?:intrinsic|builtin_macro|specialization_trait|unsafe_specialization_marker|allow_lifetime_dependent_specialization|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|marker|link_section"
+IGN = r"rustc_(?!(?:intrinsic|builtin_macro|specialization_trait|unsafe_specialization_marker|allow_incoherent_impl|has_incoherent_inherent_impls|allow_lifetime_dependent_specialization|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|link_section"
 FEATS = set(re.findall(r'\("(\w+)", [A-Z]', re.search(r'pub const FEATS.*?\];', open(SRC + 'mac.rs').read(), re.S).group()))
 def features(m, f):
     """Only those that derust knows."""

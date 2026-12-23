@@ -516,10 +516,10 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         collect::collect(g, chunks, threads);
         #[cfg(debug_assertions)] g.check_places();
         if g.core.0 == *g.root { lang_items(g); subt("lang items"); }
-        else if inside() {
+        else if g.feat(mac::LANGI) {
             let l = g.lang.get_mut();
-            for i in g.base.traits as usize..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
-            for i in g.base.adts as usize..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
+            for i in g.base.traits as usize..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { if l[t.lang as usize - 1] != 0 { fail(t.tok, "found duplicate lang item"); } l[t.lang as usize - 1] = i as u32; } }
+            for i in g.base.adts as usize..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { if l[t.lang as usize - 1] != 0 { fail(t.tok, "found duplicate lang item"); } l[t.lang as usize - 1] = i as u32; } }
         }
         else if let Some(t) = (g.base.traits as usize..g.traits.len()).map(|i| &g.traits[i]).filter(|t| t.lang != 0).map(|t| t.tok).chain((g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).filter(|a| a.lang != 0).map(|a| a.tok)).next() { fail(t, "the attribute `lang` is for the library only"); }
         // Files that macros name may have added some.
@@ -813,7 +813,7 @@ fn adt_no(g: &G, t: Ty) -> Option<u32> { match g.tys[(t & BASE) as usize] { Tk::
 
 fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
     // What the compiler implements itself is dealt with where that is known.
-    if tr >= g.base.traits || inside() { return; }
+    if tr >= g.base.traits { return; }
     let l = g.trargs(tr, &args);
     let adt = |t: Ty| match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => Some(a), _ => None };
     if tr < NBT && !adt(l[0]).is_some_and(|a| a < g.base.adts) { return; }
@@ -821,7 +821,7 @@ fn orphan(g: &G, tr: u32, args: Ty, tk: u32) {
     for t in l {
         // `&T` and `Box<T>` are as local as `T`.
         let mut t = *t;
-        loop { t = if mods(t) != 0 { let (k, i) = g.deref(t); if k > MUTREF { break; } i } else { match g.tys[t as usize] { Tk::App(a, l, _) if g.funda(a) => g.tylist[l as usize], _ => break } }; }
+        loop { t = if mods(t) != 0 { let (k, i) = g.deref(t); if k > MUTREF { break; } i } else { match g.tys[t as usize] { Tk::App(a, l, _) if g.funda(a) && a < g.base.adts => g.tylist[l as usize], _ => break } }; }
         if mods(t) != 0 { continue; }
         match g.tys[t as usize] {
             _ if adt(t).is_some_and(|a| a >= g.base.adts) => return,
@@ -866,9 +866,12 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     let t = g.traits[tr as usize];
     let name = || g.name(t.name);
     if im.uns && im.neg { fail(im.ty_tok, "negative impls cannot be unsafe"); }
-    if im.uns && !t.uns && !inside() { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
+    let dangles = im.gt != 0 && (im.uns && !t.uns || tr == DROP && !im.uns) && dangle(g, im);
+    if dangles && !im.uns { fail(im.ty_tok, "requires an `unsafe impl` declaration due to `#[may_dangle]` attribute"); }
+    if im.uns && !t.uns && !dangles { fail(im.ty_tok, format!("implementing the trait `{}` is not unsafe", name())); }
     if !im.uns && t.uns && !im.neg { fail(im.ty_tok, format!("the trait `{}` requires an `unsafe impl` declaration", name())); }
     if im.neg && im.n != 0 { fail(im.ty_tok, "negative impls cannot have any items"); }
+    if t.spec & 4 != 0 && im.n != 0 { fail(im.ty_tok, "impls for marker traits cannot contain items"); }
     if im.neg && tr == DROP { fail(im.ty_tok, "negative `Drop` impls are not supported"); }
     if im.konst && !t.konst { fail(im.ty_tok, format!("const `impl` for trait `{}` which is not `const`", name())); }
     let own = t.tok != 0 && g.own(t.tok);
@@ -1289,18 +1292,19 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
     for i in g.base.timpls as usize..g.timpls.len() {
         let a = g.timpls[i];
         if a.neg {
-            if inside() { continue; }
             if !g.is_auto(a.tr) {
                 // In no list. The real core has `impl<T: ?Sized> !Clone for &mut T`.
                 if a.tr <= CLONE && mods(a.args) != 0 && g.deref(a.args).0 == MUTREF && !g.in_core(*g.root) { fail(a.tok, "conflicting implementations of trait `Clone`"); }
-                for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && (if b.neg { j < i && a.args == b.args } else { fx.conflict(&a, &b) }) { fail(a.tok, format!("conflicting implementations of trait `{}`", g.name(g.traits[a.tr as usize].name))); } }
+                for j in 0..g.timpls.len() { let b = g.timpls[j]; if j != i && b.tr == a.tr && (if b.neg { j < i && a.args == b.args } else { fx.conflict(&a, &b) && !fx.denied(&a, &b) }) { fail(a.tok, format!("conflicting implementations of trait `{}`", g.name(g.traits[a.tr as usize].name))); } }
                 continue;
             }
             if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.tys[(a.args & BASE) as usize]) { same_bounds(g, fx, &g.adts[d as usize], &a); }
         }
         let mut test = |j: usize| { let b = g.timpls[j]; if fx.conflict(&a, &b) {
-            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); if x != y && (inside() || if x { a.konst || !b.konst } else { b.konst || !a.konst }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
-            if inside() { return; }
+            if g.traits[a.tr as usize].spec & 4 != 0 && !a.neg && !b.neg { return; }
+            if spec && a.neg == b.neg { let (x, y) = (fx.specializes(&a, &b), fx.specializes(&b, &a)); let old = |i| i < g.base.timpls as usize; // all of core's are taken for const
+                if x != y && (if x { a.konst || !b.konst || old(j) } else { b.konst || !a.konst || old(i) }) { specs.push(if x { (i, j) } else { (j, i) }); return; } }
+            if fx.denied(&a, &b) { return; }
             let l = i.max(j); fail(g.timpls[l].tok, format!("conflicting implementations of trait `{}` for type `{}`", g.name(g.traits[a.tr as usize].name), g.tyname(g.trargs(a.tr, &g.timpls[l].args)[0]))); } };
         if head(&a) == ANY { for j in 0..g.timpls.len() { let b = &g.timpls[j]; if b.tr == a.tr && j != i && (j < i || head(b) != ANY) { test(j); } } }
         else { let mut c = a.next; while c != 0 { test(c as usize - 1); c = g.timpls[c as usize - 1].next; }
@@ -1309,8 +1313,8 @@ fn overlaps(g: &'static G, fx: &mut fx::Fx) {
             while c != 0 { if c <= g.base.timpls { test(c as usize - 1); } c = g.timpls[c as usize - 1].next; } }
     }
     if spec { inherit(g, &specs); }
-    if spec && !g.feat(mac::SPECALL) { for i in g.base.timpls as usize..g.timpls.len() { let a = g.timpls[i]; if !a.neg && (a.par != 0 || g.traits[a.tr as usize].spec == 2) { fx.applies_always(&a); } } }
-    if !spec && g.mac.feats.load(Relaxed) & mac::RUSTC != 0 { for i in g.base.timpls as usize..g.timpls.len() { let a = &g.timpls[i]; if g.traits[a.tr as usize].spec == 2 { fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable"); } } }
+    if spec && !g.feat(mac::SPECALL) { for i in g.base.timpls as usize..g.timpls.len() { let a = g.timpls[i]; if !a.neg && g.traits[a.tr as usize].spec & 4 == 0 && (a.par != 0 || g.traits[a.tr as usize].spec & 3 == 2) { fx.applies_always(&a); } } }
+    if !spec && g.mac.feats.load(Relaxed) & mac::RUSTC != 0 { for i in g.base.timpls as usize..g.timpls.len() { let a = &g.timpls[i]; if g.traits[a.tr as usize].spec & 3 == 2 { fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable"); } } }
 }
 /// Notes which impl each specializes: `l` has all pairs. Of the impls that one specializes each specializes the next, as they overlap there. Then checks what the impls of this crate lack
 /// or replace, now that it is known what they inherit.
@@ -1411,13 +1415,53 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
     }
 }
 
+/// Does the impl have a parameter with `#[may_dangle]`?
+#[cold]
+fn dangle(g: &G, im: &Impl) -> bool {
+    let (mut p, mut n) = (im.gt & !GC, 0);
+    let Some(s) = g.syms.find("may_dangle") else { return false };
+    loop { let t = g.tok(p); if t == lex::k::LT { n += 1; } else if t == lex::k::GT { n -= 1; } else if t == lex::tok(lex::k::IDENT, s) { return true; } if n <= 0 || t == lex::k::EOF { return false; } p += 1; }
+}
+/// Has the type or trait `n`, declared around `at` in a library, `#[rustc_has_incoherent_inherent_impls]`?
+#[cold]
+fn open_to(g: &G, n: u32, at: u32) -> bool {
+    use lex::k;
+    let Some(s) = g.syms.find("rustc_has_incoherent_inherent_impls") else { return false };
+    if at >= load::X0 { return false; }
+    let from = g.crate_at(at).tok;
+    (from..at).rev().filter(|&q| g.tok(q) == lex::tok(k::IDENT, s)).any(|q| {
+        let mut p = q + 2;
+        while p < at && g.tok(p) == k::HASH { p += 2 + (g.tok(p + 1) >> 6); }
+        (p..p + 8).any(|p| g.tok(p) == lex::tok(k::IDENT, n))
+    })
+}
+/// Has each item of an inherent impl `#[rustc_allow_incoherent_impl]`?
+#[cold]
+fn allowed(g: &G, im: &Impl) -> bool {
+    use lex::k;
+    let Some(s) = g.syms.find("rustc_allow_incoherent_impl") else { return false };
+    let mut p = im.ty_tok;
+    while g.tok(p) & 63 != k::LC { if g.tok(p) == k::EOF { return false; } p += if matches!(g.tok(p) & 63, k::LP | k::LB) { (g.tok(p) >> 6) + 1 } else { 1 }; }
+    let end = p + (g.tok(p) >> 6);
+    p += 1;
+    while p < end {
+        let mut has = false;
+        while g.tok(p) == k::HASH { has |= g.tok(p + 2) == lex::tok(k::IDENT, s); p += 2 + (g.tok(p + 1) >> 6); }
+        let mut c = false;
+        while p < end { c |= g.tok(p) == lex::kw(lex::s::CONST) && g.tok(p + 1) & 63 == k::IDENT; let t = g.tok(p) & 63; p += if matches!(t, k::LP | k::LB | k::LC) { (g.tok(p) >> 6) + 1 } else { 1 }; if t == k::SEMI || t == k::LC && !c { break; } }
+        if !has { return false; }
+    }
+    true
+}
+
 /// Resolves the header of an inherent impl and enters its items. Those whose name is taken go to `clash`: owner, name, item.
 fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty, u32, Def)>) {
     fx.reset(); (fx.p, fx.module, fx.self_ty) = (im.ty_tok, im.module, NONE); (fx.rlx, fx.szd) = (0, 0);
     let np = if im.gt != 0 { fx.enter_impl(im, NONE, 0); fx.generics(im.gt, 0, false).1 } else { 0 };
-    let own = g.core.0 == *g.root || inside();
+    let mut own = g.core.0 == *g.root || g.feat(mac::RUSTC) && allowed(g, im);
     let ty = if own || g.edition(fx.p) < "2021" || g.tok(fx.p) == lex::kw(lex::s::DYN) || g.tok(fx.p) & 63 == lex::k::LP { fx.ty_unsized() } else { fx.ty() };
     let object = mods(ty) == 0 && matches!(g.tys[ty as usize], Tk::Dyn(..));
+    if own && g.core.0 != *g.root && mods(ty) == 0 { if let Some((n, q)) = match g.tys[ty as usize] { Tk::Dyn(d, _) => (g.shape(d).0 != NONE).then(|| { let t = &g.traits[g.shape(d).0 as usize]; (t.name, t.tok) }), _ => g.adt(ty).map(|a| (a.name, a.tok)) } { own = open_to(g, n, q); } }
     if object && matches!(g.tys[ty as usize], Tk::Dyn(d, _) if g.shape(d).0 == NONE) { fail(im.ty_tok, "cannot define inherent `impl` for a dyn auto trait"); }
     if let Tk::Dyn(d, _) = g.tys[(ty & glob::BASE) as usize] { if object && !own && g.shape(d).0 != NONE && g.shape(d).0 < g.base.traits { fail(im.ty_tok, format!("cannot define inherent `impl` for a type outside of the crate where the type is defined: `{}`", g.tyname(ty))); } }
     if g.tok(fx.p) & 63 != lex::k::LC && g.tok(fx.p) != lex::kw(lex::s::WHERE) { fail(fx.p, "expected `{`"); }
