@@ -581,6 +581,7 @@ impl<'g> Fx<'g> {
         let ad = g.adts[ai as usize];
         self.p = fun.sig + 1;
         let tr = g.timpls[(fun.tr & !IMPLF) as usize].tr;
+        if g.loud { self.st = crate::attr::derive_at(g, fun.sig, g.traits[tr as usize].name); }
         let l = LANGS.iter().enumerate().position(|(i, _)| self.g.lang[i] == tr && i >= La::EQ as usize).unwrap() as u32;
         let one = |s: &mut Self, i: usize| { let e = s.deref(E::new(ptys[i], pls[i])); s.base(e) };
         let is = |x: La| l == x as u32;
@@ -607,7 +608,7 @@ impl<'g> Fx<'g> {
             let st = self.rv(E::new(ptys[1], pls[1]));
             let h = g.deref(ptys[1]).1;
             let hash = |s: &mut Self, t: Ty, v: V| { let base = s.args.len(); s.push_arg(E::new(s.ptr_to(t, REF), v)); s.push_arg(st); s.call_tr(tr, 0, &[t, h], base, ND, NONE); };
-            self.variants(&ad, ty, a, a, &mut |s, fi| {
+            self.variants(&ad, ty, a, &[], &mut |s, fi| {
                 if fi == NONE { let (x, tt) = s.disc_at(ty, a.0, a.1); let to = if ad.repr >> 8 != 0 { ad.repr >> 8 } else { t::ISIZE }; let c = s.e1(op::CAST, to, x, tt); let e = s.temp(E::new(to, S(c))); let L(p, _) = e.v() else { unreachable!() }; hash(s, to, S(p)); return; }
                 let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
                 let v = s.addr_of(E::new(ft, v)); hash(s, s.sh(ft), v);
@@ -618,7 +619,10 @@ impl<'g> Fx<'g> {
         let ((a, am), (b, bm)) = (one(self, 0), one(self, 1));
         if is(La::EQ) {
             let no = self.label();
-            self.variants(&ad, ty, a, b, &mut |s, fi| {
+            // Numbers come first. If all are, the order does not show.
+            let l = g.fields.slice(ad.f0 as usize, ad.nf as usize);
+            let first = if l.len() > 1 && !l.iter().all(|f| f.ty < t::NPRIM) { crate::ceval::scalars(g, &ad) } else { vec![] };
+            self.variants(&ad, ty, a, &first, &mut |s, fi| {
                 if fi == NONE { let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1)); let c = s.bin(op::EQ, tt, x, y); s.br(false, c, no); return; }
                 let (ft, v) = s.part_at(ty, a.0, a.1, fi, am);
                 let (_, w) = s.part_at(ty, b.0, b.1, fi, bm);
@@ -639,7 +643,7 @@ impl<'g> Fx<'g> {
             let (_, p, o) = s.fplace(rt, d.p, d.off, sm); s.put(Dst { p, off: o }, E::new(ot, S(v)));
             s.ret_(E::new(rt, Done));
         } else { s.ret_(E::new(ot, S(v))) };
-        self.variants(&ad, ty, a, b, &mut |s, fi| {
+        self.variants(&ad, ty, a, &[], &mut |s, fi| {
             if fi == NONE {
                 let ((x, tt), (y, _)) = (s.disc_at(ty, a.0, a.1), s.disc_at(ty, b.0, b.1));
                 let same = s.label(); let more = s.label();
@@ -685,8 +689,10 @@ impl<'g> Fx<'g> {
         (ft, L(d.p, d.off))
     }
     /// Calls `each` for the fields of a struct; for an enum first for its tag (`NONE`), then for the fields of the variant it is.
-    fn variants(&mut self, ad: &Adt, ty: Ty, a: (Ref, u32), _b: (Ref, u32), each: &mut dyn FnMut(&mut Self, u32)) {
-        if ad.kind != 3 { for i in ad.fields..ad.fields + ad.nfields { each(self, i); } return; }
+    /// `first`: which fields come before the others of their variant, or nothing.
+    fn variants(&mut self, ad: &Adt, ty: Ty, a: (Ref, u32), first: &[bool], each: &mut dyn FnMut(&mut Self, u32)) {
+        let list = |from: u32, n: u32| { let l = from..from + n; let on = |i: &u32| first.is_empty() || first[(*i - ad.f0) as usize]; l.clone().filter(on).chain(l.filter(move |i| !on(i))) };
+        if ad.kind != 3 { for i in list(ad.fields, ad.nfields) { each(self, i); } return; }
         if ad.nvariants > 1 { each(self, NONE); }
         let out = self.label();
         for v in 0..ad.nvariants {
@@ -694,7 +700,7 @@ impl<'g> Fx<'g> {
             if x.nfields == 0 { continue; }
             let next = self.label();
             if ad.nvariants > 1 { let c = self.has(ty, a.0, a.1, ad.variants + v); self.br(false, c, next); }
-            for i in x.fields..x.fields + x.nfields { each(self, i); }
+            for i in list(x.fields, x.nfields) { each(self, i); }
             if !self.dead { self.jmp(out); }
             self.bind(next);
         }

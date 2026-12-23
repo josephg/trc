@@ -94,11 +94,10 @@ impl Fx<'_> {
                 if given > n || given != n && rest.is_none() { let m = format!("mismatched types: `{}` has {n} elements, not {given}", self.tn(e.ty())); self.err(m); }
                 if l.is_empty() { self.p = end + 1; return; }
                 let (p, o) = self.place(e);
-                // Nothing tracks the elements of an array: each becomes a value of its own, in the reverse of the order they are dropped in,
+                // Of a place the elements are tracked, as in patterns. Those of a temporary are not: each becomes a value of its own, in the reverse of the order they are dropped in,
                 // which is rustc's: the elements that the pattern takes and the runs between them backwards, a run itself forwards.
                 let mut own = vec![];
-                if let (Lt::Array(t, _), true) = (self.lk(e.ty()), self.dr) { if self.nd(t) {
-                    if out.place && (rest.is_some() || l.iter().any(|q| self.g.tok(q.0) == kw(s::UNDERSCORE))) { self.err("unsupported: moving some elements out of an array"); }
+                if let (Lt::Array(t, _), true) = (self.lk(e.ty()), self.dr && !out.place) { if self.nd(t) {
                     self.moved(p, o, e.ty());
                     let ne = self.norm(t, false);
                     own.resize(n as usize, Self::unit());
@@ -118,7 +117,14 @@ impl Fx<'_> {
                     let x = match self.lk(e.ty()) {
                         Lt::Tuple(s, _) => { let t = self.telem(e.ty(), s, i); self.sub(p, o, e.ty(), i, t) }
                         Lt::Array(..) if !own.is_empty() => own[i as usize],
-                        Lt::Array(t, _) => { let ne = self.norm(t, false); let (q, i) = (self.addr(p, o), self.imm(i as i64)); if self.incl { self.note_all(p, o, e.ty()); } E::new(t, L(self.e2(op::ELEM, ne, q, i), 0)) }
+                        Lt::Array(t, _) => {
+                            let ne = self.norm(t, false);
+                            let at = if self.conc(ne) { self.g.layout(ne).size as u64 * i as u64 + o as u64 } else { u64::MAX };
+                            let (q, at) = if at < 1 << 30 { (p, at as u32) } else { let (q, i) = (self.addr(p, o), self.imm(i as i64)); (self.e2(op::ELEM, ne, q, i), 0) };
+                            if self.dr && self.nd(t) { self.note_field((p, o), e.ty(), i, t, (q, at)); }
+                            if self.incl { self.note_all(p, o, e.ty()); }
+                            E::new(t, L(q, at))
+                        }
                         _ => unreachable!(),
                     };
                     self.p = a;
