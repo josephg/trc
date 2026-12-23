@@ -607,10 +607,12 @@ impl<'g> Fx<'g> {
     fn moves(&self, t: Ty) -> Ty {
         if self.is_open(t) { return NONE; }
         let t = self.sh(t);
-        let a = if mods(t) != 0 || t < t::NPRIM { return t; } else if t & LOCAL != 0 { let Lt::App(a, ..) = self.lt[(t & (LOCAL - 1)) as usize] else { return t }; a } else { let (Tk::Struct(a) | Tk::App(a, ..)) = self.g.tys[t as usize] else { return t }; a };
-        if self.g.adts[a as usize].repr & crate::attr::TRANSPARENT == 0 { return t; }
-        if t & LOCAL != 0 || !self.g.plain(t) { return NONE; }
-        let a = self.g.inner(t);
+        let a = if mods(t) != 0 || t < t::NPRIM { return t; } else if t & LOCAL != 0 { let Lt::App(a, ..) = self.lt[(t & (LOCAL - 1)) as usize] else { return t }; a } else { let (Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..)) = self.g.tys[t as usize] else { return t }; a };
+        if self.g.adts[a as usize].thin == 0 { return t; }
+        // It may be known by now.
+        let t1 = if t & LOCAL != 0 { self.norm(t, false) } else { t };
+        if t1 & LOCAL != 0 || !self.g.plain(t1) { return NONE; }
+        let a = self.g.inner(t1);
         if self.g.by_addr(a) { t } else { a }
     }
     /// Does it travel in another way than by address, or may it?

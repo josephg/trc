@@ -113,7 +113,7 @@ pub struct Glob { pub target: Def, pub vis: u32, pub next: u32 }
 #[derive(Clone, Copy)]
 pub struct Field { pub name: u32, pub ty: Ty, pub off: u32, pub vis: u32 /* module in which it is visible, `LEAK` */ }
 #[derive(Clone, Copy)]
-pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters: known with the fields */, pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
+pub struct Adt { pub tail: Ty /* `G::tail_type`, in terms of its own parameters: known with the fields */, pub name: u32, pub module: u32, pub tok: u32, pub ty: Ty, pub fields: u32, pub nfields: u32, pub kind: u8 /* 0 named 1 tuple 2 unit 3 enum */, pub thin: u8 /* may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner` */, pub state: u8 /* of the list of fields: 0 not read, 1 being read, 2 there */, pub lang: u8 /* index in `LANGS` + 1 */, pub der: u8 /* per `DERIVES` */, pub derive: u8 /* bit per builtin trait: derived; from `HAND` on: implemented by hand */, pub repr: u32 /* see `attr::repr` */, pub variants: u32, pub nvariants: u32, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32 /* the same, if there are lifetimes in the list */, pub np: u32, pub f0: u32, pub nf: u32 /* all fields of all variants */, pub wh: u32 /* token of `where`, or 0 */, pub b0: u32, pub nb: u32, pub drop: u32 /* its impl of `Drop` + 1, or 0 */, pub vis: u32 }
 pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3; pub const DYN_TAIL: u8 = 4;
 #[derive(Clone, Copy)]
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
@@ -1526,22 +1526,48 @@ impl G {
         if l.align > 1 || l.size != u32::MAX { return l; }
         self.compute_layout(t)
     }
-    /// The type as which a value of type `t` travels between fns: that of its only field with a size if it is `repr(transparent)`.
+    /// The type as which a value of type `t` travels between fns: that of its only field with a size if it is `repr(transparent)`, that of a pointer for `Box`, and for an enum
+    /// like `Option` that of its content if a null of that is promised to be the other variant ("ABI compatibility" in the docs of fn pointers).
     #[inline]
-    pub fn inner(&self, t: Ty) -> Ty { if t < t::NPRIM || mods(t) != 0 || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::App(a, ..) if self.adts[a as usize].repr & crate::attr::TRANSPARENT != 0) { t } else { self.inner_of(t) } }
+    pub fn inner(&self, t: Ty) -> Ty { if t < t::NPRIM || mods(t) != 0 || !matches!(self.tys[t as usize], Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if self.adts[a as usize].thin != 0) { t } else { self.inner_of(t) } }
     #[inline(never)]
     fn inner_of(&self, mut t: Ty) -> Ty {
-        while mods(t) == 0 && t >= t::NPRIM {
-            let (i, l) = match self.tys[t as usize] { Tk::Struct(i) => (i, &[][..]), Tk::App(i, s, n) => (i, self.tylist.slice(s as usize, n as usize)), _ => break };
-            let a = &self.adts[i as usize];
-            if a.repr & crate::attr::TRANSPARENT == 0 || a.nf == 0 { break; }
-            let f = |k: u32| self.subst(self.fields[k as usize].ty, l);
-            // With parameters, for `slot_of`: only a marker is known to be empty then.
-            let sized = |f: Ty| mods(f) != 0 || if self.plain(f) { self.layout(f).size != 0 } else { !matches!(self.tys[f as usize], Tk::App(i, ..) if i == self.lang[La::PHANTOM as usize]) };
-            t = (a.f0..a.f0 + a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| if (a.f0..a.f0 + a.nf).any(|k| self.is_unit(self.inner(f(k)))) { t::UNIT } else { f(a.f0) });
-        }
+        while let Some(x) = self.thin_field(t) { t = x; }
         t
     }
+    /// One step of `inner`.
+    fn thin_field(&self, t: Ty) -> Option<Ty> {
+        if mods(t) != 0 || t < t::NPRIM { return None; }
+        let (i, l) = match self.tys[t as usize] { Tk::Struct(i) | Tk::Enum(i) => (i, &[][..]), Tk::App(i, s, n) => (i, self.tylist.slice(s as usize, n as usize)), _ => return None };
+        let a = &self.adts[i as usize];
+        if a.thin == 0 || a.nf == 0 { return None; }
+        let f = |k: u32| self.subst(self.fields[k as usize].ty, l);
+        match a.thin {
+            1 => {
+                // With parameters only a marker is known to be empty.
+                let sized = |f: Ty| mods(f) != 0 || if self.plain(f) { self.layout(f).size != 0 } else { !matches!(self.tys[f as usize], Tk::App(i, ..) if i == self.lang[La::PHANTOM as usize]) };
+                Some((a.f0..a.f0 + a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| if (a.f0..a.f0 + a.nf).any(|k| self.is_unit(self.inner(f(k)))) { t::UNIT } else { f(a.f0) }))
+            }
+            2 => {
+                let (v, w) = (&self.variants[a.variants as usize], &self.variants[a.variants as usize + 1]);
+                if v.nfields > 1 && w.nfields > 1 { return None; }
+                let of = |v: &Variant, w: &Variant| { if v.nfields != 1 { return None; } let x = f(v.fields); (self.never_null(x) && (0..w.nfields).all(|k| { let y = f(w.fields + k); self.is_unit(y) || self.plain(y) && mods(y) == 0 && { let l = self.layout(y); l.size == 0 && l.align == 1 } })).then_some(x) };
+                of(v, w).or_else(|| of(w, v))
+            }
+            _ => { let y = f(a.f0 + 1); (self.plain(y) && mods(y) == 0 && self.layout(y).size == 0).then(|| f(a.f0)) }
+        }
+    }
+    /// Is a null in a `t` promised to mean the other variant of an enum around it?
+    fn never_null(&self, t: Ty) -> bool {
+        if mods(t) != 0 { return self.deref(t).0 <= MUTREF; }
+        match self.tys[t as usize] {
+            Tk::FnPtr(_) => true,
+            Tk::Struct(a) | Tk::App(a, ..) => a == self.lang[La::NON_NULL as usize] || a == self.lang[La::NON_ZERO as usize] || matches!(self.adts[a as usize].thin, 1 | 3) && self.thin_field(t).is_some_and(|x| self.never_null(x)),
+            _ => false,
+        }
+    }
+    /// The same for a C fn, where a struct of a fat pointer is one of two words.
+    pub fn c_inner(&self, t: Ty) -> Ty { let i = self.inner(t); if self.is_fat(i) && self.target.arch != crate::target::Arch::Wasm32 { t } else { i } }
     /// Is that by the address of a copy? `t` as `inner` gives it.
     pub fn by_addr(&self, t: Ty) -> bool { mods(t) == 0 && !self.is_unit(t) && self.layout(t).kind == 0 }
     /// Whatever else is known of a type.

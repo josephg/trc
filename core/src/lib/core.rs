@@ -188,7 +188,7 @@ pub mod cmp {
     }
     impl<A: Ord> Ord for [A] { fn cmp(&self, o: &[A]) -> Ordering { let n = if self.len() < o.len() { self.len() } else { o.len() }; for i in 0..n { match self[i].cmp(&o[i]) { Equal => {} x => return x } } self.len().cmp(&o.len()) } }
     impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { Ord::cmp(self.as_bytes(), o.as_bytes()) } }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct Reverse<T>(pub T);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(transparent)] pub struct Reverse<T>(pub T);
     impl<T: PartialOrd> PartialOrd for Reverse<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { o.0.partial_cmp(&self.0) } }
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
 }
@@ -547,7 +547,7 @@ pub mod mem {
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
-    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T: ?Sized> { value: T }
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] #[repr(transparent)] pub struct ManuallyDrop<T: ?Sized> { value: T }
     impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value }
         #[inline] pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T { (&slot.value as *const T).read() }
     }

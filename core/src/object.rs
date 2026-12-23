@@ -310,10 +310,10 @@ impl G {
         let me = self.tuple_of(args)[0];
         let b = self.dyn_ref(me, me).unwrap();
         let tr = self.fns[f as usize].tr - 1;
-        let args = self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]);
+        let (all, args) = (self.tuple_of(args), self.on_self(me, &self.tuple_of(args)[1..self.traits[tr as usize].np as usize]));
         // The one place that says how a receiver travels: a pointer (also in a transparent struct) as its first word, which is the thin pointer to the value; another struct
         // around one by address, where the first word is that pointer too. It changes if small structs ever travel in registers.
-        let me = self.inner(self.tylist[self.fns[f as usize].params as usize]);
+        let me = match self.tylist[self.fns[f as usize].params as usize] { t::PARAM0 => t::PARAM0, t => self.inner(self.subst(t, all)) };
         let held = if mods(me) == 0 && me != t::PARAM0 { crate::cg::AGGR } else { 0 };
         match self.slots(b).iter().position(|s| *s == Slot::Fn(f, args)) { Some(i) => held | (i as u32 + 3), None => fail(self.fns[f as usize].sig, format!("the method `{}` cannot be invoked on a trait object", self.name(self.fns[f as usize].name))) }
     }

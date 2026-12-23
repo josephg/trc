@@ -385,7 +385,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
@@ -426,6 +426,7 @@ impl<'g> Collect<'g> {
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     if uni { if a.repr & attr::TRANSPARENT != 0 { g.needs(start, TUNION); } a.repr |= attr::UNION; g.unions.store(true, Relaxed); }
                 }
+                a.thin = if a.repr & attr::TRANSPARENT != 0 { 1 } else if a.kind == 3 && a.nvariants == 2 && a.repr == 0 && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2) { 2 } else if a.lang == La::BOX as u8 + 1 { 3 } else { 0 };
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
                 self.o.hc |= flags & 3 == 1 << COPY;
                 self.o.adts.push(a);

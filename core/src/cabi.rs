@@ -50,8 +50,7 @@ pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, r
 pub fn classify_v(g: &G, params: &[Ty], ret: Ty, fixed: u32) -> CSig {
     let arch = g.target.arch;
     let by = |t: Ty| -> (By, Layout, u8) {
-        // Transparent: as the only field with a size.
-        let t = g.inner(t);
+        let t = g.c_inner(t);
         if g.is_unit(t) { return (By::None, Layout { size: 0, align: 1, kind: 0 }, 0); }
         let l = g.layout(t);
         if l.kind == 0 { special(g, t); }
@@ -116,7 +115,7 @@ pub fn check(g: &G) {
         let f = &g.fns[i];
         if !f.cabi { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
-        for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
+        for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }
 }
 
@@ -176,7 +175,9 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut it = fl.iter();
         for (a, t) in s.args.iter().zip(ps) {
             if g.is_unit(g.inner(*t)) { continue; }
-            let &(r, o, k) = it.next().unwrap();
+            let &(r, o, mut k) = it.next().unwrap();
+            // Of a struct of a fat pointer `call` made two.
+            if k != 0 && g.is_fat(g.inner(*t)) { it.next(); k = 0; }
             match a.by {
                 By::None => self.drop1(b, r),
                 By::Bytes | By::Hfa(..) if a.reg != NONE => {
