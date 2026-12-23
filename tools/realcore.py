@@ -164,12 +164,6 @@ def features(m, f):
     l = [x for x in re.findall(r'\w+', m.group())[1:] if x in FEATS or x.startswith('arbitrary_self')]
     return f'#![feature({", ".join(l)})]' if l else ''
 NATIVE = 'stringify|concat|line|column|file|module_path|cfg|compile_error|cfg_select|include|include_str|include_bytes|env|option_env'
-SELF = r'PointeeSized|MetaSized|BikeshedGuaranteedNoDrop'
-def holds(m, f):
-    e = f.pair[m.end() - 1]; t = f.text[m.start():e + 1]; n = m['n']
-    if n == 'FnPtr': return m.start(), e + 1, t
-    if n == 'Unsize': return m.start(), e + 1, t + ' impl<T: ?Sized, U: ?Sized> Unsize<U> for T {}'
-    return m.start(), e + 1, t + f' {"unsafe " if "unsafe" in m.group() else ""}impl<T: ?Sized> {n} for T {{ }}'
 def sizes(m, f):
     """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
     b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
@@ -179,12 +173,10 @@ RULES = [
     ('attributes that change nothing for a right program', r'#\[\s*unsafe\(\s*rustc_(?!allow_lifetime_dependent_specialization)\w+\s*\)\s*\]', ''),
     ('crate attributes', r'#!\[\s*(?:no_core|stable|needs_allocator|needs_panic_runtime|unstable_removed|default_lib_allocator)\b' + A + r'\]', ''),
     ('crate attributes', r'#!\[\s*feature\b' + A + r'\]', features),
-    ('cfg_attr', r'#!?\[\s*cfg_attr\b(?!' + A + r'\bpath\b)' + A + r'\]', ''),
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
-    ('prelude_import', attr('prelude_import'), ''),
     ('lang items that derust does not know', attr('lang'), lang),
     ('macros that are built in, `use`', r'\buse\s+crate::(?:' + NATIVE + r')\s*;', whole),
     ('`const_eval_select!` calls the one for constants', r'\bconst_eval_select\(\(\$\(\$val,\)\*\), compiletime, runtime\)', 'compiletime($($val),*)'),
@@ -197,14 +189,10 @@ RULES = [
     ('pattern types: impls for them', r'\bimpl<T: (?P<n>DispatchFromDyn)<U>, U> (?P=n)<pattern_type!', whole),
     ('pattern types: impls for them', r'(?:(?<=for )|(?<=\} ))pattern_type!\(\*(const|mut) T is !null\)', lambda m, f: f'fn(*{m[1]} T)'),
     ('pattern types', r'(?:\bcrate::(?:pat::)?)?\bpattern_type!\s*\(\s*([^()]*?)\s+is\s[^()]*\)', lambda m, f: f.text[m.start(1):m.end(1)]),
-    ('ABIs of the library (unadjusted, ..)', r'\bextern\s+(?P<s>~+)', lambda m, f: None if f.text[m.start('s'):m.end('s')] in ('"C"', '"system"', '"rust-call"') else 'extern "C"' if re.match(r'\s*\{', f.mask[m.end():]) else ''),
     ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
-    ('trait aliases', r'\btrait\s+(\w+)(\s*<[^=;{]*>)?\s*=\s*([^;{]*);', lambda m, f: f'trait {m[1]}{m[2] or ""}: {m[3]} {{}} impl<{m[2][1:-1] + ", " if m[2] else ""}T__: ?Sized + {m[3]}> {m[1]}{m[2] or ""} for T__ {{}}'),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
-    ('traits that hold by themselves: impls by hand', r'\bimpl\b(?=[^{;]*?\b(?:' + SELF + r')(?:\s*<[^{;]*?>)?\s+for\b)', whole),
-    ('traits that hold by themselves (PointeeSized ..)', r'\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(?P<n>' + SELF + r')\b[^;{]*\{', holds),
-    ('async fns', r'\basync(?=\s+(?:unsafe\s+)?fn\b)', whole),
+    ('items that a `macro` names itself are not hygienic', r'\bstatic DLSYM\b(?=[^;]*\{)|\blet \$name = &DLSYM;', lambda m, f: ('let $name = { static DLSYM' if m[0][0] == 's' else '&DLSYM };') if 'weak/dlsym' in f.path else None),
 ]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
@@ -226,7 +214,7 @@ for d, _, l in os.walk(f'{src}/{crate}/src'):
 if crate == 'core' and any(r[0].startswith('intrinsics') for r in RULES): f = file(f'{src}/core/src/intrinsics/mod.rs'); f.text += num(); f.look(); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library'] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []
