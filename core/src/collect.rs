@@ -113,8 +113,8 @@ fn outer(g: &G, mods: &[Module], m: u32) -> u32 { if m & UP != 0 { m + 1 } else 
 pub const OFF: u32 = 1 << 5;
 /// The same: there is an attribute or a derive that only a foreign macro can explain.
 pub const PROC: u32 = 1 << 28;
-/// The same: `#[inline]`, a bit that means something else before a type; `#[inline(never)]` or `#[cold]`.
-const HINT: u32 = 1 << 15; const NEVER: u32 = 1 << 29;
+/// The same: `#[inline]`, a bit that means something else before a type; `#[inline(never)]` or `#[cold]`, one that does before a variant.
+const HINT: u32 = attr::INERT; const NEVER: u32 = attr::DEFAULT;
 /// Of a trait of the library that can be derived: its bit.
 pub fn derive_bit(g: &G, sym: u32) -> Option<u32> { match sym { s::CLONE => Some(CLONE), s::COPY => Some(COPY), _ => DERIVES.iter().position(|x| x.0 == g.name(sym)).map(|i| 8 + i as u32) } }
 /// Traits to derive.
@@ -193,7 +193,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
         s::INLINE => { attr::placed(g, p, end, attr::FNS); *r |= HINT; }
         s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
         s::DOC => {}
-        s::COLD if p + 1 == end => *r |= NEVER,
+        s::COLD if p + 1 == end => if *r & attr::HELPER == 0 { *r |= NEVER; },
         s::MUST_USE if p + 1 == end => {}
         s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => { g.needs(p, LANGI); let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0); if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) { *r |= (i as u32 + 1) << 16; } }
         s::FR_PATH => if *r & OFF == 0 { path_lit(g, p, end); },
