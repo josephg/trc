@@ -1,12 +1,31 @@
-// Trial for docs/design/unwind.md, arm64 macOS: cleanup run by the personality fn from a table, no landing pad but that of rt_try.
-// cc -O1 demo.c demo.s -o demo && ./demo; ./demo bad; ./demo cabi; ./demo none
+// Trial for docs/design/unwind.md: cleanup run by the personality fn from a table, no landing pad but that of rt_try.
+// ./run.sh builds and compares: arm64 macOS with demo.s; x86-64 Linux and FreeBSD with demo_x64.s, also with -DDL, where the unwinder comes from `dlopen` at the first panic.
+#define _GNU_SOURCE
 #include <unwind.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef __x86_64__
+enum { SP = 7, SAVED = 3 }; // rsp, rbx in DWARF
+#else
+enum { SP = 31, SAVED = 20 };
+#endif
+#ifdef DL
+#include <dlfcn.h>
+static void *lib(const char *n) { static void *l; if (!l && !(l = dlopen("libgcc_s.so.1", RTLD_NOW))) { printf("no libgcc_s: %s\n", dlerror()); exit(2); } return dlsym(l, n); }
+#define F(n) ((__typeof__(&n))lib(#n))
+#define _Unwind_GetLanguageSpecificData F(_Unwind_GetLanguageSpecificData)
+#define _Unwind_GetRegionStart F(_Unwind_GetRegionStart)
+#define _Unwind_RaiseException F(_Unwind_RaiseException)
+#define _Unwind_GetCFA F(_Unwind_GetCFA)
+#define _Unwind_GetGR F(_Unwind_GetGR)
+#define _Unwind_SetGR F(_Unwind_SetGR)
+#define _Unwind_GetIP F(_Unwind_GetIP)
+#define _Unwind_SetIP F(_Unwind_SetIP)
+#endif
 typedef struct { uint32_t pc, node; } Site;               // pc of the return address - start; node + 1
-typedef struct { void (*glue)(void*); int8_t reg; int32_t off, flag; uint32_t up; } Node; // reg: 31 = sp, else callee-saved
+typedef struct { void (*glue)(void*); int8_t reg; int32_t off, flag; uint32_t up; } Node; // reg: SP, else callee-saved
 typedef struct { uint32_t kind, n; const Site *s; const Node *d; } Lsda; // 0 cleanup, 1 try, 2 terminate, 3 terminate for cleanup
 extern const uint32_t offs[3];
 extern void rt_drop(void(*)(void*), void*);
@@ -21,7 +40,7 @@ _Unwind_Reason_Code pers(int v, _Unwind_Action a, _Unwind_Exception_Class c, str
   for (uint32_t i = 0; i < l->n; i++) if (l->s[i].pc == pc) for (uint32_t k = l->s[i].node; k; k = l->d[k-1].up) {
     const Node *d = &l->d[k-1]; uintptr_t sp = _Unwind_GetCFA(x);
     if (d->flag >= 0 && !*(uint8_t*)(sp + d->flag)) continue;
-    rt_drop(d->glue, (void*)((d->reg == 31 ? sp : _Unwind_GetGR(x, d->reg)) + d->off));
+    rt_drop(d->glue, (void*)((d->reg == SP ? sp : _Unwind_GetGR(x, d->reg)) + d->off));
   }
   return _URC_CONTINUE_UNWIND;
 }
@@ -36,8 +55,8 @@ extern void outer(void*); extern void cabi(void*);
 
 int cba[1];
 void leafpanic(void) { raise_(42); }
-Site so[1]; Node no[2] = {{say,31,8,-1,0},{nest,31,16,24,1}}; Lsda lo = {0,1,so,no};
-Site sm[1]; Node nm[2] = {{maybe,20,0,-1,0},{say,31,8,28,1}}; Lsda lm = {0,1,sm,nm};
+Site so[1]; Node no[2] = {{say,SP,8,-1,0},{nest,SP,16,24,1}}; Lsda lo = {0,1,so,no};
+Site sm[1]; Node nm[2] = {{maybe,SAVED,0,-1,0},{say,SP,8,28,1}}; Lsda lm = {0,1,sm,nm};
 Lsda lt = {1}, lx = {2}, ld = {3};
 int main(int n, char **v) {
   so[0] = (Site){offs[0], 2}; sm[0] = (Site){offs[1], 2};
