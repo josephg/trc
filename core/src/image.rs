@@ -397,7 +397,9 @@ impl Image {
     pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
     /// What the lexer needs of it: afterwards it may run while another thread does `load`.
     pub fn load_syms(&self, g: &G) -> std::io::Result<()> {
-        self.regions(g, |r| r == SYMS)?;
+        // The lexer reads the text of names, and makes some behind it.
+        self.regions(g, |r| r == SYMS || r == TEXT)?;
+        g.mac.text.0.store(self.head.mactext as usize, Relaxed);
         g.syms.get_mut().stand_on(self.head.nsym as usize, self.tables().iter().map(|m| m.syms()).collect());
         g.syms.raws.store(self.head.flags & 1024 != 0, Relaxed);
         Ok(())
@@ -424,14 +426,13 @@ impl Image {
     pub fn load(&self, g: &G) -> std::io::Result<()> {
         let h = &self.head;
         let row = self.row();
-        self.regions(g, |r| r != SYMS)?;
+        self.regions(g, |r| r != SYMS && r != TEXT)?;
         let tables = self.tables();
         if h.flags & 8 != 0 { g.syms.macs.store(true, Relaxed); }
         g.names.get_mut().stand_on(tables.iter().map(|m| { let t: &[NameSlot] = list(cut(m.map, m.head.names)); (t.as_ptr(), t.len() - 1, m.head.bound.map(|b| b as u32)) }).collect());
         g.tymap.stand_on(tables.iter().map(|m| m.types()));
         (*g.dr.get_mut(), *g.hc.get_mut(), *g.adtb.get_mut(), *g.mac.core.get_mut(), *g.has_externs.get_mut()) = (h.flags & 1 != 0, h.flags & 2 != 0, h.flags & 4 != 0, h.flags & 16 != 0, h.flags & 32 != 0);
         g.mac.list.set_len(g.mac.defs.len());
-        g.mac.text.0.store(h.mactext as usize, Relaxed);
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
