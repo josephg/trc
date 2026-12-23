@@ -4,7 +4,7 @@ use crate::glob::*;
 use std::sync::OnceLock;
 
 /// Lists up to this length are read as they are. `-Z crowd-items=N` and `-Z crowd-impls=N` set another limit, for tests and timings: what comes out is the same.
-pub const CROWD: u32 = 16;
+pub const CROWD: u32 = 64;
 pub struct Crowds {
     /// The limits for `items` and `impls`.
     pub limits: (u32, u32),

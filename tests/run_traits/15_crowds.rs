@@ -1,4 +1,4 @@
-// Names that more traits have than `CROWD` in crowd.rs, and as many impls of one trait for one kind of type: which method and which impl is meant must not depend on how many there are.
+// Names that many traits have, and many impls of one trait for one kind of type: which method and which impl is meant must not depend on how many there are, nor on the limits in crowd.rs (tools/check.sh sets them).
 extern "C" { fn putchar(c: i32) -> i32; }
 fn num(n: u64) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
 fn line(n: u64) { num(n); unsafe { putchar(10); } }
