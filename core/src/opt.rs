@@ -1,11 +1,13 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false)];
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true)];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
 pub const DIV: u32 = 2;
+/// Arrays of constants are data.
+pub const ARRAYS: u32 = 4;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
 

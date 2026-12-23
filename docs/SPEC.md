@@ -583,6 +583,7 @@ Each has a name and can be switched alone.
 |---|---|---|
 | `floats` | on | a float that lives across a jump or a call waits in a float register, or in the frame, and not in an integer register |
 | `div` | off | `/` and `%` by a constant by a multiplication (arm64, x86-64; engines for wasm do it themselves) |
+| `arrays` | on | an array literal of four or more constants (numbers, structs and tuples of them, `&'static str`) is data that is copied as a whole, not stored element by element; one that is only read, and whose address goes nowhere, is not copied at all |
 
 ## 9. Conformance and differential testing
 
