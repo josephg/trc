@@ -110,8 +110,8 @@ struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms 
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
 /// See `Fx::coro`.
-struct Coro { out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)>, ends: Vec<(u32, u32)> }
-const NO_CORO: Coro = Coro { out: NONE, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![] };
+struct Coro { out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)>, ends: Vec<(u32, u32)>, own: Vec<u32> /* in `gargs`: where its own type belongs, if it is that of an `async move` closure */, asy: bool /* of an `async` closure */, base: u32 /* the first variable of that */ }
+const NO_CORO: Coro = Coro { out: NONE, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![], own: vec![], asy: false, base: 0 };
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
@@ -306,6 +306,8 @@ pub struct Fx<'g> {
     coro: Coro, /// The type after `->` of the `async fn` whose body is read.
     aout: Ty, /// The closure that comes next is one.
     is_coro: bool,
+    /// An `AsyncFn` bound is being looked at, for which closures will do whose futures refer to them.
+    lend_ok: bool,
     /// The type of the operand that `prom_unary` read last.
     pt: Ty,
     /// Behind `&mut`: what is here must be a new value.
@@ -347,7 +349,7 @@ impl<'g> Fx<'g> {
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
             inbody: false, holes: false, trown: NONE, kb: (0, 0), pl: 0, wh: 0, supq: 0, scand: 0, spec: false,
             coh: false, missed: 0, projd: 0, derefs: (0, 0), goals: vec![], proofs: vec![], waits: 0,
-            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, pt: 0, mutp: 0,
+            bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, coro: NO_CORO, aout: NONE, is_coro: false, lend_ok: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
             again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
@@ -743,6 +745,9 @@ impl<'g> Fx<'g> {
         self.tuple(&l)
     }
     fn tuple(&mut self, l: &[Ty]) -> Ty { if l.iter().all(|x| x & LOCAL == 0) { self.intern_tuple(l) } else { let s = self.ltl.len() as u32; self.ltl.extend(l); self.newlt(Lt::Tuple(s, l.len() as u32)) } }
+    /// Is it one of `AsyncFnOnce`, `AsyncFnMut` and `AsyncFn`, which core declares in a row?
+    #[inline(never)]
+    fn async_fns(&self, tr: u32) -> bool { let a = self.lang(La::ASYNC_ONCE); a != 0 && tr.wrapping_sub(a) < 3 }
     fn trself(&self, tr: u32, args: Ty) -> Ty { if self.g.traits[tr as usize].np == 1 { return self.sh(args); } let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() }; self.sh(self.telem(args, s, 0)) }
     /// Reads `Trait<..>`, applied to `me`.
     pub fn trait_ref(&mut self, me: Ty) -> Bound {
@@ -755,7 +760,8 @@ impl<'g> Fx<'g> {
         if dk(cur) != d::TRAIT { fail(start, format!("cannot find trait `{}` in this scope", self.g.name(self.g.tok(self.p - 1) >> 6))); }
         let tr = di(cur) as u32;
         let old = self.binds.len();
-        let l = if self.at_lt(0) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.g.syms.find("unboxed_closures").is_none() && !self.g.in_core(self.module) { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if tr.wrapping_sub(FNONCE) <= FN - FNONCE && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.t() & 63 == k::LP {
+        let fns = tr.wrapping_sub(FNONCE) <= FN - FNONCE || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr);
+        let l = if self.at_lt(0) { if fns && self.g.syms.find("unboxed_closures").is_none() && !self.g.in_core(self.module) { fail(start, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"); } self.argof = cur; let mut l = self.targ_list(); if fns && l.first() == Some(&t::UNIT) { l[0] = self.intern_tuple(&[]); } l } else if fns && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
             let a = self.ty_list(false);
             let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT };
@@ -897,7 +903,7 @@ impl<'g> Fx<'g> {
         if self.env.contains(&b) { return; }
         self.used = true; self.env.push(b);
         // What an associated type is may say more about the bounds before, as in `trait A: B<Self::T>` with `X: A<T = u8>`.
-        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if self.g.hasj(a) && self.env[i].tr & BIND == 0 { self.env[i].args = self.nz(a); } } return; }
+        if b.tr & BIND != 0 { for i in 0..self.env.len() - 1 { let a = self.env[i].args; if self.g.hasj(a) { self.env[i].args = self.nz(a); } } return; }
         let g = self.g;
         let t = g.traits[b.tr as usize];
         if b.args & LOCAL != 0 { return self.assume_more(b); }
@@ -1401,9 +1407,10 @@ impl<'g> Fx<'g> {
                 self.mrlx = old;
                 if ok {
                     for i in gv..gv + im.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
+                    let asy = self.async_fns(tr); let lend = std::mem::replace(&mut self.lend_ok, asy);
                     let old = std::mem::replace(&mut self.spec, true);
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
-                    self.spec = old;
+                    (self.spec, self.lend_ok) = (old, lend);
                 }
                 if ok && n != 0 {
                     // Of several the one that specializes the others: like rustc even if that settles a variable. With none it must be proved.
@@ -1484,6 +1491,7 @@ impl<'g> Fx<'g> {
                 if self.projd > 128 { fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, self.norm(a, false)))); }
                 for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
                     let a = self.inst(b.args, gv);
+                    if b.tr.wrapping_sub(FNMUT) <= FN - FNMUT && self.async_fns(tr) && self.lending(self.pair(a).0) { continue; }
                     // One that needs itself waits: something else may say more of it. A few times.
                     if a & LOCAL != 0 && self.proofs.iter().any(|x| x.0 == b.tr && self.alike(x.1, a, &mut vec![])) {
                         self.waits += 1;
@@ -3839,6 +3847,7 @@ impl<'g> Fx<'g> {
                 s::IF => self.if_(want, dst),
                 s::MATCH => self.match_(want, dst),
                 s::MOVE => self.closure(want, dst),
+                s::ASYNC if self.async_clo(self.p) => self.closure(want, dst),
                 s::ASYNC if matches!(self.g.tok(self.p + 1), t if t & 63 == k::LC || t == kw(s::MOVE)) => { self.p += 1; self.async_block(dst) }
                 s::CONST if self.peek(1) & 63 == k::LC => self.inline_const(want),
                 s::UNSAFE => { if let Some(e) = self.borrowed(tk + 1) { return e; } self.p += 1; let old = std::mem::replace(&mut self.uns, true); let e = self.block(want, dst); self.uns = old; e }
@@ -5545,7 +5554,7 @@ impl<'g> Fx<'g> {
             let v0 = self.vars.len();
             for (ty, v) in ptys.iter().zip(&pls) { if self.dr { self.declare(*ty, *v, true); } self.vars.push(E::new(*ty, *v)); }
             let (out, d) = (self.aout, self.rdst);
-            let e = self.coroutine(fun.sig, true, out, d, |s| (0..ptys.len()).map(|i| s.argument((v0 + i) as u32)).collect::<Vec<V>>(), |s, pls| { let u = s.undo.len(); s.bind_params(fun, ptys, &pls); if (u..s.undo.len()).any(|i| s.undo[u..i].iter().any(|x| x.0 == s.undo[i].0)) { s.err("two parameters have the same name"); } s.p = fun.body; });
+            let e = self.coroutine(fun.sig, true, out, d, None, |s| (0..ptys.len()).map(|i| s.argument((v0 + i) as u32)).collect::<Vec<V>>(), |s, pls| { let u = s.undo.len(); s.bind_params(fun, ptys, &pls); if (u..s.undo.len()).any(|i| s.undo[u..i].iter().any(|x| x.0 == s.undo[i].0)) { s.err("two parameters have the same name"); } s.p = fun.body; });
             self.pls = pls;
             self.ret_(e);
             return self.finish();

@@ -50,6 +50,14 @@ pub mod ops {
     #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
     #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
     #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
+    // What `rustc` makes of a closure type is here what they say. A plain `Fn` bound of a closure that gives futures would do.
+    #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
+    #[lang = "async_fn_mut"] pub trait AsyncFnMut<Args>: AsyncFnOnce<Args> + FnMut<Args> {}
+    #[lang = "async_fn"] pub trait AsyncFn<Args>: AsyncFnMut<Args> + Fn<Args> {}
+    impl<A, F: ?Sized + FnOnce<A, Output: Future>> AsyncFnOnce<A> for F { type Output = <<F as FnOnce<A>>::Output as Future>::Output; }
+    impl<A, F: ?Sized + FnMut<A, Output: Future>> AsyncFnMut<A> for F {}
+    impl<A, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
+    use crate::future::Future;
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
@@ -1609,7 +1617,7 @@ pub mod prelude {
         pub use crate::default::Default;
         pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
         pub use crate::clone::Clone;
-        pub use crate::ops::{Drop, Fn, FnMut, FnOnce};
+        pub use crate::ops::{AsyncFn, AsyncFnMut, AsyncFnOnce, Drop, Fn, FnMut, FnOnce};
         pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, IntoIterator, Iterator};
         pub use crate::option::Option::{self, None, Some};
         pub use crate::result::Result::{self, Err, Ok};

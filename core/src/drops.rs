@@ -211,6 +211,7 @@ impl Fx<'_> {
     fn drop_due(&mut self, s: Sch) {
         if self.dead || s.own != Own::Env && !self.nd(s.ty) { return; }
         self.drop_at(s.ty, s.p, s.off, s.path, 0);
+        if s.own == Own::Env && !self.coro.own.is_empty() { self.lent_call(FEND); }
         if s.cond { self.ev(op::MOVEP, s.path, NONE); }
     }
     /// The end of a scope: drops what became due since the stack was `m` high.
