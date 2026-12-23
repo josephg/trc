@@ -44,6 +44,14 @@ const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "c
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
 const FEATURES: &[&str] = &["never_type_fallback", "no_core", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
+/// Is there a feature `n`? A crate with `staged_api` makes its own, and libraries may.
+fn known(g: &G, q: u32, n: &str) {
+    // Sorted; from tools/features.py. `-NAME`: it was removed.
+    const ALL: &str = include_str!("features.txt");
+    let no = match ALL.lines().find(|x| x.strip_prefix('-').unwrap_or(x) == n) { Some(x) => if x.starts_with('-') { "feature has been removed" } else { return }, None => "unknown feature" };
+    if no == "unknown feature" && (g.syms.find("staged_api").is_some() || g.crates.last().is_some_and(|c| !c.externs.is_empty())) { return; }
+    fail(q, format!("{no} `{n}`"));
+}
 /// Is the attribute at `p` one of those `#![..]` at the start of the crate?
 #[cold]
 fn on_top(g: &G, p: u32) -> bool {
@@ -116,6 +124,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
                 if !on { continue; }
                 let n = g.name(t >> 6); g.mac.named.lock().unwrap().push(t >> 6);
                 if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); }
+                if !lib { known(g, q, n); }
                 if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); }
             }
         }
