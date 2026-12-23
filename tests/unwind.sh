@@ -17,5 +17,5 @@ export FLAGS; export -f one norm; printf '%s\n' "$@" | xargs -P ${JOBS:-3} -I{} 
 echo 'pub fn f() {}' > $d/l.rs; echo 'fn main() { l::f() }' > $d/u.rs; mix() { $cc $FLAGS -C panic=$1 --crate-type lib --crate-name l $d/l.rs -o $d/libl.rlib && $cc $FLAGS -C panic=$2 --extern l=$d/libl.rlib $d/u.rs -o $d/u 2>&1; }
 mix unwind abort && ! mix abort unwind > $d/o && grep -q 'requires panic strategy `abort`' $d/o || { echo "crates that end in different ways: not as rustc"; exit 1; }
 # What is usual on each target, and what is asked for.
-for t in $($cc --print target-list); do for p in "" "-C panic=abort"; do for c in rustc $cc; do echo "$t $p $($c --print cfg --target $t $p | grep '^panic')"; done | uniq | tail -n +2; done; done > $d/o; [ ! -s $d/o ] || { cat $d/o; echo "cfg(panic): not as rustc"; exit 1; }
+for t in $($cc --print target-list); do for p in "" "-C panic=abort"; do for c in rustc "$cc"; do echo "$t $p $($c --print cfg --target $t $p | grep '^panic')"; done | uniq | tail -n +2; done; done > $d/o; [ ! -s $d/o ] || { cat $d/o; echo "cfg(panic): not as rustc"; exit 1; }
 [ $n = $# ]
