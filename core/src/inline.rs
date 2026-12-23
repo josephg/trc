@@ -34,6 +34,8 @@ const fn has_a(o: u8) -> bool { !matches!(o, op::LABEL | op::JMP | op::CALL | op
 fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0 { m >> 3 } else { m }, 1..=2) }
 /// A part of a value may have the type of a reference though it is 0 (`None`): as an integer that is copied.
 fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
+/// `G::inner`, but not the type of a reference for what only has one in it, such as an `Option`: that may be 0.
+fn word(g: &G, t: Ty) -> Ty { let i = g.inner(t); if i == t || !is_ref(i) || g.is_fat(i) { i } else { t::USIZE } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
 fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// Not of `STORE` and `COPY`: may it write to memory?
@@ -377,7 +379,7 @@ impl Inl {
                 op::NOP | op::DROP | op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
                 op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say(told); self.s.dead = true; continue; }
                 op::RET | op::RETG => {
-                    let all = ty; let ty = if i.op == op::RETG { g.inner(ty) } else { ty };
+                    let all = ty; let ty = if i.op == op::RETG { word(g, ty) } else { ty };
                     let Some(o) = own else {
                         if i.op == op::RETG && self.s.split {
                             let (x, y) = (self.at(b, &w, i.a), self.at(b, &w, i.b));
@@ -394,7 +396,7 @@ impl Inl {
                         else if g.layout(ty).kind != 0 { ((self.load(x, 0, ty), 0), none) }
                         else { if !g.is_unit(ty) { self.copy(op::COPY, 0, ty, y, x); } (none, none) };
                     if o.gret {
-                        let t = if b.ret == NONE { NONE } else { g.inner(rt(b.ret)) }; let fat = t == NONE || mods(t) != 0 && g.is_fat(t);
+                        let t = if b.ret == NONE { NONE } else { word(g, rt(b.ret)) }; let fat = t == NONE || mods(t) != 0 && g.is_fat(t);
                         for (j, v) in [x, y].into_iter().enumerate() { if v.0 != NOREF { let v = self.solid(v); self.store((o.sret.0, o.sret.1 + j as u32 * g.pw), if fat { t::USIZE } else { t }, v); } }
                     } else if o.single { result = (x, y); } else { for (l, v) in [(o.l.0, x), (o.l.1, y)] { if v.0 != NOREF { let v = self.solid(v); self.set(l, v); } } }
                     // From its end it goes on behind the call.
@@ -486,7 +488,7 @@ impl Inl {
             Some((f, _)) if f < NBF && f != FCLONE => None,
             Some((f, t)) => match self.target(f, t) {
                 None if g.fns[f as usize].tr == CLONE + 1 => { // `clone`
-                    let ta = g.inner(g.tuple_of(t)[0]);
+                    let ta = word(g, g.tuple_of(t)[0]);
                     if na == 1 && !g.fn_virt(f, t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
                         let p = if i.op == op::CALLG && b.extra[x + 3] != NONE { let a = self.at(b, w, b.extra[x + 2]); (self.load(a, 0, t::USIZE), 0) } else { self.at(b, w, b.extra[x + 2]) };
                         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
@@ -521,7 +523,7 @@ impl Inl {
             // The first argument of the call of a value is where that is.
             if j == 0 { if let Some(d) = skip { for _ in 0..d { a = (self.load(a, 0, t::USIZE), 0); } self.s.args.push(Arg::Val(a.0, a.1)); continue; } }
             if t == NONE { self.s.args.push(Arg::Val(a.0, a.1)); continue; }
-            let t = g.inner(res(g, b.ltres, t));
+            let t = word(g, res(g, b.ltres, t));
             if mods(t) != 0 && g.is_fat(t) { self.s.args.extend([Arg::Mem(a, 0, t::USIZE), Arg::Mem(a, g.pw, t::USIZE)]); } else if g.layout(t).kind != 0 { self.s.args.push(Arg::Mem(a, 0, t)); } else if !g.is_unit(t) { self.s.args.push(Arg::Val(a.0, a.1)); }
         }
         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
@@ -541,7 +543,7 @@ impl Inl {
                 PM_REG => self.give(k, s0, pl, v),
                 PM_PTR if k.locals[pl].flags & READ != 0 && k.info & WRITES == 0 && (k.info & PUTS == 0 || rk(sret.0) == ADDR && rk(v.0) == ADDR && sret.0 != v.0) => self.s.subs[s0 + pl] = Sub { r: v.0, off: v.1, ty: t::USIZE, mem: true },
                 PM_PTR => { let d = self.sub(k, s0, pl); self.copy(op::COPY, 0, k.locals[pl].ty, (d.r, d.off), v); }
-                h => { let t = g.inner(k.locals[pl].ty); let d = self.sub(k, s0, pl); let v = self.solid(v); self.store((d.r, d.off + if h == PM_HI { g.pw } else { 0 }), if mods(t) != 0 && g.is_fat(t) { t::USIZE } else { t }, v); }
+                h => { let t = word(g, k.locals[pl].ty); let d = self.sub(k, s0, pl); let v = self.solid(v); self.store((d.r, d.off + if h == PM_HI { g.pw } else { 0 }), if mods(t) != 0 && g.is_fat(t) { t::USIZE } else { t }, v); }
             }
         }
         self.s.args.truncate(a0);
@@ -1290,7 +1292,7 @@ impl Inl {
         o.clear();
         (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & crate::pre::DEPENDS);
         o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
-        o.ret = if b.ret == NONE { NONE } else { g.inner(res(g, b.ltres, b.ret)) };
+        o.ret = if b.ret == NONE { NONE } else { word(g, res(g, b.ltres, b.ret)) };
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });
         std::mem::swap(&mut o.bigs, &mut s.bigs); std::mem::swap(&mut o.gcalls, &mut s.gcalls); std::mem::swap(&mut o.extra, &mut s.extra);
         for l in &s.locals { o.locals.push(Local { ty: l.ty, start: u32::MAX, end: 0, weight: 0, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: l.depth, flags: if l.flags & MEM != 0 && !l.esc && l.flags & PAIR == 0 { l.flags | READ } else { l.flags } }); }
