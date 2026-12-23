@@ -35,6 +35,20 @@ Goal: Rust's real standard library, preprocessed into a mapped blob with bodies 
 From 3 on, every feature is done when it works on all three targets. The share of upstream tests that pass is measured from now on.
 
 
+## Order of work for the optimiser (decided by the user 2026-12-23; docs/research/runtime.md has the reasons and the numbers of the items)
+Items 1 to 8 are to be supported, each with a flag of its own for on and off (one table; the spelling in SPEC), `-O` for the whole set, the limit of
+inlining a number that one can set. Without `-O` at most +0.5% of compile time and the same output, but for items that cost nothing and are on by default.
+`-C overflow-checks=on|off` (8) is separate: checks stay on by default, also with `-O`. One hand-over each:
+1. The flags; floats (3), division by constants (4), overflow checks (8).
+2. Constant arrays to read-only data (part of 6).
+3. Inlining (1) and splitting of structs (2) as one pass in a file of its own; its design is reviewed before the code.
+4. The rest of 6, then 5 and 7.
+5. The optimiser itself faster, by profile; PGO training with `-O`. Then items 9 to 12 again with new numbers.
+
+Goal for the set: 1.4 to 1.5 times the time of rustc with checks, for +25% to +60% of compile time. Each hand-over: bench/runtime for each flag alone and
+for all, compile time with and without `-O` at -j 1,8, code size, three back ends; `tools/regfuzz.py` and the other fuzzers and the tests with none, all,
+each alone and all but one. Locals that live over a suspension of an `async` fn must not be split or inlined through.
+
 ## Where things stand
 `core/` (crate `derust`, ~13,000 lines) compiles "Mini", a growing strict subset of Rust 2021, crate by crate (`cargo build` with `RUSTC=derust` works for path dependencies), to signed arm64 Mach-O executables with no external linker. Supported: Tier 0, and of
 Tier 1 (SPEC 11) generics, traits with static dispatch, closures and fn values, `Drop`, `macro_rules!`, `let .. else`, destructuring assignment. Not yet: see "Known gaps" and "Order of work".
@@ -134,6 +148,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Serial phases left on r1m, ms: consts ~4.8, fields and discriminants ~2.7, lists of trait impls ~1.2. Items, imports and impl headers are parallel (EXPERIMENTS 28).
 
 ## Known gaps and bugs
+- **Wrong code**: in `p.s[i]`, `(*p.r)[i]`, `x.s[i]`, `(*p[1])[i]`, `(&&T).b[i]` whose index changes `p` or `x`, rustc loads what lies between the variable and the element after `i`, we before (`fx.rs`, `index`; `lazy_base` handles only `r[i]`; `p.b[i]` without a load between is right). E.g. `p.s[(g(p.a, { p = q; 0 }) & 3) as usize]`. `tools/regfuzz.py` leaves such programs out (`Gen.fixed`); take that away when it is fixed.
 - Several crates: what waits is listed in docs/design/crates.md, "As built". Not rejected: `non_exhaustive` for users of a crate, duplicate `no_mangle` statics.
 - Each use of a method that is built in (`clone` of a primitive) as a fn pointer makes a new fn, so two such pointers differ.
 - Attributes: SPEC 4.5, code in `attr.rs`. `#[cfg]` that removes the first element of a tuple, `no_main`, `no_implicit_prelude`, `link_section`: unsupported.
@@ -159,6 +174,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Macros: names of items that a `macro` writes itself are not hygienic (two calls clash, others can see them): docs/design/macros.md. Other differences from rustc are listed in SPEC 11.6. `tools/macrofuzz.py --cc COMPILER -n N -s SEED -j J` writes random programs with macros and compares with rustc.
 - A pattern that a macro call expands to cannot be assigned to (`m!() = e`; `$e = e` works).
 - Patterns: `pat.rs` reads them, `exh.rs` checks that nothing is missing; `tools/patfuzz.py --cc COMPILER -n N -s SEED -j J` compares both with rustc on random matches (also run).
+- `tools/regfuzz.py --cc COMPILER -n N -s SEED -j J [-t TARGET,..]` presses the register allocator and addresses that wait, about 1,000 programs in 40 s on leaf for two targets; `--reduce SEED:FN` cuts one down; `--save` and `--expect` carry the answers of rustc to another machine.
 - `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field.
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
