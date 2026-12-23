@@ -752,7 +752,7 @@ impl G {
     #[cold]
     pub fn unnote(&self, l: std::ops::Range<u32>) {
         self.dflts.lock().unwrap().retain(|q| !l.contains(q)); self.tests.lock().unwrap().retain(|x| !l.contains(&x.0)); self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0));
+        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0)); self.definers.lock().unwrap().retain(|q| !l.contains(q)); self.weaks.lock().unwrap().retain(|q| !l.contains(q));
     }
     /// Does an associated type occur in this (global) type?
     #[inline]

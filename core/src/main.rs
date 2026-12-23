@@ -712,6 +712,11 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if failed(&errs) { return 1; }
         cgs.push(l.into_inner().unwrap().pop().unwrap().1);
     };
+    if o.map {
+        let (mut at, mut ats) = (0x1_0000_0400u64, vec![]);
+        for b in &order.all { ats.push(at); at += (b.end - b.start) as u64; }
+        for (i, k) in order.ipos.iter().enumerate() { if *k != u32::MAX { let x = &g.insts[i]; let n = if x.f & CLOF != 0 { "{closure}" } else { g.name(g.fns[x.f as usize].name) }; println!("{:x} {n}<{}>", ats[*k as usize], g.tyname(x.args)); } }
+    }
     let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, order, threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if o.map {

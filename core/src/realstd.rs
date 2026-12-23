@@ -12,6 +12,8 @@ fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.line
 const CRATES: &[(&str, &str, &str, &str, &str)] = &[
     ("core", "2024", "core", "--no-core", ""),
     ("alloc", "2024", "alloc", "", ""),
+    // What it would do in assembler it also has in Rust. f16 and f128 are missing.
+    ("compiler_builtins", "2024", "compiler-builtins/compiler-builtins", "feature=\"compiler-builtins\" feature=\"unmangled-names\" intrinsics_enabled optimizations_enabled mem_unaligned", ""),
     ("cfg_if", "2018", "vendor/cfg-if-", "", ""),
     ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\"", ""),
     ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\"", ""),
@@ -76,7 +78,7 @@ pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
     let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| Some(root(&lib, c.2)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
-    dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src"].map(|d| lib.join(d)));
+    dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src", "compiler-builtins/libm/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
     let mut b = vec![];
