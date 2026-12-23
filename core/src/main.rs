@@ -443,7 +443,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let n = |l: usize| l as u32;
-        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
+        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
         g.objs.push(Box::into_raw(Box::new(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 1, cst: false, own: NONE, var: false })));
         let root = g.modules.push(Module::default());
         *g.root.get_mut() = root;
@@ -895,6 +895,8 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
+/// One of these must occur in a program that gets hold of a value of core with a `Drop`.
+const HOLDS: &[&str] = &["Box", "Waker", "LocalWaker", "waker", "local_waker"];
 /// Notes in the definition of `ty` that impl `id` is its `Drop`. That must be for all types of the kind.
 fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     let a = match if mods(ty) == 0 { g.tys[ty as usize] } else { Tk::Prim } { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => a, _ => fail(im.ty_tok, "the `Drop` trait may only be implemented for local structs and enums") };
@@ -903,7 +905,10 @@ fn drop_impl(g: &'static G, ty: Ty, id: u32, np: u32, im: &Impl) {
     if x.derive >> COPY & 1 != 0 { fail(im.ty_tok, "the trait `Copy` cannot be implemented for a type with a destructor"); }
     x.drop = id + 1;
     // One that only drops what the value holds has nothing to do as long as no other type has a `Drop`, and is no reason to track moves. All others are.
-    if !im.inert { *g.dr.get_mut() = true; }
+    if !im.inert {
+        *g.dr.get_mut() = true;
+        if g.core.0 == *g.root && !HOLDS.contains(&g.name(x.name)) { fail(im.ty_tok, "a type of core with a `Drop` must be in `HOLDS`"); }
+    }
 }
 /// Notes in the definition of `ty` that impl `im` is that of `tr`, `Copy` or `Clone`.
 fn hand_impl(g: &'static G, tr: u32, ty: Ty, im: &Impl) {
@@ -1349,8 +1354,8 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for im in impls { if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
-    // What core has to drop only matters to those who use it.
-    if g.core.0 != 0 && g.core.0 != *g.root && g.syms.occurs("Box") { *g.dr.get_mut() = true; }
+    // What core has to drop only matters to those who can hold it: tracking moves costs 6% of the time.
+    if g.core.0 != 0 && g.core.0 != *g.root && !*g.dr && HOLDS.iter().any(|x| g.syms.occurs(x)) { *g.dr.get_mut() = true; }
     if *g.dr && !g.base.dr { let n = lex::s::FDROP; g.tsym.set(n as usize, g.titems.push(TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: g.tsym.raw_get(n) }) + 1); }
     let tr = tr || *g.dr || *g.hc;
     *g.ready.get_mut() = 1;

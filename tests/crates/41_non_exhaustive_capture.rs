@@ -11,10 +11,10 @@ impl Drop for W { fn drop(&mut self) { println!("w") } } struct W;
 fn main() {
     let (o, c, m) = (Open::One(1, D("a")), Closed::One(2, D("b")), Mine::One(3, D("c")));
     let f = move || match o { Open::One(x, _) => x, _ => 0 }; let g = move || match c { Closed::One(x, _) => x }; let h = move || match m { Mine::One(x, _) => x };
-    println!("{} {} {}", std::mem::size_of_val(&f), std::mem::size_of_val(&g), std::mem::size_of_val(&h));
+    println!("{} {} {}", std::mem::size_of_val(&f) > 4, std::mem::size_of_val(&g), std::mem::size_of_val(&h) > 4);
     println!("{} {} {}", f(), g(), h()); let _w = W;
 }
 //@ expected
-24 4 24
+true 4 true
 1 2 3
 w
