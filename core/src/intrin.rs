@@ -26,14 +26,7 @@ impl Fx<'_> {
     fn here(&mut self) -> u32 {
         let g = self.g;
         let q = g.srcpos(self.st);
-        let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
-            let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: g.shown_path(&c.file.path, q).into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
-            let (l, n) = g.place(q); (o, l as u32, n as u32)
-        });
-        let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
-        let mut b = vec![0; g.pw as usize];
-        b.extend(&n.to_le_bytes()[..g.pw as usize]);
-        b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
+        let (b, file) = crate::places::location(g, q);
         g.obj(Obj { unset: vec![], bytes: b, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false })
     }
     /// `None`: call its body.

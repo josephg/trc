@@ -207,9 +207,11 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.spill_cap = cap;
             self.go(g, b, is_main);
             if !self.overflow { break; }
+            self.sites.raw.clear();
             cap = self.nspill + 8;
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
+        if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
         self.stats.insts += b.insts.len(); self.stats.bytes += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
     }
@@ -587,7 +589,6 @@ impl<I> Cg<I> where Cg<I>: Emit {
             if t == u32::MAX { if miss == u32::MAX { miss = self.trap(); } t = miss; }
             self.patch(at as usize, t);
         }
-        if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
     }
     /// Notes a call that ends here.
     #[inline]

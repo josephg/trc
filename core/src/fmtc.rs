@@ -1,6 +1,7 @@
 //! Format strings: `format_args!` in bodies, the messages of panics, and `derive(Debug)`. The form is that of rustc: `fmt::Arguments` is a template (`fmt/mod.rs` of
 //! the library says how it is encoded) and an array of `fmt::rt::Argument`, both of which are made here.
 use super::*;
+use crate::load::X0;
 
 /// The traits, by their place in `KINDS`; then what is not a value to print but a width or a precision.
 const KINDS: [La; 9] = [La::DISPLAY, La::DEBUG, La::LOWER_HEX, La::UPPER_HEX, La::OCTAL, La::BINARY, La::LOWER_EXP, La::UPPER_EXP, La::POINTER];
@@ -103,7 +104,21 @@ impl Fx<'_> {
         let make = self.g.loud && !self.cmode && !self.dead;
         let shown = self.d.shown.take();
         let (mut a, mut b, mut kind) = (0, 0, pn::EXPLICIT);
-        if what == 4 { (a, b, kind) = (tk, end, pn::COND); self.p = end; }
+        if what == 4 {
+            self.p = end;
+            if make {
+                // Where it was written: the copies in macros do not last until the text is made. If it comes from several places that is done now.
+                let g = self.g;
+                let (mut s, mut e) = (tk, end);
+                while g.tok(s) & 63 == k::NTO && s + (g.tok(s) >> 6) + 1 == e { s += 1; e -= 1; }
+                let from = |q: u32| if q < X0 { q } else { g.sidew(q) };
+                (a, b, kind) = (from(s), from(e - 1).wrapping_add(1), pn::COND);
+                if a >= X0 || b > X0 || b.wrapping_sub(a) != e - s {
+                    let mut t = "assertion failed: ".to_string(); g.write_text(s, e, &mut t);
+                    (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }), 0, pn::TEXT);
+                }
+            }
+        }
         else if self.p < end || make && what != 0 {
             let old = if self.p < end && what < 2 && self.g.edition_of(tk) < "2021" { self.any_message(tk, end, what, make) } else { None };
             let given = self.p < end || old.is_some();

@@ -1658,8 +1658,6 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
 /// Room for the tokens of `PRELUDE`.
 pub const PTOKS: usize = 4096;
 
-/// How far back `G::offset` looks for a macro call.
-const NEAR: u32 = 4096;
 impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
@@ -1713,25 +1711,50 @@ impl G {
     }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
-        // Mostly the caller is a macro, and the start of the closest macro call before it is known (`lex::bang`).
-        thread_local! { static LAST: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((NONE, vec![])) }; }
+        // The stretch of source that was looked at last: whose, its word, its first token, and where those in it are.
+        thread_local! { static LAST: std::cell::RefCell<(usize, usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, 0, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
-        let (e, first) = (c.e, c.base);
-        let start = |m: u32| if self.tok(m) & 63 == k::MACID { self.sidew(m) } else { 0 };
-        let near = if self.side.is_null() { None } else { (first.max(q.saturating_sub(NEAR))..=q).rev().find(|m| start(*m) != 0) };
-        if let Some(m) = near {
-            let at = start(m) - 1;
-            if m == q { return at as usize; }
-            return LAST.with_borrow_mut(|l| {
-                if l.0 != m { (l.0, l.1) = (m, vec![]); }
-                let mut to = at as usize;
-                let mut size = 16 * (q - m) as usize;
-                while l.1.len() <= (q - m) as usize && to < e { to = e.min(at as usize + size); l.1.clear(); self.positions(c.file, at as usize, to, &mut l.1); size *= 4; }
-                *l.1.get((q - m) as usize).unwrap_or(&(e as u32)) as usize
-            });
+        LAST.with_borrow_mut(|(of, near, first, l)| {
+            if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
+                let (n, s, m, e) = self.around(c, q - c.base, near);
+                (*of, *first) = (self.toks as usize, c.base + n); l.clear();
+                self.positions(c.file, s, e, l);
+                // A documentation comment in the arguments of a macro is an attribute there, which only shows from their start.
+                if l.len() as u32 != m - n { l.clear(); return c.offs.get_or_init(|| { let mut l = vec![]; self.positions(c.file, c.s, c.e, &mut l); l }).get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
+            }
+            l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
+        })
+    }
+    /// Is `offset` right for all tokens?
+    #[cfg(debug_assertions)]
+    pub fn check_places(&self) {
+        for c in self.files.all() {
+            let mut l = vec![];
+            self.positions(c.file, c.s, c.e, &mut l);
+            for i in 0..c.n { assert_eq!(self.offset(c.base + i), l[i as usize] as usize, "place of token {i} of {}: {:?}", c.file.path, self.around(c, i, &mut 0)); }
         }
-        let v = c.offs.get_or_init(|| { let mut pos = vec![]; self.positions(c.file, c.s, e, &mut pos); pos });
-        *v.get((q - first) as usize).unwrap_or(&(e as u32)) as usize
+    }
+    /// A small stretch of `c` with its token number `k`: how many are before it and its end, and its bounds, see `lex1`. `near`: the word that was the right one last time.
+    fn around(&self, c: &crate::load::Cut, k: u32, near: &mut usize) -> (u32, usize, u32, usize) {
+        let (lo, hi) = (c.s >> 6, (c.e.max(c.s + 1) - 1) >> 6);
+        if c.n >> 26 != 0 { return (0, c.s, c.n, c.e); }
+        // The block of word `i`, whose place within it is that of the block at `c.s`.
+        let at = |i: usize| { let m = unsafe { *self.syms.marks.add(i) }; let b = (i << 6) + (c.s & 63); (m, m << 6 >> 6, b + (m >> 26) as usize) };
+        // Can a token not start there? What comes may belong to the name before it: `r"`, or a letter that is not ASCII.
+        let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
+        let (mut a, mut b) = (lo, hi + 1);
+        // From one place to the next it is mostly not far.
+        let mut step = 0;
+        if *near > lo && *near < b { let x = at(*near); if x.0 != 0 && x.1 <= k { (a, step) = (*near, 1); } }
+        let mut end = (c.n, c.e);
+        while b - a > 1 {
+            let m = if step != 0 && a + step < b { a + step } else { (a + b) / 2 };
+            step *= 2;
+            let Some((i, n, p)) = (a + 1..=m).rev().map(|i| (i, at(i))).find(|x| x.1.0 != 0 && !bad(x.1.2)).map(|x| (x.0, x.1.1, x.1.2)) else { a = m; continue };
+            if n <= k { a = m; } else { (b, step) = (i, 0); end = (n, p); }
+        }
+        *near = a;
+        (lo + 1..=a).rev().map(at).find(|x| x.0 != 0 && !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
     }
     /// Byte offsets of the tokens that start in `s..e` of `file`, where one starts at `s`. May start within brackets.
     fn positions(&self, file: &crate::load::File, mut s: usize, e: usize, pos: &mut Vec<u32>) {

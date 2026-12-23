@@ -27,7 +27,7 @@ pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
 pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
-pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, pub offs: OnceLock<Vec<u32>> }
+pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>> }
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
 #[derive(Clone, Copy)]
 enum Dir { File(&'static File), Path(u32) }
@@ -286,6 +286,8 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
             if walks[0][0].off { walks.truncate(1); }
             return Ok(walks.into_iter().flatten().collect());
         }
+        // What the first go has noted is from other places.
+        unsafe { std::ptr::write_bytes(g.syms.marks.add(p >> 6), 0, (file.e >> 6) + 1 - (p >> 6)); }
         l = vec![(p, file.e)];
     }
 }
@@ -515,7 +517,7 @@ impl G {
     /// Line and column at offset `o` of `file`.
     pub fn line(&self, file: &File, o: usize) -> (usize, usize) {
         // The number of newlines before each block.
-        const B: usize = 4096;
+        const B: usize = 512;
         let count = |s: &[u8]| s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as usize).sum::<usize>();
         let t = &self.src[file.s..file.e];
         let o = (o - file.s).min(t.len());

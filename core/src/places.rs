@@ -61,7 +61,7 @@ impl Sites {
             }
             let (l, col) = g.place(q);
             var(&mut self.rec, (s.at - at) as u64);
-            let kind = match a.kind { pn::OP => match ins.op { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 + if s.i & BY0 != 0 { pn::ZERO } else { 0 } }, pn::MAY => pn::CALL, k => k };
+            let kind = match a.kind { pn::OP => op_kind(ins.op) + if s.i & BY0 != 0 { pn::ZERO } else { 0 }, pn::MAY => pn::CALL, k => k };
             self.rec.push(kind as u8);
             var(&mut self.rec, zig(l as i64 - line)); var(&mut self.rec, col as u64);
             (line, at) = (l as i64, s.at);
@@ -87,6 +87,52 @@ impl Sites {
         var(&mut self.rec, if up == NONE { 0 } else { up as u64 });
     }
 }
+
+/// A `panic::Location`: that of the token at `q`; and the object with the name of its file, which it begins with a pointer to.
+pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
+    let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
+        let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| text(g, g.shown_path(&c.file.path, q).into_bytes()));
+        let (l, n) = g.place(q); (o, l as u32, n as u32)
+    });
+    let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
+    let mut b = vec![0; g.pw as usize];
+    b.extend(&n.to_le_bytes()[..g.pw as usize]);
+    b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
+    (b, file)
+}
+fn text(g: &G, bytes: Vec<u8>) -> u32 { g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
+/// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
+/// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
+/// that for overflow. `zero`: it is the check for that.
+pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
+    let a = &b.at[b.at.binary_search_by_key(&(i as u32), |a| a.i).ok()?];
+    let (ins, q) = (b.insts[i], g.srcpos(a.tok));
+    let call = a.kind >= pn::CALL;
+    let kind = match a.kind { pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 }, k => k };
+    let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else { 0 };
+    let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
+    if let Some(o) = g.recs.lock().unwrap().get(&(q, kind << 8 | ty, own)) { return Some(*o); }
+    let (mut l, file) = location(g, q);
+    let mut rel = vec![(0, file, 0)];
+    if !call {
+        let two = matches!(ins.op, op::CALL | op::CALLG);
+        let place = l.clone();
+        for k in &[kind, if kind > pn::REM && kind < pn::EXPLICIT { kind - pn::ZERO } else { kind }][..1 + two as usize] {
+            if !rel.is_empty() && l.len() > place.len() { rel.push((l.len() as u32, file, 0)); l.extend(&place); }
+            let o = match *k {
+                pn::TEXT => ins.a,
+                pn::COND => { let mut t = TEXTS[pn::COND as usize].to_string(); g.write_text(ins.a, ins.b, &mut t); text(g, t.into_bytes()) }
+                k => *g.paths.lock().unwrap().entry(2 << 40 | k as usize).or_insert_with(|| text(g, TEXTS[k as usize].as_bytes().to_vec())),
+            };
+            rel.push((l.len() as u32, o, 0));
+            l.extend(0u32.to_le_bytes()); l.extend((unsafe { (*g.objs[o as usize]).bytes.len() } as u32).to_le_bytes()); l.extend(ty.to_le_bytes());
+        }
+    }
+    let mut m = g.recs.lock().unwrap();
+    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false })))
+}
+/// What the operator does when it fails.
+fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }
 
 /// The table: `base` + 0: number of parts, 4: offset of the texts, each with its length before it, 8: of the names of files, likewise, 12: 0 on arm64;
 /// from 16 on for each part how far before the table it begins, the offset of its records, its file and flags.

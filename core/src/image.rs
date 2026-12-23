@@ -118,8 +118,8 @@ fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
         t(&g.tys, nt), t(&g.tylist, g.tylist.len()), t(&g.gp, nt), t(&g.lay, nt), t(&g.appoff, nt), t(&g.offs, g.offs.len()), t(&g.lxi, nt), t(&g.lxs, g.lxs.len()), t(&g.shapes, g.shapes.len()), t(&g.clos, g.clos.len()), t(&g.mac.defs, g.mac.defs.len()), t(&g.mac.scopes, g.mac.scopes.len()),
         t(&g.tsym, nsym), t(&g.patsym, nsym), t(&g.syms.names, nsym), t(&g.mac.paths, nsym)]
 }
-const NAMES: [&str; 34] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side"];
-/// Behind the tables: text, tokens, their side words.
+const NAMES: [&str; 35] = ["modules", "globs", "adts", "variants", "fields", "fns", "consts", "aliases", "traits", "atys", "titems", "timpls", "iitems", "bounds", "cands", "tys", "tylist", "gp", "lay", "appoff", "offs", "lxi", "lxs", "shapes", "clos", "macros", "scopes", "tsym", "patsym", "syms", "paths", "text", "tokens", "side", "marks"];
+/// Behind the tables: text, tokens, their side words, `Syms::marks`.
 const TEXT: usize = 31;
 /// The parts of a region that are used, in whole pages.
 fn pages(l: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
@@ -220,6 +220,11 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let toks = pages(info.cuts.iter().map(|c| (c[2] as usize * 4, (c[2] + c[3] + 2) as usize * 4)).chain(if macs { [((X0 as usize - mac::PTOKS) * 4, X0 as usize * 4), (base.map_or(X0 as usize, |b| b.head.xnext as usize) * 4, xnext * 4 + 256)] } else { [(0, 0); 2] }));
     for s in text { let (at, b) = part(g.src.as_ptr(), s); l.push((TEXT as u32, at, b)); }
     for s in &toks { let (at, b) = part(g.toks as *const u8, *s); l.push((TEXT as u32 + 1, at, b)); }
+    // Those of the chunks of a file are close together.
+    let mut marks: Vec<(usize, usize)> = info.cuts.iter().map(|c| (((c[0] >> 6) as usize + 1) * 4, ((c[1] >> 6) as usize + 1) * 4)).filter(|x| x.0 < x.1).collect();
+    marks.sort_unstable();
+    marks.dedup_by(|b, a| { let near = b.0 <= a.1 + 1024; if near { a.1 = a.1.max(b.1); } near });
+    for s in marks { let (at, b) = part(g.syms.marks as *const u8, s); l.push((TEXT as u32 + 3, at, b)); }
     if macs { for s in &toks { let (at, b) = part(*g.side as *const u8, *s); l.push((TEXT as u32 + 2, at, b)); } }
     let (l, patches) = news(&below, l, threads);
     assert!(patches.iter().all(|p| (p.0 as usize) < TEXT), "text of another crate has changed");
@@ -398,7 +403,7 @@ impl Image {
         let h = &self.head;
         let row = self.row();
         let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
-        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8]);
+        to.extend([g.src.as_ptr() as *mut u8, g.toks as *mut u8, unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8, g.syms.marks as *mut u8]);
         for m in &row {
             for s in m.secs() {
                 let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
