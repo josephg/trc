@@ -4350,15 +4350,15 @@ impl<'g> Fx<'g> {
         let (t, neg) = (self.sh(ty), self.neg == tk);
         if is_wide(t) { self.fits(t, v - (v != 0 && neg && is_signed(t)) as u128, tk); return self.wlit(t, v); }
         let r = self.imm(v as i64);
-        E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax() { r } else { self.e1(op::CAST, ty, r, t::I64) } }
+        E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax(tk) { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
-    /// The lint can be allowed; where it is so in the crate is not looked at.
-    fn lax(&self) -> bool { self.g.syms.find("overflowing_literals").is_some_and(|n| *self.g.lax.get_or_init(|| self.g.files.cuts[self.g.base.cuts as usize..].iter().any(|c| self.g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT))))) }
+    /// The lint can be allowed; where it is so in the crate is not looked at. What a library has was checked there.
+    fn lax(&self, tk: u32) -> bool { self.g.syms.find("overflowing_literals").is_some_and(|n| !self.g.own(tk) || *self.g.lax.get_or_init(|| self.g.files.cuts[self.g.base.cuts as usize..].iter().any(|c| self.g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT))))) }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
         let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);
-        if !ok && !self.lax() { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
+        if !ok && !self.lax(tk) { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
         ok
     }
     fn primary(&mut self, want: Ty, mut dst: Dst) -> E {
