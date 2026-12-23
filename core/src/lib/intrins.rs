@@ -112,8 +112,11 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
     unsafe { match size_of::<<T as DiscriminantKind>::Discriminant>() { 1 => cut(&(n as u8)), 2 => cut(&(n as u16)), 4 => cut(&(n as u32)), 8 => cut(&n), _ => cut(&(n as i64 as i128)) } }
 }
 
-// Places. A panic is the end of the program, so nothing is ever caught.
-#[rustc_intrinsic] pub unsafe fn catch_unwind<Data>(try_fn: unsafe fn(*mut Data), data: *mut Data, catch_fn: unsafe fn(*mut Data, *mut u8)) -> bool { try_fn(data); false }
+/// The linker makes it, but not for wasm: there a panic is the end.
+unsafe fn attempt(f: unsafe fn(*mut u8), data: *mut u8, caught: unsafe fn(*mut u8, *mut u8)) -> bool { f(data); false }
+#[rustc_intrinsic] pub unsafe fn catch_unwind<Data>(try_fn: unsafe fn(*mut Data), data: *mut Data, catch_fn: unsafe fn(*mut Data, *mut u8)) -> bool { attempt(conv(try_fn), data as *mut u8, conv(catch_fn)) }
+
+// Places.
 /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says nothing about others.
 const PLACES: usize = 4096;
 static mut KNOWN: [MU<Location<'static>>; PLACES] = [const { MU::uninit() }; PLACES];
@@ -127,6 +130,9 @@ unsafe fn locate(out: *mut Place) {}
 #[track_caller] pub fn caller_location() -> &'static Location<'static> {
     let mut l = Place { file: "<unknown>", line: 0, col: 0 };
     unsafe { locate(&mut l); }
+    known(l)
+}
+fn known(l: Place) -> &'static Location<'static> {
     let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
     for _ in 0..PLACES {
         i = (i + 1) % PLACES;
@@ -139,25 +145,62 @@ unsafe fn locate(out: *mut Place) {}
     stop()
 }
 
-/// A panic that the compiler wrote: of an index, of arithmetic, or whose message is a text. `rt_report` calls this in place of `write`: with `what` 0 first, then 2 and
-/// parts of the message, then 1 and the place. More than `TEXT` holds is cut off.
-pub extern "C" fn panicked<T>(what: i32, p: *const u8, n: u64) -> i64 {
+/// A panic that the compiler wrote: of an index, of arithmetic, or whose message is a text.
+#[cfg(not(target_family = "wasm"))] pub(crate) mod imp {
+    use super::*;
+    use crate::{panic::PanicInfo, fmt::Arguments};
+    unsafe extern "C" {
+        pub(crate) fn _Unwind_GetLanguageSpecificData(c: *mut u8) -> *const u8; pub(crate) fn _Unwind_GetRegionStart(c: *mut u8) -> usize;
+        pub(crate) fn _Unwind_GetIP(c: *mut u8) -> usize; pub(crate) fn _Unwind_GetCFA(c: *mut u8) -> usize; pub(crate) fn _Unwind_GetGR(c: *mut u8, r: i32) -> usize;
+        pub(crate) fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize); pub(crate) fn _Unwind_SetIP(c: *mut u8, v: usize);
+    }
+    unsafe extern "Rust" { fn panic_impl(pi: &PanicInfo<'_>) -> !; }
+    /// As the lang items `panic_cannot_unwind` and `panic_in_cleanup`.
+    pub(crate) fn stuck(c: bool) -> ! { use crate::panicking::*; if c { panic_nounwind("panic in a function that cannot unwind") } else { panic_nounwind_nobacktrace("panic in a destructor during cleanup") } }
+    /// `lang_start` catches what `main` lets out; without std nothing does.
+    unsafe fn __unwind_main(e: *mut u8) { stop() }
+    /// `rt_report` has found the place and the text, `len` bytes that are always the same if `text` is not null; `fixed`: also what it has said is always the same.
+    #[repr(C)] #[derive(Clone, Copy)] struct Found { at: Place, text: *const u8, len: usize, fixed: usize }
+    /// More than that is cut off.
+    const TEXT: usize = 4096;
     static BUSY: AtomicU32 = AtomicU32::new(0);
-    static mut TEXT: [u8; 4096] = [0; 4096];
-    static mut LEN: usize = 0;
-    unsafe extern "Rust" { fn panic_impl(pi: &crate::panic::PanicInfo<'_>) -> !; }
-    unsafe {
-        let text = &raw mut TEXT as *mut u8;
-        if what == 0 { while BUSY.compare_exchange(0, 1, Acquire, Relaxed).is_err() {} LEN = 0; return 0; }
-        if what == 2 { let n = if n as usize > 4096 - LEN { 4096 - LEN } else { n as usize }; ahead(p, text.wrapping_add(LEN), n); LEN += n; return 0; }
-        let mut own = [0u8; 4096];
-        let mut n = LEN;
-        ahead(text, &raw mut own as *mut u8, n);
-        BUSY.store(0, Release);
-        // A character that was cut.
-        if n == 4096 { while n > 0 && own[n - 1] >> 6 == 2 { n -= 1; } if n > 0 && own[n - 1] > 127 { n -= 1; } }
-        let text = conv::<Fat<*const u8, usize>, &'static str>(Fat { d: &raw const own as *const u8, m: n });
-        panic_impl(&crate::panic::PanicInfo::new(&crate::fmt::Arguments::from_str(text), &*(p as *const Location<'static>), true, false))
+    static mut SAID: [u8; TEXT] = [0; TEXT]; static mut LEN: usize = 0; static mut FOUND: Option<Found> = None;
+    /// Called by `rt_report`: with 0 first, then with 2 and parts of the message, then with -1 and a `Found`. From the first on until `__unwind_start` others wait.
+    unsafe extern "C" fn __unwind_said(f: i32, p: *const u8, n: usize) -> isize {
+        if f == 0 { while BUSY.compare_exchange(0, 1, Acquire, Relaxed).is_err() {} LEN = 0; }
+        else if f < 0 { FOUND = Some(*(p as *const Found)); }
+        else { let n = if n > TEXT - LEN { TEXT - LEN } else { n }; ahead(p, (&raw mut SAID as *mut u8).wrapping_add(LEN), n); LEN += n; }
+        n as isize
+    }
+    unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str { conv::<Fat<*const u8, usize>, &'a str>(Fat { d: p, m: n }) }
+    /// Texts that are made here but have to stay, as the payload is a `&'static str`: a length, then that many bytes. When there is no more room `None`.
+    static mut KEPT: [u8; 1 << 14] = [0; 1 << 14]; static mut USED: usize = 0;
+    unsafe fn keep(s: &str) -> Option<&'static str> {
+        let (k, mut i) = (&raw mut KEPT as *mut u8, 0);
+        while i < USED { let n = read_via_copy(k.wrapping_add(i) as *const Loose<usize>).0; let t = text(k.wrapping_add(i + size_of::<usize>()), n); if t == s { return Some(t); } i += size_of::<usize>() + n; }
+        if i + size_of::<usize>() + s.len() > 1 << 14 { return None; }
+        write_via_move(k.wrapping_add(i) as *mut Loose<usize>, Loose(s.len()));
+        ahead(s.as_ptr(), k.wrapping_add(i + size_of::<usize>()), s.len());
+        USED = i + size_of::<usize>() + s.len();
+        Some(text(k.wrapping_add(i + size_of::<usize>()), s.len()))
+    }
+    /// What a check that has failed goes on with.
+    fn __unwind_start() -> ! {
+        unsafe {
+            // Without messages in the program there is nothing to say.
+            let Some(f) = FOUND else { panic_impl(&PanicInfo::new(&Arguments::from_str("explicit panic"), Location::caller(), true, false)) };
+            FOUND = None;
+            let mut own = [0u8; TEXT];
+            let mut n = LEN;
+            ahead(&raw const SAID as *const u8, &raw mut own as *mut u8, n);
+            // A character that was cut.
+            if n == TEXT { while n > 0 && own[n - 1] >> 6 == 2 { n -= 1; } if n > 0 && own[n - 1] > 127 { n -= 1; } }
+            let said = text(&raw const own as *const u8, n);
+            let fixed = if f.fixed == 0 { None } else if f.text.is_null() { keep(said) } else { Some(text(f.text, f.len)) };
+            BUSY.store(0, Release);
+            let at = known(f.at);
+            match fixed { Some(t) => panic_impl(&PanicInfo::new(&Arguments::from_str(t), at, true, false)), None => panic_impl(&PanicInfo::new(&crate::format_args!("{}", said), at, true, false)) }
+        }
     }
 }
 
