@@ -642,10 +642,11 @@ pub mod mem {
 }
 #[macro_export] macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
 #[macro_export] macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
+#[macro_export] macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { fn global_asm_() { builtin # global_asm($($t)*) } }; } }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
-pub mod arch { pub use super::{__asm as asm, __naked_asm as naked_asm}; }
+pub mod arch { pub use super::{__asm as asm, __naked_asm as naked_asm, __global_asm as global_asm}; }
 pub mod ptr {
     use super::{cmp::Ordering, intrinsics, ops::FnPtr};
     impl<F: FnPtr> super::fmt::Debug for F { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::pointer_fmt_inner(self.addr(), f) } }

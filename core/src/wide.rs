@@ -116,11 +116,13 @@ impl Fx<'_> {
     pub(super) fn nochk(&self) -> bool { self.b.lib & crate::pre::NOCHK != 0 || self.g.opt.has(crate::opt::WRAP) && (!self.cmode || self.prom) }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
+        // `0 - x`, whose panic says what it was.
+        let (o, sub) = if o == op::NEG { (op::SUB, pn::NEG) } else { (o, pn::SUB) };
         let o = if self.nochk() { crate::cg::wraps(o) } else { o };
         let ty = self.sh(l.ty());
         let sg = ty == t::I128;
         let a = self.halves(l);
-        if o == op::SHL || o == op::SHR { let n = self.wamount(r); return self.wshift(o, ty, a, n); }
+        if o == op::SHL || o == op::SHR { let n = self.wamount(r, if o == op::SHL { pn::SHL } else { pn::SHR }); return self.wshift(o, ty, a, n); }
         let b = self.halves(r);
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { match fold128(o, x, y, sg) { Some(v) => return self.wlit(ty, v), _ if self.cmode && !self.dead => { self.fails(); return self.wlit(ty, 0); } _ => {} } }
         let small = self.b.cval(a.1) == Some(0) && self.b.cval(b.1) == Some(0);
@@ -134,7 +136,7 @@ impl Fx<'_> {
             op::SUB => {
                 let (x, y) = self.wwrap(op::WSUB, a, b);
                 let c = if sg { let p = self.bin(op::XOR, W, a.1, b.1); let q = self.bin(op::XOR, W, a.1, y); let p = self.bin(op::AND, W, p, q); self.sign(p) } else { self.wless(a, b, false) };
-                self.never_if(c, pn::SUB); (x, y)
+                self.never_if(c, sub); (x, y)
             }
             op::MUL if !sg && small => self.wwrap(op::WMUL, a, b),
             op::MUL | op::DIV | op::REM => {
@@ -167,8 +169,8 @@ impl Fx<'_> {
         }
     }
     /// The amount of a shift, of any type, as a `u64` that is too large if it is negative or too large.
-    pub(super) fn wamount(&mut self, r: E) -> Ref {
-        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); if !self.nochk() { let c = self.bin(op::NE, W, h, z); self.never_if(c, pn::SHL); } return l; }
+    pub(super) fn wamount(&mut self, r: E, what: u32) -> Ref {
+        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); if !self.nochk() { let c = self.bin(op::NE, W, h, z); self.never_if(c, what); } return l; }
         let ty = self.sh(r.ty());
         let v = self.s(r);
         if self.b.cval(v).is_some() { v } else { self.e1(op::CAST, W, v, ty) }
@@ -195,7 +197,7 @@ impl Fx<'_> {
     pub(super) fn wneg(&mut self, e: E, lit: bool) -> E {
         let (r, z) = (self.wread(e), self.imm(0));
         let z = E::new(e.ty(), F(z, z));
-        self.warith(if lit { op::WSUB } else { op::SUB }, z, r)
+        self.warith(if lit { op::WSUB } else { op::NEG }, z, r)
     }
     pub(super) fn wnot(&mut self, e: E) -> E { let (a, b) = self.halves(e); let m = self.imm(-1); let (a, b) = (self.bin(op::XOR, W, a, m), self.bin(op::XOR, W, b, m)); self.wjoin(e.ty(), a, b) }
     /// A cast from or to a wide type.
@@ -250,19 +252,24 @@ impl Fx<'_> {
     /// Something was done with a value of type `t`, which is not known, that is right only if it is not wide.
     #[cold]
     pub(super) fn narrow_(&mut self, t: Ty) { let t = self.sh(t); if t & LOCAL != 0 && mods(t) == 0 { self.narrow.push(t & (LOCAL - 1)); } }
-    /// Variable `a` gets linked to `b`. Starts again if the values of its type were taken for scalars but `b` is wide.
+    /// Variable `a` gets linked to `b`. Starts again if the values of its type were taken for scalars but `b` is wide or no number.
     #[cold]
     pub(super) fn relink(&mut self, a: Ty, b: Ty, int: bool) {
         let i = a & (LOCAL - 1);
         if !int && !self.narrow.contains(&i) { return; }
-        if !is_wide(b) { if b & LOCAL != 0 && mods(b) == 0 { self.narrow.push(b & (LOCAL - 1)); } return; }
+        let b = if b & LOCAL != 0 && !self.is_var(b) { self.norm(b, false) } else { b };
+        if !is_wide(b) {
+            if b & LOCAL != 0 && mods(b) == 0 { self.narrow.push(b & (LOCAL - 1)); }
+            // A type with operators of its own, or a parameter, was read like a number, too.
+            if b & LOCAL != 0 || mods(b) != 0 || !matches!(self.cls(b), Cls::Agg) { return; }
+        }
         // The first of its class: up to there nothing changes.
         let i = (0..=i).find(|j| self.sh(LOCAL | j) == a).unwrap();
         // A pass that expects nothing of operands (`strict`) has other variables.
         let s = self.strict;
         self.wides.retain(|w| w.0 != s || w.1 < i); self.wides.push((s, i, b)); self.wides.sort_unstable();
         self.rewide = true;
-        self.err("type annotations needed: this is a 128-bit integer only later on");
+        self.err("type annotations needed: this is known only later on");
     }
     /// The variable that is made next is known to be wide.
     #[cold]

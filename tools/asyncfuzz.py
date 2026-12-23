@@ -40,6 +40,11 @@ async fn sum(a: &[i32], n: u8) -> i32 { let mut s = 0i32; for x in a.iter() { s 
 async fn once<A, R>(a: A, f: impl AsyncFnOnce(A) -> R) -> R { ch(b'('); let r = f(a).await; ch(b')'); r }
 async fn twice<A: Clone, R>(a: A, mut f: impl AsyncFnMut(A) -> R) -> R { f(a.clone()).await; ch(b'2'); f(a).await }
 fn plain<A, F: Future>(a: A, f: impl FnOnce(A) -> F) -> F { let r = f(a); ch(b'f'); r }
+struct Op<T>(T);
+impl<T, U> std::ops::Add<U> for Op<T> { type Output = T; fn add(self, _: U) -> T { ch(b'+'); self.0 } }
+impl<T, U> std::ops::Shl<U> for Op<T> { type Output = U; fn shl(self, u: U) -> U { ch(b'<'); u } }
+impl<T, U> std::ops::AddAssign<U> for Op<T> { fn add_assign(&mut self, _: U) { ch(b'='); } }
+impl<T, U> std::ops::Index<U> for Op<T> { type Output = T; fn index(&self, _: U) -> &T { ch(b'#'); &self.0 } }
 async fn dy<'a, T>(f: impl Future<Output = T> + 'a) -> T { let f: Pin<Box<dyn Future<Output = T> + 'a>> = Box::pin(f); f.await }
 fn main() { let mut k = 0; loop {
     let mut done = false; let at = unsafe { LIVE };
@@ -113,7 +118,7 @@ class Gen:
             # an `async` closure with one parameter
             u = s.r.choice(COPY if s.p(.8) else s.types()); x = s.expr(u, d - 1); v = s.new(); how = s.r.choice(['once', 'once', 'plain', 'twice', 'call', 'let']); mv = s.r.choice(['', ' move'])
             if u in ('D', 'P') and how == 'twice': how = 'once'
-            keep = (s.loops, s.ret); s.loops, s.ret = [], t; s.vars.append(Var(v, u, True)); b = s.block(t, d - 1, fresh=how == 'twice'); s.vars.pop(); s.loops, s.ret = keep
+            keep = (s.loops, s.ret); s.loops, s.ret = [], t; s.vars.append(Var(v, u, True)); b = s.block(t, d - 1, fresh=how == 'twice') if how == 'twice' or s.p(.7) else s.expr(t, d - 1); s.vars.pop(); s.loops, s.ret = keep
             f = f'async{mv} |mut {v}: {u}| {b}'
             return f'{how}({x}, {f}).await' if how in ('once', 'plain', 'twice') else f'({f})({x}).await' if how == 'call' else f'{{ let mut f{v} = {f}; f{v}({x}).await }}'
         # a block: by reference, or with `move`
@@ -185,6 +190,13 @@ class Gen:
             b = s.block(t, d - 1)
             for v, g in zip(s.vars, g1): v.gone |= g
             return f'(if {c} {a} else {b})'
+        if s.p(.12):
+            # overloaded operators
+            u = r.choice(s.types()); c = r.randrange(4)
+            if c == 0: a = e(u); return f'(Op({a}) << {e(t)})'
+            if c == 1 and t in COPY: a = e(t); return f'(Op({a})[{e(u)}])'
+            if c == 2: a, o = e(t), s.new(); return f'{{ let mut {o} = Op({a}); {o} += {e(u)}; {o}.0 }}'
+            a = e(t); return f'(Op({a}) + {e(u)})'
         if s.p(.08): return s.block(t, d - 1) if s.p(.5) else f'({s.block(t, d - 1)})'
         if s.p(.08) and t not in ('D', 'P'):
             f, x = s.freeze(lambda: (e('Option<i32>'), s.expr(t, d - 1))); m = s.new(); s.vars.append(Var(m, 'i32', False)); y = s.freeze(lambda: s.expr(t, d - 1)); s.vars.pop()

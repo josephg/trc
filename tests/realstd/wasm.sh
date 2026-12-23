@@ -12,7 +12,7 @@ for f in tests/realstd/wasm/*.rs; do
 done
 # Our libc for WASI against wasi-libc: tests/realstd/wasi, each with an empty folder `/d`, arguments, an environment and an input.
 t=wasm32-wasip1 w=0; for f in tests/realstd/wasi/*.rs; do
-    w=$((w + 1)); rustc --target $t --edition 2021 -A warnings -C panic=abort -C debug-assertions=on "$f" -o "$T/r" 2> "$T/err" || { echo "rustc rejects $f: $(head -1 "$T/err")"; exit 1; }
+    w=$((w + 1)); RUSTC_BOOTSTRAP=1 rustc --target $t --edition 2021 -A warnings -C panic=abort -C debug-assertions=on "$f" -o "$T/r" 2> "$T/err" || { echo "rustc rejects $f: $(head -1 "$T/err")"; exit 1; }
     "$D" ${FLAGS:---std real} --target $t --edition 2021 "$f" -o "$T/d" 2> "$T/err" || { echo "FAIL $f: $(tail -2 "$T/err")"; exit 1; }
     for k in r d; do mkdir -p "$T/$w.$k"; printf 'l1\nl2\nl3' | wasmtime run --dir "$T/$w.$k::/d" --env A=1 --env C=q "$T/$k" a 'b c' > "$T/$k.o" 2> "$T/$k.e"; echo "exit $?" >> "$T/$k.o"; cat "$T/$k.e" >> "$T/$k.o"; done
     cmp -s "$T/r.o" "$T/d.o" || { bad=1; echo "FAIL $f"; diff -a "$T/r.o" "$T/d.o" | head -${LINES_:-10} | cut -c1-300; }

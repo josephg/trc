@@ -42,7 +42,7 @@ ops! {
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
-  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`. 0, 1: `intrinsics::abort`
+  TRAP      // x: 1 if nothing gets here; a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`. 0, 1: `intrinsics::abort`
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
@@ -91,7 +91,7 @@ pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, p
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
 /// There too: the callee is a certain `extern "C"` fn. `NARGS`: the number itself.
-pub const CCALL: u32 = 1 << 30; pub const NARGS: u32 = (1 << LEVEL) - 1;
+pub const CCALL: u32 = 1 << 30; /** A constant calls the next one of `gcalls` instead, see `Fx::choice`. */ pub const CHOICE: u32 = 1 << 24; pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
 /// Four bits from here on, on x86-64: which vector instructions the fn may use that calls an intrinsic. See `Fx::level`.
@@ -262,10 +262,10 @@ impl Body {
 /// How a `Kept` lies in an image: how long its lists are, and the rest of it. The lists follow, in this order, each from a new word on.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, zero: u32 }
+struct Packed { n: [u32; 16], sret: u32, ret: u32, ncalls: u32, max_args: u32, ndrops: u32, def: u32, /* one bit each, `lib` from bit 8 on, `stop` from bit 16 on */ flags: u32, /* how far before it the one with small callees in it is (`flat.rs`), or 0 */ flat: u32 }
 impl Ir<'_> {
     /// Appends it to `out`, for an image. The place where it is.
-    pub fn pack(&self, out: &mut Vec<u64>) -> u32 {
+    pub fn pack(&self, out: &mut Vec<u64>, flat: u32) -> u32 {
         fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
             const { assert!(std::mem::align_of::<T>() <= 8) };
             let n = out.len(); out.resize(n + words(l), 0);
@@ -278,7 +278,7 @@ impl Ir<'_> {
         let start = out.len();
         out.resize(start + HEAD, 0);
         let flags = unsorted as u32 | (deadb as u32) << 1 | (cabi as u32) << 2 | (track as u32) << 3 | (late as u32) << 4 | (stops as u32) << 5 | (stop as u32) << 16 | (lib as u32) << 8;
-        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, zero: 0, n: [0; 16] };
+        let mut h = Packed { sret, ret, ncalls, max_args, ndrops, def, flags, flat: if flat != 0 { start as u32 - flat } else { 0 }, n: [0; 16] };
         h.n[0] = put(out, insts); h.n[1] = put(out, extra);
         let l = out.len();
         h.n[2] = put(out, locals);
@@ -291,6 +291,8 @@ impl Ir<'_> {
         unsafe { (out.as_mut_ptr().add(start) as *mut Packed).write(h); }
         start as u32
     }
+    /// See `Packed::flat`.
+    pub fn flat_of(b: &[u64]) -> usize { unsafe { (*(b.as_ptr() as *const Packed)).flat as usize } }
     /// The one that `pack` has put at the beginning of `b`.
     pub fn unpack(b: &'static [u64]) -> Kept {
         fn get<T>(b: &mut &'static [u64], n: u32) -> &'static [T] { let l = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, n as usize) }; *b = &b[words(l)..]; l }

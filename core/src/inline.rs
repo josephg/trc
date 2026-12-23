@@ -21,6 +21,7 @@ pub const SINGLE: u32 = 1; /** It may write to memory that is not its own, or wh
 const READ: u8 = 32;
 /// The finished bodies, by fn and arguments. 0: not there yet, 1: being made, 2: none, else an address of a `Kept`.
 pub struct Done { maps: [std::sync::Mutex<std::collections::HashMap<(u32, Ty), &'static AtomicUsize, std::hash::BuildHasherDefault<Mix>>>; 64] }
+impl Done { pub fn slot(&self, f: u32, t: Ty) -> &'static AtomicUsize { self.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0)))) } }
 impl Default for Done { fn default() -> Self { Done { maps: std::array::from_fn(|_| Default::default()) } } }
 #[derive(Default)]
 pub struct Mix(u64);
@@ -37,7 +38,7 @@ fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
 /// `G::inner`, but not the type of a reference for what only has one in it, such as an `Option`: that may be 0.
 fn word(g: &G, t: Ty) -> Ty { let i = g.inner(t); if i == t || !is_ref(i) || g.is_fat(i) { i } else { t::USIZE } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
-fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
+pub fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// Not of `STORE` and `COPY`: may it write to memory?
 fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
@@ -106,17 +107,17 @@ impl Default for Fact { fn default() -> Self { Fact { r: NOREF, v: 0, not: false
 struct Alias { t: u32, slot: u32, next: u32 }
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
-pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
+pub struct Inl { pub g: &'static G, /** What `gains` found. */ gain: std::collections::HashMap<(u32, Ty), bool, std::hash::BuildHasherDefault<Mix>>, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: Vec<(u32, Ty, usize)>, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: [Vec<(u32, Ty, usize)>; 2], /** See `pre::quiet`. */ quiet: usize, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0); 4096], path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, gain: Default::default(), flats: g.libopt, flatter: None, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0); 4096], vec![]], quiet: 0, path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
-    fn first(&mut self, f: u32) -> Option<&'static Kept> {
+    pub fn first(&mut self, f: u32) -> Option<&'static Kept> {
         let g = self.g;
         let p = if f & CLOF != 0 { g.clo_ir(f & !CLOF, &mut self.first) } else {
             let x = &g.fns[f as usize];
@@ -152,14 +153,14 @@ impl Inl {
     fn callee0(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
-        let e = self.seen[c];
+        let e = self.seen[self.quiet][c];
         if e.2 == 0 || (e.0, e.1) != (f, t) {
             // One that is being made, or was found to be in a circle with one that is.
             if let Some(n) = self.path.iter().position(|x| (x.0, x.1) == (f, t)).map(|n| n as u32).or_else(|| self.ring.iter().find(|x| (x.0, x.1) == (f, t)).map(|x| x.2)) { let x = self.path.last_mut().unwrap(); x.2 = x.2.min(n); self.path[n as usize].3 = true; return None; }
             let r = self.callee1(f, t);
             if r == 0 { return None; }
             // While a circle is not all seen, each call into it counts.
-            if r != RING || self.ring.is_empty() { self.seen[c] = (f, t, r); }
+            if r != RING || self.ring.is_empty() { self.seen[self.quiet][c] = (f, t, r); }
             return if r <= RING { None } else { Some(unsafe { &*(r as *const Kept) }) };
         }
         if e.2 <= RING { None } else { Some(unsafe { &*(e.2 as *const Kept) }) }
@@ -174,7 +175,7 @@ impl Inl {
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() { return 2; }
         if self.path.len() > 300 { return 0; }
-        let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
+        let slot = self.g.done[self.quiet].slot(f, t);
         loop { match slot.load(Acquire) {
             0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() { break; },
             1 => if self.path.is_empty() { std::thread::yield_now(); } else { break; },
@@ -186,6 +187,7 @@ impl Inl {
         impl Drop for Fail { fn drop(&mut self) { let _ = self.0.compare_exchange(1, 2, Release, Relaxed); } }
         let _f = Fail(slot);
         let mut r = 2;
+        let raw = (f != FSPREAD).then_some(k);
         // One for arguments without a size is read in another way.
         let mut ok = true;
         if f != FSPREAD && t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t)) {
@@ -200,6 +202,8 @@ impl Inl {
             let mut own = self.own.pop().unwrap_or_default();
             let new = self.pool.pop().unwrap_or_default();
             let old = std::mem::replace(&mut self.s, new);
+            // With its small callees in it, but not the second body for arguments without a size.
+            let k = if raw.is_some_and(|r| std::ptr::eq(r, k)) { self.flat(f, k).filter(|k| !crate::is_open(g, k, t)).unwrap_or(k) } else { k };
             let b = k.instance(g, if t == t::UNIT { self.empty } else { t }, &mut own);
             let ok = !busy(g, &b);
             if ok { if b.deadb { b.required(g); } self.run(&b); }
@@ -212,8 +216,19 @@ impl Inl {
         // The first result counts.
         match slot.compare_exchange(1, r, AcqRel, Acquire) { Ok(_) => r, Err(p) => p }
     }
+    /// May the pass gain more by body `f` of the library, an instance of which the program needs, than it takes? With a loop, or with a call of something that may be small.
+    pub fn gains(&mut self, f: u32) -> bool {
+        if let Some(r) = self.gain.get(&(f, 0)) { return *r; }
+        let g = self.g;
+        let r = self.first(f).is_none_or(|k| k.loops.len() > 1 || k.insts.iter().any(|i| matches!(i.op, op::CALL | op::CALLG) && {
+            let c = if i.a & GENF != 0 { k.gcalls[(i.a & !GENF) as usize].0 } else { i.a };
+            matches!(c, FCALL | FCLONE | FSPREAD) || c >= NBF && (c & CLOF != 0 || g.fns[c as usize].of_trait().is_some() || self.first(c).is_some_and(|x| x.insts.len() <= 4 * self.limit(c)))
+        }));
+        self.gain.insert((f, 0), r); r
+    }
     /// The body for code of its own, where a call of it is left.
-    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.path.clear(); self.ring.clear(); self.callee(f, t) }
+    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(); self.callee(f, t) }
+    fn start(&mut self) { self.path.clear(); self.ring.clear(); self.quiet = crate::pre::quiet() as usize; if self.seen[self.quiet].is_empty() { self.seen[self.quiet] = vec![(0, 0, 0); 4096]; } }
 
     // ------------------------------------------------------------ making instructions
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
@@ -375,7 +390,15 @@ impl Inl {
                 op::FCONST => { let v = b.cval(if kind(g, ty) == KF32 { i.b } else { i.a }).unwrap(); (self.imm(v), 0) }
                 op::SIZEOF => { if i.uses != 0 || i.a == intr::SAME as u32 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
                 op::NOP | op::DROP | op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
-                op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say(told); self.s.dead = true; continue; }
+                op::TRAP => {
+                    let k = self.s.ins.len();
+                    // Nothing gets here: a branch around it is always taken.
+                    if i.x == 1 && k != 0 && matches!(self.s.ins[k - 1].op, op::BRT | op::BRF) {
+                        let j = self.s.ins[k - 1]; if j.a != NOREF && rk(j.a) == TMP { self.s.to[ri(j.a)] -= 1; }
+                        self.s.ins[k - 1] = Inst { op: op::JMP, uses: 0, x: 0, ty: 0, a: j.b, b: 0 };
+                    } else { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say(told); }
+                    self.s.dead = true; continue;
+                }
                 op::RET | op::RETG => {
                     let all = ty; let ty = if i.op == op::RETG { word(g, ty) } else { ty };
                     let Some(o) = own else {
@@ -1020,7 +1043,7 @@ impl Inl {
             }
             op::COPY => self.move_(&i),
             op::RET | op::RETG => { let (x, y) = (self.now(i.a), self.now(i.b)); self.u(x); self.u(y); self.put(i.op, i.x, i.ty, x, y); self.s.dead = true; }
-            op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
+            op::TRAP => { self.put(op::TRAP, i.x, 0, i.a, i.b); self.say_old(); self.s.dead = true; }
             op::CHKIDX..=op::CHKNE => {
                 let (x, y) = (self.now(i.a), self.now(i.b));
                 if let (Some(p), Some(q)) = (self.cval(x), self.cval(y)) { if holds(i.op, p, q) { return; } }
@@ -1246,8 +1269,8 @@ impl Inl {
     }
     /// Makes code of `b` better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
-        self.path.clear(); self.ring.clear();
         if b.cabi || b.stop != 0 || !b.hops.is_empty() || busy(self.g, b) { return None; }
+        self.start();
         if !self.worth(b) { return None; }
         self.run(b);
         if self.s.took == 0 && !self.s.split && !self.s.known { return None; }
@@ -1272,7 +1295,7 @@ impl Inl {
         }
         let o = &mut s.out;
         o.clear();
-        (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & crate::pre::DEPENDS);
+        (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS));
         o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
         o.ret = if b.ret == NONE { NONE } else { word(g, res(g, b.ltres, b.ret)) };
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });

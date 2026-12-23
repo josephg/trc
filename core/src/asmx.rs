@@ -21,8 +21,10 @@ impl Fx<'_> {
         let tk = self.p;
         let t = g.target;
         let slot = crate::asm::slot(t);
+        // `global_asm!`, in a fn of its own that nobody calls: what no symbol leads to does nothing, and directives that make one are not there.
+        let (global, me) = if g.name(self.t() >> 6) == "global_asm" { (true, "global_asm") } else { (false, "naked_asm") };
         if !naked { self.risky("use of inline assembly", tk); }
-        else if self.cur == u32::MAX || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body) { fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`"); }
+        else if !global && (self.cur == u32::MAX || g.own(tk) && !g.nakeds.lock().unwrap().contains(&g.fns[self.cur as usize].body)) { fail(tk, "the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`"); }
         if self.cmode || self.kctx { self.err("inline assembly is not allowed in constant functions"); }
         if !matches!(t.arch, Arch::Arm64 | Arch::X64) { self.err("unsupported: `asm!` for this target"); }
         self.p += 1;
@@ -62,7 +64,7 @@ impl Fx<'_> {
                             let Some(i) = OPTIONS.iter().position(|x| *x == n) else { self.err("expected one of `att_syntax`, `may_unwind`, `nomem`, `noreturn`, `nostack`, `preserves_flags`, `pure`, `raw`, or `readonly`") };
                             if opts >> i & 1 != 0 { self.err(format!("the `{n}` option was already provided")); }
                             opts |= 1 << i;
-                            if naked && opts & !(ATT | RAW) != 0 { self.err(format!("the `{n}` option cannot be used with `naked_asm!`")); }
+                            if naked && opts & !(ATT | RAW) != 0 { self.err(format!("the `{n}` option cannot be used with `{me}!`")); }
                             self.p += 1;
                         } else {
                             let mut s = vec![];
@@ -75,7 +77,7 @@ impl Fx<'_> {
                     }
                     self.p = e + 1;
                 }
-                "in" | "out" | "lateout" | "inout" | "inlateout" | "label" | "clobber_abi" if naked => fail(at, format!("the `{w}` operand cannot be used with `naked_asm!`")),
+                "in" | "out" | "lateout" | "inout" | "inlateout" | "label" | "clobber_abi" if naked => fail(at, format!("the `{w}` operand cannot be used with `{me}!`")),
                 "in" | "out" | "lateout" | "inout" | "inlateout" => {
                     let mut o = Op { tk: at, name, class: Class::Reg, reg: None, ins: w.starts_with("in"), out: w.ends_with("out"), late: w.ends_with("lateout"), ty: NONE, val: None, to: None, used: false, at: ops.len() as u32 * slot, named: false, later: None };
                     if self.t() & 63 != k::LP { self.err("expected `(`"); }
@@ -167,7 +169,7 @@ impl Fx<'_> {
         if abi && ops.iter().any(|o| o.out && o.reg.is_none()) { fail(tk, "asm with `clobber_abi` must specify explicit registers for outputs"); }
         self.asm_registers(&mut ops);
         let text = if has(RAW) { text } else { self.asm_text(tk, &text, &mut ops) };
-        if let Some(o) = ops.iter().find(|o| !o.used && !o.named && !has(RAW)) { fail(o.tk, if o.name.is_some() { "named argument never used" } else { "argument never used" }); }
+        if let Some(o) = ops.iter().find(|o| !o.used && !o.named) { fail(o.tk, if o.name.is_some() { "named argument never used" } else { "argument never used" }); }
         if self.dead { return if has(NORETURN) { Self::never() } else { Self::unit() }; }
         let later: Vec<Ref> = { let mut l: Vec<_> = ops.iter().filter_map(|o| o.later.filter(|_| o.used)).collect(); l.sort_by_key(|l| l.1); l.iter().map(|l| l.0).collect() };
         // With those that come later the text is kept, but what else is wrong in it is said now.

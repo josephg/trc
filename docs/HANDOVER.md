@@ -102,7 +102,7 @@ Checks on that code: `tools/check.sh` passes, all 818 reject tests agree with ru
 - FreeBSD: `REMOTE=HOST tools/freebsd.sh COMPILER` makes the programs of the tests here and runs them on HOST by ssh (15 s); `tests/remote.sh` says how it spares that machine. `check.sh` never does this, it only compares hashes. `run_freebsd` is for this target alone, with its output in the file. `tools/fbsd.py` makes `core/src/fbsd.txt`.
 - `tools/abifuzz.py --cc COMPILER -n N` random C signatures, and Rust ones through transmuted fn pointers of types that must be passed alike, against gcc (Linux) or clang. `tools/glibc.py` makes `core/src/glibc.txt`.
 - `difftest --fuzz N --numbers`: programs of floats, 128 bits, methods of numbers and atomics (`tools/gen/src/numbers.rs`). rustc fails on some itself (LLVM: "Unable to copy EFLAGS"): INVALID.
-- Numbers against rustc, random, all with `-n N -s SEED`: `tools/litfuzz.py` float literals, `tools/numfuzz.py` arithmetic and casts of all types (`-t TARGET`), `tools/lexfuzz.py` text for the lexer. `tools/unicode.py` makes the tables of `unicode.rs`.
+- Numbers against rustc, random, all with `-n N -s SEED`: `tools/litfuzz.py` float literals, `tools/numfuzz.py` arithmetic and casts of all types (`-t TARGET`), `tools/lexfuzz.py` text for the lexer, `tools/checkfuzz.py` overflow checks in fns of the library, for each set of options about them. `tools/unicode.py` makes the tables of `unicode.rs`.
 - `core/rt/routines.rs`: what the machines lack (128-bit `*`, `/`, `%`, shifts, conversions; `%` of floats), in the language itself. `tools/routines.sh COMPILER` compiles it into `core/src/routines.rs`. **After any change of codegen**: build, run it,
   build, run it, build; `tools/check.sh` fails if the file is not what the compiler makes.
 - A test in `run_files`, `reject_files`, `spec_files*` is a directory with a `main.rs`; all test scripts take directories.
@@ -226,6 +226,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
   and `python3 tools/takealloc.py ~/3rdparty/rust` writes `vec.rs` and `coll.rs`. `core.rs`, `alloc.rs` and `boxed.rs` are written by hand and merged as usual.
 - **`tools/fuzzall.sh --quick COMMIT`: before every merge.** Every fuzzer in every mode with new seeds for 2 minutes; without `--quick` 10 minutes. A third of the programs is compiled with `-O`, a tenth of the time goes to wasm; `--arm64` runs on the Mac instead.
   It says which modes are weak or did not run and keeps what it finds. Its exit code is 1 if there were differences. A new fuzzer or mode gets a line in MODES of `tools/fuzzall.py`.
+- Order of drops, not as rustc: in a plain statement `f(a, g(&t)) && c`, if `g` panics or leaves, the operand `a` goes before the temporary `t` (`Drops::term` is set only where such an expression begins, and here only what follows makes it one).
 - `tools/dropfuzz.py --half`: values that are left half made, moved or matched by a jump out of an expression. `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on

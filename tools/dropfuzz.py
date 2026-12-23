@@ -41,6 +41,14 @@ fn either<T>(a: T, b: T) -> T { if c() { a } else { b } }
 fn swap<T>(p: &mut T, x: T) { *p = x; }
 fn call<T, F: FnOnce() -> T>(f: F) -> T { ch(99); f() }
 fn call_mut<F: FnMut()>(mut f: F) { f(); f(); }
+struct Op<T>(T);
+impl<T, U> std::ops::Add<U> for Op<T> { type Output = T; fn add(self, _: U) -> T { ch(43); self.0 } }
+impl<T, U> std::ops::Shl<U> for Op<T> { type Output = U; fn shl(self, u: U) -> U { ch(60); u } }
+impl<T, U> std::ops::AddAssign<U> for Op<T> { fn add_assign(&mut self, _: U) { ch(61); } }
+impl<T, U> std::ops::Index<U> for Op<T> { type Output = T; fn index(&self, _: U) -> &T { ch(35); &self.0 } }
+impl<T, U> PartialEq<Op<U>> for Op<T> { fn eq(&self, _: &Op<U>) -> bool { ch(63); c() } }
+// Loops that would never end panic, whatever is said of overflow.
+fn up(n: i32) -> i32 { if n > 40 { panic!(); } n + 1 }
 fn less(n: i32) -> i32 { if n == 0 { panic!(); } n - 1 }
 fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
 '''
@@ -309,8 +317,8 @@ class Gen:
         if k < .78: return '(%s)' % s.block(ty, d - 1)
         if k < .84: return '(%s)' % s.match(ty, d)
         if k < .90:
-            t = s.pick(TYPES); a = s.arg(t, d); x = s.other(ty, d); return f'snd({a}, {x})'
-        if k < .93: a = s.arg(ty, d); b = s.other(s.pick(TYPES), d); return f'fst({a}, {b})'
+            t = s.pick(TYPES); a = s.arg(t, d); x = s.other(ty, d); return f'snd({a}, {x})' if s.p(.6) else f'(Op({a}) << {x})'
+        if k < .93: a = s.arg(ty, d); b = s.other(s.pick(TYPES), d); o = f'o{s.fresh()}'; return s.pick([f'fst({a}, {b})', f'(Op({a}) + {b})', f'({{ let mut {o} = Op({a}); {o} += {b}; {o}.0 }})'])
         if k < .97: return s.closure(ty, d)
         return '(%s)' % s.loop(ty, d)
     def arg(s, ty, d): return s.expr(ty, d - 1)
@@ -352,6 +360,7 @@ class Gen:
         if k < .3:
             l = s.places()
             if l: return f'look(&{s.name(s.pick(l)[0])})'
+        if k < .4: a = s.expr(t, d - 1); return f'Op({a})[{s.other(s.pick(TYPES), d)}].v()'
         if k < .7: return '%s.v()' % s.paren(s.expr(t, d - 1))
         return 'look(&%s)' % s.expr(t, d - 1)
     def thin(s, ty, d, leaf=False):
@@ -395,6 +404,7 @@ class Gen:
         k = s.r.random()
         if d <= 0 or k < .6: return 'c()'
         if k < .8: return f'{s.scalar(d)} > {s.r.randrange(40)}'
+        if k < .88: a = s.expr(s.pick(TYPES), d - 1); return f'Op({a}) {s.pick(["==", "!="])} Op({s.other(s.pick(TYPES), d)})'
         a = s.scalar(d); st = s.snap(); b = s.scalar(d); s.merge([st, s.snap()] if not s.dead else [st])
         return f'{a} > 3 {s.pick(["&&", "||"])} {b} > 9'
     def block(s, ty, d, pre=()):
@@ -464,13 +474,15 @@ class Gen:
     def closure(s, ty, d):
         old = (s.loops, s.ret, s.tries); s.loops, s.ret, s.tries = [None], ty, ''
         mv = s.pick(['', 'move '])
-        b = s.block(ty, d - 1); s.dead = False
+        # Without braces it has a scope less.
+        bare = s.p(.3); b = s.expr(ty, d - 1) if bare else s.block(ty, d - 1); s.dead = False
         s.loops, s.ret, s.tries = old
         if mv:  # everything mentioned is gone
             for i, v in enumerate(s.vars):
                 if v[0] in b.replace('.', ' ').replace(',', ' ').replace(')', ' ').replace('(', ' ').replace('&', ' ').replace(';', ' ').split(): v[2] = False
         c = f'{mv}|| -> {ty} {b}'
         f = f'f{s.fresh()}'
+        if bare: return f'{{ let {f}: {ty} = call({mv}|| {b}); {f} }}'
         return s.pick([f'call({c})', f'{{ let mut {f} = {c}; {f}() }}', f'{{ let mut {f} = {c}; if c() {{ {f}() }} else {{ {s.leaf(ty)} }} }}'])
     def labelled(s, ty, d):
         s.lab += 1; lp = {'lab': f"'b{s.lab}", 'ty': None if ty == '()' else ty, 'ends': [], 'n': len(s.vars), 'start': None, 'block': True}
@@ -494,7 +506,7 @@ class Gen:
         if kind == 'iter':
             t = s.pick(TYPES); nx = s.fresh(); a, b = s.pick([('%s', ''), ('%s', ''), ('%s', '.map(id)'), ('(_, %s)', '.enumerate()'), ('(%s, _)', '.zip(It { n: 2, f: mk, _d: D(700) })')])
             head = '%s in %s%s' % (a % s.pat(t), '(It { n: %d, f: |_| %s, _d: mk(%d) })' % (s.r.randrange(1, 4), s.leaf(t), nx), b)
-        out = [f'{i} += 1;'] if kind not in ('for', 'iter') else []
+        out = [f'{i} = up({i});'] if kind not in ('for', 'iter') else []
         for _ in range(s.r.randrange(1, 4)):
             if s.dead: break
             out += s.stmt(d - 1)
@@ -556,7 +568,8 @@ class Gen:
                 q = True if q is True else q[f]
             if s.dead: return [e + ';']
             whole = s.full(q)
-            if whole and s.p(.25): return [f'swap(&mut {s.name(path)}, {e});']
+            # Borrowed before the value is made, which may move or assign it.
+            if whole and s.p(.25) and not re.search(rf'\b{v[0]}\b', e): return [f'swap(&mut {s.name(path)}, {e});']
             s.put(path, True); return [f'{s.name(path)} = {e};']
         if k < .50: return [s.expr(ty, d) + ';']
         if k < .54: return [s.scalar(d) + ';']
@@ -607,7 +620,8 @@ class Gen:
         x = [f'x{s.fresh()}' for _ in range(s.r.choice([0, 1, 3, 8, 14]))]; i = f'i{s.fresh()}'; n = s.r.randrange(1, 9)
         out = [f'let mut {v}: i32 = id({s.r.randrange(99)});' for v in x]
         turn = [f'{a} = {a}.wrapping_mul(3) ^ {b};' for a, b in zip(x, x[1:] + x[:1])] + ([f'say({x[0]} & 63);'] if x and s.p(.4) else [])
-        a, b = s.pick([(f'i32::MAX - {n}', f'{i} += 1;'), (f'{n}u8', f'{i} -= 1;'), (f'{n}', f'{i} -= 1; say(60 / {i});'), ('0usize', f'say([1, 2, 3][{i}]); {i} += 1;'), (f'{n}', f'{i} = less({i});')])
+        # With -O there are no checks of overflow: then the same is asked for, or the loop would never end.
+        a, b = s.pick([(f'i32::MAX - {n}', f'{i} += 1;' if OVER else f'{i} = {i}.checked_add(1).unwrap();'), (f'{n}u8', f'{i} -= 1;' if OVER else f'{i} = {i}.checked_sub(1).unwrap();'), (f'{n}', f'{i} -= 1; say(60 / {i});'), ('0usize', f'say([1, 2, 3][{i}]); {i} += 1;'), (f'{n}', f'{i} = less({i});')])
         t = [b] + turn if s.p(.5) else turn + [b]
         s.dead = True; return out + [f'let mut {i} = {a};', 'loop { ' + ' '.join(t) + ' }']
     def fn(s, name, stuck=False):
@@ -649,7 +663,7 @@ def same(a, x, y):
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
-UNWIND = False; EVENT = None
+UNWIND = False; EVENT = None; OVER = False
 def unwinding(p, ends):
     """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
     in any case, so that no code comes behind it."""
@@ -672,11 +686,14 @@ def one(a, seed):
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
             def end(cmd, env=None):
-                try: x = run(cmd, timeout=20, env=env); return x.returncode, x.stdout
+                # Killed for its use of the processor: it had not ended either.
+                try: x = run(cmd, timeout=20, env=env); return None if x.returncode in (-9, -24, 137, 152) else x.returncode, x.stdout
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
             x, y = end(a.ref + [b + '.ref']), end((a.ref if UNWIND else a.run) + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
             # `SLOW`: rustc's alone ran out of time, which says nothing.
+            # Killed for its CPU time (-9) is the same as out of time. What was in a buffer is lost then: on wasm ours writes only when that is full.
+            x, y = ((None if r[0] == -9 else r[0], *r[1:]) for r in (x, y))
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
             else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'SLOW' if x[0] is None else 'DIFF', '')
             if res[0] in ('DIFF', 'HANG', 'SLOW'):   # both are kept, as not every run may differ
@@ -695,6 +712,8 @@ if __name__ == '__main__':
     p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
     a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; RC = a.rc; HALF = a.half; MACROS = a.macros; UNWIND = a.unwind
+    # Is overflow checked with the options that COMPILER stands for?
+    OVER = 'debug_assertions' in subprocess.run([a.cc, '--print', 'cfg'], capture_output=True, text=True).stdout.split()
     if HALF:
         LET_ELSE = LABELS = CORE = BOX = True; BOXED.append('L'); TYPES += ['L', 'L', 'bool', 'bool']; PARTS['L'] = [('d', 'D'), ('e', 'D')]; READS['L'] = [('d', 'D'), ('e', 'D')]
     if RC: TYPES += ['Rc<D>', 'Rc<D>', 'Arc<P>']; BOX_HEAD = RC_HEAD + BOX_HEAD
