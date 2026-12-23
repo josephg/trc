@@ -159,3 +159,14 @@ time	commit	commit_time	branch	source	system	suite	options	files	tests	relevant	
 2026-12-23T17:08:34+11:00	964283c9ae28	2026-12-23T17:05:54+11:00	merge-a5	run	linux	ui	shim	21052	23469	18800	10544	56.09	621	4	0	5090	628	-
 2026-12-23T17:14:45+11:00	99e6317b14e4	2026-12-23T16:26:53+11:00	HEAD	run	linux	ui	shim	21052	23469	18800	10510	55.90	625	4	0	5108	650	-
 2026-12-23T17:15:54+11:00	5e395043f771	2026-12-23T17:15:54+11:00	main	baseline	-	ui	shim	-	23469	18800	10544	56.09	621	4	0	5090	628	-
+2026-12-23T17:21:23+11:00	b2a5e58cf093	2026-12-23T17:18:44+11:00	HEAD	run	linux	ui	shim	21052	23469	18800	11006	58.54	638	5	0	4480	616	-
+2026-12-23T17:38:35+11:00	8ef8fa23334c	2026-12-23T17:23:20+11:00	HEAD	run	linux	ui	shim	21052	23469	18800	11692	62.19	678	24	2	3548	625	-
+2026-12-23T17:44:33+11:00	8ef8fa23334c	2026-12-23T17:23:20+11:00	core-2-string	run	darwin	ui	-	16	20	20	4	20.00	0	11	2	0	0	async-await/async-await,async-await/async-fn-size,async-await/await-into-future,async-await/futures-api,coercion/no_local_for_coerced_const-issue-143671,consts/zst_no_llvm_alloc,lifetimes/any-lifetime-escape-higher-rank,rfcs/rfc-2497-if-let-chains/edition-gate-macro,type/type-name-basic,unboxed-closures/type-id-higher-rank,drop/tail-expr-drop-order
+2026-12-23T17:44:50+11:00	8ef8fa23334c	2026-12-23T17:23:20+11:00	core-2-string	run	darwin	ui	-	2	2	2	0	0.00	0	2	0	0	0	type-name-basic,any-lifetime-escape
+2026-12-23T17:48:21+11:00	8ef8fa23334c+	2026-12-23T17:23:20+11:00	core-2-string	run	darwin	ui	-	536	609	480	265	55.21	4	1	0	75	18	async-await,waker,promot
+2026-12-23T17:50:21+11:00	d7b2a21e6110+	2026-12-23T17:48:29+11:00	core-2-string	run	darwin	ui	-	166	178	140	96	68.57	0	6	0	22	0	async-await/async-await,async-await/async-fn-size,async-await/await-into-future,async-await/futures-api,coercion/no_local_for_coerced_const-issue-143671,consts/zst_no_llvm_alloc,lifetimes/any-lifetime-escape-higher-rank,rfcs/rfc-2497-if-let-chains/edition-gate-macro,type/type-name-basic,unboxed-closures/type-id-higher-rank,drop/tail-expr-drop-order,drop/
+2026-12-23T17:53:27+11:00	198effdafda1	2026-12-23T17:49:46+11:00	merge-opt	run	linux	ui	shim	21052	23469	18800	10544	56.09	621	4	0	5090	628	-
+2026-12-23T17:53:44+11:00	813486590d7b	2026-12-23T17:52:05+11:00	core-2-string	run	darwin	ui	-	3	3	3	0	0.00	0	0	0	0	2	example-from-issue123613,used-vs-unused,return-ty-unsize
+2026-12-23T17:56:50+11:00	0311bbc2169a	2026-12-23T17:54:38+11:00	merge-vec	run	linux	ui	shim	21052	23469	18800	11005	58.54	638	5	0	4481	616	-
+2026-12-23T17:57:45+11:00	53a284ad4e6a	2026-12-23T17:21:55+11:00	HEAD	run	linux	ui	shim	21052	23469	18800	10716	57.00	633	4	0	4973	619	-
+2026-12-23T18:00:02+11:00	4b2b1e5fadd2	2026-12-23T17:27:41+11:00	HEAD	run	linux	ui	shim	21052	23469	18800	11716	62.32	678	24	2	3518	626	-
