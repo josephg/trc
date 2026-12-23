@@ -1261,3 +1261,20 @@ Then, linear: the table of types (`Ids::seek`) 3.4% of `n100` against 1.7% of `r
 Per 1000 code lines, corpus / `n100l`: `Vec` as a type 7.1 / 6.1, methods of `Vec` and `String` 9.4 / 9.6, `vec!` 2.1 / 3.5, `String` 1.7 / 3.8, `to_string` and `to_owned` 1.3 / 3.7, `format!` 2.0 / 0.9, `Rc` and `Arc` 3.3 / 2.4 (nearly all
 `Arc` in both), `Box` 2.0 / 2.0, `Box<dyn ..>` 0.95 / 1.12, `async fn` 0.46 / 0.34, `.await` 0.73 / 0.51. Corrected against `n100`: `?` 30 / 22 (was 17), arithmetic 21 / 40 (was 55), `let` 65 / 101 (was 127). Still too many: literals that
 are no strings 79 / 237, struct literals 14 / 42; too few: index 8.9 / 3.9, `unwrap` 5.7 / 1.3. That is not a matter of rates: the generated fns are small and seldom find a value of the right type in scope.
+
+## 44. Programs with many traits and impls (branch `featopt`)
+`tools/featstress.py --grow COMPILER` makes a program per feature in four sizes and prints how the time grows with each doubling. Two searches were linear in the size of the program and ran once per call or impl: all traits' items of one name, all impls of a trait for one kind of type.
+Lists of more than 64 entries are now sorted once, by the kinds of types in them (`crowd.rs`); shorter ones are read as before. `-Z crowd-items=N` and `-Z crowd-impls=N` set the two limits.
+
+| Program (leaf, `-j 1`, plain build) | before | after |
+|---|---|---|
+| dyn_calls | 695 ms | 37 ms |
+| gats | 707 | 40 |
+| box_dyn | 666 | 86 |
+| impl_trait_arg | 101 | 28 |
+| traits_std | 110 | 49 |
+| assoc_bounds | 77 | 52 |
+
+The worst growth per doubling fell from 5.79 to 2.23. n100, r100, k100, m1 have no such lists: within 0.5% at `-j 1` (PGO).
+The limit hardly matters: 16 to 256 are within 3% on these programs. 16 made n100 sort the names that core itself has often, 0.12% of its instructions.
+What it finds is what the old search found: with limits of 0 and of 4 billion the outputs and errors are the same for all tests.
