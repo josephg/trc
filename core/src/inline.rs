@@ -110,13 +110,13 @@ impl Default for Fact { fn default() -> Self { Fact { r: NOREF, v: 0, not: false
 struct Alias { t: u32, slot: u32, next: u32 }
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
-pub struct Inl { g: &'static G, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
+pub struct Inl { g: &'static G, /** What `deep` found. */ ranks: std::collections::HashMap<(u32, u32), u32, std::hash::BuildHasherDefault<Mix>>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: [Vec<(u32, Ty, usize, (u32, u32))>; 2], /** See `pre::quiet`. */ quiet: usize, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: [Vec<(u32, Ty, usize, (u32, u32))>; 2], /** See `pre::quiet`. */ quiet: usize, volatile: [u32; 2], /** The real library's fns that ask `ub_checks()`, and whether there are any. */ ub: [u32; 2], asks: bool, /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0, (0, 0)); 4096], vec![]], quiet: 0, volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; let ub = ["check_language_ub", "check_library_ub"].map(|n| g.syms.find(n).unwrap_or(NONE)); Inl { g, ranks: Default::default(), opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: [vec![(0, 0, 0, (0, 0)); 4096], vec![]], quiet: 0, ub, asks: ub[0] != NONE, volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -135,8 +135,38 @@ impl Inl {
         };
         if p.is_null() { None } else { Some(unsafe { &*p }) }
     }
-    /// The place of a body in the order: its length, and where it is in the source.
-    fn rank(&self, f: u32, b: &Kept) -> (u32, u32) { (b.insts.len() as u32, self.g.ftok(f)) }
+    /// The place of a body in the order: its length, and where it is in the source. In the real library the longest way of calls down from it counts, too:
+    /// it has many short fns that only call a longer one, and those would keep that call.
+    fn rank(&mut self, f: u32, b: &Kept) -> (u32, u32) {
+        let l = if self.asks && f & CLOF == 0 && self.g.in_lib(self.g.fns[f as usize].module) { self.deep(f, b, 5) } else { self.len(b) as u32 };
+        (l, self.g.ftok(f))
+    }
+    /// At most `n` calls down. It depends on nothing but the text, so it is the same whoever asks. What a call of a method of a trait gets to is not known here: a guess.
+    fn deep(&mut self, f: u32, b: &Kept, n: u32) -> u32 {
+        let l = self.len(b) as u32;
+        if n == 0 || l > 60 { return l; }
+        if let Some(r) = self.ranks.get(&(f, n)) { return *r; }
+        let g = self.g; let mut most = 0;
+        for i in b.insts {
+            if !matches!(i.op, op::CALL | op::CALLG) { continue; }
+            let c = if i.a & GENF != 0 { b.gcalls[(i.a & !GENF) as usize].0 } else { i.a };
+            if c < NBF || c & CLOF != 0 { continue; }
+            most = most.max(if g.fns[c as usize].of_trait().is_some() { 30 } else { self.first(c).map_or(0, |k| self.deep(c, k, n - 1)) });
+        }
+        self.ranks.insert((f, n), l + most); l + most
+    }
+    /// Without what is only done if `ub_checks()`: else what checks its arguments, such as `ptr::copy_nonoverlapping`, would come after short fns that call it.
+    fn len(&self, b: &Kept) -> usize {
+        let (l, mut n) = (b.insts, b.insts.len());
+        if !self.asks || n > 512 { return n; }
+        for (p, i) in l.iter().enumerate() {
+            if i.op != op::BRF || rk(i.a) != TMP { continue; }
+            let c = l[ri(i.a)];
+            if !(c.op == op::SIZEOF && c.a == intr::UB as u32 || c.op == op::CALL && c.a >= NBF && c.a & (CLOF | GENF) == 0 && self.ub.contains(&self.g.fns[c.a as usize].name)) { continue; }
+            if let Some(q) = l[p..].iter().position(|x| x.op == op::LABEL && x.b == i.b) { n -= q; }
+        }
+        n
+    }
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { HINTED.max(self.limit) } else { self.limit } }
     /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
@@ -162,7 +192,7 @@ impl Inl {
     fn callee1(&mut self, f: u32, t: Ty) -> Result<usize, (u32, u32)> {
         let g = self.g;
         let Some(k) = self.first(f) else { return Ok(2) };
-        if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() { return Ok(2); }
+        if k.stop != 0 || k.cabi || k.late || !k.hops.is_empty() || self.len(k) > 4 * self.limit(f) { return Ok(2); }
         let rank = self.rank(f, k);
         if rank >= self.s.rank { return Err(rank); }
         let slot: &'static AtomicUsize = self.g.done[self.quiet].maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
