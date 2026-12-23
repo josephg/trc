@@ -457,7 +457,7 @@ impl Fx<'_> {
     // ------------------------------------------------------------ arguments
     /// Is the cursor at an expression that may be a closure and must know what is expected of it? Also a block that ends in one.
     #[inline]
-    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.at_clo() }
+    pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.t() == kw(s::UNSAFE) || self.at_clo() }
     #[inline]
     pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) }
     fn const_clo(&self, q: u32) -> bool { matches!(self.g.tok(q + 1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) }

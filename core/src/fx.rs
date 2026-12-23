@@ -1067,6 +1067,20 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     fn unproved(&self, tr: u32, a: Ty, tk: u32) -> ! { let g = self.g; fail(tk, if a & LOCAL == 0 { g.unmet(tr, a) } else { format!("the trait bound `{}: {}` is not satisfied", self.tn(self.trself(tr, a)), g.name(g.traits[tr as usize].name)) }) }
+    /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
+    #[cold]
+    fn said_of(&mut self, im: &TImpl, gv: u32, t: Ty, tk: u32) -> Option<Ty> {
+        for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
+            if b.tr & BIND == 0 || b.tr >= OPQ { continue; }
+            let a = self.inst(b.args, gv);
+            let (x, mut w) = self.pair(a);
+            let x = self.norm(x, false);
+            let Some(mut y) = self.try_proj(b.tr & !BIND, x, tk) else { continue };
+            loop { let ((k, i), (l, j)) = (self.deref_ty(w), self.deref_ty(y)); if k == 0 || k != l { break; } (w, y) = (i, j); }
+            if self.sh(w) == self.sh(t) && self.sh(y) != self.sh(t) { return Some(self.norm(y, false)); }
+        }
+        None
+    }
     /// `None`: inference must get further first.
     fn try_proj(&mut self, it: u32, a: Ty, tk: u32) -> Option<Ty> {
         let g = self.g;
@@ -1117,7 +1131,7 @@ impl<'g> Fx<'g> {
                 let first = !self.spec && g.hasj(v - 1) && (gv..gv + im.np).any(|i| { let t = self.ltl[i as usize]; self.norm(t, false) & LOCAL != 0 });
                 if first { settle(self); }
                 let t = self.inst(v - 1, gw);
-                if !first && !self.spec && self.norm(t, false) & LOCAL != 0 { settle(self); }
+                if !first && self.norm(t, false) & LOCAL != 0 { if !self.spec { settle(self); } else if self.is_var(t) { if let Some(x) = self.said_of(&im, gv, t, tk) { self.projd -= 1; return Some(x); } } }
                 Some(self.norm(t, false))
             }
         };
@@ -2185,7 +2199,7 @@ impl<'g> Fx<'g> {
         let (mut q, mut head, mut d) = (gt, true, 0);
         while q < end {
             let t = g.tok(q);
-            match t & 63 { k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push((t >> 6, g.tok(q - 1) == kw(s::CONST))); vals.push(0); } _ => {} }
+            match t & 63 { k::HASH if head => { q = g.generic_attrs(q); continue; } k::LT => d += 1, k::GT | k::GE => d -= 1, k::SHR | k::SHREQ => d -= 2, k::SHL => d += 2, k::LP | k::LB | k::LC => q += t >> 6, k::COMMA if d == 1 => { head = true; q += 1; continue; } k::IDENT if head => { names.push((t >> 6, g.tok(q - 1) == kw(s::CONST))); vals.push(0); } _ => {} }
             match t { k::EQ | k::ADDEQ | k::GE | k::SHREQ if d == 1 => if let Some(v) = vals.last_mut() { *v = q + 1; } _ => {} }
             if q + 1 < end && t != k::LT && t != kw(s::CONST) { head = false; }
             q += 1;
@@ -3540,7 +3554,7 @@ impl<'g> Fx<'g> {
                             if !self.usable(x) { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } self.private(name, nt); }
                             self.see_sig(di(x), nt);
                         }
-                        if !f.has_self { fail(nt, "associated function called as a method"); }
+                        if !f.has_self { if !plain && self.g.tsym.raw_get(name) != 0 { return self.probe(e0, name, nt); } if let Some(x) = self.over_deref(e) { return self.method(x, name); } fail(nt, "associated function called as a method"); }
                         if self.ltat != 0 { self.lifes_given(f, true); }
                         let mut pt = self.g.tylist[f.params as usize];
                         let gv = if f.np != 0 {
