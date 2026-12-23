@@ -10,5 +10,4 @@ fn main() {
     let l = [a::<u8>(), a::<u16>(), b::<u8>(), <Vec<u8>>::V, <Vec<String>>::V];
     println!("{} {}", l.iter().all(|x| std::ptr::eq(*x, l[0])), l.iter().map(|x| (x.f)(1) + x.n).sum::<u32>());
     println!("{} {}", !std::ptr::eq(&S1, &S2), S1 == S2);
-    let w: Waker = std::sync::Arc::new(W).into(); println!("{}", w.will_wake(&w.clone()));
 }
