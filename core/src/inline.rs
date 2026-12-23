@@ -35,7 +35,7 @@ fn is_ref(t: Ty) -> bool { let m = mods(t); t != NONE && matches!(if m >> 3 != 0
 /// A part of a value may have the type of a reference though it is 0 (`None`): as an integer that is copied.
 fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
-fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x != N_TO && g.needs_drop(res(g, b.ltres, n.ty))) }
+fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
 /// Not of `STORE` and `COPY`: may it write to memory?
 fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
@@ -402,8 +402,9 @@ impl Inl {
             op::ISVAR => {
                 let is = g.is_variant(ty, i.b);
                 let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { return Some(mk(IMM, (is == Is::Always) as u32)) };
-                let inn = matches!(is, Is::In(..)); let t = ut(k); let k = 8 | k & 3;
-                let x = self.load(a, o, t); let v = wrap(v, k);
+                let inn = matches!(is, Is::In(..)); let t = ut(k); let both = k & BOTHW != 0; let k = 8 | k & 3;
+                let mut x = self.load(a, o, t); let v = wrap(v, k);
+                if both { let y = self.load(a, o + 8, t); self.u(x); self.u(y); x = self.put(op::OR, 0, t, x, y); }
                 let (x, op, v) = if n == 1 { (x, if inn { op::EQ } else { op::NE }, v) } else { let y = self.imm(v); self.u(x); (self.put(op::WSUB, 0, t, x, y), if inn { op::LT } else { op::GE }, n as i64) };
                 let y = self.imm(v); self.u(x); Some(self.put(op, 0, t, x, y))
             }
@@ -585,7 +586,7 @@ impl Inl {
         if matches!(g.tys[t as usize], Tk::Closure(c, _) if g.clos[c as usize].lends != 0) { return false; }
         let e = g.enc(t);
         if e.wide { return false; }
-        if e.kind != 0 && e.one == NONE { out.push((off + e.off, 1 << (e.kind & 3), t::U8 + (e.kind & 3) as u32)); }
+        if e.kind != 0 && e.one == NONE { out.push((off + e.off, 1 << (e.kind & 3), t::U8 + (e.kind & 3) as u32)); if e.kind & BOTHW != 0 { out.push((off + e.off + 8, 8, t::U64)); } }
         for (_, i, ty) in g.parts(t, |_| true) {
             let n = out.len();
             if !self.leaves1(ty, off + g.field_off(t, i) as u32, out) { return false; }
