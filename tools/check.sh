@@ -4,11 +4,11 @@
 # all outputs. --leaf: the same on the Linux machine (tools/host.sh) at the same time, with the working tree as it is, and the hashes of both hosts must agree.
 # Nothing runs for FreeBSD here, only its hashes are compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
-unset REMOTE; cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
+unset REMOTE; cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
 for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
 if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
   { ( . tools/host.sh; put_locks; ssh $host "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests $host:src/derust/$dir/ && ssh $host "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
-cd ~/src/derust; r=$PWD; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
+cd ~/src/derust || exit 1; r=$PWD; cd "${1:?}" || exit 1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
 export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=12; "$r/busy" timeout 1500 tools/check.sh "$@"
 R
   ) > $T/leaf 2>&1; echo "exit $?" >> $T/leaf; } & fi # with the braces: without them only the echo was in the background
