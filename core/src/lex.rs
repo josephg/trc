@@ -628,7 +628,10 @@ fn odd_tok(c: u8, st: usize) -> Result<u32, LexErr> { Ok(match c { b'$' => odd::
 #[cold]
 fn prefix(src: &[u8], begin: usize, q: usize) -> Option<usize> {
     let n = src[begin..q].iter().rev().take_while(|c| CLASS[**c as usize] & 1 != 0).count();
-    let raw = q - n > begin + 1 && src[q - n - 2..].starts_with(b"r#") && (q - n < begin + 3 || CLASS[src[q - n - 3] as usize] & 1 == 0);
+    let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0);
+    // Of a name with others than ASCII letters this may be the end only.
+    let all = q - src[begin..q].iter().rev().take_while(|c| **c > 127 || CLASS[**c as usize] & 1 != 0).count();
+    let raw = raw(q - n) || all < q - n && raw(all) && all + unicode::more(&src[all..]) == q;
     (n != 0 && !raw && src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
 }
 const PREFIX: &str = "unknown literal prefix"; pub const SUFFIX: &str = "suffixes on string, byte and char literals are invalid"; const NOEND: &str = "unterminated string"; const CR: &str = "bare CR not allowed in this literal"; const NONASCII: &str = "non-ASCII character in byte literal";
