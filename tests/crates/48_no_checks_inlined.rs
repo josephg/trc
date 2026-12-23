@@ -1,4 +1,5 @@
 // A crate decides which checks its fns have; for those for overflow in generic and inline ones, the crate that uses them has to agree.
+// Expected is what rustc prints without -O (not for --bless): with it rustc also takes the checks out of small fns that it inlines.
 //@ with.rs: ; -O -C debug-assertions=on
 pub fn plain(a: u8, b: u8) -> u8 { a + b }
 #[inline] pub fn inl(a: u8, b: u8) -> u8 { a + b }
@@ -27,7 +28,7 @@ pub struct S(pub u8); impl S { pub fn add(&self, b: u8) -> u8 { self.0 + b } } i
 #[macro_export] macro_rules! mac { ($a:expr, $b:expr) => { $a + $b } }
 pub fn da<T>(_: T, x: bool) -> bool { debug_assert!(x); cfg!(debug_assertions) }
 pub fn get<T: Copy>(p: *const T) -> T { unsafe { *p } }
-//@ half.rs: ; -O -C overflow-checks=off
+//@ half.rs: ; -O -C debug-assertions=on -C overflow-checks=off
 pub fn plain(a: u8, b: u8) -> u8 { a + b }
 #[inline] pub fn inl(a: u8, b: u8) -> u8 { a + b }
 #[inline(never)] #[doc(hidden)] pub fn not_inl(a: u8, b: u8) -> u8 { a * b }
@@ -49,13 +50,13 @@ use std::hint::black_box as b;
     one(|| $d::mac!(b(200u8), b(100))), one(|| $d::da(1, b(false)) as u8), one(|| b(200u8) + b(100))].iter().collect::<String>(), $d::da(1, true)); } }
 #[cfg(panic = "unwind")] fn all() { std::panic::set_hook(Box::new(|_| {})); all!(with); all!(without); all!(half); }
 // What is expected.
-#[cfg(not(panic = "unwind"))] fn all() { println!("P-P----P-PP-P- true\n-------------- false\n-------------- false"); }
+#[cfg(not(panic = "unwind"))] fn all() { println!("P-P----P-PP-P- true\n-------------- false\n------------P- true"); }
 fn main() {
     all();
     let a = b([1u32; 3]); println!("{}", without::get(unsafe { (a.as_ptr() as *const u8).add(1) } as *const u16));
 }
 //@ expected
---P---------P- true
+P-P----P-PP-P- true
 -------------- false
 ------------P- true
 0
