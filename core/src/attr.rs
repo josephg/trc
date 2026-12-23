@@ -610,7 +610,9 @@ impl G {
     pub fn exported(&self) -> Vec<u32> {
         if self.target.arch != crate::target::Arch::Wasm32 && !*self.has_static { return vec![]; }
         let rt = |f: u32| f < self.base.fns && self.in_core(self.fns[f as usize].module) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
-        self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
+        // `#[rustc_std_internal_symbol]` of the real std is for the program itself.
+        let own = |x: &(u32, u32)| x.0 < self.base.fns && self.linked(self.fns[x.0 as usize].name, x.1).starts_with("__r");
+        self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0) && !own(x)).map(|x| x.0).collect()
     }
     /// Fns and statics of other crates with a name for the linker.
     pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }

@@ -487,7 +487,7 @@ impl Fx<'_> {
     }
     /// Does the target have an instruction for this one of LLVM's?
     #[cold]
-    pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.llvm_name(fun).is_some_and(|n| match self.g.target.arch { crate::target::Arch::Arm64 => crate::neon::knows(n), crate::target::Arch::X64 => crate::sse::knows(n), _ => false }) }
+    pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.llvm_name(fun).is_some_and(|n| match self.g.target.arch { crate::target::Arch::Arm64 => crate::neon::knows(n), crate::target::Arch::X64 => crate::sse::knows(n), crate::target::Arch::Wasm32 => crate::v128::knows(n) }) }
     /// The vector instructions of x86-64 that this fn may use: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, and 8 more with FMA.
     pub(super) fn level(&self) -> u32 { if self.g.target.arch == crate::target::Arch::X64 { self.g.level(self.cur) << LEVEL } else { 0 } }
     /// The call of an intrinsic that we do not have: in the real core that is an error only for a program that comes there.
