@@ -216,7 +216,7 @@ pub struct Konst { pub name: u32, pub module: u32, pub self_ty: Ty, pub tok: u32
     pub import: u32 /* 0, or it is declared in an `extern` block: as in `Func`, or `attr::EXT` */ }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone, Copy)]
-pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub holds: u8, pub val: i64, pub obj: u32 }
+pub struct KInst { pub c: u32, pub args: Ty, pub scalar: bool, pub over: bool /* promoted, but an operator overflows: its place panics */, pub holds: u8, pub val: i64, pub obj: u32 }
 #[derive(Clone, Copy)]
 pub struct Alias { pub module: u32, pub tok: u32, pub ty: Ty /* over its parameters */, pub state: u8, pub gt: u32 /* token of `<`, or 0 */, pub lt: u32, pub np: u32 }
 /// One name in the path of a `use`, after step `up` (+ 1; 0: it is the first). Imports in braces share the path before them.
