@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""litfuzz.py COMPILER [-n PROGRAMS] [-s SEED]
+"""litfuzz.py COMPILER [-n PROGRAMS] [-s SEED] [-j JOBS]
 Float literals, 2000 in each program: random ones, and those exactly between two floats or a digit beside that, in all forms. The bits must be the
 ones that rustc gives; `COMPILER` must make programs for this machine."""
 import argparse, os, random, struct, subprocess, sys, tempfile
@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, getcontext
 getcontext().prec = 1200
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('cc'); ap.add_argument('-n', type=int, default=20); ap.add_argument('-s', type=int, default=1); a = ap.parse_args()
+ap.add_argument('cc'); ap.add_argument('-n', type=int, default=20); ap.add_argument('-s', type=int, default=1); ap.add_argument('-j', type=int, default=4); a = ap.parse_args()
 def of(b, w): return struct.unpack('<d', struct.pack('<Q', b))[0] if w == 64 else struct.unpack('<f', struct.pack('<I', b))[0]
 def form(r, neg, digits, exp):
     """digits * 10^exp"""
@@ -49,6 +49,6 @@ def one(seed):
     for u, v, t in zip(x, y, s):
         if u != v: return f'seed {seed}: {t}: {v}, should be {u}'
     return None if len(x) == len(y) == 2000 else f'seed {seed}: {len(x)} and {len(y)} lines'
-with ThreadPoolExecutor(4) as ex: bad = [x for x in ex.map(one, range(a.s, a.s + a.n)) if x]
+with ThreadPoolExecutor(a.j) as ex: bad = [x for x in ex.map(one, range(a.s, a.s + a.n)) if x]
 for x in bad[:10]: print(x)
 print(f'{2000 * (a.n - len(bad))} literals ok, {len(bad)} programs bad (in {D})' if bad else f'{2000 * a.n} literals ok'); sys.exit(bool(bad))

@@ -20,13 +20,19 @@ impl Mem {
     }
 }
 
+/// Is the layout of `t` known while bodies are still checked? Not if there is a closure in it, which may hold an opaque type, or an opaque type itself.
+fn sure(g: &G, t: Ty) -> bool {
+    if mods(t) != 0 { return true; }
+    match g.tys[t as usize] { Tk::Prim | Tk::FnDef(..) | Tk::FnPtr(..) => true, Tk::Array(e, _) => sure(g, e), Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) => g.parts(t, |t| !sure(g, t)).is_empty(), _ => false }
+}
+
 /// Reads instructions `x.a..x.b`: the data of the literal, if there is nothing else in them.
 fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
     let (lt, pw) = (&b.ltres[..], g.pw as usize);
     // The literal itself is the first; the others are locals made for parts of it.
     let mut mems: Vec<(Ref, Mem)> = vec![(x.to, Mem::new(size))];
     let mut at: Vec<(usize, u32)> = vec![(usize::MAX, 0); (x.b - x.a) as usize];
-    let known = |t: Ty| { let t = res(g, lt, t); (t & LOCAL == 0 && !g.hasp(t)).then_some(t) };
+    let known = |t: Ty| { let t = res(g, lt, t); (t & LOCAL == 0 && !g.hasp(t) && sure(g, t)).then_some(t) };
     for n in x.a..x.b {
         let i = b.insts[n as usize];
         // The place that `r` + `o` is.
@@ -89,7 +95,7 @@ pub fn arrays(g: &G, b: &mut Body) {
         let i = b.insts[x.a as usize];
         if i.op == op::NOP { continue; }
         let t = res(g, &b.ltres, x.ty);
-        if t & LOCAL != 0 || g.hasp(t) { continue; }
+        if t & LOCAL != 0 || g.hasp(t) || !sure(g, t) { continue; }
         let lay = g.layout(t);
         let Some(m) = data(g, b, x, lay.size as usize) else { continue };
         let o = g.obj(Obj { unset: vec![], bytes: m.bytes, relocs: m.relocs, align: lay.align as u32, cst: true, own: NONE, var: false });
