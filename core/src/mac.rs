@@ -1041,7 +1041,8 @@ impl<'g> X<'g> {
         while g.tok(q) & 63 == k::NTO { q += 1; }
         let Some(sym) = g.new_name(s) else { fail(q, "invalid format string") };
         self.begin(q, GLOBAL, 0, &[0]);
-        self.push(tok(if sym < NKW { k::KW } else { k::IDENT }, sym), if q < X0 { q } else { g.sidew(q) });
+        // `{in}` is `r#in`.
+        self.push(tok(if matches!(sym, s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::UNDERSCORE) { k::KW } else { k::IDENT }, sym), if q < X0 { q } else { g.sidew(q) });
         self.done(1)
     }
 

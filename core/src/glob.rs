@@ -230,7 +230,7 @@ pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type (+ 1) of the trait, or 0.
-#[derive(Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
@@ -1510,8 +1510,8 @@ impl G {
                 }
                 c = im.next;
             }
-            // For fn pointers core has one of `Unpin`, for `fn(*const T)`.
-            if any && !matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) || r != 0 { return r; }
+            // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
+            if any && !(mods(t) == 0 && match self.tys[t as usize] { Tk::FnPtr(_) => true, Tk::App(a, ..) => a == self.lang[La::PATTERN as usize], _ => false }) || r != 0 { return r; }
         }
         let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen)); if r == 0 { break; } } r };
         if mods(t) != 0 { return all(&[self.deref(t).1]); }

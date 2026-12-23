@@ -1174,8 +1174,8 @@ impl<'g> Fx<'g> {
             Pick::Env(i) => {
                 if !self.spec { let b = self.env[i].args; self.unify(b, ta); a = self.norm(a, false); }
                 if own.is_some() && a & LOCAL != 0 && self.norm(ta, false) & LOCAL == 0 && !self.env.iter().any(|b| b.tr == BIND | it && self.same(self.pair(b.args).0, a) != 0) { Some(self.rigid(it, a)) }
-                else if a & LOCAL != 0 { self.env.iter().find_map(|b| if b.tr == BIND | it { let (x, t) = self.pair(b.args); (self.same(x, a) == 2).then_some(t) } else { None }) } else {
-                    let hit = self.env.iter().find_map(|b| if b.tr == BIND | it { let (x, t) = self.pair(b.args); (x == a || x & LOCAL != 0 && self.same(x, a) == 2).then_some(t) } else { None });
+                else if a & LOCAL != 0 { self.bound_to(it, |s, x| s.same(x, a) == 2) } else {
+                    let hit = self.bound_to(it, |s, x| x == a || x & LOCAL != 0 && s.same(x, a) == 2);
                     Some(hit.unwrap_or_else(|| self.opaque(it, a)))
                 }
             }
@@ -1210,6 +1210,19 @@ impl<'g> Fx<'g> {
             }
         };
         self.projd -= 1;
+        r
+    }
+    /// What bounds in scope say that associated type `it` is. Those that are written go before what a trait says of its associated types.
+    #[inline]
+    fn bound_to(&self, it: u32, f: impl Fn(&Self, Ty) -> bool) -> Option<Ty> {
+        let mut r = None;
+        for (i, b) in self.env.iter().enumerate() {
+            if b.tr != BIND | it { continue; }
+            let (x, t) = self.pair(b.args);
+            if r.is_some() && self.saids.binary_search(&(i as u32)).is_ok() || !f(self, x) { continue; }
+            if !self.saids.binary_search(&(i as u32)).is_ok() { return Some(t); }
+            r = Some(t);
+        }
         r
     }
     /// `G::innate_type` for associated type `it` of a type that is not known all through. `None`: not yet.
@@ -2131,6 +2144,21 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.inst(a, x), self.inst(b, y));
         self.unify(a, b)
     }
+    /// Do the bounds of the impl that `x` is of allow type `ty`, as far as that is known?
+    #[cold]
+    #[inline(never)]
+    fn rules(&mut self, x: Def, ty: Ty) -> bool {
+        if ty == NONE { return true; }
+        let (g, gv) = (self.g, self.ltl.len());
+        let (st, b0, nb) = if dk(x) == d::FN { let f = &g.fns[di(x)]; (f.self_ty, f.b0, f.nib as u32) } else { let c = &g.consts[di(x)]; (c.self_ty, c.b0, c.nb) };
+        self.ltl.resize(gv + t::NPARAM as usize, NONE);
+        let old = self.mrlx.replace(u64::MAX);
+        self.mat(st, ty, gv as u32);
+        self.mrlx = old;
+        let l: Vec<Bound> = g.bounds.slice(b0 as usize, nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| Bound { tr: b.tr, args: self.inst(b.args, gv as u32) }).collect();
+        self.ltl.truncate(gv);
+        l.iter().all(|b| b.args & LOCAL != 0 || g.follows(b.tr, b.args, &self.env, 0))
+    }
     /// The one candidate in list `x` that is defined for type `ty` (`NONE`: not known).
     #[cold]
     fn pick(&mut self, x: Def, ty: Ty, tk: u32) -> Def {
@@ -2147,7 +2175,7 @@ impl<'g> Fx<'g> {
             let ok = ty == NONE || self.mat(st, ty, gv) != 0;
             self.mrlx = old;
             self.ltl.truncate(gv as usize);
-            if ok { if !self.usable(def) { hid = def; } else { if r != 0 { fail(tk, "multiple applicable items in scope"); } r = def; } }
+            if ok { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
             c = next;
         }
         if r != 0 { r } else { hid }
@@ -2964,8 +2992,23 @@ impl<'g> Fx<'g> {
     /// `e as T` where `T` has a `_`: what is around it says more, if the cast is all there is, or else `e` does.
     #[cold]
     fn open_cast(&mut self, e: E, ty: Ty, want: Ty, min: u8) -> E {
-        if !self.is_var(ty) { return self.cast(e, ty); }
-        if want != NONE && !self.is_var(want) && (self.t() >= 64 || PREC[self.t() as usize] < min.max(1)) { self.hinted += 1; self.unify(ty, want); return self.cast(e, ty); }
+        let alone = self.t() != kw(s::AS) && (self.t() >= 64 || PREC[self.t() as usize] < min.max(1));
+        if !self.is_var(ty) {
+            // `*const _`
+            if mods(ty) != 0 {
+                let (k, i) = self.der(ty);
+                if self.is_var(i) {
+                    let w = if want == NONE { NONE } else { self.sh(want) };
+                    if w != NONE && mods(w) != 0 && k >= CPTR && self.der(w).0 == k && !self.is_var(self.der(w).1) && !self.is_open_ptr(w) && alone { self.hinted += 1; self.unify(ty, w); }
+                    // `null() as *const _`: perhaps nothing else tells what the first pointer is to, and it does not matter.
+                    let f = self.sh(e.ty());
+                    if mods(f) != 0 { let (j, f) = self.der(f); if j >= CPTR && self.is_var(f) { self.divs.push(f); } }
+                }
+            }
+            return self.cast(e, ty);
+        }
+        let want = if want != NONE && self.is_var(want) { match self.hint(want, 0) { NONE => want, w => w } } else { want };
+        if want != NONE && !self.is_var(want) && alone { self.hinted += 1; self.unify(ty, want); return self.cast(e, ty); }
         let mut from = self.sh(e.ty());
         // A literal: nothing else can tell its type.
         if let (S(r), true) = (e.v(), from & LOCAL != 0 && matches!(self.lk_any(from), Lt::IntVar)) { if self.b.cval(r).is_some_and(|v| v as i32 as i64 == v) { self.unify(from, t::I32); from = t::I32; } }
@@ -3100,7 +3143,7 @@ impl<'g> Fx<'g> {
     fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
         loop {
             let t = self.t();
-            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB) { self.err("`<` after a cast is parsed as generics"); } continue; }
+            if t == kw(s::AS) { self.p += 1; let ty = self.ty(); l = if ty & LOCAL != 0 { self.open_cast(l, ty, want, min) } else { self.cast(l, ty) }; if matches!(self.t(), k::LT | k::SHL) && !matches!(self.g.tok(self.p - 1) & 63, k::RP | k::RB | k::NTC) { self.err("`<` after a cast is parsed as generics"); } continue; }
             if t >= 64 { return l; }
             let pr = PREC[t as usize];
             if pr < min || pr == 0 { return l; }
@@ -3715,7 +3758,8 @@ impl<'g> Fx<'g> {
             self.hinted += 1; self.unify(r, w);
             return;
         }
-        if hint { self.hints.push((r, w)); }
+        // Only what a closure gives may tell it: that counts for a cast to `_` there.
+        if hint || fun.nb != 0 { self.hints.push((r, w)); }
     }
     /// What is expected of an argument for a parameter of open type `pt`: found behind `h` in `hints`.
     #[inline]
@@ -4178,6 +4222,9 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && !(self.g.own(self.p) && self.g.in_lib(self.module)) && crate::collect::is_unstable(self.g, f as u32, self.p) }
+    /// An unstable fn `x` of the library, where a trait may have an item of that name: that one goes first.
+    #[inline]
+    fn yields_to(&self, x: Def, name: u32) -> bool { dk(x) == d::FN && di(x) < self.g.base.fns as usize && self.g.tsym.raw_get(name) != 0 && self.unstable(di(x)) }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
@@ -4296,10 +4343,13 @@ impl<'g> Fx<'g> {
             return self.path_in(start);
         }
         if !self.psc.is_empty() { if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym) { let ty = x.1; return self.tyrel(ty, sym == s::SELFTY); } }
-        if sym == s::SELFTY && self.self_ty != NONE && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3) || mods(self.self_ty) != 0 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return self.tyrel(self.self_ty, true); }
+        if sym == s::SELFTY && self.self_ty != NONE && (self.own != NONE && self.peek(2) == k::PATH && !self.at_lt(3) || self.peek(2) & 63 == k::LC && self.lit_of_assoc() || mods(self.self_ty) != 0 || !matches!(self.g.tys[self.self_ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..))) { return self.tyrel(self.self_ty, true); }
         let cur = if sym == s::SELFTY { let t = self.self_ty; self.tdef(t) } else { self.first(self.module, sym, 0) };
         self.segments(start, sym, cur)
     }
+    /// Is `Self::X {`, with the cursor behind `Self`, about an associated type?
+    #[cold]
+    fn lit_of_assoc(&mut self) -> bool { self.own != NONE && !self.nostruct && { let t = self.tdef(self.self_ty); self.assoc(t, self.peek(1) >> 6) == 0 } }
     /// `::x..`: the name of a crate.
     #[cold]
     fn crate_path(&mut self, start: u32) -> P {
@@ -4347,12 +4397,14 @@ impl<'g> Fx<'g> {
             if self.t() != k::PATH {
                 if dk(cur) == d::TYPE { let ty = di(cur) as u32; if ty < t::NPRIM { if is_int(ty) && (t >> 6 == s::MIN || t >> 6 == s::MAX) { return P::MinMax(ty, t >> 6 == s::MAX); } if self.has_builtin(ty, t >> 6) { return P::Method(ty, t >> 6); } } let mut r = self.g.names.get(TYOWN | ty, t >> 6).val; if self.g.unseen.name && r != 0 && ty < t::NPRIM && self.unseen(ty, t >> 6) { r = 0; } if dk(r) == d::CANDS { r = self.pick(r, self.pty, self.p - 1); } else if self.pty != NONE && r != 0 && !self.of_pty(r) { r = 0; }
                     let hid = r != 0 && !self.usable(r);
-                    if hid { r = 0; }
+                    let old = if r != 0 && !hid && self.yields_to(r, t >> 6) { r } else { 0 };
+                    if hid || old != 0 { r = 0; }
                     if r == 0 && self.g.tsym.raw_get(t >> 6) != 0 {
                         if self.pty == NONE { self.pty = match self.adt_of(ty) { Some(a) if self.g.adts[a as usize].np != 0 => { let n = self.g.adts[a as usize].np; let s = self.fresh(n); self.newlt(Lt::App(a, s, n)) } _ => ty }; }
                         r = self.trait_item(self.pty, t >> 6, self.p - 1);
                     }
                     if hid && r == 0 { self.private(t >> 6, self.p - 1); }
+                    if r == 0 { r = old; }
                     return P::Def(0, r); }
                 // `use std::f64;`: what the module does not have the type may have.
                 if dk(cur) == d::MOD && self.p == start + 3 && prim(sym) != 0 && (0..2).all(|ns| self.g.lookup(di(cur) as u32, t >> 6, ns) == 0) { self.p = start + 1; return self.segments(start, sym, prim(sym)); }
@@ -4403,8 +4455,10 @@ impl<'g> Fx<'g> {
         let mut r = match self.adt_of(ty) { Some(a) if mods(ty) == 0 => self.assoc(self.g.adts[a as usize].ty, sym), _ if self.on() => match self.own_prim(ty, sym) { NONE => 0, o => self.assoc(o, sym) }, _ => 0 };
         if dk(r) == d::CANDS { r = self.pick(r, ty, tk); }
         let hid = r != 0 && !self.usable(r);
-        if r == 0 || hid { r = self.trait_item(ty, sym, tk); }
+        let old = if r != 0 && !hid && self.yields_to(r, sym) { r } else { 0 };
+        if r == 0 || hid || old != 0 { r = self.trait_item(ty, sym, tk); }
         if hid && r == 0 { self.private(sym, tk); }
+        if r == 0 { r = old; }
         // `T::A { x: 1 }`; `<T>::A {..}` is not stable.
         if r == 0 && self.t() & 63 == k::LC && self.targs.is_empty() && self.g.tok(tk - 2) != k::GT { let t = self.assoc_ty(ty, sym, kwself, tk); if let Some(d) = self.nominal(t) { return P::Def(d, 0); } }
         P::Def(0, r)
@@ -4474,7 +4528,6 @@ impl<'g> Fx<'g> {
     /// The arguments (a tuple type) and the type of const `c`, which has type parameters around it, named through `own`.
     fn const_args(&mut self, c: usize, own: Ty, tk: u32) -> (Ty, Ty) {
         let g = self.g;
-        if *g.ready == 0 { fail(tk, "unsupported: associated const in the header of an impl"); }
         crate::ceval::need(g, c);
         let k = g.consts[c];
         let gv = self.fresh(k.np);
@@ -4961,7 +5014,7 @@ impl<'g> Fx<'g> {
         let (s0, ext) = (self.due(), self.d.ext);
         if self.d.under && self.has_comma(self.p, end) { self.d.under = false; }
         let mut first = None;
-        let tup = if w == NONE || self.is_var(w) { let c = if self.has_clo() { want } else { NONE }; /* it is not known yet where in a tuple it goes */ let d = if dst.p != NOREF && self.has_comma(self.p, end) { ND } else { dst }; let e = self.expr(c, d); let more = self.p != end; first = Some(e); more } else { args || matches!(self.lk_any(w), Lt::Tuple(..)) && self.has_comma(self.p, end) };
+        let tup = if w == NONE || self.is_var(w) { let c = if self.has_clo() && !self.has_comma(self.p, end) { want } else { NONE }; /* it is not known yet where in a tuple it goes */ let d = if dst.p != NOREF && self.has_comma(self.p, end) { ND } else { dst }; let e = self.expr(c, d); let more = self.p != end; first = Some(e); more } else { args || matches!(self.lk_any(w), Lt::Tuple(..)) && self.has_comma(self.p, end) };
         let r = if !tup { match first { Some(e) => e, None => self.expr(want, dst) } } else {
             let known = w != NONE && w & LOCAL == 0 && self.conc(w) && mods(w) == 0 && matches!(self.g.tys[w as usize], Tk::Tuple(..));
             // Without a layout yet (parameters, inference variables) elements still coerce.

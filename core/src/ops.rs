@@ -42,7 +42,14 @@ impl<'g> Fx<'g> {
         let r = self.operand(tr, self.sh(l.ty()), r);
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        self.call_tr(tr, 0, &[a, b], base, ND, NONE)
+        let e = self.call_tr(tr, 0, &[a, b], base, ND, NONE);
+        // `x << 1` with impls for several integers: the literal will be an `i32`. What is done with the result needs its type now.
+        if self.is_var(e.ty()) && !self.is_var(a) && self.g.tok(self.p - 1) & 63 == k::INT && matches!(r.v(), S(_)) && b & LOCAL != 0 && matches!(self.lk_any(b), Lt::IntVar) {
+            let l = self.tuple(&[a, t::I32]);
+            self.fuel = FUEL;
+            if self.may(tr, l, 0) { self.unify(b, t::I32); self.poll(true); }
+        }
+        e
     }
     /// The right operand (or index) `r` of an operator with trait `tr` on `l`: if only one impl or bound is for `l`, it is coerced to what that takes.
     fn operand(&mut self, tr: u32, l: Ty, r: E) -> E {

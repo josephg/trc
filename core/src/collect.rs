@@ -745,7 +745,8 @@ impl<'g> Collect<'g> {
         self.p = a + 1;
         while self.p < end {
             let q = self.p;
-            if self.t() & 63 == k::LC && matches!(self.g.tok(q - 1) & 63, k::SEMI | k::EQ | k::LT | k::COMMA) { self.skip_group(); self.body(q, 0); } else { self.p += 1; }
+            // `where T: X, {` is no argument.
+            if self.t() & 63 == k::LC && match self.g.tok(q - 1) & 63 { k::SEMI | k::EQ | k::LT => true, k::COMMA => matches!(self.g.tok(q + (self.t() >> 6) + 1) & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ), _ => false } { self.skip_group(); self.body(q, 0); } else { self.p += 1; }
         }
         self.p = end;
     }
