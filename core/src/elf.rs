@@ -1,6 +1,6 @@
 //! Direct ELF executable writer (x86-64 Linux, dynamically linked with glibc, and x86-64 FreeBSD). No linker, and nothing of the target is
 //! needed here: symbols are looked up by name and version when the program starts. What differs between the two is in `Os` and behind `bsd`.
-use crate::{cg::*, glob::*, link::*, par::par, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x1000;
@@ -39,6 +39,17 @@ const PARTS: [Part; 11] = {
         ("stat", "__xstat", STAT), ("lstat", "__lxstat", STAT), ("fstat", "__fxstat", STAT), ("stat64", "__xstat64", STAT), ("lstat64", "__lxstat64", STAT), ("fstat64", "__fxstat64", STAT),
         ("fstatat", "__fxstatat", AT), ("fstatat64", "__fxstatat64", AT)]
 };
+/// `DT_SONAME` of a library, or nothing if it has none.
+fn soname(b: &[u8]) -> Option<String> {
+    let n = |at: usize| Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().unwrap()) as usize);
+    if b.get(..6)? != b"\x7fELF\x02\x01" || b.get(18..20)? != [62, 0] { return None; }
+    let ph: Vec<(usize, usize, usize, usize)> = (0..n(56)? & 0xffff).map(|i| { let p = n(32)? + i * 56; Some((n(p)? & 0xffff_ffff, n(p + 8)?, n(p + 16)?, n(p + 32)?)) }).collect::<Option<_>>()?;
+    let d = ph.iter().find(|p| p.0 == 2)?;
+    let tag = |t: usize| (0..d.3 / 16).find_map(|i| { let at = d.1 + i * 16; if n(at)? == t { n(at + 8) } else { None } });
+    let Some(s) = tag(14) else { return Some(String::new()) };
+    let at = tag(5)?; let l = ph.iter().find(|p| p.0 == 1 && (p.2..p.2 + p.3).contains(&at))?;
+    Some(String::from_utf8_lossy(b.get(at - l.2 + l.1 + s..)?.split(|c| *c == 0).next()?).into())
+}
 fn hash(s: &str) -> u32 { let mut h = 0u32; for c in s.bytes() { h = (h << 4).wrapping_add(c as u32); let g = h & 0xf000_0000; h = (h ^ g >> 24) & !g; } h }
 
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
@@ -51,6 +62,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut names);
+    let (libs, archives) = natives(g, &soname);
+    let mut c = Objects::load(g, &archives, &mut names, &|n| version(os.libs, n).is_some());
     let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
     let vars: Vec<usize> = os.vars.iter().map(|n| import(n)).collect();
     let start = import(os.start);
@@ -64,10 +77,12 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let known: Vec<_> = names.iter_mut().map(|n| match n.split_once('@') { None => version(os.libs, n), Some((a, v)) => { *n = a; Some((version(os.libs, a).map_or(os.libc, |x| x.0), v.trim_start_matches('@'))) } }).collect();
     for pass in [false, true] { for (f, _) in known.iter().flatten() { if (*f == os.libc) == pass && files.iter().all(|x| x.0 != *f) { files.push((f, vec![])); } } }
     for k in &known { vers.push(k.map(|(f, v)| { let i = files.iter().position(|x| x.0 == f).unwrap(); let l = &mut files[i].1; (i, l.iter().position(|x| *x == v).unwrap_or_else(|| { l.push(v); l.len() - 1 })) })); }
-    let ndyn = 12 + files.len() + bsd as usize;
+    let ndyn = 12 + files.len() + bsd as usize + libs.len();
     // After the code: a stub per import, for those whose address is taken; the panic routine; the entry point; `parts`.
     let (panic, entry) = (n * 6, n * 6 + 16);
-    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24, dhead: n * 8 + ndyn * 16 + vars.len() * 8, page: PAGE });
+    let mut p = place(g, o, &fnobjs, fnpos, Shape { hdr: crate::macho::HDR, stub: 6, extra: entry + 48 + parts.len() * 24 + if c.text == 0 { 0 } else { c.align + c.text }, dhead: a(n * 8 + ndyn * 16 + vars.len() * 8, c.align) + c.data, page: PAGE });
+    if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
+    (c.tb, c.db) = (a(p.extra + entry + 48 + parts.len() * 24, c.align), p.text + a(n * 8 + ndyn * 16 + vars.len() * 8, c.align));
     for &(o, i) in &cells { p.oaddr[o] = (p.text + i * 8) as u64; }
     let (batches, bases, got) = (&p.batches[..], &p.bases[..], p.text);
     let own = |i: usize| vars.iter().position(|v| *v == i).map(|k| (got + n * 8 + ndyn * 16 + k * 8) as u64);
@@ -89,6 +104,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut versym: Vec<u8> = vec![0, 0];
     for v in &vers { versym.extend((v.map_or(1, |(f, i)| first[f] + i) as u16).to_le_bytes()); }
     let (mut need, mut dynamic): (Vec<u8>, Vec<u64>) = (vec![], vec![]);
+    for l in &libs { dynamic.extend([1, str(l.as_bytes(), &mut strs) as u64]); }
     for (i, (f, vs)) in files.iter().enumerate() {
         let (f, last) = (str(f.as_bytes(), &mut strs), i + 1 == files.len());
         dynamic.extend([1, f as u64]);
@@ -96,11 +112,16 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
         for (j, v) in vs.iter().enumerate() { need.extend(hash(v).to_le_bytes()); need.extend([0, 0]); need.extend(((first[i] + j) as u16).to_le_bytes()); for v in [str(v.as_bytes(), &mut strs), if j + 1 < vs.len() { 16 } else { 0 }] { need.extend((v as u32).to_le_bytes()); } }
     }
     let mut rela: Vec<u64> = vec![];
+    let ours = |f: u32| owned(g, f, fnpos, &code, &p.oaddr);
+    let place = |l: &Spot| match l { Spot::Sec(s, o) => c.at(*s, *o) as u64, Spot::Own(f) => ours(*f) as u64, Spot::Zero => 0 };
+    // What the loader does for the pointer at `at` to import `i`.
+    let bind = |at: u64, i: usize, add: u64| match c.local.get(&i) { Some(Spot::Zero) => [at, 0, 0], Some(l) => [at, 8, place(l) + add], None => [at, (i as u64 + 1) << 32 | 1, add] };
     let part = entry + 48; // `k`-th of `parts`: at `part + k * 24`
-    for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
+    for i in 0..n { let at = (got + i * 8) as u64; rela.extend(match parts.iter().position(|p| p.0 == i) { Some(k) => [at, 8, (part + k * 24) as u64], None if c.local.contains_key(&i) => bind(at, i, 0), None => [at, (i as u64 + 1) << 32 | 6, 0] }); }
+    for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as u64; rela.extend(match &r.to { To::Import(i) => bind(at, *i, r.add as u64), To::At(Spot::Zero) => [at, 0, 0], To::At(l) => [at, 8, (place(l) as i64 + r.add) as u64] }); }
     let mut slots: Vec<(usize, u64)> = vec![];
     for i in 0..g.objs.len() { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
-        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend([p.oaddr[i] + o as u64, (c.1 as u64 + 1) << 32 | 1, add as u64]); continue; }
+        if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
         slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize] + add as u64)); } } }
     slots.sort_unstable();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
@@ -157,6 +178,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     put(entry, &[0x31, 0xed, 0x49, 0x89, 0xd1, 0x5e, 0x48, 0x89, 0xe2, 0x48, 0x83, 0xe4, 0xf0, 0x50, 0x54, 0x45, 0x31, 0xc0, 0x31, 0xc9, 0x48, 0x8d, 0x3d]);
     rel(entry + 23, code(*g.main)); put(entry + 27, &[0xff, 0x15]); rel(entry + 29, got + start * 8); put(entry + 33, &[0xf4]);
     }
+    c.put(img.0, &ours, &|i| (stubs + i * 6) as i64, &|i| (got + i * 8) as i64);
     for i in 0..g.objs.len() { if p.oaddr[i] != 0 && p.oaddr[i] < p.dend as u64 { put(p.oaddr[i] as usize, &ob(i).bytes); } }
     let m = maddr as u64;
     // After the files: STRTAB, SYMTAB, STRSZ, SYMENT, RELA, RELASZ, RELAENT, FLAGS_1 (PIE), VERSYM, VERNEED, VERNEEDNUM, NULL

@@ -633,7 +633,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
-        let (mut code, mut ptr, mut more, mut cres, mut c) = (NONE, (NOREF, 0), 0, None, false);
+        let (mut code, mut ptr, mut more, mut cres, mut c, mut virt) = (NONE, (NOREF, 0), 0, None, false, (NOREF, 0, 0));
         let rt = if typed { res(g, b.ltres, ins.ty) } else { 0 };
         if typed {
             self.fl.clear();
@@ -644,14 +644,24 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, KPTR)); self.fl.push((a, 8, KPTR)); } else { let k = g.layout(t).kind; if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
             }
             if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
-            else if b.extra[x] & CCALL != 0 { self.csig = Some(crate::cabi::callee(g, b, ins.a)); }
+            else if b.extra[x] & CCALL != 0 {
+                let mut s = crate::cabi::callee(g, b, ins.a);
+                let t = if ins.a & GENF != 0 { self.gcallee(g, b, ins.a) } else { 0 };
+                if t & !(SLOT | AGGR) == RVIRT {
+                    // The method that is called has a thin pointer there, or a struct of one, which is the same.
+                    s.0[0] = t::USIZE;
+                    let a = self.fl[0].0;
+                    if t & AGGR == 0 { virt = self.fl.remove(1); } else { self.fl[0].2 = KPTR; virt = (a, 8, KPTR); if rk(a) == TMP && self.uses[ri(a)] != 255 { self.uses[ri(a)] += 1; } }
+                }
+                self.csig = Some(s);
+            }
             if self.csig.is_some() { let s = self.csig.take().unwrap(); cres = self.c_args(g, b, &s, &mut sret); c = true; }
             n = self.fl.len();
         }
-        let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
-        let mut virt = (NOREF, 0, 0);
-        let held = target & !SLOT == RVIRT | AGGR;
-        if target & !(SLOT | AGGR) == RVIRT && !held {
+        let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { self.gcallee(g, b, ins.a) };
+        let held = target & !SLOT == RVIRT | AGGR && virt.0 == NOREF;
+        if virt.0 != NOREF { ptr.0 = virt.0; }
+        else if target & !(SLOT | AGGR) == RVIRT && !held {
             // The receiver arrives as an address. The other word of it says where the vtable is.
             if !typed { self.fl.clear(); for j in 0..n { self.fl.push((b.extra[x + 2 + j], 0, 0)); } }
             virt = self.fl.remove(1);
@@ -718,6 +728,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
             _ => fail(0, format!("`{}` cannot be called", g.tyname(t))),
         }
     }
+    /// What call target `c` of a body, one with `GENF`, stands for.
+    pub fn gcallee(&mut self, g: &G, b: &Ir, c: u32) -> u32 { let (f, s, n) = b.gcalls[(c & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) }
     /// Relocation target for generic fn `f` applied to the tuple `t`.
     pub fn callee(&mut self, g: &G, f: u32, t: Ty) -> u32 {
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 1023;
