@@ -1133,3 +1133,66 @@ about 3 ms are the parts of `fmt` that each program compiles once (floats above 
 What is left is flat: many small fns of core that are not inlined.
 
 **The image of core** differed from one time to the next, by padding in one kind of record (`Niche`, `Lx`) and by the order of threads. Now one thread makes it, in 40 to 50 ms once per installation, and the padding is a field. Two compilers that make it at the same time: the first file stays (`tests/first.sh`).
+
+## 42. Programs that use the newer features (branch `newbench`)
+**Programs.** `minigen --profile modern` (`n100`, `n1m`; `bench/inputs/README.md`) and `tools/featstress.py`, one program per feature. Output equal to that of rustc 1.100.1 for 101 generated programs
+of 300 to 6000 lines, for `n100` and for `n1m`. No `Vec`, `Box` of the real library or `async` in the profile yet.
+
+**Rates.** `experiments/measure/src/bin/features.rs` counts features in a corpus of 747,015 lines of crates and in the generated file. Per 1000 code lines, corpus / `n100` where they differ most:
+literals 79 / 292, string literals 35 / 81, struct literals 14 / 54, `let` 65 / 127, arithmetic 21 / 55, comparisons 18 / 40, casts 8 / 18, `len` and `is_empty` 11 / 26 (denser in `n100`);
+`?` 30 / 17, index 8.9 / 3.7, `where` predicates 8.7 / 2.4, `unwrap` 5.7 / 1.5 (thinner). So no tuning to these. Measured before one last small change of the generator.
+
+**Times.** 91bc2d24 (main at 3cacdf17), PGO, simbox, `-j 1`, minimum, ms:
+
+| | total | lex | collect | sigs | bodies | link | ns per token |
+|---|---|---|---|---|---|---|---|
+| `r100` | 52.9 | 8.3 | 2.0 | 3.7 | 36.4 | 0.5 | 74 |
+| `n100` | 148.1 | 10.1 | 3.1 | 5.8 | 122.6 | 3.0 | 189 |
+
+rustc 1.100.1 (flags of SPEC 9): 2841 ms for `r100`, 5421 for `n100`; with `-Zthreads=8` 1277 and 2497. `r100` to `n100`: user instructions 330M to 759M, instructions per cycle 1.47 to 1.19, page faults
+2260 to 6155.
+
+**Where it goes** (an instrumented build without PGO, so shares only; bodies 157 ms there). Front end of plain fns 93.5 ms, 13 us per fn (`r100` 5.9); their code 22 ms; 10,321 instances of fns of core
+15.7 ms; 7516 instances of the program's own 15.2 ms; generic fns checked once 7 ms; closures 3 ms. All instances are a fifth of bodies.
+
+**Quadratic.** `Fx::probe` and `trait_item` walk all traits that have a method of the name, and ask for each whether it is in scope before whether there is an impl: 77 to 94% of `box_dyn`, `dyn_calls`,
+`gats`, `impl_trait_arg` below, where 2000 traits share a method name; 2% of `n100`. `overlaps` (28%) and `find_impl` (12%) in `traits_std`: many impls of one trait.
+Then, linear: the table of types (`Ids::seek`) 3.4% of `n100` against 1.7% of `r100`, cache misses; the kernel 9.8%, for page faults.
+
+**Per feature.** One copy is a small group of items that uses the feature a few times; "beyond plain" is what it takes more than as many tokens of `plain` (31.3 ns each). us:
+
+| program | copies | tokens per copy | per copy | beyond plain |
+|---|---|---|---|---|
+| gats | 2000 | 318 | 463.15 | 453.21 |
+| box_dyn | 2000 | 240 | 446.75 | 439.25 |
+| dyn_calls | 2500 | 240 | 412.40 | 404.87 |
+| impl_trait_arg | 2500 | 165 | 58.04 | 52.86 |
+| adapters | 1500 | 245 | 58.27 | 50.61 |
+| traits_std | 2000 | 357 | 60.70 | 49.54 |
+| assoc_bounds | 1800 | 343 | 55.83 | 45.11 |
+| macro_items | 900 | 269 | 41.89 | 33.48 |
+| option_methods | 1500 | 199 | 31.33 | 25.12 |
+| const_eval | 1200 | 211 | 28.75 | 22.16 |
+| derive_ord_hash | 1500 | 226 | 28.20 | 21.14 |
+| impl_trait_result | 2000 | 158 | 21.90 | 16.97 |
+| display_write | 2000 | 209 | 20.40 | 13.87 |
+| str_methods | 2500 | 220 | 20.64 | 13.74 |
+| slices | 2500 | 214 | 15.60 | 8.89 |
+| derive_debug | 2000 | 179 | 14.00 | 8.41 |
+| const_generics | 2000 | 315 | 17.85 | 8.01 |
+| question_mark | 2500 | 302 | 16.64 | 7.17 |
+| wide_integers | 3000 | 126 | 9.73 | 5.77 |
+| for_loops | 3000 | 160 | 10.67 | 5.64 |
+| operators | 2500 | 252 | 13.32 | 5.42 |
+| derive_copy_eq | 3000 | 186 | 10.47 | 4.63 |
+| patterns | 3000 | 342 | 14.33 | 3.61 |
+| statics | 3000 | 216 | 10.37 | 3.59 |
+| macros_2 | 2000 | 140 | 7.80 | 3.43 |
+| panic_messages | 3000 | 122 | 7.00 | 3.17 |
+| slice_patterns | 3000 | 191 | 7.37 | 1.37 |
+| let_else | 3000 | 155 | 6.20 | 1.33 |
+| floats | 3500 | 138 | 5.34 | 1.01 |
+| let_chains | 2500 | 135 | 5.08 | 0.84 |
+| plain | 4000 | 146 | 4.58 | -0.01 |
+| unions_repr | 3000 | 290 | 8.73 | -0.36 |
+| cfg_attributes | 3500 | 333 | 5.03 | -5.41 |

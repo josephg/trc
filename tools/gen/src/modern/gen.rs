@@ -335,7 +335,7 @@ impl<'a> G<'a> {
             T::Map(..) => { let k = self.operand(&T::I("u32"), 0); format!("{not}{}.contains_key(&{k})", p.recv) }
             T::Opt(u) => { let u = (**u).clone(); if d > 0 && self.w.copy(&u) && self.r.pct(30) { let (q, n) = self.param(&u, false); let c = self.closed(|g| g.cond(d - 1)); self.done(n); format!("{}.is_some_and(|{q}| {c})", self.recv_star(&p)) } else { format!("{}.{}()", p.recv, self.r.pick(&["is_some", "is_none"])) } }
             T::Res(..) => format!("{}.{}()", p.recv, self.r.pick(&["is_ok", "is_err"])),
-            T::Adt(a) => { let a = *a; if let Kind::Enum(vs) = &self.w.adts[a].kind { let vs = vs.clone(); let n = self.w.adt(a); let mut pat = |g: &mut Self| { let v = &vs[g.r.below(vs.len())]; format!("{n}::{}{}", v.0, match v.1 { Payload::Unit => "", Payload::Tuple(_) => "(..)", _ => " { .. }" }) }; let one = pat(self); /* Without Copy ours takes `*p == E::A` for a move: EXPERIMENTS 41. */ if self.w.eq(&p.t) && self.w.copy(&p.t) && !one.ends_with([')', '}']) && self.r.pct(50) { return format!("{} {} {one}", p.val, self.r.pick(&["==", "!="])); } return if self.r.pct(35) && vs.len() > 1 { let two = pat(self); if two == one { format!("{not}matches!({}, {one})", p.val) } else { format!("{not}matches!({}, {one} | {two})", p.val) } } else { format!("{not}matches!({}, {one})", p.val) }; }
+            T::Adt(a) => { let a = *a; if let Kind::Enum(vs) = &self.w.adts[a].kind { let vs = vs.clone(); let n = self.w.adt(a); let mut pat = |g: &mut Self| { let v = &vs[g.r.below(vs.len())]; format!("{n}::{}{}", v.0, match v.1 { Payload::Unit => "", Payload::Tuple(_) => "(..)", _ => " { .. }" }) }; let one = pat(self); /* Without Copy ours takes `*p == E::A` for a move: EXPERIMENTS 42. */ if self.w.eq(&p.t) && self.w.copy(&p.t) && !one.ends_with([')', '}']) && self.r.pct(50) { return format!("{} {} {one}", p.val, self.r.pick(&["==", "!="])); } return if self.r.pct(35) && vs.len() > 1 { let two = pat(self); if two == one { format!("{not}matches!({}, {one})", p.val) } else { format!("{not}matches!({}, {one} | {two})", p.val) } } else { format!("{not}matches!({}, {one})", p.val) }; }
                 if self.w.ord(&p.t) && self.r.pct(50) { let e = self.operand(&p.t, 0); return format!("{} {} {}", p.val, self.r.pick(&["<", ">", "<="]), e); }
                 if self.w.eq(&p.t) && (self.w.copy(&p.t) || !matches!(&self.w.adts[a].kind, Kind::Enum(vs) if vs.iter().all(|v| matches!(v.1, Payload::Unit)))) { let e = self.operand(&p.t, 0); return format!("{} == {e}", p.val); } self.make(&T::Bool) }
             T::Tup(..) if self.w.eq(&p.t) => { let e = self.operand(&p.t, 0); format!("{} == {e}", p.val) }
@@ -990,7 +990,7 @@ fn make_type(w: &mut World, r: &mut Rng, is_enum: bool, error: bool) -> String {
     let clone = ts.iter().all(|t| w.clone(t)) && (error || small || r.pct(62));
     let copy = clone && ts.iter().all(|t| w.copy(t)) && (small || r.pct(75));
     let eq = ts.iter().all(|t| w.eq(t)) && (small || r.pct(38));
-    // Ours takes `a.b == c.b` for a move if the type is an enum without payloads that is not `Copy` (EXPERIMENTS 41).
+    // Ours takes `a.b == c.b` for a move if the type is an enum without payloads that is not `Copy` (EXPERIMENTS 42).
     let units = matches!(&kind, Kind::Enum(vs) if vs.iter().all(|v| matches!(v.1, Payload::Unit)));
     let (clone, copy) = (clone || eq && units, copy || eq && units);
     let ord = eq && ts.iter().all(|t| w.ord(t)) && r.pct(45);
