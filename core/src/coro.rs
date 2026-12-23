@@ -1,0 +1,436 @@
+//! async. An async block is a closure that can stop: its body is compiled like that of one, into the fn `Future::poll` of its type, whose fields are the
+//! captures, the state, and what lives across an `.await`. Which locals these are is read off the finished IR, which is then written out anew.
+//! See docs/design/async.md.
+use super::*;
+
+/// States: not begun, done, and from here on at the `.await`s.
+const BEGUN: u32 = 2;
+/// Calls `f` with each operand of instruction `x` that is a `Ref`, also those in `extra`.
+fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
+    match x.op {
+        op::MUL..=op::GE | op::UMULH | op::ROR | op::CHKIDX | op::CHKLE | op::ASTORE..=op::AMIN | op::ELEM | op::PICK | op::STORE => { f(&mut x.a); f(&mut x.b); }
+        op::NEG | op::NOT | op::WNEG | op::CAST | op::LOAD | op::PADD | op::FIELD | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF | op::ISVAR | op::DISC | op::SETVAR | op::DROP => f(&mut x.a),
+        op::RET | op::RETG => { if x.a != NOREF { f(&mut x.a); } if x.b != NOREF { f(&mut x.b); } }
+        op::SET => f(&mut x.b),
+        op::COPY | op::FILL => { let e = &mut extra[x.a as usize..]; f(&mut e[0]); f(&mut e[2]); }
+        op::CALL | op::CALLG => { let e = &mut extra[x.b as usize..]; let n = (e[0] & NARGS) as usize; if e[1] != NOREF { f(&mut e[1]); } for r in &mut e[2..2 + n] { f(r); } }
+        op::ACAS => { f(&mut x.a); let e = &mut extra[x.b as usize..]; f(&mut e[0]); f(&mut e[1]); }
+        _ => {}
+    }
+}
+/// The flags that a `DROP` asks.
+fn flags(x: Inst, extra: &[u32]) -> Vec<u32> {
+    if x.x & DF_FLAG != 0 { return vec![x.b]; }
+    if x.x & DF_OPEN == 0 { return vec![]; }
+    let o = x.b as usize; extra[o + 1..][..2 * extra[o] as usize].chunks(2).map(|c| c[1]).filter(|s| *s < ST_LIVE).collect()
+}
+/// What is left of path `q`, by `DROP` instruction `x` of the whole that it is a direct part of: the flags and the last operand of its own `DROP`, or `NONE` for nothing.
+fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> (u32, u32) {
+    if x.x & DF_OPEN == 0 { return (x.x as u32, x.b); }
+    let o = x.b as usize;
+    let l: Vec<(u32, u32)> = extra[o + 1..][..2 * extra[o] as usize].chunks(2).map(|c| (c[0], c[1])).collect();
+    let within = |mut p: u32| { while p != NONE && p != q { p = b.paths[p as usize].par; } p == q };
+    let m: Vec<(u32, u32)> = l.iter().copied().filter(|s| within(s.0)).collect();
+    if m.len() > 1 { let o = extra.len() as u32; extra.push(m.len() as u32); for s in m { extra.extend([s.0, s.1]); } return (DF_OPEN as u32, o); }
+    match m.first().unwrap_or(&l[0]).1 { ST_DEAD => (NONE, 0), ST_LIVE => (0, NONE), f => (DF_FLAG as u32, f) }
+}
+type Bits = Vec<u64>;
+fn has(b: &[u64], i: usize) -> bool { b[i / 64] >> (i % 64) & 1 != 0 }
+fn put(b: &mut [u64], i: usize) { b[i / 64] |= 1 << (i % 64); }
+fn cut(b: &mut [u64], i: usize) { b[i / 64] &= !(1 << (i % 64)); }
+
+impl Fx<'_> {
+    /// `async [move] { .. }`; the cursor is after `async`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn async_block(&mut self, dst: Dst) -> E {
+        let tk = self.p - 1;
+        let mv = self.eat(kw(s::MOVE));
+        if self.kctx && !self.g.in_core(self.module) { fail(tk, "`async` blocks are not allowed in constant functions"); }
+        if self.t() & 63 != k::LC { self.err("expected `{`"); }
+        let out = self.newvar(false);
+        self.coroutine(tk, mv, out, dst, |_| (), |_, _| ())
+    }
+    /// A block, to which `f` moves the cursor, as a future of `out`. What `pre` computes is computed again each time it goes on.
+    pub(super) fn coroutine<T>(&mut self, tk: u32, mv: bool, out: Ty, dst: Dst, pre: impl FnOnce(&mut Self) -> T, f: impl FnOnce(&mut Self, T)) -> E {
+        if self.lang(La::FUTURE) == 0 { fail(tk, "unsupported: async without the traits of core"); }
+        let pin = self.g.adts[self.lang(La::PIN) as usize].ty;
+        let me = { let t = self.ptr_to(t::UNIT, MUTREF); self.apply(tk, pin, &[t]) };
+        let cx = self.context(tk);
+        let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
+        let ret = self.apply(tk, poll, &[out]);
+        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0 });
+        self.is_coro = true;
+        let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
+            // The first parameter, `Pin<&mut Self>`, says where the captures are.
+            let (p, o) = s.place(E::new(me, vals[0]));
+            let (_, p, o) = s.fplace(me, p, o, s.g.adts[s.lang(La::PIN) as usize].fields);
+            let r = s.load(t::USIZE, p, o);
+            s.u(r); s.raw(op::SET, 0, 0, 0, r); s.use_local(0);
+            let Var(c) = vals[1] else { unreachable!() };
+            // The place for the result is one for `Poll`.
+            (s.ret, s.rdst) = (out, ND);
+            let x = pre(s);
+            // The switch over the states goes here.
+            (s.coro.cx, s.coro.env, s.block_start) = (mk(LOC, c), s.pos(), s.pos());
+            f(s, x);
+            let e = s.block(out, ND);
+            if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
+            Self::never()
+        });
+        self.coro = old;
+        e
+    }
+    /// `&mut Context<'_>`.
+    fn context(&mut self, tk: u32) -> Ty { let t = self.g.adts[self.lang(La::CONTEXT) as usize].ty; let t = self.apply(tk, t, &[]); self.ptr_to(t, MUTREF) }
+    /// `Poll::Ready(e)` or, without `e`, `Poll::Pending` as the result of this body.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ready(&mut self, e: Option<E>) {
+        let out = self.coro.out;
+        let ai = self.lang(La::POLL);
+        let a = self.g.adts[ai as usize];
+        let pt = self.apply(self.p, a.ty, &[out]);
+        let e = e.map(|e| self.coerce(e, out));
+        let (d, v) = self.aggdst(pt, ND);
+        if let Some(e) = e { let (_, p, o) = self.fplace(pt, d.p, d.off, self.g.variants[a.variants as usize].fields); self.put(Dst { p, off: o }, e); self.tag(mkdef(d::VARIANT, a.variants), d, pt); }
+        else { self.tag(mkdef(d::VARIANT, a.variants + 1), d, pt); }
+        let ret = std::mem::replace(&mut self.ret, pt);
+        self.clo_ret(E::new(pt, v));
+        self.ret = ret;
+    }
+    /// `e.await`; the cursor is after it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn suspend(&mut self, e: E) -> E {
+        let tk = self.p - 1;
+        if self.coro.out == NONE { fail(tk, "`await` is only allowed inside `async` functions and blocks"); }
+        self.learn(e.ty());
+        let base = self.args.len();
+        self.push_val(e);
+        let t = self.sh(e.ty());
+        let f = self.call_tr(self.lang(La::INTO_FUTURE), 0, &[t], base, ND, NONE);
+        self.learn(f.ty());
+        let ty = self.norm(f.ty(), false);
+        // It stays where it is until it is done.
+        let it = match f.v() { M(p, 0) => p, _ => { let d = self.memlocal(ty); self.put(d, f.typed(ty)); d.p } };
+        let (again, resume, done) = (self.label(), self.label(), self.label());
+        let gone = self.dead;
+        let m = self.due();
+        if self.dr { self.owe(ty, it); }
+        if !gone {
+            // Without a context the future is dropped here.
+            if self.dr {
+                self.lref(resume);
+                self.jmp(again);
+                self.bind(resume);
+                let (cx, z) = (self.coro.cx, self.imm(0));
+                let c = self.e2(op::EQ, t::USIZE, cx, z);
+                self.br(false, c, again);
+                let div = self.div;
+                self.ready(None);
+                self.div = div;
+            } else { self.lref(again); }
+            self.bind(again);
+        }
+        // `poll(Pin { pointer: &mut it }, cx)`
+        let pin = self.g.adts[self.lang(La::PIN) as usize];
+        let to = self.ptr_to(ty, MUTREF);
+        let pt = self.apply(tk, pin.ty, &[to]);
+        let (d, v) = self.aggdst(pt, ND);
+        let (_, p, o) = self.fplace(pt, d.p, d.off, pin.fields);
+        self.put(Dst { p, off: o }, E::new(to, S(it)));
+        let base = self.args.len();
+        self.push_val(E::new(pt, v));
+        let (cx, ct) = (self.coro.cx, self.context(tk));
+        self.push_arg(E::new(ct, S(cx)));
+        let r = self.call_tr(self.lang(La::FUTURE), 0, &[ty], base, ND, NONE);
+        self.learn(r.ty());
+        let r = r.typed(self.norm(r.ty(), false));
+        let (p, o) = self.place(r);
+        let a = self.g.adts[self.lang(La::POLL) as usize];
+        let c = self.has(r.ty(), p, o, a.variants);
+        self.br(true, c, done);
+        let div = self.div;
+        if !self.dead { let to = if self.dr { resume } else { again }; self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(None)); }
+        self.div = div;
+        self.dead = true;
+        self.bind(done);
+        self.dead = gone;
+        let (vt, p, o) = self.fplace(r.ty(), p, o, self.g.variants[a.variants as usize].fields);
+        self.learn(vt);
+        let mut e = self.rv(E::new(vt, L(p, o)));
+        if let L(p, o) = e.v() { e.set_v(M(p, o)); }
+        self.leave(m);
+        e
+    }
+    /// Makes the body that was just read, in `self.b`, one that goes on where it stopped. `clo` captures `caps`. Returns the types of the fields behind the state.
+    pub(super) fn states(&mut self, clo: Ty, caps: &[Ty]) -> Vec<Ty> {
+        let n = caps.len() as u32;
+        let mut b = std::mem::take(&mut self.b);
+        let head = self.coro.env;
+        let len = b.insts.len();
+        let nl = b.locals.len();
+        let words = nl.div_ceil(64);
+        // ---- blocks: they begin at labels, and behind what jumps
+        let mut at = vec![NONE; b.labels.len()];
+        for (i, x) in b.insts.iter().enumerate() { if x.op == op::LABEL { at[x.a as usize] = i as u32; } }
+        let label = |b: &Body, mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l };
+        // These are there again each time.
+        let mut own = vec![false; nl];
+        own[0] = true;
+        for p in &b.params { own[(p & 0x3fff_ffff) as usize] = true; }
+        if b.sret != NOREF { own[ri(b.sret)] = true; }
+        // Temporaries that cross blocks lie in locals too.
+        let cross = |b: &Body, i: usize| { let x = b.insts[i].x; if b.insts[i].op != op::STORE && b.insts[i].op != op::SETVAR && b.insts[i].op != op::DROP && x & CROSS != 0 { let h = (x & HINT) as u32; Some(if h != HINT as u32 { h } else { b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1 } as usize) } else { None } };
+        for i in 0..head as usize { if let Some(l) = cross(&b, i) { own[l] = true; } }
+        // Flags are in memory for backends only.
+        let inreg = |b: &Body, l: usize| b.locals[l].flags & MEM == 0 || b.locals[l].flags & DFLAG != 0;
+        for l in &mut b.locals { if l.flags & DFLAG != 0 { l.ty = NONE; } }
+        let reg = |b: &Body, r: Ref| if rk(r) == LOC && !own[ri(r)] && inreg(b, ri(r)) { Some(ri(r)) } else { None };
+        // Behind a jump nothing counts up to the next label.
+        let mut gone = vec![false; len];
+        let mut dead = false;
+        for (i, x) in b.insts.iter().enumerate() {
+            if x.op == op::LABEL { dead = false; }
+            gone[i] = dead && x.op != op::NOP;
+            dead |= matches!(x.op, op::JMP | op::RET | op::RETG | op::TRAP);
+        }
+        let yields: Vec<usize> = (0..len).filter(|i| b.insts[*i].op == op::YIELD && !gone[*i]).collect();
+        // ---- what is live, backwards until nothing changes. `inn`: at each label.
+        let mut inn: Vec<Bits> = vec![vec![]; b.labels.len()];
+        for (l, a) in at.iter().enumerate() { if *a != NONE { inn[l] = vec![0; words]; } }
+        let mut extra = std::mem::take(&mut b.extra);
+        let mut more = !yields.is_empty();
+        while more {
+            more = false;
+            let mut live: Bits = vec![0; words];
+            for i in (0..len).rev() {
+                if gone[i] { continue; }
+                let mut x = b.insts[i];
+                match x.op {
+                    op::JMP => { live = inn[label(&b, x.a) as usize].clone(); continue; }
+                    op::RET | op::RETG | op::TRAP => live.fill(0),
+                    op::BRT | op::BRF => { let l = label(&b, x.b) as usize; for (a, b) in live.iter_mut().zip(&inn[l]) { *a |= b; } }
+                    op::YIELD => { let l = label(&b, x.a) as usize; for (a, b) in live.iter_mut().zip(&inn[l]) { *a |= b; } }
+                    op::LABEL => { let l = x.a as usize; if inn[l] != live { inn[l].clone_from(&live); more = true; } continue; }
+                    op::SET => if let Some(l) = reg(&b, mk(LOC, x.a)) { cut(&mut live, l); },
+                    op::DSET => { let l = if x.b == 0 { vec![x.a] } else { extra[x.a as usize..(x.a + x.b) as usize].to_vec() }; for l in l { cut(&mut live, l as usize); } }
+                    _ => {}
+                }
+                if let Some(l) = cross(&b, i) { cut(&mut live, l); }
+                if x.op == op::DROP { for l in flags(x, &extra) { put(&mut live, l as usize); } }
+                operands(&mut x, &mut extra, &mut |r| match rk(*r) { TMP => if let Some(l) = cross(&b, ri(*r)) { if !own[l] { put(&mut live, l); } }, _ => if let Some(l) = reg(&b, *r) { put(&mut live, l); } });
+            }
+        }
+        // ---- fields
+        let mut tys = vec![];
+        let mut field = vec![NONE; nl];
+        // Of temporaries, the instruction has the type.
+        let mut kept = vec![t::USIZE; nl];
+        for i in 0..len { if let Some(l) = cross(&b, i) { let x = b.insts[i]; kept[l] = match x.op {
+            op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST | op::CALL | op::CALLG => x.ty,
+            op::EQ..=op::GE | op::ISVAR => t::BOOL,
+            op::DISC => t::I64,
+            _ => t::USIZE,
+        }; } }
+        for &y in &yields { let l = &inn[label(&b, b.insts[y].a) as usize]; for i in 0..nl { if field[i] == NONE && has(l, i) { field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); } } }
+        // In memory: what is mentioned before an `.await`, for its address may be anywhere.
+        let mut first = vec![usize::MAX; nl];
+        for i in 0..len { if gone[i] { continue; } let mut x = b.insts[i]; operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let f = &mut first[ri(*r)]; *f = (*f).min(i); }); }
+        // The two words of one value are one field.
+        let two = { let t = self.mkslice(t::U8); self.ptr_to(t, REF) };
+        let second = |b: &Body, i: usize| i > 0 && b.locals[i - 1].flags & (MEM | PAIR) == MEM | PAIR;
+        for i in 1..nl { if second(&b, i) { first[i - 1] = first[i - 1].min(first[i]); } }
+        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && first[i] < last && !second(&b, i) {
+            field[i] = n + 1 + tys.len() as u32;
+            if b.locals[i].flags & PAIR != 0 { field[i + 1] = field[i]; }
+            tys.push(if b.locals[i].flags & PAIR != 0 { two } else if b.locals[i].ty == NONE { t::USIZE } else { b.locals[i].ty });
+        } } }
+        // ---- wasm cannot jump into a loop: per loop (position of its label), where each state goes from there; and the first step of each state
+        let mut via: Vec<(u32, u32, u32)> = vec![];
+        let mut enter: Vec<u32> = yields.iter().map(|y| label(&b, b.insts[*y].a)).collect();
+        if self.g.pw == 4 {
+            let mut loops: Vec<(u32, u32)> = vec![];
+            for (j, x) in b.insts.iter().enumerate() { if !gone[j] { if let Some(l) = match x.op { op::JMP => Some(x.a), op::BRT | op::BRF => Some(x.b), _ => None } { let i = at[label(&b, l) as usize]; if i <= j as u32 { loops.push((i, j as u32)); } } } }
+            for (k, e) in enter.iter_mut().enumerate() {
+                let mut i = at[*e as usize];
+                while let Some(h) = loops.iter().filter(|l| l.0 < i && i <= l.1).map(|l| l.0).max() { via.push((h, k as u32 + BEGUN, *e)); (i, *e) = (h, b.insts[h as usize].a); }
+            }
+        }
+        // ---- the new body
+        let env = mk(LOC, 0);
+        let old = std::mem::take(&mut b.insts);
+        let mut out: Vec<Inst> = Vec::with_capacity(len + len / 4 + 16 * yields.len() + 16);
+        let ins = |op: u8, uses: u8, x: u16, ty: Ty, a: u32, b: u32| Inst { op, uses, x, ty, a, b };
+        let label_new = |b: &mut Body| { b.labels.push(Lab { refs: 1, alias: 0 }); b.labels.len() as u32 - 1 };
+        let place = |out: &mut Vec<Inst>, f: u32| { out.push(ins(op::FIELD, 1, 0, clo, env, f)); out.len() as u32 - 1 };
+        let pw = self.g.pw;
+        let place_of = |out: &mut Vec<Inst>, b: &Body, l: usize, f: u32| { let p = place(out, f); if second(b, l) { out.push(ins(op::PADD, 1, 0, 0, p, pw)); } out.len() as u32 - 1 };
+        // Where an instruction is now, and where what belongs to it begins.
+        let (mut map, mut begin) = (vec![0u32; len + 1], vec![0u32; len + 1]);
+        for i in 0..head as usize { map[i] = i as u32; begin[i] = i as u32; out.push(old[i]); }
+        let f = place(&mut out, n);
+        out.push(ins(op::LOAD, 0, 0, t::U8, f, 0));
+        let st = out.len() as u32 - 1;
+        let sl = b.locals.len() as u32;
+        b.locals.push(Local { ty: t::U8, start: st, end: st, weight: 2, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: 0, flags: 0 });
+        out[st as usize].uses = 1;
+        out.push(ins(op::SET, 0, 0, 0, sl, st));
+        let num = |v: u32| mk(IMM, v);
+        let mut stubs = vec![];
+        let start = label_new(&mut b);
+        for k in std::iter::once(0).chain(yields.iter().enumerate().map(|(k, _)| k as u32 + BEGUN)) {
+            let l = if k == 0 { start } else { let l = label_new(&mut b); stubs.push(l); l };
+            out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(k)));
+            let c = out.len() as u32 - 1;
+            out.push(ins(op::BRT, 0, 0, 0, c, l));
+        }
+        b.locals[sl as usize].end = out.len() as u32;
+        out.push(ins(op::TRAP, 0, 0, 0, 0, 0));
+        for (k, &y) in yields.iter().enumerate() {
+            out.push(ins(op::LABEL, 0, 0, 0, stubs[k], 0));
+            let to = label(&b, old[y].a);
+            for i in 0..nl { if has(&inn[to as usize], i) && inreg(&b, i) {
+                let p = place(&mut out, field[i]);
+                out.push(ins(op::LOAD, 1, 0, tys[(field[i] - n - 1) as usize], p, 0));
+                let v = out.len() as u32 - 1;
+                out.push(ins(op::SET, 0, 0, 0, i as u32, v));
+                let l = &mut b.locals[i]; (l.start, l.call_s) = (l.start.min(head), u32::MAX);
+            } }
+            b.labels[enter[k] as usize].refs += 1;
+            out.push(ins(op::JMP, 0, 0, 0, enter[k], 0));
+        }
+        out.push(ins(op::LABEL, 0, 0, 0, start, 0));
+        let mut k = BEGUN;
+        // Of what `YIELD` begins, the result is `Pending`.
+        let mut stops = false;
+        for i in head as usize..len {
+            let mut x = old[i];
+            begin[i] = out.len() as u32;
+            if gone[i] { map[i] = begin[i]; continue; }
+            match x.op {
+                op::YIELD => {
+                    let to = label(&b, x.a);
+                    for i in 0..nl { if has(&inn[to as usize], i) && inreg(&b, i) { let p = place(&mut out, field[i]); out.push(ins(op::STORE, 0, 0, tys[(field[i] - n - 1) as usize], p, mk(LOC, i as u32))); } }
+                    let p = place(&mut out, n); out.push(ins(op::STORE, 0, 0, t::U8, p, num(k)));
+                    (k, stops) = (k + 1, true);
+                    map[i] = out.len() as u32 - 1;
+                    continue;
+                }
+                op::RET | op::RETG => { if !stops { let p = place(&mut out, n); out.push(ins(op::STORE, 0, 0, t::U8, p, num(1))); } stops = false; }
+                _ => {}
+            }
+            // What it holds goes one by one: as a whole it is dropped by this fn.
+            if x.op == op::DROP && x.ty == clo && x.a == env {
+                (b.ncalls, b.ndrops) = (b.ncalls - 1, b.ndrops - 1);
+                map[i] = begin[i];
+                for (k, &t) in caps.iter().enumerate() {
+                    let q = b.paths.iter().position(|p| p.par == 0 && p.fld == k as u32);
+                    if t == NONE { continue; }
+                    let t = q.map_or(t, |q| b.paths[q].ty);
+                    if !self.nd(t) { continue; }
+                    let (how, arg) = match q { Some(q) => part(&b, x, &mut extra, q as u32), None => (0, NONE) };
+                    if how == NONE { continue; }
+                    let p = place(&mut out, k as u32);
+                    out.push(ins(op::DROP, 0, how as u16, t, p, arg));
+                    (b.ncalls, b.ndrops) = (b.ncalls + 1, b.ndrops + 1);
+                }
+                continue;
+            }
+            // Of a call whose result has a type parameter's type, codegen wants the place to be a local.
+            let mut after = None;
+            if x.op == op::CALLG && extra[x.b as usize] & GRET != 0 && field[ri(extra[x.b as usize + 1])] != NONE {
+                let l = ri(extra[x.b as usize + 1]);
+                let t = b.locals.len() as u32;
+                b.locals.push(Local { start: out.len() as u32, ..b.locals[l] });
+                extra[x.b as usize + 1] = mk(ADDR, t);
+                after = Some((field[l], t, b.locals[l].ty));
+            }
+            operands(&mut x, &mut extra, &mut |r| match rk(*r) { TMP => *r = map[ri(*r)], ADDR | LOC if ri(*r) < nl && field[ri(*r)] != NONE && !inreg(&b, ri(*r)) => {
+                let addr = rk(*r) == ADDR;
+                let l = ri(*r);
+                let mut p = place_of(&mut out, &b, l, field[l]);
+                if !addr { out.push(ins(op::LOAD, 1, 0, b.locals[l].ty, p, 0)); p = out.len() as u32 - 1; }
+                *r = p;
+            } _ => {} });
+            // A scalar in memory is set through its address.
+            if x.op == op::SET && field[x.a as usize] != NONE && !inreg(&b, x.a as usize) { let p = place_of(&mut out, &b, x.a as usize, field[x.a as usize]); x = ins(op::STORE, 0, 0, b.locals[x.a as usize].ty, p, x.b); }
+            map[i] = out.len() as u32;
+            out.push(x);
+            if x.op == op::LABEL && via.iter().any(|v| v.0 == i as u32) {
+                let go = label_new(&mut b);
+                let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| { b.labels[l as usize].refs += 1; out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(k))); let c = out.len() as u32 - 1; out.push(ins(op, 0, 0, 0, c, l)); };
+                b.labels[go as usize].refs = 0;
+                test(&mut out, &mut b, op::BRT, 0, go);
+                for &(_, k, l) in via.iter().filter(|v| v.0 == i as u32) {
+                    // The last step.
+                    if l == label(&b, old[yields[(k - BEGUN) as usize]].a) {
+                        let no = label_new(&mut b); b.labels[no as usize].refs = 0;
+                        test(&mut out, &mut b, op::BRF, k, no);
+                        out.push(ins(op::SET, 0, 0, 0, sl, num(0)));
+                        b.labels[l as usize].refs += 1;
+                        out.push(ins(op::JMP, 0, 0, 0, l, 0)); out.push(ins(op::LABEL, 0, 0, 0, no, 0));
+                    } else { test(&mut out, &mut b, op::BRT, k, l); }
+                }
+                out.push(ins(op::LABEL, 0, 0, 0, go, 0));
+            }
+            if let Some((f, t, ty)) = after { let p = place(&mut out, f); let e = extra.len() as u32; extra.extend([p, 0, mk(ADDR, t), 0]); out.push(ins(op::COPY, 0, 0, ty, e, 0)); }
+        }
+        (map[len], begin[len]) = (out.len() as u32, out.len() as u32);
+        if !via.is_empty() { b.locals[sl as usize].end = out.len() as u32; }
+        // ---- positions
+        let to = |p: u32| if p as usize <= len { begin[p as usize] } else { p };
+        for (i, l) in b.locals.iter_mut().enumerate().take(nl) {
+            if i == 0 { (l.start, l.end, l.call_s, l.call_e, l.weight, l.loopid) = (0, out.len() as u32, u32::MAX, b.ncalls, u32::MAX >> 4, 0); continue; }
+            (l.start, l.last_mod) = (to(l.start), to(l.last_mod));
+            if l.end != 0 && l.end != u32::MAX { l.end = to(l.end); }
+        }
+        for l in b.loops.iter_mut().skip(1) { (l.start, l.end) = (to(l.start), to(l.end)); }
+        for c in &mut b.bigcross { c.0 = map[c.0 as usize]; }
+        for h in &mut b.hops { *h = (to(h.0), to(h.1)); }
+        for x in &mut b.shared { if rk(x.1) == TMP { x.1 = map[ri(x.1)]; } }
+        b.unsorted = true;
+        (b.insts, b.extra) = (out, extra);
+        self.b = b;
+        tys
+    }
+    /// The body of `FCORO`: what drops the future of type `t` at an address.
+    #[cold]
+    pub fn drop_coro(&mut self, t: Ty) { self.retry(|s| s.drop_coro_(t)) }
+    fn drop_coro_(&mut self, t: Ty) {
+        let g = self.g;
+        self.reset();
+        self.late.clear(); self.fast = crate::load::X0;
+        (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
+        (self.ret, self.b.ret, self.b.cabi) = (t::UNIT, t::UNIT, false);
+        let l = self.newlocal(t::USIZE, 0); self.b.params.push(l);
+        let p = mk(LOC, l);
+        let n = g.clos[g.coro(t).unwrap().0 as usize].st;
+        let f = self.e1(op::FIELD, t, p, n);
+        let st = self.load(t::U8, f, 0);
+        let r = self.newlocal(t::U8, 0); self.set(r, st);
+        let (begun, end) = (self.label(), self.label());
+        let z = self.imm(0); let c = self.e2(op::EQ, t::U8, mk(LOC, r), z);
+        self.br(false, c, begun);
+        for (_, i, ty) in g.drop_fields(t) { if i < n { let f = self.e1(op::FIELD, t, p, i); self.drop_now(ty, f); } }
+        self.jmp(end);
+        self.bind(begun);
+        let one = self.imm(1); let c = self.e2(op::EQ, t::U8, mk(LOC, r), one);
+        self.br(true, c, end);
+        let pin = g.adts[self.lang(La::PIN) as usize];
+        let to = self.ptr_to(t, MUTREF);
+        let pt = self.apply(0, pin.ty, &[to]);
+        let (d, v) = self.aggdst(pt, ND);
+        let (_, q, o) = self.fplace(pt, d.p, d.off, pin.fields);
+        self.put(Dst { p: q, off: o }, E::new(to, S(p)));
+        let base = self.args.len();
+        self.push_val(E::new(pt, v));
+        let (z, ct) = (self.imm(0), self.context(0));
+        self.push_arg(E::new(ct, S(z)));
+        self.call_tr(self.lang(La::FUTURE), 0, &[t], base, ND, NONE);
+        self.bind(end);
+        self.ret_(E::new(t::UNIT, Unit));
+        self.finish();
+    }
+}

@@ -366,7 +366,7 @@ impl G {
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
         bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
-        if self.needs_drop(t) { relocs.push((0, self.fn_obj(RINST | self.instance(FDROP, t, depth + 1)), 0)); }
+        if self.needs_drop(t) { relocs.push((0, self.fn_obj(RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) }), 0)); }
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
                 Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }

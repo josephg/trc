@@ -84,7 +84,7 @@ impl Fx<'_> {
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if a == self.g.lang[La::BOX as usize] => { let Lt::App(_, s, _) = self.lk(t) else { unreachable!() }; let i = self.telem(t, s, 0); self.callable(i) }
-            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { if self.pclos.is_empty() { return self.g.callable(t); } let c = self.clo_of(t); Some((c.kind, c.params, c.ret)) }
+            Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => { if self.pclos.is_empty() { return self.g.callable(t); } let c = self.clo_of(t); (c.kind != CORO).then_some((c.kind, c.params, c.ret)) }
             _ => None,
         }
     }
@@ -427,7 +427,7 @@ impl Fx<'_> {
                 k::PATH if matches!(g.tok(q + 1), k::LT | k::SHL) => { q = g.skip_angles(q + 1); due = false; continue; }
                 k::LT if due => { q = g.skip_angles(q); due = false; continue; }
                 k::KW if t == kw(s::AS) => { q += 1; while matches!(g.tok(q) & 63, k::STAR | k::AND | k::ANDAND | k::LIFE) || g.tok(q) == kw(s::CONST) || g.tok(q) == kw(s::MUT) { q += 1; } while g.tok(q + 1) == k::PATH { q += 2; } if g.tok(q + 1) == k::LT { q = g.skip_angles(q + 1) - 1; } due = false; }
-                k::IDENT..=k::BSTR => due = t & 63 == k::KW && !matches!(t >> 6, s::SELF | s::SELFTY | s::TRUE | s::FALSE),
+                k::IDENT..=k::BSTR => due = t & 63 == k::KW && !matches!(t >> 6, s::SELF | s::SELFTY | s::AWAIT | s::TRUE | s::FALSE),
                 _ => due = true,
             }
             q += 1;
@@ -530,7 +530,7 @@ impl Fx<'_> {
         })
     }
     /// A closure whose body `f` compiles, given the places of the parameters.
-    fn closure_with(&mut self, tk: u32, mv: bool, tys: &[Ty], ret: Ty, dst: Dst, f: impl FnOnce(&mut Self, &[V]) -> E) -> E {
+    pub(super) fn closure_with(&mut self, tk: u32, mv: bool, tys: &[Ty], ret: Ty, dst: Dst, f: impl FnOnce(&mut Self, &[V]) -> E) -> E {
         use std::mem::{replace, take};
         let g = self.g;
         let mut inner = self.pool.pop().unwrap_or_default();
@@ -543,6 +543,8 @@ impl Fx<'_> {
         (self.incl, self.fast, self.vbase) = (true, 0, self.vars.len() as u32);
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
         let kclo = self.kclo; self.kclo |= saved.5.6;
+        let coro = std::mem::take(&mut self.is_coro);
+        let old_coro = if coro { self.coro } else { replace(&mut self.coro, NO_CORO) };
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
@@ -561,14 +563,16 @@ impl Fx<'_> {
         let e = f(self, &vals);
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, caps: 0, real: 0, ncaps: 0, kind: 0, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
+        let id = g.clos.extend(&[Clo { tok: tk, st: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         let (nodes, items, kind) = self.captures(mv, ty);
         if self.dr { self.elab(); }
-        if !items.is_empty() { self.b.params.insert(0, env); }
+        if !items.is_empty() && !coro { self.b.params.insert(0, env); }
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
+        let (saved_tys, out) = if coro { (self.states(ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { (vec![], NONE) };
+        self.coro = old_coro;
         // Back in the enclosing body.
         self.whalf.0 = NOREF;
         let body = replace(&mut self.b, outer);
@@ -580,13 +584,15 @@ impl Fx<'_> {
         let params = self.tuple(tys);
         let (mut caps, mut real) = (Vec::with_capacity(items.len()), Vec::with_capacity(items.len()));
         let mut v = Unit;
-        if !items.is_empty() {
+        if !items.is_empty() || coro {
             let (ds, r) = self.aggdst(ty, dst);
             v = r;
             let s0 = self.due();
             for (k, it) in items.iter().enumerate() { let (t, l) = self.capture(ty, ds, k as u32, it, &nodes, chains.get(k).map_or(&[], |c| c)); caps.push(t); real.push(l); if self.dr && it.val { let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, k as u32); self.part(t, f, 0); } }
             self.land(s0);
+            if coro { g.clos.at(id as usize).st = items.len() as u32; let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, items.len() as u32); let z = self.imm(0); self.store(t::U8, f, 0, z); }
         }
+        let (kind, ret) = if coro { for l in [&mut caps, &mut real] { l.push(t::U8); l.extend(&saved_tys); } (CORO, out) } else { (kind, ret) };
         self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, body });
         E::new(ty, v)
     }
@@ -607,6 +613,8 @@ impl Fx<'_> {
         }
         self.dead = true;
     }
+    /// The place of variable `i` of the enclosing body, a parameter of an `async fn`, which goes into the future even if it is not used.
+    pub(super) fn argument(&mut self, i: u32) -> V { let e = self.slow_var(i); if let L(r, _) = e.v() { self.notes.uses.push((r, 0, MOVE_, e.ty())); } e.v() }
     /// Variable `i`, if it is one of an enclosing body or its type was not known when it was declared.
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
