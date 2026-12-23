@@ -210,7 +210,8 @@ fn derives(g: &'static G) {
             let b0 = if b.is_empty() { 0 } else { g.bounds.extend(&b) };
             let id = g.timpls.len() as u32;
             let mut items = vec![0; (x.nf + x.nc + x.nt) as usize];
-            if x.nf != 0 {
+            // Those of the real `Eq` have bodies.
+            if x.nf != 0 && g.fns[x.f0 as usize].body == 0 {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), La::DEBUG => (vec![r, lt(La::FORMATTER) | MUTREF << 24], g.intern_app(g.lang[La::RESULT as usize], &[t::UNIT, lt(La::FMT_ERROR)])), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
