@@ -255,6 +255,7 @@ impl Fx<'_> {
     pub(super) fn relink(&mut self, a: Ty, b: Ty, int: bool) {
         let i = a & (LOCAL - 1);
         if !int && !self.narrow.contains(&i) { return; }
+        let b = if b & LOCAL != 0 && !self.is_var(b) { self.norm(b, false) } else { b };
         if !is_wide(b) {
             if b & LOCAL != 0 && mods(b) == 0 { self.narrow.push(b & (LOCAL - 1)); }
             // A type with operators of its own, or a parameter, was read like a number, too.

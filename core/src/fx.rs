@@ -3139,13 +3139,16 @@ impl<'g> Fx<'g> {
                     let how = if late { self.p += 3; self.g.tok(self.p - 1) >> 6 } else { 0 };
                     if self.on() && !self.prim(l.ty()) { self.st = st; l = self.over_cmp(t, l, how); continue; }
                     let place = l;
-                    l = self.rv(l);
+                    // A place is only looked at if the type turns out to have a comparison of its own.
+                    let held = matches!(l.v(), L(..)) && self.is_var(l.ty()) && !self.learn(l.ty());
+                    if !held { l = self.rv(l); }
                     // One in memory, of a type that is not known yet: what is on the right may tell that it is no number.
                     let mut open = false;
                     if let M(..) = l.v() { open = self.is_var(l.ty()) && !self.learn(l.ty()); if !open { l = self.known(l); } }
                     if self.is_open_ptr(l.ty()) { l = self.unpack(l); }
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
+                    if held && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on() || mods(self.sh(r.ty())) != 0) { l = self.rv(l); open = matches!(l.v(), M(..)); }
                     if open && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on()) { l = self.known(l); }
                     if late { l = self.reread(place, l, t0); }
                     if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) }; if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
