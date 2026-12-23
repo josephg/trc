@@ -791,6 +791,8 @@ impl<'g> Collect<'g> {
             q += 1;
         }
         q = start;
+        // What is in the arguments of a call may be cut out, by `cfg_select!` say: in the end nothing waits for that.
+        let mut args = 0;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
@@ -800,11 +802,12 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(q < args && g.mac.last.load(Relaxed)) { return true; }
             }
             // It may define macros by the names that it is given.
             else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
             // There may be more of them in the arguments.
+            if opens(g.tok(open)) { args = args.max(open + (g.tok(open) >> 6)); }
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
         }
         false

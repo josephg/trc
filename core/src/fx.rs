@@ -5780,9 +5780,9 @@ impl<'g> Fx<'g> {
             let name = { let mut q = al.tok; while self.g.tok(q) != kw(s::TYPE) { q -= 1; } self.g.tok(q + 1) >> 6 };
             if let Some(f) = crate::attr::definer(self.g, name) {
                 let old = (self.impls, self.chain);
-                (self.impls, self.chain) = (opaque::RET, (f, self.g.fns[f as usize].opaques));
                 if al.gt != 0 { self.used = true; self.pl = al.gt; self.generics(al.gt, 0, false); }
                 if !self.psc.is_empty() { fail(al.tok, "unsupported: an opaque type with parameters as alias"); }
+                (self.impls, self.chain) = (opaque::RET, (f, self.g.fns[f as usize].opaques));
                 let ty = self.ty_unsized();
                 self.g.fns.at(f as usize).opaques = self.chain.1;
                 (self.impls, self.chain) = old;
