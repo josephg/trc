@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""featstress.py OUTDIR [-n FACTOR] [FEATURE..] : one program per feature that uses it far more than real code does, so that a slow one shows.
+"""featstress.py OUTDIR [-n FACTOR | --grow COMPILER] [FEATURE..] : one program per feature that uses it far more than real code does, so that a slow one shows.
 Each is a few items that use the feature, again and again with other names and numbers, called from main, which prints one number. `plain` has no feature
 at all and is the measure for the others: compare ns per token (tools/bench.py). -n multiplies the number of copies (default 1: 10 to 40 ms at -j 1).
+--grow COMPILER: compiles each at 1/4, 1/2, 1 and 2 times that number and says how much the time (ms, -j 1, best of 3) grows per doubling: 2 is fine, `<<<` marks what is over 2.3.
 `let_chains` needs --edition 2024. Later: Vec, String, format!, HashMap, async (add them to F when the compiler has them)."""
-import os, sys
+import os, re, subprocess, sys
 # name: (copies, text). In the text @ is the number of the copy (but ` @ ` is itself), #1 to #9 numbers that differ from copy to copy; each has `fn f@(x: u64) -> u64`.
 F = {
 'plain': (4000, '''
@@ -290,9 +291,23 @@ def make(name, factor):
         out.append('pub fn all(x: u64) -> u64 { let mut n = x;' + ' '.join(f'n = n.rotate_left(5) ^ f{i}(x.wrapping_add({i}));' for i in range(m, m + k)) + ' n } }')
     out.append('fn main() { let mut n = 0u64; ' + ' '.join(f'n ^= m{m // 100}::all(hide({m}));' for m in range(0, n, 100)) + ' let mut i = 64; while i > 0 { i -= 4; unsafe { putchar(b"0123456789abcdef"[(n >> i) as usize & 15] as i32); } } unsafe { putchar(10); } }\n')
     return '\n'.join(out)
+def grow(compiler, out, name):
+    ms = []
+    for n in (.25, .5, 1, 2):
+        f = f'{out}/{name}.rs'; open(f, 'w').write(make(name, n)); best = float('inf')
+        for _ in range(3):
+            r = subprocess.run([compiler, f, '-o', f'{out}/{name}', '-j', '1', '--time', '--edition', '2024'], capture_output=True, text=True, timeout=60)
+            if r.returncode: sys.exit(f'{name}: {r.stderr[:300]}')
+            best = min(best, float(re.search(r'total ([\d.]+)', r.stderr)[1]))
+        ms.append(best); tokens = int(re.search(r'(\d+) tokens', r.stderr)[1])
+    g = [b / a for a, b in zip(ms, ms[1:])]
+    print(f'{name:18}' + ''.join(f'{x:9.1f}' for x in ms) + '   x' + ''.join(f'{x:6.2f}' for x in g) + f'{ms[-1] * 1e6 / tokens:8.0f} ns/token' + ('  <<<' if max(g) > 2.3 else ''), flush=True)
 if __name__ == '__main__':
-    a = sys.argv[1:]; factor = 1.0
+    a = sys.argv[1:]; factor = 1.0; compiler = None
+    if '--grow' in a: i = a.index('--grow'); compiler = a[i + 1]; del a[i:i + 2]
     if '-n' in a: i = a.index('-n'); factor = float(a[i + 1]); del a[i:i + 2]
     if not a or a[0].startswith('-'): sys.exit(__doc__)
     os.makedirs(a[0], exist_ok=True)
-    for f in a[1:] or F: open(f'{a[0]}/{f}.rs', 'w').write(make(f, factor))
+    for f in a[1:] or F:
+        if compiler: grow(compiler, a[0], f); continue
+        open(f'{a[0]}/{f}.rs', 'w').write(make(f, factor))

@@ -205,7 +205,7 @@ pub struct Bound { pub tr: u32, pub args: Ty }
 pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
-pub struct TItem { pub def: Def, pub tr: u32, pub next: u32 }
+pub struct TItem { pub def: Def, pub tr: u32, pub next: u32, pub n: u32 /* how many there are from here on */ }
 /// Memoised `G::select` for concrete types: impl + 1 and its arguments (a tuple).
 /// `Sel::im`: it holds for a `dyn` type because that is what it is.
 pub const VIRT: u32 = u32::MAX;
@@ -296,6 +296,7 @@ pub struct G {
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
     pub tsym: VArr<u32>,
     pub titems: VArr<TItem>,
+    pub crowds: crate::crowd::Crowds,
     pub atys: VArr<AType>,
     /// 0 impls are being read, 1 their headers and bounds are known, 2 associated types too, 3 fields, discriminants and layouts too.
     pub ready: Phase<u8>,
@@ -1217,12 +1218,10 @@ impl G {
             };
         }
         [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
-            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
-            while c != 0 {
-                let im = self.timpls[c as usize - 1];
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
+            while let Some((_, im)) = l.next(self) {
                 let mut b = vec![NONE; im.np as usize];
                 if self.matr(im.args, args, &mut b, im.rlx) && !b.contains(&NONE) && self.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1)) { return true; }
-                c = im.next;
             }
             false
         })
@@ -1359,15 +1358,13 @@ impl G {
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) { r.im = VIRT; return r; }
         for h in [h, ANY] {
-            let mut c = self.names.get(TROWN | tr, HEAD | h).val;
-            while c != 0 {
-                let im = self.timpls[c as usize - 1];
+            let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
+            while let Some((c, im)) = l.next(self) {
                 if let Some(b) = self.fit(&im, args, depth) {
                     // Of several the one that specializes the others.
                     if r.im != 0 && !self.descends(c, r.im) && !self.descends(r.im, c) { fail(im.tok, format!("multiple impls satisfy `{}`", self.brname(tr, args))); }
                     if r.im == 0 || self.descends(c, r.im) { (r.im, r.iargs) = (c, self.intern_tuple(&b)); }
                 }
-                c = im.next;
             }
         }
         r
