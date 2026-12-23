@@ -252,7 +252,7 @@ fn derived_bounds(g: &'static G, from: usize) {
         if b.len() == im.nb as usize { continue; }
         let nb = b.len() as u32;
         // Those of the fn come after them.
-        let f = (g.traits[im.tr as usize].nf != 0).then(|| g.fns.at(di(g.iitems[im.items as usize]) as usize));
+        let f = (g.traits[im.tr as usize].nf != 0 && g.iitems[im.items as usize] != 0).then(|| g.fns.at(di(g.iitems[im.items as usize]) as usize));
         if let Some(f) = &f { b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize)); }
         let b0 = g.bounds.extend(&b);
         let x = g.timpls.at(i); (x.b0, x.nb) = (b0, nb);

@@ -348,7 +348,7 @@ const NCB: u32 = 11;
 const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
 /// `Ob::tr` of an operator on operands not known yet: this plus the operation; the arguments are the types of both and of the result.
-const OPQ: u32 = BIND | 1 << 29;
+pub const OPQ: u32 = BIND | 1 << 29;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
@@ -4369,8 +4369,12 @@ impl<'g> Fx<'g> {
         E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax(tk) { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
-    /// The lint can be allowed; where it is so in the crate is not looked at. What a library has was checked there.
-    fn lax(&self, tk: u32) -> bool { self.g.syms.find("overflowing_literals").is_some_and(|n| !self.g.own(tk) || *self.g.lax.get_or_init(|| self.g.files.cuts[self.g.base.cuts as usize..].iter().any(|c| self.g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT))))) }
+    /// The lint can be allowed; where it is so in the crate is not looked at.
+    /// For the library only what it says itself counts.
+    fn lax(&self, tk: u32) -> bool {
+        let g = self.g;
+        g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { self.module < *g.root || !g.own(tk) || *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
+    }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
         let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);

@@ -91,7 +91,7 @@ pub fn is_signed(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::ISIZE - t::I128 
 /// Definition reference: kind in the top 4 bits.
 pub type Def = u32;
 pub mod d {
-    pub const NONE: u32 = 0; pub const MOD: u32 = 1; pub const TYPE: u32 = 2; pub const VARIANT: u32 = 3; pub const ALIAS: u32 = 4;
+    pub const MOD: u32 = 1; pub const TYPE: u32 = 2; pub const VARIANT: u32 = 3; pub const ALIAS: u32 = 4;
     pub const FN: u32 = 5; pub const CONST: u32 = 6; pub const CTOR: u32 = 7; pub const IMPORT: u32 = 8;
     /// Associated items of one name on one type, from impls for different arguments: head of a list in `G::cands`.
     pub const CANDS: u32 = 9;
@@ -1345,8 +1345,19 @@ impl G {
     pub fn by_hand(&self, tr: u32, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.derive >> (HAND + tr) & 1 != 0) }
     /// Does concrete type `t`, a struct or enum, have `tr` by `derive`?
     fn derived(&self, tr: u32, t: Ty) -> bool { self.adt(t).unwrap().derive >> tr & 1 != 0 && if let Tk::App(_, a, n) = self.tys[t as usize] { self.tylist.slice(a as usize, n as usize).iter().all(|x| self.builtin(tr, *x)) } else { true } }
+    /// `t` with the associated types replaced that `env` tells: `S::Stack: List<Item = u8>`.
+    #[cold]
+    fn told(&self, mut t: Ty, env: &[Bound]) -> Ty {
+        for _ in 0..8 {
+            let old = t;
+            for b in env.iter().filter(|b| b.tr & BIND != 0 && b.tr < crate::fx::OPQ && b.args & LOCAL == 0) { let l = self.tuple_of(b.args); t = self.swap(t, self.intern(Tk::Proj(b.tr & !BIND, l[0])), l[1]); }
+            if t == old || !self.hasj(t) { break; }
+        }
+        t
+    }
     /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
+        let args = if self.hasj(args) { self.told(args, env) } else { args };
         if env.iter().any(|b| (b.tr, b.args) == (tr, args)) { return true; }
         if !self.hasp(args) { return self.holds(tr, args, depth); }
         if depth > 32 || tr & BIND != 0 || tr > CLONE && tr <= FN { return false; }
@@ -2267,18 +2278,6 @@ impl G {
     pub fn to_galloc(&self, f: u32) -> u32 {
         let Some(i) = (0..4).find(|i| self.lang[La::RALLOC as usize + i] == f) else { return f };
         *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
-    }
-    /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
-    pub fn same_obj(&self, o: Obj) -> u32 {
-        use std::hash::BuildHasher;
-        // The objects of a body of the library have numbers.
-        if self.old.making || crate::pre::reading() { return self.obj(o); }
-        let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
-        let mut m = self.sames.lock().unwrap();
-        if let Some(&i) = m.get(&h) { let x = self.ob(i as usize); if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
-        let i = self.obj(o);
-        m.insert(h, i);
-        i
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
