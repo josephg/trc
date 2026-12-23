@@ -1,4 +1,4 @@
-rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6210cad8ab6908cc
+rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 8eaf47e093b57767
 ? aarch64-apple-darwin x86_64-unknown-linux-gnu
 = alloc/src/boxed.rs
 2058 0 0 #[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } 
@@ -23,7 +23,10 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6210cad8ab6908cc
 = core/src/convert/num.rs
 81-81
 84-84
-109-112
+109-109
+110 28 19      f32, f64      
+111 28 19      f32, f64      
+112-112
 222-223
 226-226
 229-229
