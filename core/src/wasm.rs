@@ -103,7 +103,7 @@ impl Gen for Wasm {
         let q = crate::pre::quiet(); if q != self.quiet { self.quiet = q; self.icache.fill((0, 0, 0)); }
     }
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, o, threads) }
-    fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
+    fn func(&mut self, g: &G, b: &Ir, _: bool) -> (u32, u32) {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
         let r0 = self.relocs.len();
@@ -159,7 +159,7 @@ impl Gen for Wasm {
                         else if c == By::None {}
                         else if agg(g, rt) { let s = self.at(b, ins.a); let d = self.at(b, ins.b); self.copy(d, s, g.layout(rt).size); }
                         else if r != 0 { let s = self.at(b, ins.a); let k = if r == TWO { g.pk } else { self.kt(g, rt) }; self.load(k, s); if r == TWO { self.load(k, (s.0, s.1 + 4)); } }
-                    } else if ins.a != NOREF && !is_main { let y = result(g, rt).saturating_sub(1) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
+                    } else if ins.a != NOREF { let y = result(g, rt).saturating_sub(1) as u8; if ins.b == NOREF { self.take1(b, ins.a, y); } else { self.take2(b, ins.a, ins.b, I32); } }
                     self.leave();
                     self.op(RETURN);
                     p = self.skip(b, p, &mut next);
