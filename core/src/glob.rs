@@ -403,6 +403,8 @@ pub struct G {
     /// Endless recursion was found: no more instances.
     pub halt: std::sync::atomic::AtomicBool,
     pub cbodies: Mutex<std::collections::HashMap<(u32, bool), usize>>,
+    /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
+    pub cnums: Mutex<std::collections::HashMap<(u32, Vec<i64>), u32>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<u32>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
@@ -473,7 +475,7 @@ pub struct G {
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
     pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
-    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** Are there debug assertions? For `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -2177,6 +2179,8 @@ impl G {
         0
     }
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
+    // Not within `ty_unsized`, which each type goes through: few names come from globs.
+    #[inline(never)]
     pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
         let own = |m: u32| { let e = self.names.get(m, sym); if ns == 0 && m & TYOWN == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) } };
         if own(m).0 != 0 { return false; }
@@ -2211,6 +2215,7 @@ impl G {
     }
     /// `STRICT`: `NONE` if an import that is not resolved yet could change the answer.
     /// `VIS`: also says where the name is visible, for `from`.
+    #[inline(never)]
     pub fn lookup_globs<const STRICT: bool, const VIS: bool>(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
         let mut open = self.modules[m as usize].open != 0;
         let mut seen = Few::new(m, 1, |m| m);
@@ -2304,6 +2309,7 @@ impl G {
         p.into()
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
+    #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def { match self.names.get(self.crate_of(m), EXT | sym).ty { 0 if sym == crate::lex::s::STD && self.unseen.name && self.crate_of(m) == *self.root => 0, 0 if sym == crate::lex::s::ALLOC && !self.alloc.load(Relaxed) && self.crate_of(m) == *self.root => 0, 0 => self.names.get(0, sym).ty, r => r } }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]

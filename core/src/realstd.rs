@@ -103,13 +103,16 @@ fn source(given: Option<&str>) -> Result<PathBuf, String> {
     Err(format!("{need}{}: `rustup toolchain install {version} --component rust-src`, or say where it is with `--rust-src DIR`", if other { ", and what is installed is another one" } else { "" }))
 }
 
-const NAME: &str = "derust-std-";
-/// Path of the image of std, on which programs stand; makes it and those below it if they are not there. Other compilers may ask for it at the same time.
-pub fn image(target: &'static Target, src: Option<&str>) -> Result<String, String> {
+const NAME: &str = "derust-std-"; const BARE: &str = "-O";
+/// The image of std before the others are in its file. Whoever sees `libstd` takes it for finished.
+const LONE: &str = "std.0-0";
+/// Path of the image of std, on which programs stand; makes it and those below it if they are not there. `bare`: that for programs without checks for overflow and
+/// `ub_checks()`, which lies in a directory of its own: they would have to compile again whatever has such checks. Other compilers may ask for it at the same time.
+pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<String, String> {
     use std::{io::Write, os::{fd::AsRawFd, unix::fs::MetadataExt}};
     if !PATCH.lines().any(|l| l.strip_prefix("? ").is_some_and(|l| l.split(' ').any(|t| t == target.name))) { return Err(format!("`--std real` is not supported for {}", target.name)); }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (name, own) = (format!("{NAME}{:016x}-{}", crate::image::ID, target.name), exe.parent().map(|p| p.to_path_buf()).unwrap_or_default());
+    let (name, own) = (format!("{NAME}{:016x}-{}{}", crate::image::ID, target.name, if bare { BARE } else { "" }), exe.parent().map(|p| p.to_path_buf()).unwrap_or_default());
     let mut why = String::new();
     for dir in [own.clone(), std::env::temp_dir()] {
         let d = dir.join(&name);
@@ -124,15 +127,15 @@ pub fn image(target: &'static Target, src: Option<&str>) -> Result<String, Strin
         if let Some(p) = done() { return Ok(p); }
         // Makes it new, too: `old` looks at its time.
         lock.set_len(0).and_then(|_| lock.write_all(MARK)).map_err(|e| format!("cannot write to `{}`: {e}", d.display()))?;
-        make(&exe, target, &source(src)?, &d)?;
-        if dir == own { old(&own, target, &name); }
+        make(&exe, target, &source(src)?, &d, bare)?;
+        if dir == own { old(&own, target); }
         return done().ok_or_else(|| format!("no image of std in `{}`", d.display()));
     }
     Err(why)
 }
-fn make(exe: &Path, target: &Target, src: &Path, d: &Path) -> Result<(), String> {
+fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -> Result<(), String> {
     let (version, commit, _) = head();
-    eprintln!("derust: making the images of core, alloc and std {version} for {} from `{}`: once for this compiler, some seconds. `--std real` is experimental.", target.name, src.display());
+    eprintln!("derust: making the images of core, alloc and std {version} for {}{} from `{}`: once for this compiler, some seconds. `--std real` is experimental.", target.name, if bare { " and `-O` (without checks for overflow)" } else { "" }, src.display());
     let (lib, file) = (src.join("library"), |n: &str| d.join(format!("lib{n}")));
     let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
     for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
@@ -140,6 +143,7 @@ fn make(exe: &Path, target: &Target, src: &Path, d: &Path) -> Result<(), String>
         // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
         c.args(["--library", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
         if target.unwinds() { c.args(["-C", "panic=unwind"]); }
+        if bare { c.arg("--no-checks"); }
         c.arg("--remap-path-prefix").arg(format!("{}=/rustc/{commit}/library", lib.display()));
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.args(["--cfg", x]); }
         // It then has `sin`, `pow` and so on, which our libc for WASI does not.
@@ -150,15 +154,19 @@ fn make(exe: &Path, target: &Target, src: &Path, d: &Path) -> Result<(), String>
             if name != "std" { c.args(["-C", "metadata=std"]); }
         } }
         let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
-        c.arg(r).arg("-o").arg(file(name)).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
+        c.arg(r).arg("-o").arg(if name == "std" { file(LONE) } else { file(name) }).env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
         let o = c.output().map_err(|e| format!("cannot run `{}`: {e}", exe.display()))?;
         if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     }
+    // That of std has the tables of all; of the others the code goes into the same file.
+    let l: Vec<String> = CRATES.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
+    crate::image::bundle(&l, target, &file("std").to_string_lossy())?;
+    for p in l { let _ = std::fs::remove_file(p); }
     Ok(())
 }
 /// Takes away the images that other builds of this compiler have made next to it, a day ago or more: 100 MB each. Only a directory of ours with nothing in it but what we
 /// have made: its `lock` says so, and images begin as such. Links are not followed; if anything else is there, all stays.
-fn old(dir: &Path, target: &Target, name: &str) {
+fn old(dir: &Path, target: &Target) {
     use std::{io::Read, os::unix::fs::MetadataExt};
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     // `libcore`, or `libcore.PID-N`, which a compiler that was killed has left.
@@ -166,12 +174,13 @@ fn old(dir: &Path, target: &Target, name: &str) {
     let begins = |p: &Path, with: &[u8]| { let mut b = vec![0; with.len()]; std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name(); let Some(n) = n.to_str() else { continue };
-        let hex = n.strip_prefix(NAME).and_then(|r| r.strip_suffix(target.name)?.strip_suffix('-')).is_some_and(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()));
+        let Some(h) = n.strip_prefix(NAME).and_then(|r| r.strip_suffix(BARE).unwrap_or(r).strip_suffix(target.name)?.strip_suffix('-')) else { continue };
+        let hex = h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit());
         let d = e.path();
         let Ok(m) = std::fs::symlink_metadata(&d) else { continue };
         let Ok(l) = std::fs::symlink_metadata(d.join("lock")) else { continue };
         let day = l.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 24 * 3600);
-        if !hex || n == name || !m.is_dir() || m.uid() != unsafe { geteuid() } || !l.is_file() || !day || !begins(&d.join("lock"), MARK) { continue; }
+        if !hex || h == format!("{:016x}", crate::image::ID) || !m.is_dir() || m.uid() != unsafe { geteuid() } || !l.is_file() || !day || !begins(&d.join("lock"), MARK) { continue; }
         let Ok(all) = std::fs::read_dir(&d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else { continue };
         let ours = |f: &std::fs::DirEntry| f.file_type().is_ok_and(|t| t.is_file()) && f.file_name().to_str().is_some_and(|n| n == "lock" || image(n) && begins(&f.path(), &crate::image::MAGIC.to_le_bytes()));
         if !all.iter().all(ours) { continue; }

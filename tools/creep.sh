@@ -4,11 +4,13 @@
 # r100, k100, r1m, m1; and n100, n100l, which use them, against BASE alone. PGO builds of tools/leaf.sh, on the machine of tools/host.sh, alone. For each file: milliseconds at -j 1 and -j 8 (minimum), instructions
 # at -j 1, and the phases that grew against BASE. Use it at each landing, before the merge.
 #   --note adds a line to docs/CREEP.md, the account of what each landing cost against $REF, so that the sum is seen and not only the last tenth.
+# Then the stack that one call of each fn takes that expressions, statements, blocks and types go through: it grows when the compiler puts a large, rare part into such a fn, and every nested
+# expression pays for that. For information; `#[inline(never)]` on the part takes it out again.
 # Times are good to 1% (0.5% for instructions, which do not say what a change costs in time: most of the time goes to fetching code).
 set -e; cd "$(dirname "$0")/.."
 REF=fdc9bf8; n=15; note=
 while :; do case $1 in -n) n=$2; shift 2;; --note) note=$2; shift 2;; *) break;; esac; done
-case $1 in -*) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2;; esac
+case $1 in -*) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2;; esac
 . tools/host.sh
 new=$(git rev-parse --verify "${1:-HEAD}^{commit}") base=$(git rev-parse --verify "${2:-main}^{commit}")
 [ $new != $base ] || base=$(git rev-parse --verify "$new^1^{commit}") # main itself: against what it was before
@@ -50,6 +52,18 @@ for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
         if new: continue
         row.append(f'{c:.2f} ({pc(c, a)})')
         if j == 8: row.append(ins)
+def frames(exe):
+    r = {}
+    for a, f in re.findall(r'^([0-9a-f]+) [tT] \S*derust2fx\S*2Fx\d+(\w+?)(?:Kb[01]_\w*)?$', subprocess.run(['nm', exe], capture_output=True, text=True).stdout, re.M):
+        if f not in FNS: continue
+        t = subprocess.run(['objdump', '-d', '--no-show-raw-insn', f'--start-address=0x{a}', f'--stop-address={int(a, 16) + 160}', exe], capture_output=True, text=True).stdout
+        s = re.search(r'sub +\$0x([0-9a-f]+),%rsp', t)
+        r[f] = max(r.get(f, 0), (int(s[1], 16) if s else 0) + 8 * len(re.findall(r'push +%r', t[:s.end()] if s else t)))
+    return r
+FNS = ['binary_since', 'binary1', 'unary', 'postfix', 'primary', 'path_expr', 'call', 'method', 'if_', 'match_', 'let_', 'block1', 'ty_unsized', 'inst', 'norm']
+l = [frames(b) for b in exe]
+print(f"{'stack, bytes':12}{'before the features':>18}{'base':>9}{'new':>9}   -: part of other fns")
+for f in FNS: print(f'{f:12}' + f'{l[0].get(f, "-"):>18}' + ''.join(f'{x.get(f, "-"):>9}' for x in l[1:]))
 for x in os.listdir(tmp): os.remove(tmp + '/' + x)
 os.rmdir(tmp)
 print('n100 and n100l use the features, so nothing before them compiles them: only `to base` counts.')

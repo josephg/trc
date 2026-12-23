@@ -2496,13 +2496,18 @@ impl<'g> Fx<'g> {
     }
     /// What is at `p` or behind it has to be found from here if a panic comes up: in the frame or in a register that calls keep.
     #[cold]
-    pub(super) fn findable(&mut self, p: Ref) {
+    pub(super) fn findable(&mut self, p: Ref) -> Option<u32> {
         let l = match rk(p) {
-            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return; }
+            ADDR => { let x = &mut self.b.locals[ri(p)]; x.flags |= MEM; x.end = u32::MAX; return None; }
             LOC => ri(p) as u32,
             TMP => { let i = ri(p); if self.b.insts[i].x & CROSS == 0 { self.make_cross(i as u32); } self.b.insts[i].uses = 255; self.cross_local(i as u32) }
-            _ => return,
+            _ => return None,
         };
+        self.stays(l);
+        Some(l)
+    }
+    /// A panic here reads local `l`.
+    pub(super) fn stays(&mut self, l: u32) {
         self.use_local(l as usize);
         self.b.locals[l as usize].call_s = u32::MAX;
     }
@@ -2626,6 +2631,7 @@ impl<'g> Fx<'g> {
         };
         E::new(e.ty(), v)
     }
+    #[inline(never)]
     fn rv(&mut self, e: E) -> E {
         let e = self.pre(e);
         debug_assert!(!matches!(e.v(), F(..)) || !self.is_open_ptr(e.ty()));
@@ -2810,7 +2816,10 @@ impl<'g> Fx<'g> {
             if kd == 0 && (op::EQ..=op::GE).contains(&o) { kd = 8 | 7; }
             if kd != 0 {
                 if let Some(v) = fold(o, x, y, kd) { return self.imm(v); }
-                if self.cmode && !self.dead { self.fails(); return self.imm(0); }
+                if self.cmode && !self.dead {
+                    if self.nochk() { let y = if matches!(o, op::SHL | op::SHR) { y & ((8 << (kd & 3)) - 1) } else { y }; if let Some(v) = fold(crate::cg::wraps(o), x, y, kd) { return self.imm(v); } }
+                    self.fails(); return self.imm(0);
+                }
             }
         }
         if o == op::REM && !self.cmode && self.is_flo(ty) { return self.frem(ty, a, b); }
@@ -4645,6 +4654,7 @@ impl<'g> Fx<'g> {
         }
         self.dead = true;
     }
+    #[inline(never)]
     fn path_expr(&mut self, want: Ty, dst: Dst) -> E {
         let tk = self.p;
         let ext = self.d.ext;
@@ -5279,6 +5289,7 @@ impl<'g> Fx<'g> {
     }
     fn skip_to(&mut self, t: u32) { loop { let x = self.t(); if x == t { return; } match x & 63 { k::LP | k::LB | k::LC => { self.p += x >> 6; } k::EOF | k::RC | k::SEMI => self.err("unexpected token in pattern"), _ => {} } self.p += 1; } }
     fn body(&mut self, want: Ty, dst: Dst) -> E { if self.t() & 63 != k::LC { self.err("expected `{`"); } self.block(want, dst) }
+    #[inline(never)]
     fn if_(&mut self, want: Ty, dst: Dst) -> E {
         let mut m = self.merge(want, dst);
         m.out = self.label();
@@ -5381,7 +5392,7 @@ impl<'g> Fx<'g> {
     }
     /// A condition that is used once. Where there is something to drop after it, jumps out of it would come too early.
     fn rv_cond(&mut self, e: E) -> E { let e = self.given(e); if self.due() > 0 { self.rv(e) } else { e } }
-    // Within `primary` it doubles the stack that every expression takes.
+    // This and others that are `inline(never)`: within `primary` they make every expression take more stack, see tools/creep.sh.
     #[inline(never)]
     fn match_(&mut self, want: Ty, dst: Dst) -> E {
         self.p += 1;
@@ -5743,7 +5754,7 @@ impl<'g> Fx<'g> {
         self.module = old;
         r
     }
-    #[inline]
+    #[inline(never)]
     fn block_(&mut self, want: Ty, dst: Dst) -> E { if self.dr { self.block1::<true>(want, dst) } else { self.block1::<false>(want, dst) } }
     fn block1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         // `end`, `want` and `dst` change while the expansions of macros that are statements are read in place: `up` is their number.
@@ -6228,6 +6239,7 @@ impl<'g> Fx<'g> {
 
     /// Rest of a path to a type or trait whose first token `t` was consumed.
     fn tpath(&mut self, t: u32) -> Def { if self.p > self.sited { self.p -= 1; return self.at_site(|s| { s.p += 1; s.tpath1(t) }); } self.tpath1(t) }
+    #[inline(never)]
     fn tpath1(&mut self, t: u32) -> Def {
         let sym = t >> 6;
         let mut cur = if t == k::PATH { let n = self.ident(); self.g.colons(self.module, n, 0) } else if sym == s::SELFTY { if self.self_ty == NONE || mods(self.self_ty) != 0 { fail(self.p - 1, "`Self` outside an impl"); } mkdef(d::TYPE, self.self_ty) } else { self.first(self.module, sym, 0) };

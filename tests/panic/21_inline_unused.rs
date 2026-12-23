@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // The value is not used, but the sum may overflow: it stays, in its place between the calls.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn say(c: u8) -> u32 { unsafe { putchar(c as i32); putchar(10); } c as u32 }

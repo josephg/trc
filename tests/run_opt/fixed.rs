@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // What stays the same in a loop is loaded before it, but not what may change there; small arrays are split if all indices are known.
 use std::cell::Cell;
 struct G { w: usize, k: u32, c: Cell<u32>, d: [u32; 6] }

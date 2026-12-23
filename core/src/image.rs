@@ -32,7 +32,7 @@ pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edit
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 22], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 5], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
+struct Head { magic: u64, compiler: u64, target: u64, size: u64, /* of the images behind it in the file, see `bundle` */ tail: u64, /* of all behind the head */ sum: u64, /* where `Info` and the list of sections are */ info: (u64, u64), secs: (u64, u64), symtab: (u64, u64), keys: (u64, u64), names: (u64, u64), types: (u64, u64), parts: [u64; 16], /* see pre.rs: its parts, then the tables of instances and of values of constants with parameters */ pre: [(u64, u64); 22], iparts: [u64; 16], /* `G::report` */ report: u64, /* `G::uws` */ uws: [u64; 5], patches: (u64, u64), /* number in the row */ nth: u64, /* that of the last one, up to this, which is whole: its sections, names and types are also those of all below it */ whole: u64, /* numbers of modules, traits and types */ bound: [u64; 3], /* the first symbol of `keys` */ key0: u64, nsym: u64, text: u64, toks: u64, mactext: u64, xnext: u64, flags: u64, /* of the head up to here */ hsum: u64, mtime: u64 }
 const HEAD_LEN: usize = std::mem::size_of::<Head>();
 /// Of the crate alone, but for `lang`.
 struct Info { /* path, or nothing for our core, and `Head::sum` */ below: Option<(String, u64)>, krate: Crate, /* path, text from .. to, rank */ files: Vec<(String, u64, u64, u32)>, /* text from .. to, first token, number, file */ cuts: Vec<[u64; 5]>, log: Vec<(u32, u32)>, /* see `Shared::made`, two for each */ made: Vec<(u32, u32)>, exports: Vec<(u32, u32)>, /* our core and how many modules it has, its prelude, `G::lang` */ lang: Vec<u32>, ctors: Vec<(u32, u32)>, /* `Old::decls` */ decls: Vec<(u32, u32)> }
@@ -103,7 +103,7 @@ impl Info {
 }
 
 /// An image that is open.
-pub struct Image { pub path: String, file: std::fs::File, at: u64, map: &'static [u8], head: Head, info: Info, below: Option<Arc<Image>> }
+pub struct Image { pub path: String, /** Not of those that are bundled, whose tables another one has. */ file: Option<std::fs::File>, at: u64, map: &'static [u8], head: Head, info: Info, below: Option<Arc<Image>>, /** Where the sections with its text are: the file and `Head::secs`, of itself or of the one it is bundled with. */ texts: (&'static [u8], (u64, u64)) }
 /// The symbols of an image: the first number, their keys, and a table (see `symbol`).
 pub type OldSyms = (u32, &'static [u64], &'static [u64]);
 /// Where the crate to be compiled may put its text and tokens.
@@ -281,9 +281,9 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'
     // Text ends with whole pages, so what is free begins at one.
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
     let nth = base.map_or(0, |b| b.head.nth + 1);
-    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 22], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
+    let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, tail: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], pre: [(0, 0); 22], iparts: [0; 16], report: g.report.load(Relaxed) as u64, uws: std::array::from_fn(|i| g.uws[i].load(Relaxed) as u64), patches: (0, 0), nth, whole: if whole { nth } else { base.map_or(0, |b| b.head.whole) }, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10, hsum: 0, mtime: 0 };
+        flags: *g.dr as u64 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8 | ((*g.mayd && g.core.0 != *g.root) as u64) << 9 | ((g.core.0 != *g.root && g.syms.raws.load(Relaxed)) as u64) << 10 | (if g.old.making { g.opt.has(crate::opt::WRAP) } else { base.is_some_and(|b| b.bare()) } as u64) << 11, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
     let over: Vec<&Image> = base.map_or(vec![], |b| { let n = h.nth - h.whole; b.tables().into_iter().take_while(|m| whole || m.head.nth - h.whole > n - lowbit(n)).collect() });
     h.key0 = over.last().or(base.map(|b| &**b).as_ref()).map_or(0, |m| if over.is_empty() { m.head.nsym } else { m.head.key0 });
@@ -374,13 +374,14 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
         let f = std::fs::File::create(&tmp)?;
         // Whole pages of zeros, of which the tokens of a large crate have many, become holes.
         let zero = |c: &[u8]| c.len() == ALIGN && c.iter().all(|x| *x == 0);
-        let mut at = 0;
+        let (mut at, mut holes) = (0, vec![]);
         for l in b.chunks(ALIGN).collect::<Vec<_>>().chunk_by(|x, y| zero(x) == zero(y)) {
             let n = l.iter().map(|c| c.len()).sum::<usize>();
-            if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; }
+            if !zero(l[0]) { std::os::unix::fs::FileExt::write_all_at(&f, &b[at..at + n], at as u64)?; } else { holes.push((at, n)); }
             at += n;
         }
         f.set_len(b.len() as u64)?;
+        crate::util::punch(&f, &holes);
         // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one cargo takes what is made next from this library for older than it.
         let t = f.metadata()?.modified()?;
         let ns = if plain { 0 } else { t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) };
@@ -422,19 +423,61 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
     if h.compiler != ID { return Err(bad("it was made by another version of derust")); }
     if h.hsum != hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]) { return Err(bad("the file is damaged")); }
     if h.target != target.id as u64 { return Err(bad(&format!("it is for the target `{}`, not `{}`", target::TARGETS.iter().find(|t| t.id as u64 == h.target).map_or("?", |t| t.name), target.name))); }
-    if left < h.size || whole && left != h.size { return Err(bad("the file is damaged")); }
+    let size = h.size.saturating_add(h.tail);
+    if left < size || whole && left != size { return Err(bad("the file is damaged")); }
     let time = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
     let sure = !whole || time == h.mtime;
     if sure { if let Some(m) = OPEN.lock().unwrap().iter().find(|m| m.0 == h.sum) { return Ok(m.1.clone()); } }
-    let map = map_shared(&file, at, h.size as usize).map_err(io)?;
+    let map = map_shared(&file, at, size as usize).map_err(io)?;
     // Within another file it is part of the compiler.
     if !sure && whole_sum(map) != h.sum { return Err(bad("the file is damaged")); }
+    if h.tail != 0 { bundled(path, map, &h).ok_or_else(|| bad("the file is damaged"))?; }
     let info = Info::unpack(cut(map, h.info)).ok_or_else(|| bad("the file is damaged"))?;
     let below = match &info.below { None => None, Some(b) => Some(below(path, b, target).ok_or_else(|| bad(&if b.0.is_empty() { "it was made with another core".to_string() } else { format!("it needs `{}`, which has changed or is missing: compile it again", b.0) }))?) };
     if h.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) { return Err(bad("the file is damaged")); }
-    let m = Arc::new(Image { path: path.into(), file, at, map, head: h, info, below });
+    let m = Arc::new(Image { path: path.into(), file: Some(file), at, map, head: h, info, below, texts: (map, h.secs) });
     OPEN.lock().unwrap().push((h.sum, m.clone()));
     Ok(m)
+}
+/// Opens those that lie behind the one with head `h` in the file, from the lowest on. Only `open` for that one asks for them.
+#[cold]
+fn bundled(path: &str, map: &'static [u8], h: &Head) -> Option<()> {
+    let (mut at, mut below) = (h.size as usize, None::<Arc<Image>>);
+    while at < map.len() {
+        let x = unsafe { std::ptr::read(map.get(at..at + HEAD_LEN)?.as_ptr() as *const Head) };
+        let m = map.get(at..at + x.size as usize)?;
+        if x.size == 0 || x.nth != below.as_ref().map_or(0, |b| b.head.nth + 1) { return None; }
+        let i = Arc::new(Image { path: path.into(), file: None, at: 0, map: m, head: x, info: Info::unpack(cut(m, x.info))?, below, texts: (map, h.secs) });
+        OPEN.lock().unwrap().push((x.sum, i.clone()));
+        (at, below) = (at + m.len(), Some(i));
+    }
+    Some(())
+}
+/// Makes one file of the images `l`, each of which stands on the one before it and the last of which is whole: that has all their tables, so of the others only their
+/// code and `Info` are put behind it.
+pub fn bundle(l: &[String], target: &'static Target, to: &str) -> Result<(), String> {
+    let l: Vec<Arc<Image>> = l.iter().map(|p| open(p, target)).collect::<Result<_, _>>()?;
+    let (top, rest) = l.split_last().unwrap();
+    let (mut h, mut f) = (top.head, top.map.to_vec());
+    for m in rest {
+        let (mut x, s) = (m.head, f.len());
+        (x.secs, x.symtab, x.keys, x.names, x.types, x.patches) = Default::default();
+        f.resize(s + HEAD_LEN, 0);
+        for r in x.pre.iter_mut().chain([&mut x.info]) {
+            let b = cut(m.map, *r);
+            f.resize(s + (f.len() - s).next_multiple_of(if b.len() > SMALL { ALIGN } else { 64 }), 0);
+            r.0 = (f.len() - s) as u64;
+            f.extend(b);
+        }
+        f.resize(f.len().next_multiple_of(ALIGN), 0);
+        x.size = (f.len() - s) as u64;
+        f[s..s + HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&x)));
+    }
+    h.tail = f.len() as u64 - h.size;
+    h.sum = whole_sum(&f);
+    h.hsum = hash(&bytes(std::slice::from_ref(&h))[..HEAD_LEN - 16]);
+    f[..HEAD_LEN].copy_from_slice(bytes(std::slice::from_ref(&h)));
+    write(to, &mut f, false).map_err(|e| format!("cannot write to `{to}`: {e}"))
 }
 fn cut(map: &'static [u8], x: (u64, u64)) -> &'static [u8] { &map[x.0 as usize..(x.0 + x.1) as usize] }
 fn list<T>(b: &'static [u8]) -> &'static [T] { unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) } }
@@ -465,11 +508,14 @@ impl Image {
     /// The text of all files of the crate, and the path of its root.
     pub fn sources(&self) -> (String, HashMap<String, &'static [u8]>) {
         let l = &self.info.files;
-        let text = |s: u64, e: u64| { let x = self.secs().iter().find(|x| x.region as usize == TEXT && x.at <= s && e <= x.at + x.len).unwrap(); &self.map[(x.off + s - x.at) as usize..(x.off + e - x.at) as usize] };
+        let (map, secs) = (self.texts.0, list::<Sec>(cut(self.texts.0, self.texts.1)));
+        let text = |s: u64, e: u64| { let x = secs.iter().find(|x| x.region as usize == TEXT && x.at <= s && e <= x.at + x.len).unwrap(); &map[(x.off + s - x.at) as usize..(x.off + e - x.at) as usize] };
         (l[0].0.clone(), l.iter().map(|f| (f.0.clone(), text(f.1, f.2))).collect())
     }
     /// Does the method name `drop` belong to `Drop` in it?
     pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
+    /// Is its code made for programs without checks for overflow and `ub_checks()`?
+    pub fn bare(&self) -> bool { self.head.flags >> 11 & 1 != 0 }
     /// What the lexer needs of it: afterwards it may run while another thread does `load`.
     pub fn load_syms(&self, g: &G) -> std::io::Result<()> {
         self.regions(g, for_lexer)?;
@@ -489,7 +535,7 @@ impl Image {
                 // The first page may be in part that of the image below.
                 let own = if n <= SMALL { n } else { (ALIGN - s.at as usize % ALIGN) % ALIGN };
                 unsafe { std::ptr::copy_nonoverlapping(m.map.as_ptr().add(s.off as usize), p, own); }
-                if own < n { map_over(unsafe { p.add(own) }, &m.file, m.at + s.off + own as u64, n - own)?; }
+                if own < n { map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), m.at + s.off + own as u64, n - own)?; }
             }
         }
         let mut l = In(cut(self.map, self.head.patches));

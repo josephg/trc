@@ -234,6 +234,8 @@ impl Walk<'_> {
         if t & RINST != 0 {
             let id = (t & (RINST - 1)) as usize;
             let i = if id < g.base.insts as usize && g.unfit(id as u32) { match g.again_of(id as u32) { Some(i) => i as usize, None => { self.miss.push(id as u32); return; } } } else { id };
+            // Made during this walk, by `far`: the next one has room for it.
+            if i >= self.o.ipos.len() { self.miss.push(i as u32); return; }
             if self.o.ipos[i] == u32::MAX { self.o.ipos[i] = self.o.all.len() as u32; self.o.all.push(unsafe { *self.insts.add(i) }); }
             self.o.ipos[id] = self.o.ipos[i];
         } else {
