@@ -24,7 +24,7 @@ impl<'g> Fx<'g> {
         self.call_end(f, base, dst, gv, want)
     }
     /// Queues a value.
-    pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { let e = if let M(..) | L(..) = e.v() { self.temp(e) } else { e }; if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } else { self.push_arg(e); } }
+    pub(super) fn push_val(&mut self, e: E) { let e = self.rv(e); if self.cls(e.ty()) == Cls::Agg { match e.v() { M(..) | L(..) => { let e = self.temp(e); if let L(p, _) = e.v() { self.push_mem(p, e.ty()); } } _ => { let d = self.memlocal(e.ty()); self.put(d, e); self.push_mem(d.p, e.ty()); } } } else { self.push_arg(e); } }
     fn push_ref(&mut self, e: E) { let v = self.addr_of(e); let ty = self.ptr_to(self.sh(e.ty()), REF); self.push_arg(E::new(ty, v)); }
     /// A left operand must stay what it is while the right one is evaluated.
     #[cold]
@@ -38,26 +38,29 @@ impl<'g> Fx<'g> {
         if let Some((l, r)) = self.lit_refs(tk, l, r) { return self.arith(tk, l, r, t0); }
         self.hzv(l.v(), t0);
         let r = if self.sh(r.ty()) == t::NEVER { let t = self.newvar(false); self.coerce(r, t).typed(t) } else { r };
-        let r = self.only_rhs(self.lang(o[(tk - k::STAR) as usize]), l.ty(), r);
-        let base = self.args.len();
+        let (base, tr) = (self.args.len(), self.lang(o[(tk - k::STAR) as usize]));
+        let r = self.operand(tr, self.sh(l.ty()), r);
         self.push_val(l); self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        self.call_tr(self.lang(o[(tk - k::STAR) as usize]), 0, &[a, b], base, ND, NONE)
+        self.call_tr(tr, 0, &[a, b], base, ND, NONE)
     }
-    /// The right side of an operator, a reference, as what the only impl for `l` wants.
-    fn only_rhs(&mut self, tr: u32, l: Ty, r: E) -> E {
-        let (l, t) = (self.sh(l), self.sh(r.ty()));
-        if mods(t) == 0 || self.der(t).0 > MUTREF || self.is_var(l) || mods(l) != 0 { return r; }
+    /// The right operand (or index) `r` of an operator with trait `tr` on `l`: if only one impl or bound is for `l`, it is coerced to what that takes.
+    fn operand(&mut self, tr: u32, l: Ty, r: E) -> E {
+        let b = self.sh(r.ty());
+        if mods(b) == 0 && !matches!(self.lk_any(b), Lt::FnDef(..)) && !(b & LOCAL == 0 && matches!(self.g.tys[b as usize], Tk::Closure(..))) || self.is_var(l) { return r; }
+        self.operand1(tr, l, r, b)
+    }
+    #[cold]
+    #[inline(never)]
+    fn operand1(&mut self, tr: u32, l: Ty, r: E, b: Ty) -> E {
+        let a = self.tuple(&[l, b]);
+        self.fuel = FUEL;
+        if self.may(tr, a, 0) { return r; }
         let v = self.newvar(false);
         let a = self.tuple(&[l, v]);
-        self.fuel = FUEL;
-        let Pick::Impl(i, gv) = self.select(tr, a, 0) else { return r };
-        let w = self.inst(self.g.timpls[i as usize].args, gv);
-        let w = self.pair(w).1;
-        let w = self.sh(w);
-        if mods(w) == 0 || self.der(w).0 != REF || self.same(w, t) != 0 { return r; }
-        if self.same(self.der(w).1, self.der(t).1) != 0 { return self.coerce(r, w); }
-        self.coerce_ref(r, w).unwrap_or(r)
+        let args = match self.select(tr, a, 0) { Pick::Impl(i, gv) => self.inst(self.g.timpls[i as usize].args, gv), Pick::Env(i) => self.env[i].args, _ => return r };
+        let w = self.pair(args).1;
+        self.coerce(r, w)
     }
     /// Numbers of which one is behind a `&`: the operator is builtin (`enforce_builtin_binop_types`), which matters while the type of a literal is open.
     fn lit_refs(&mut self, tk: u32, l: E, r: E) -> Option<(E, E)> {
@@ -84,12 +87,12 @@ impl<'g> Fx<'g> {
             let tb = tk - k::MULEQ + k::STAR;
             if tb == k::SHL || tb == k::SHR || self.sh(r.ty()) & LOCAL != 0 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1) & LOCAL != 0 { if let Some((l, r)) = self.lit_refs(tb, at, r) { let x = self.arith(tb, l, r, u32::MAX); self.assign(at, x); return Self::unit(); } }
         }
-        let r = self.only_rhs(self.lang(o[(tk - k::MULEQ) as usize]), pl.ty(), r);
-        let base = self.args.len();
-        let (a, b) = (self.sh(pl.ty()), self.sh(r.ty()));
+        let (base, a, tr) = (self.args.len(), self.sh(pl.ty()), self.lang(o[(tk - k::MULEQ) as usize]));
+        let r = self.operand(tr, a, r);
+        let b = self.sh(r.ty());
         let ty = self.ptr_to(a, REF);
         self.push_arg(E::new(ty, v)); self.push_val(r);
-        self.call_tr(self.lang(o[(tk - k::MULEQ) as usize]), 0, &[a, b], base, ND, NONE);
+        self.call_tr(tr, 0, &[a, b], base, ND, NONE);
         Self::unit()
     }
     #[cold]
@@ -272,6 +275,7 @@ impl<'g> Fx<'g> {
         self.gated("this index");
         let t = self.sh(e.ty());
         let base = self.args.len();
+        let i = self.operand(self.lang(La::INDEX), t, i);
         self.push_ref(e); self.push_val(i);
         let it = self.sh(i.ty());
         let r = self.call_tr(self.lang(La::INDEX), 0, &[t, it], base, ND, NONE);
@@ -392,7 +396,10 @@ impl<'g> Fx<'g> {
         let ty = self.sh(e.ty());
         let ai = self.adt_of(ty);
         let opt = ai == Some(self.lang(La::OPTION));
-        if !opt && ai != Some(self.lang(La::RESULT)) { let m = format!("the `?` operator can only be applied to `Option` and `Result`, not `{}`", self.tn(ty)); fail(tk, m); }
+        if !opt && ai != Some(self.lang(La::RESULT)) { return self.question_any(tk, e, ty); }
+        let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
+        let whole = to.map_or(self.ret, |i| self.cx[i].hint);
+        if !self.is_var(whole) && self.adt_of(self.sh(whole)) != ai { return self.question_any(tk, e, ty); }
         let a = self.g.adts[ai.unwrap() as usize];
         let (p, o) = self.place(e);
         let good = opt as u32;
@@ -402,10 +409,7 @@ impl<'g> Fx<'g> {
         let div = self.div;
         // The other variant.
         // Within a `try` block.
-        let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
-        let whole = to.map_or(self.ret, |i| self.cx[i].hint);
         let rt = if self.is_var(whole) { let n = self.fresh(a.np); let l: Vec<Ty> = (n..n + a.np).map(|i| self.ltl[i as usize]).collect(); let t = self.apply(tk, a.ty, &l); self.unify(whole, t); t } else { self.sh(whole) };
-        if self.adt_of(rt) != ai { fail(tk, "the `?` operator can only be used in a function or `try` block that returns the same kind of type"); }
         let bad = self.g.variants[(a.variants + 1 - good) as usize];
         let dst = if self.dr || self.incl || to.is_some() { ND } else { self.rdst };
         let (d, v) = self.aggdst(rt, dst);
@@ -437,6 +441,67 @@ impl<'g> Fx<'g> {
         if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
         E::new(gt, L(gp, go))
     }
+
+    /// `FromResidual`, which is what `Try` stands on, and `Residual`, which is what its second type has to be.
+    fn residuals(&self, tr: u32) -> (u32, u32) {
+        let t = &self.g.traits[tr as usize];
+        let on = |b0: u32, nb: u32| self.g.bounds.slice(b0 as usize, nb as usize).iter().map(|b| b.tr).find(|t| t & BIND == 0 && *t != self.lang(La::TSIZED));
+        let r = self.g.atys[(t.t0 + 1) as usize];
+        let (Some(from), Some(res)) = (on(t.b0, t.ns), on(r.b0, r.nb)) else { fail(self.p, "the traits of `?` are not those of the real core") };
+        (from, res)
+    }
+    /// `e?` by the methods of `Try` and `FromResidual`.
+    #[cold]
+    #[inline(never)]
+    fn question_any(&mut self, tk: u32, e: E, ty: Ty) -> E {
+        let tr = self.lang(La::TRYT);
+        self.fuel = FUEL;
+        if self.is_var(ty) { fail(tk, "type annotations needed"); }
+        if tr == 0 || !self.may(tr, ty, 0) { let m = format!("the `?` operator can only be applied to values that implement `Try`, such as `Option` and `Result`, not `{}`", self.tn(ty)); fail(tk, m); }
+        let (from, res) = self.residuals(tr);
+        let base = self.args.len();
+        self.push_val(e);
+        let flow = self.call_tr(tr, 1, &[ty], base, ND, NONE);
+        let fty = self.sh(flow.ty());
+        let a = self.g.adts[self.adt_of(fty).unwrap() as usize];
+        let (p, o) = self.place(flow);
+        let c = self.has(fty, p, o, a.variants);
+        let ok = self.label();
+        self.br(true, c, ok);
+        let div = self.div;
+        let (rty, rp, ro) = self.fplace(fty, p, o, self.g.variants[a.variants as usize + 1].fields);
+        let rty = self.sh(rty);
+        let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
+        let whole = to.map_or(self.ret, |i| self.cx[i].hint);
+        if self.is_var(whole) { let v = self.newvar(false); let a = self.tuple(&[rty, v]); let t = self.proj(self.g.traits[res as usize].t0, a, tk); self.unify(whole, t); }
+        let rt = self.sh(whole);
+        let args = self.tuple(&[rt, rty]);
+        self.fuel = FUEL;
+        if !self.may(from, args, 0) { let m = format!("the `?` operator on a `{}` cannot be used in a function or `try` block that returns `{}`", self.tn(ty), self.tn(rt)); fail(tk, m); }
+        let base = self.args.len();
+        let r = if self.dr && self.nd(rty) { self.moved(rp, ro, rty); M(rp, ro) } else { L(rp, ro) };
+        self.push_val(E::new(rty, r));
+        let r = self.call_tr(from, 0, &[rt, rty], base, ND, NONE);
+        if let Some(i) = to { self.break_with(i, r); } else { self.ret_(r); }
+        self.div = div;
+        self.dead = true;
+        self.bind(ok);
+        if self.dr { self.is_variant(p, o, fty, a.variants, 0); }
+        let (gt, gp, go) = self.fplace(fty, p, o, self.g.variants[a.variants as usize].fields);
+        let gt = self.sh(gt); if self.is_var(gt) { self.divs.push(gt); }
+        if self.dr && self.nd(gt) { self.moved(gp, go, gt); return E::new(gt, M(gp, go)); }
+        E::new(gt, L(gp, go))
+    }
+    /// The type of what a `try` block with a value of type `t` ends in, and the call that wraps that.
+    #[cold]
+    pub(super) fn try_out(&mut self, t: Ty, tk: u32) -> Option<Ty> {
+        let tr = self.lang(La::TRYT);
+        self.fuel = FUEL;
+        if tr == 0 || self.is_var(t) || !self.may(tr, t, 0) { return None; }
+        Some(self.proj(self.g.traits[tr as usize].t0, t, tk))
+    }
+    #[cold]
+    pub(super) fn try_wrap(&mut self, t: Ty, e: E) -> E { let base = self.args.len(); self.push_val(e); self.call_tr(self.lang(La::TRYT), 0, &[t], base, ND, NONE) }
 
     // ------------------------------------------------------------ derives
     /// The body of a derived fn, straight as IR; the parameters are in place.

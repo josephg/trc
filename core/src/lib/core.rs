@@ -25,10 +25,15 @@ pub mod ops {
         "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
     }
-    // Their methods are not there yet: calls are made by the compiler.
-    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; }
-    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> {}
-    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> {}
+    // Of closures and the like the compiler knows how to call them, as of references to them. The impls below are for what a program implements them for.
+    #[lang = "fn_once"] pub const trait FnOnce<Args> { type Output; extern "rust-call" fn call_once(self, args: Args) -> Self::Output; }
+    #[lang = "fn_mut"] pub const trait FnMut<Args>: FnOnce<Args> { extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output; }
+    #[lang = "fn"] pub const trait Fn<Args>: FnMut<Args> { extern "rust-call" fn call(&self, args: Args) -> Self::Output; }
+    impl<A, F: ?Sized + Fn<A>> Fn<A> for &F { extern "rust-call" fn call(&self, args: A) -> F::Output { (**self).call(args) } }
+    impl<A, F: ?Sized + Fn<A>> FnMut<A> for &F { extern "rust-call" fn call_mut(&mut self, args: A) -> F::Output { (**self).call(args) } }
+    impl<A, F: ?Sized + Fn<A>> FnOnce<A> for &F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call(args) } }
+    impl<A, F: ?Sized + FnMut<A>> FnMut<A> for &mut F { extern "rust-call" fn call_mut(&mut self, args: A) -> F::Output { (*self).call_mut(args) } }
+    impl<A, F: ?Sized + FnMut<A>> FnOnce<A> for &mut F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call_mut(args) } }
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
@@ -55,6 +60,38 @@ pub mod ops {
     impl<T: ?Sized> Deref for &T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> Deref for &mut T { type Target = T; #[inline] fn deref(&self) -> &T { *self } }
     impl<T: ?Sized> DerefMut for &mut T { #[inline] fn deref_mut(&mut self) -> &mut T { *self } }
+
+    #[lang = "Try"] pub const trait Try: [const] FromResidual { type Output; type Residual: Residual<Self::Output>; fn from_output(output: Self::Output) -> Self; fn branch(self) -> ControlFlow<Self::Residual, Self::Output>; }
+    pub const trait FromResidual<R = <Self as Try>::Residual> { fn from_residual(residual: R) -> Self; }
+    pub const trait Residual<O>: Sized { type TryType: [const] Try<Output = O, Residual = Self>; }
+    #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub enum ControlFlow<B, C = ()> { Continue(C), Break(B) }
+    use super::convert::Infallible;
+    const impl<B, C> Try for ControlFlow<B, C> { type Output = C; type Residual = ControlFlow<B, Infallible>;
+        #[inline] fn from_output(output: C) -> Self { ControlFlow::Continue(output) }
+        #[inline] fn branch(self) -> ControlFlow<Self::Residual, C> { match self { ControlFlow::Continue(c) => ControlFlow::Continue(c), ControlFlow::Break(b) => ControlFlow::Break(ControlFlow::Break(b)) } } }
+    const impl<B, C> FromResidual<ControlFlow<B, Infallible>> for ControlFlow<B, C> { #[inline] fn from_residual(residual: ControlFlow<B, Infallible>) -> Self { match residual { ControlFlow::Break(b) => ControlFlow::Break(b) } } }
+    const impl<B, C> Residual<C> for ControlFlow<B, Infallible> { type TryType = ControlFlow<B, C>; }
+    const impl<T> Try for Option<T> { type Output = T; type Residual = Option<Infallible>;
+        #[inline] fn from_output(output: T) -> Self { Some(output) }
+        #[inline] fn branch(self) -> ControlFlow<Self::Residual, T> { match self { Some(v) => ControlFlow::Continue(v), None => ControlFlow::Break(None) } } }
+    const impl<T> FromResidual<Option<Infallible>> for Option<T> { #[inline] fn from_residual(residual: Option<Infallible>) -> Self { match residual { None => None } } }
+    const impl<T> Residual<T> for Option<Infallible> { type TryType = Option<T>; }
+    const impl<T, E> Try for Result<T, E> { type Output = T; type Residual = Result<Infallible, E>;
+        #[inline] fn from_output(output: T) -> Self { Ok(output) }
+        #[inline] fn branch(self) -> ControlFlow<Self::Residual, T> { match self { Ok(v) => ControlFlow::Continue(v), Err(e) => ControlFlow::Break(Err(e)) } } }
+    const impl<T, E, F: [const] From<E>> FromResidual<Result<Infallible, E>> for Result<T, F> { #[inline] fn from_residual(residual: Result<Infallible, E>) -> Self { match residual { Err(e) => Err(From::from(e)) } } }
+    const impl<T, E> Residual<T> for Result<Infallible, E> { type TryType = Result<T, E>; }
+    impl<B, C> ControlFlow<B, C> {
+        #[inline] pub const fn is_break(&self) -> bool { matches!(*self, ControlFlow::Break(_)) }
+        #[inline] pub const fn is_continue(&self) -> bool { matches!(*self, ControlFlow::Continue(_)) }
+        #[inline] pub fn break_value(self) -> Option<B> { match self { ControlFlow::Continue(..) => None, ControlFlow::Break(x) => Some(x) } }
+        #[inline] pub fn continue_value(self) -> Option<C> { match self { ControlFlow::Continue(x) => Some(x), ControlFlow::Break(..) => None } }
+        #[inline] pub fn break_ok(self) -> Result<B, C> { match self { ControlFlow::Continue(c) => Err(c), ControlFlow::Break(b) => Ok(b) } }
+        #[inline] pub fn continue_ok(self) -> Result<C, B> { match self { ControlFlow::Continue(c) => Ok(c), ControlFlow::Break(b) => Err(b) } }
+        #[inline] pub fn map_break<T, F: FnOnce(B) -> T>(self, f: F) -> ControlFlow<T, C> { match self { ControlFlow::Continue(x) => ControlFlow::Continue(x), ControlFlow::Break(x) => ControlFlow::Break(f(x)) } }
+        #[inline] pub fn map_continue<T, F: FnOnce(C) -> T>(self, f: F) -> ControlFlow<B, T> { match self { ControlFlow::Continue(x) => ControlFlow::Continue(f(x)), ControlFlow::Break(x) => ControlFlow::Break(x) } }
+    }
+    impl<T> ControlFlow<T, T> { pub const fn into_value(self) -> T { match self { ControlFlow::Continue(x) | ControlFlow::Break(x) => x } } }
 
     #[lang = "RangeFull"] #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)] pub struct RangeFull;
     #[lang = "Range"] #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Range<Idx> { pub start: Idx, pub end: Idx }
@@ -459,6 +496,8 @@ pub mod marker {
     #[lang = "sized"] pub trait Sized {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "unsize"] pub trait Unsize<T: ?Sized> {}
+    #[lang = "tuple_trait"] pub trait Tuple {}
+    #[lang = "destruct"] pub const trait Destruct {}
     #[lang = "send"] pub unsafe auto trait Send {}
     impl<T: ?Sized> !Send for *const T {} impl<T: ?Sized> !Send for *mut T {}
     unsafe impl<T: Sync + ?Sized> Send for &T {}

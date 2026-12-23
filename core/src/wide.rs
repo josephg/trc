@@ -217,14 +217,14 @@ impl Fx<'_> {
         if self.is_flo(from) {
             let r = self.s(e);
             let v = self.e1(op::CAST, t::F64, r, from);
-            if self.is_var(from) { self.later.push((from, self.p - 1 | 1 << 31)); }
+            if self.is_var(from) { self.later.push((from, self.p - 1, 1)); }
             return self.wrt(if to == t::I128 { D2I } else { D2U }, &[E::new(t::F64, S(v))], to);
         }
         // An enum that is not held in a register goes by its discriminant.
         if self.cls(from) != Cls::Scalar && self.adt_of(from).is_some() { return self.cast_fn(e, from, to); }
         let e = if is_int(from) || self.is_var(from) { e } else { self.decay(e) };
         let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_));
-        if self.is_var(from) { self.narrow_(from); self.later.push((from, self.p - 1)); }
+        if self.is_var(from) { self.narrow_(from); self.later.push((from, self.p - 1, 0)); }
         else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !ptr { return self.bad_cast(from, to); }
         if self.kctx && ptr { self.err("pointers cannot be cast to integers in constants"); }
         let r = self.s(e);

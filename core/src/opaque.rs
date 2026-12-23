@@ -185,7 +185,9 @@ impl Fx<'_> {
         let g = self.g;
         let gv = if g.opaque(it) { let l = self.elems(a); self.ltl.extend_from_slice(&l); self.ltl.len() as u32 - l.len() as u32 } else { self.gat_args(it, a) };
         let x = &g.atys[it as usize];
+        let old = std::mem::replace(&mut self.said, true);
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { let args = self.inst(b.args, gv); self.assume(Bound { tr: b.tr, args }); }
+        self.said = old;
     }
     /// `assume` of the supertraits of a bound with variables.
     #[cold]

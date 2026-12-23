@@ -1039,6 +1039,17 @@ has where more is accepted). It costs programs without use for it 0.2 to 1.1% at
 finished has a list of ranges, empty for most. Values are looked at once, when a constant is done, not at every move. Two old bugs came to light since accesses outside of an object are no longer let pass: a block with `let` in the
 type of a constant (`[u8; { let n = 3; n }]`) left its variables behind, so that the value went to the wrong one, and variables of fat type had room for one half only.
 
+**The real core compiles** (`tools/realcore.py`): 198 items are blanked, 153 of them for `f16` and `f128`, which have no code here, against 2,555 runs that ended in the middle before. What it took were some thirty small things rather than one large: what bounds
+and expected types say, in which order, was most of it. Of 14 first programs on it (arm64 macOS) those with `for` over a range, `Cell`, `try_from`,
+`"12".parse()` and a failing `assert!` do what they should. The others do not yet: all that can panic with a message lack `panic_impl` (a `#[panic_handler]`), `write!` with arguments never ends, `Option<NonZeroU32>` has no niche, and `split` stops because a derived `Debug` has no real `fmt` here yet.
+
+**`?` on any type.** `Option` and `Result` keep their own code. For all others `branch` and `from_residual` are called, as rustc does for every type; that would be two calls and a value in memory at each `?`, as nothing is inlined here.
+
+**The `Fn` traits by impls.** A callable type had been one of four things that the compiler knows. Now what calls a value of a parameter type asks for the instance (`FSHIM`): the shim of a type with impls puts the arguments into a tuple and calls the method. The other way round,
+`f.call((1, 2))` on a closure takes the tuple apart (`FSPREAD`). Closures are called with their arguments one by one as before, so programs without such impls pay for none of this. A vtable of `dyn Fn` has a slot for each of the three traits, one more than before.
+
+**Closures in constants.** The evaluator runs the body kept for the closure, with the address of what it captured as first argument; a call through a parameter looks through references for the closure or fn item, as code generation does.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

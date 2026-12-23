@@ -345,6 +345,8 @@ impl<'g> Fx<'g> {
                 _ => {}
             }
         }
+        // Only the message is not all there.
+        if debug && self.g.in_core(self.module) { let tr = self.lang(La::DEBUG); return self.oblige(tr, t, tk); }
         fail(tk, format!("`{}` doesn't implement `{}`", self.tn(ty), if debug { "Debug" } else { "Display" }));
     }
 }

@@ -30,6 +30,7 @@ impl Fx<'_> {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER { return None; }
+        if fun.intr >= intr::WADD { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {
             0..=intr::UNINIT => (1 + (fun.intr == intr::SAME) as u16, 0), intr::DROP | intr::SIZE_VAL | intr::ALIGN_VAL => (1, 1), intr::SLICE | intr::SLICE_MUT => (1, 2), intr::TRANSMUTE => (2, 1),
@@ -110,6 +111,29 @@ impl Fx<'_> {
             }
         };
         Some(E::new(ret, S(v)))
+    }
+    /// Arithmetic that wraps, also where rustc says it may not, that of pointers, and reading a value.
+    fn simple(&mut self, fun: &Func, ret: Ty, base: usize, gv: u32) -> Option<E> {
+        let what = fun.intr;
+        if fun.np != 1 + (what == intr::OFFSET) as u16 || fun.nparams != 1 + (what != intr::READ) as u32 { return None; }
+        let ty = self.sh(self.ltl[gv as usize]);
+        let args = [self.args[base], self.args[(base + 1).min(self.args.len() - 1)]];
+        let num = what <= intr::UMUL;
+        if num && !(self.conc(ty) && mods(ty) == 0 && is_int(ty)) { return None; }
+        let inner = match what { intr::OFFSET => { let (kd, i) = self.der(ty); let n = self.sh(self.ltl[gv as usize + 1]); if kd <= MUTREF || self.cls(ty) != Cls::Scalar || !matches!(n, t::USIZE | t::ISIZE) { return None; } self.sh(i) } _ => ty };
+        if self.is_var(inner) { return None; }
+        if self.due() != 0 { self.take_args(base); }
+        for (r, t0) in args { if t0 < ARGT { self.hz(r, t0); } }
+        self.args.truncate(base);
+        let (a, b) = (args[0].0, args[1].0);
+        if num {
+            let o = [op::WADD, op::WSUB, op::WMUL][(what - intr::WADD) as usize % 3];
+            if is_wide(ty) { let (x, y) = (self.wread(E::new(ty, L(a, 0))), self.wread(E::new(ty, L(b, 0)))); return Some(self.warith(o, x, y)); }
+            return Some(E::new(ty, S(self.bin(o, ty, a, b))));
+        }
+        if what != intr::READ { return Some(E::new(ret, S(self.e2(op::ELEM, inner, a, b)))); }
+        let e = self.pre0::<false>(E::new(inner, L(a, 0)));
+        Some(if let M(..) = e.v() { let d = self.memlocal(inner); self.put(d, e); E::new(inner, M(d.p, 0)) } else { e })
     }
     /// The lint `invalid_atomic_ordering`: a call that has just been read, with an ordering written out that makes it panic. Can be allowed; where is not looked at.
     fn ord_lint(&self, what: u8) {
