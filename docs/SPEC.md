@@ -594,6 +594,7 @@ Each has a name and can be switched alone.
 | `cse` | off | what was computed, checked or loaded before and is still the same is not done again |
 | `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
 | `loops` | off | what is the same in every round of an innermost loop is loaded before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
+| `drops` | off | the pass also changes and takes in bodies with something to drop; a drop that comes to one call or less is written out |
 
 ## 9. Conformance and differential testing
 

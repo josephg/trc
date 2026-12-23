@@ -905,6 +905,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     }
     /// Where the value of a node is.
     fn spot(&self, g: &G, b: &Ir, n: &Node) -> Seat {
+        if n.x & N_AT != 0 { return self.held(b, n.p, 0).to(n.off as i32); }
         if n.x & N_ENV == 0 { return self.held(b, n.p, n.off as i32); }
         let at = self.held(b, mk(LOC, 0), g.field_off(self.fut, n.x >> 16) as i32);
         if n.x & N_VIA != 0 { at.to(n.off as i32) } else { at.at(n.off as i32) }

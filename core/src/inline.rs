@@ -38,8 +38,10 @@ fn plain(t: Ty) -> Ty { if is_ref(t) { t::USIZE } else { t } }
 fn word(g: &G, t: Ty) -> Ty { let i = g.inner(t); if i == t || !is_ref(i) || g.is_fat(i) { i } else { t::USIZE } }
 /// Is there something to drop in `b`, or on the way of a panic through it?
 fn busy(g: &G, b: &Ir) -> bool { b.ndrops != 0 && b.drops(g) || b.nodes.iter().any(|n| n.x & N_STATE != 0 || n.x & N_TO == 0 && g.needs_drop(res(g, b.ltres, n.ty))) }
+/// May a panic come out of it?
+fn throws(o: u8) -> bool { READS[o as usize] & 8 == 0 && !matches!(o, op::STORE | op::SET | op::COPY | op::FILL | op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::RET2 | op::NOP | op::DSET | op::SETVAR | op::FENCE | op::ALOAD..=op::ACAS) }
 /// Not of `STORE` and `COPY`: may it write to memory?
-fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
+fn writes(o: u8) -> bool { matches!(o, op::FILL | op::CALL | op::CALLG | op::DSET | op::SETVAR | op::PICK | op::DROP | op::FENCE | op::ALOAD..=op::ACAS) }
 #[inline(always)]
 pub fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref)) {
     let m = READS[ins.op as usize];
@@ -75,6 +77,8 @@ struct State { ins: Vec<Inst>, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>
     acc: Vec<Acc>, cops: Vec<Cop>, sets: Vec<u32>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
     old: Vec<Inst>, left: Vec<u32>, vals: Vec<Ref>, kn: Vec<Ref>, log: Vec<(u32, Ref, u32)>, grave: Vec<u32>, jumps: Vec<Jump>, cps: Vec<(u32, u32)>, cph: Vec<u32>, als: Vec<Alias>, alh: Vec<u32>, after: Vec<(u32, u32)>, /** The next place in it. */ aft: u32, facts: Vec<Fact>, runs: Vec<Run>, /** The last write to memory in this run, and in all of the code so far; + 1. */ mem: u32, memory: u32, had: Vec<Had>, gen: u32, /** How often locals changed. */ ver: Vec<u32>, cse: bool, jump: bool, lift: bool, /** Parameters whose memory nobody writes to, by size. */ still: Vec<u32>, /** The free places before the loop. */ free: std::ops::Range<u32>, /** Nothing has happened in the loop yet. */ sure: bool, /** In which loop a local changes. */ inl: Vec<u32>, loops: u32, quiet: bool, now: u32, /** Counts jumps: the time for `log`. */ tick: u32, block: u32, /** Loops around the body that is copied. */ base: usize, known: bool,
     /// `Ir::at` of the code so far, by its instructions, and of `old`; the next one there. `place`: the token that panics of the callee being copied tell instead of their own, or 0.
+    /// What is due in a panic, as in `Ir`: of the code so far, and of `old`; the nodes, with the paths of all bodies, and the node that is due now. `ndrops`: `DROP`s.
+    due: Vec<(u32, u32)>, due0: Vec<(u32, u32)>, nodes: Vec<Node>, paths: Vec<Path>, up: u32, nmap: Vec<u32>, /** Addresses that nodes need, by operand of the body that is copied, and the local each is kept in. */ kept: Vec<(Ref, u32)>, ndrops: u32,
     at: Vec<At>, at0: Vec<At>, ac: usize, place: u32, /** The fn has `#[track_caller]`. */ track: bool, /** `Ir::lib` of all that is in it. */ lib: u8 }
 /// A read or write of what a local in memory holds; `w`: a write.
 #[derive(Clone, Copy)]
@@ -168,13 +172,14 @@ impl Inl {
                 impl Drop for Fail { fn drop(&mut self) { let _ = self.0.compare_exchange(1, 2, Release, Relaxed); } }
                 let _f = Fail(slot);
                 let mut r = 2;
-                if !(t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t))) {
+                let k = if t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t)) { self.wide(f, t) } else { Some(k) };
+                if let Some(k) = k {
                     let mut own = self.own.pop().unwrap_or_default();
                     let new = self.pool.pop().unwrap_or_default();
                     let old = std::mem::replace(&mut self.s, new);
                     self.s.rank = rank; self.nest += 1;
                     let b = k.instance(g, if t == t::UNIT { self.empty } else { t }, &mut own);
-                    if !busy(g, &b) { if b.deadb { b.required(g); } self.run(&b); self.s.out.rank = rank; r = self.s.out.store(g) as usize; }
+                    if !self.skips(&b) { if b.deadb { b.required(g); } self.run(&b); self.s.out.rank = rank; r = self.s.out.store(g) as usize; }
                     self.nest -= 1;
                     let used = std::mem::replace(&mut self.s, old);
                     self.pool.push(used); self.own.push(own);
@@ -185,6 +190,17 @@ impl Inl {
             1 => std::thread::yield_now(),
             p => return Ok(p),
         } }
+    }
+    /// The body of `f` for arguments of which one has no size, see `Fx::wide`.
+    #[cold]
+    fn wide(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
+        let g = self.g;
+        if f & CLOF != 0 || g.fns[f as usize].of_trait().is_some() && g.fn_virt(f, t) { return None; }
+        let mut fx = self.first.take().unwrap_or_else(|| crate::fx::Fx::new(g));
+        // If it cannot be made, the instance says so where it is needed.
+        let k = crate::guard(|| unsafe { &*crate::wide_body(g, f, Some(t), &mut fx) });
+        self.first = Some(if k.is_ok() { fx } else { fx.anew() });
+        k.ok().filter(|k| k.open.is_empty() && k.insts.len() <= 4 * self.limit(f) && k.stop == 0 && !k.cabi && !k.late && k.hops.is_empty())
     }
     /// The body for code of its own, where a call of it is left.
     pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.start(); self.callee(f, t) }
@@ -273,6 +289,67 @@ impl Inl {
     /// Does the variable behind `r`, an operand of `b`, change after `n`?
     fn moves(b: &Ir, r: Ref, n: usize) -> bool { r != NOREF && rk(r) == LOC && b.locals[ri(r)].last_mod as usize > n }
 
+    /// The drop flag `l` of `b`.
+    fn dflag(&mut self, b: &Ir, w: &Walk, l: u32) -> u32 {
+        let x = self.s.subs[w.s0 + l as usize]; if x.r != NOREF { return ri(x.r) as u32; }
+        debug_assert!(b.locals[l as usize].flags & DFLAG != 0);
+        let n = self.local(NONE, MEM | DFLAG); let y = &mut self.s.locals[n as usize]; (y.depth, y.esc) = (0, true);
+        self.s.subs[w.s0 + l as usize] = Sub { r: mk(ADDR, n), off: 0, ty: NONE, mem: true }; n
+    }
+    /// The parts of a `DF_OPEN`.
+    fn left(&mut self, b: &Ir, w: &Walk, x: u32) -> u32 {
+        let x = x as usize; let n = b.extra[x] as usize;
+        let l: Vec<u32> = b.extra[x + 1..x + 1 + 2 * n].chunks(2).flat_map(|c| [c[0] + w.p0, if c[1] == ST_DEAD || c[1] == ST_LIVE { c[1] } else { self.dflag(b, w, c[1]) }]).collect();
+        let e = self.s.extra.len() as u32; self.s.extra.push(n as u32); self.s.extra.extend(l); e
+    }
+    /// Before a body with something to drop is copied: its paths, its flags, and room for the addresses that its nodes need.
+    #[inline(never)]
+    fn owing(&mut self, b: &Ir, w: &Walk, own: bool) {
+        let g = self.g;
+        self.s.paths.extend(b.paths.iter().map(|p| Path { par: if p.par == NONE { NONE } else { p.par + w.p0 }, ..*p }));
+        // A flag of the fn itself has its value from the beginning.
+        if own { for l in 0..b.locals.len() { let y = b.locals[l]; if y.flags & DFLAG != 0 && y.depth != 0 && (y.ty == NONE || g.needs_drop(res(g, b.ltres, y.ty))) { let l = self.dflag(b, w, l as u32); self.put(op::DSET, y.depth as u16 - 1, 0, l, 0); } } }
+        if !g.unwind { return; }
+        for n in b.nodes { if rk(n.p) != ADDR && g.needs_drop(res(g, b.ltres, n.ty)) && !self.s.kept[w.k0..].iter().any(|k| k.0 == n.p) {
+            let l = self.local(t::USIZE, MEM); let y = &mut self.s.locals[l as usize]; (y.depth, y.esc) = (0, true); self.s.kept.push((n.p, l));
+            if rk(n.p) == LOC && self.s.subs[w.s0 + ri(n.p)].r != NOREF && (own || b.sret == n.p || b.params.iter().any(|p| p & 0x3fff_ffff == ri(n.p) as u32)) { self.hold(b, w, n.p); }
+        } }
+    }
+    /// The address `r` of `b` was made: is it one that a node needs?
+    #[inline(never)]
+    fn hold(&mut self, b: &Ir, w: &Walk, r: Ref) {
+        let Some(&(_, l)) = self.s.kept[w.k0..].iter().find(|k| k.0 == r) else { return };
+        if rk(r) == TMP && rk(self.s.map[w.m0 + ri(r)].0) == ADDR { return; }
+        let v = self.m(b, w, r); self.store((mk(ADDR, l), 0), t::USIZE, v);
+    }
+    /// Where the value of a node is: the place, and `N_AT` if that has its address.
+    fn seat(&mut self, b: &Ir, w: &Walk, p: Ref, off: u32) -> (Ref, u32, u32) {
+        let x = match rk(p) { ADDR => self.at(b, w, p), TMP => self.s.map[w.m0 + ri(p)], _ => (NOREF, 0) };
+        if x.0 != NOREF && rk(x.0) == ADDR { self.s.locals[ri(x.0)].esc = true; return (x.0, x.1.wrapping_add(off), 0); }
+        let Some(&(_, l)) = self.s.kept[w.k0..].iter().find(|k| k.0 == p) else { fail(0, "internal: a panic does not find what to drop") };
+        (mk(ADDR, l), off, N_AT)
+    }
+    /// Node `i` of `b`, or what is due where `b` is taken in.
+    #[inline(never)]
+    fn node(&mut self, b: &Ir, w: &Walk, i: u32) -> u32 {
+        let g = self.g;
+        let (mut l, mut i, mut up) = (vec![], i, w.up);
+        while i != NONE { let x = self.s.nmap[w.n0 + i as usize]; if x != NONE - 1 { up = x; break; } l.push(i); i = b.nodes[i as usize].up; }
+        for i in l.into_iter().rev() {
+            let n = b.nodes[i as usize]; let ty = res(g, b.ltres, n.ty);
+            if g.needs_drop(ty) && !(n.x == DF_ONCE as u32 && g.consumed(ty)) {
+                let (p, off, at) = if n.x & N_AT != 0 { let x = self.seat(b, w, n.p, 0); if x.1 != 0 || x.2 != 0 { fail(0, "internal: a panic does not find what to drop"); } (x.0, n.off, N_AT) } else { self.seat(b, w, n.p, n.off) };
+                let x = n.x & !(DF_ONCE as u32 | N_AT);
+                let y = if x & DF_FLAG as u32 != 0 { self.dflag(b, w, n.b) } else if x & DF_OPEN as u32 != 0 { self.left(b, w, n.b) } else { NONE };
+                self.s.nodes.push(Node { ty, p, off, x: x | at, b: y, up }); up = self.s.nodes.len() as u32 - 1;
+            }
+            self.s.nmap[w.n0 + i as usize] = up;
+        }
+        up
+    }
+    /// From here on `up` is due.
+    fn owe(&mut self, up: u32) { let s = &mut *self.s; s.up = up; let n = s.ins.len() as u32; if s.due.last().map_or(NONE, |d| d.1) != up { if s.due.last().is_some_and(|d| d.0 == n) { s.due.pop(); } s.due.push((n, up)); } }
+
     /// An async body that goes on sets the home of a temporary that was made before it stopped. Then that is a variable: `homes` has it from `h0` on.
     #[cold]
     fn home(&mut self, b: &Ir, w: &Walk, n: usize, h0: usize) {
@@ -286,7 +363,7 @@ impl Inl {
     /// Copies `b`. `own`: for a callee, where its result goes; its parameters are in `subs` by now. Gives the result of one with a single `RET`.
     fn expand(&mut self, b: &Ir, own: Option<Ret>, s0: usize, depth: u32) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
-        let w = Walk { m0: self.s.map.len(), s0, l0: self.s.refs.len() as u32 };
+        let w = Walk { m0: self.s.map.len(), s0, l0: self.s.refs.len() as u32, n0: self.s.nmap.len(), k0: self.s.kept.len(), p0: self.s.paths.len() as u32, up: self.s.up };
         let none = (NOREF, 0);
         let mut result = (none, none);
         self.s.map.resize(w.m0 + b.insts.len(), (mk(IMM, 0), 0));
@@ -300,8 +377,14 @@ impl Inl {
         let mut lend = u32::MAX; // the end of the innermost open one
         let h0 = self.s.homes.len();
         let mut ac = 0; // the next one of `at`
+        // What is due: the next one of `due`, the node that holds in `b`, and the one that is told so far.
+        let (mut nd, mut top, mut said) = (0, NONE, NONE);
+        let due: &[(u32, u32)] = if g.unwind { b.due } else { &[] };
+        if b.ndrops != 0 || !due.is_empty() { self.s.nmap.resize(w.n0 + b.nodes.len(), NONE - 1); self.owing(b, &w, own.is_some()); }
+        let held = self.s.kept.len() > w.k0;
         for (n, i) in b.insts.iter().enumerate() {
             if self.s.homes.len() > h0 && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.home(b, &w, n - 2, h0); } self.home(b, &w, n - 1, h0); }
+            if held && !self.s.dead && i.op != op::RET2 && n != 0 { if n > 1 && b.insts[n - 1].op == op::RET2 { self.hold(b, &w, mk(TMP, n as u32 - 2)); } self.hold(b, &w, mk(TMP, n as u32 - 1)); }
             while n as u32 >= lend { self.s.open.pop(); self.mark(2); lend = if self.s.open.len() > o0 { *self.s.open.last().unwrap() } else { u32::MAX }; }
             while li < b.loops.len() && b.loops[li].start as usize <= n { let l = b.loops[li]; li += 1; if l.end as usize > n && !self.s.dead { self.s.open.push(l.end); lend = l.end; self.mark(1); } }
             if self.s.dead {
@@ -309,6 +392,8 @@ impl Inl {
                 if i.op == op::LABEL && self.s.refs[lab(i.a) as usize] != 0 { self.s.dead = false; let l = lab(i.a); self.put(op::LABEL, 0, 0, l, 0); }
                 continue;
             }
+            while nd < due.len() && due[nd].0 as usize <= n { top = due[nd].1; nd += 1; }
+            if top != said { said = top; let up = self.node(b, &w, top); self.owe(up); }
             let ty = rt(i.ty);
             while ac < b.at.len() && (b.at[ac].i as usize) < n { ac += 1; }
             let told = b.at.get(ac).copied().filter(|a| a.i as usize == n);
@@ -324,7 +409,7 @@ impl Inl {
                 }
                 op::SET => { let v = self.m(b, &w, i.b); let x = self.sub(b, s0, i.a as usize);
                     if b.stops && !x.mem && rk(i.b) == TMP && b.insts[ri(i.b)].op == op::LOAD { if b.locals[i.a as usize].ty == NONE { self.s.locals[ri(x.r)].ty = rt(b.insts[ri(i.b)].ty); } if !self.s.homes[h0..].iter().any(|h| h.0 == i.a) { self.s.homes.push((i.a, ri(x.r) as u32)); } }
-                    if x.mem { self.store((x.r, x.off), x.ty, v); } else { self.set(ri(x.r) as u32, v); } continue; }
+                    if x.mem { self.store((x.r, x.off), x.ty, v); } else { self.set(ri(x.r) as u32, v); } if held { self.hold(b, &w, mk(LOC, i.a)); } continue; }
                 op::LOAD => { let a = self.at(b, &w, i.a); if ty != NONE && mods(ty) == 0 && g.is_unit(ty) { continue; } (self.load(a, i.b, ty), 0) }
                 op::STORE => { let v = self.m(b, &w, i.b); let a = self.at(b, &w, i.a); self.store((a.0, a.1.wrapping_add(i.x as u32)), ty, v); continue; }
                 op::PADD | op::FIELD => {
@@ -349,7 +434,27 @@ impl Inl {
                 op::ACADDR | op::FNADDR => { let t = rt(i.b); if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, i.a, t) as usize].over { self.put(op::TRAP, 0, 0, 0, 0); self.s.dead = true; continue; } (self.put(i.op, 0, ty, i.a, t), 0) }
                 op::FCONST => { let v = b.cval(if kind(g, ty) == KF32 { i.b } else { i.a }).unwrap(); (self.imm(v), 0) }
                 op::SIZEOF => { if i.uses != 0 || i.a == intr::SAME as u32 { let v = g.about(i.a, ty); (self.imm(v), 0) } else { continue } }
-                op::NOP | op::DROP | op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
+                op::NOP | op::INITP | op::MOVEP | op::VARP => continue,
+                op::DROP => {
+                    if !g.needs_drop(ty) || i.x & DF_ONCE != 0 && g.consumed(ty) { continue; }
+                    if i.x & DF_OPEN == 0 && !(i.x & DF_FLAG != 0 && g.pw == 4) && depth < DEEP && self.s.ins.len() <= LARGE && self.cheap(ty, if i.x & DF_PACK != 0 { 0 } else { u8::MAX }, 0).is_some_and(|n| n < 2) {
+                        let end = if i.x & DF_FLAG != 0 {
+                            let f = self.dflag(b, &w, i.b); let c = self.load((mk(ADDR, f), 0), 0, t::BOOL); let end = self.label();
+                            self.s.refs[end as usize] += 1; self.u(c); self.put(op::BRF, 0, 0, c, end); end
+                        } else { NONE };
+                        let a = self.at(b, &w, i.a); self.dropping(a, ty, depth);
+                        if end != NONE { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); }
+                        continue;
+                    }
+                    let a = self.m(b, &w, i.a);
+                    let y = if i.x & DF_FLAG != 0 { self.dflag(b, &w, i.b) } else if i.x & DF_OPEN != 0 { self.left(b, &w, i.b) } else { NONE };
+                    self.u(a); self.wild(); self.s.ndrops += 1; self.put(op::DROP, i.x & !DF_ONCE, ty, a, y); continue;
+                }
+                op::DSET => {
+                    let l = if i.b == 0 { std::slice::from_ref(&i.a) } else { &b.extra[i.a as usize..(i.a + i.b) as usize] };
+                    for &l in l { let t = b.locals[l as usize].ty; if t == NONE || g.needs_drop(res(g, lt, t)) { let f = self.dflag(b, &w, l); self.wild(); self.put(op::DSET, i.x, 0, f, 0); } }
+                    continue;
+                }
                 op::TRAP => { self.put(op::TRAP, 0, 0, i.a, i.b); self.say(told); self.s.dead = true; continue; }
                 op::RET | op::RETG => {
                     let all = ty; let ty = if i.op == op::RETG { word(g, ty) } else { ty };
@@ -400,9 +505,19 @@ impl Inl {
         }
         while self.s.open.len() > o0 { self.s.open.pop(); self.mark(2); }
         self.s.map.truncate(w.m0); self.s.base = base; self.s.homes.truncate(h0);
+        if self.s.up != w.up { self.owe(w.up); } self.s.nmap.truncate(w.n0); self.s.kept.truncate(w.k0);
         result
     }
 
+    /// Is the value at `a` of the variant that `is` tells of?
+    fn tested(&mut self, a: (Ref, u32), is: Is) -> Ref {
+        let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { return mk(IMM, (is == Is::Always) as u32) };
+        let inn = matches!(is, Is::In(..)); let t = t::U8 + (k & 3) as u32; let both = k & BOTHW != 0; let k = 8 | k & 3;
+        let mut x = self.load(a, o, t); let v = wrap(v, k);
+        if both { let y = self.load(a, o + 8, t); self.u(x); self.u(y); x = self.put(op::OR, 0, t, x, y); }
+        let (x, op, v) = if n == 1 { (x, if inn { op::EQ } else { op::NE }, v) } else { let y = self.imm(v); self.u(x); (self.put(op::WSUB, 0, t, x, y), if inn { op::LT } else { op::GE }, n as i64) };
+        let y = self.imm(v); self.u(x); self.put(op, 0, t, x, y)
+    }
     /// `ISVAR` and the like of a local, as loads, stores and tests; `None`: not for this one.
     fn variant(&mut self, b: &Ir, w: &Walk, i: &Inst, ty: Ty) -> Option<Ref> {
         let g = self.g;
@@ -413,13 +528,7 @@ impl Inl {
         if rk(a.0) != ADDR { return None; }
         match i.op {
             op::ISVAR => {
-                let is = g.is_variant(ty, i.b);
-                let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else { return Some(mk(IMM, (is == Is::Always) as u32)) };
-                let inn = matches!(is, Is::In(..)); let t = ut(k); let both = k & BOTHW != 0; let k = 8 | k & 3;
-                let mut x = self.load(a, o, t); let v = wrap(v, k);
-                if both { let y = self.load(a, o + 8, t); self.u(x); self.u(y); x = self.put(op::OR, 0, t, x, y); }
-                let (x, op, v) = if n == 1 { (x, if inn { op::EQ } else { op::NE }, v) } else { let y = self.imm(v); self.u(x); (self.put(op::WSUB, 0, t, x, y), if inn { op::LT } else { op::GE }, n as i64) };
-                let y = self.imm(v); self.u(x); Some(self.put(op, 0, t, x, y))
+                Some(self.tested(a, g.is_variant(ty, i.b)))
             }
             op::SETVAR => {
                 let Some((o, k, v, wide)) = g.says(ty, i.b) else { return Some(mk(IMM, 0)) };
@@ -474,10 +583,12 @@ impl Inl {
             None => Some((i.a, t::UNIT)),
         } };
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
-            if k.cost as usize <= self.limit(f) && (k.at.is_empty() || if k.track { told.is_some() && !(gc.is_some_and(|c| c.0 == FCALL)) } else { !self.s.track }) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) { self.s.frame += k.frame; return self.take(b, w, n, f, t, k, skip, gret, depth, if k.track { told } else { None }); }
+            if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL)) { self.s.frame += k.frame; return self.take(b, w, n, f, t, k, skip, gret, depth, if k.track { told } else { None }); }
         } } }
         self.as_it_was(b, w, n, ty, gc, told)
     }
+    /// May `k` be taken in here? `told`: this place can be told in its panics.
+    fn fits(&self, f: u32, k: &Kept, told: bool) -> bool { k.cost as usize <= self.limit(f) && (k.at.is_empty() || if k.track { told } else { !self.s.track }) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) }
     #[inline(never)]
     fn take(&mut self, b: &Ir, w: &Walk, n: usize, f: u32, t: Ty, k: &'static Kept, skip: Option<u32>, gret: bool, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
@@ -498,6 +609,19 @@ impl Inl {
             if mods(t) != 0 && g.is_fat(t) { self.s.args.extend([Arg::Mem(a, 0, t::USIZE), Arg::Mem(a, g.pw, t::USIZE)]); } else if g.layout(t).kind != 0 { self.s.args.push(Arg::Mem(a, 0, t)); } else if !g.is_unit(t) { self.s.args.push(Arg::Val(a.0, a.1)); }
         }
         let sret = if b.extra[x + 1] != NOREF { self.at(b, w, b.extra[x + 1]) } else { none };
+        let (r, single) = self.enter(f, t, k, a0, sret, gret, depth, told);
+        if !single { return r; }
+        // A parameter that is given back, and changes here before the result is used.
+        let own = |s: &State, l: usize| if w.s0 == 0 && l < b.locals.len() { b.locals[l].last_mod as usize > n } else { b.locals.iter().zip(&s.subs[w.s0..]).any(|(x, y)| y.r == mk(LOC, l as u32) && x.last_mod as usize > n) };
+        let mut fix = |v: (Ref, u32)| if v.0 != NOREF && rk(v.0) == LOC && own(&self.s, ri(v.0)) {
+            let l = self.s.locals[ri(v.0)].ty; let l = self.local(l, 0); self.set(l, v.0); (mk(LOC, l), v.1)
+        } else { v };
+        (fix(r.0), fix(r.1))
+    }
+    /// Copies body `k`, for `args` from `a0` on; what it returns, and whether from a single place.
+    #[allow(clippy::too_many_arguments)]
+    fn enter(&mut self, f: u32, t: Ty, k: &'static Kept, a0: usize, sret: (Ref, u32), gret: bool, depth: u32, told: Option<At>) -> (((Ref, u32), (Ref, u32)), bool) {
+        let g = self.g; let none = (NOREF, 0);
         let single = k.info & SINGLE != 0;
         let c = k.ret;
         let mut l = (NONE, NONE);
@@ -528,13 +652,75 @@ impl Inl {
         self.s.place = place;
         self.s.stack.pop();
         self.s.subs.truncate(s0);
-        if !single { if self.s.refs[end as usize] != 0 { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); } let v = |l: u32| if l == NONE { none } else { (mk(LOC, l), 0) }; return (v(l.0), v(l.1)); }
-        // A parameter that is given back, and changes here before the result is used.
-        let own = |s: &State, l: usize| if w.s0 == 0 && l < b.locals.len() { b.locals[l].last_mod as usize > n } else { b.locals.iter().zip(&s.subs[w.s0..]).any(|(x, y)| y.r == mk(LOC, l as u32) && x.last_mod as usize > n) };
-        let mut fix = |v: (Ref, u32)| if v.0 != NOREF && rk(v.0) == LOC && own(&self.s, ri(v.0)) {
-            let l = self.s.locals[ri(v.0)].ty; let l = self.local(l, 0); self.set(l, v.0); (mk(LOC, l), v.1)
-        } else { v };
-        (fix(r.0), fix(r.1))
+        if !single { if self.s.refs[end as usize] != 0 { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); } let v = |l: u32| if l == NONE { none } else { (mk(LOC, l), 0) }; return ((v(l.0), v(l.1)), false); }
+        (r, true)
+    }
+    // ---- drops
+    /// The `drop` that type `t` has itself, and its arguments.
+    fn own_drop(&self, t: Ty) -> Option<(u32, Ty)> {
+        let g = self.g;
+        if g.is_box(t) { let s = g.select(g.lang[La::BOXDROP as usize], t, 0)?; return Some((di(g.iitems[g.timpls[s.im as usize - 1].items as usize]) as u32, s.iargs)); }
+        let a = g.adt(t)?;
+        let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize]) as u32;
+        if g.fns[f as usize].np == 0 { return Some((f, t::UNIT)); }
+        Some((f, g.select(DROP, t, 0)?.iargs))
+    }
+    /// How many calls are left if dropping a value of type `t`, which is aligned to `1 << al`, is written out here; `None`: that is not to be done.
+    fn cheap(&mut self, t: Ty, al: u8, deep: u32) -> Option<u32> {
+        let g = self.g;
+        if deep > 6 || g.layout(t).lg > al || mods(t) != 0 || g.no_size(t) || g.coro(t).is_some() { return None; }
+        if let Tk::Array(e, n) = g.tys[t as usize] { return if n == 1 { self.cheap(e, al, deep + 1) } else { None }; }
+        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
+        if own {
+            let (f, a) = self.own_drop(t)?;
+            if self.s.stack.contains(&(f, a)) { return None; }
+            let k = self.callee(f, a)?; if !self.fits(f, k, false) { return None; }
+        }
+        if g.is_box(t) { return Some(0); }
+        let l = g.drop_fields(t);
+        // If its own `drop` panics, the variant is still to be found out.
+        if l.len() > 4 || l.iter().any(|x| x.0 != l[0].0) || own && l.first().is_some_and(|x| x.0 != NONE) { return None; }
+        let mut n = 0;
+        for x in &l { n += self.cheap(x.2, al.min(g.packed_to(t)), deep + 1).unwrap_or(1); }
+        Some(n)
+    }
+    /// Drops the value of type `t` at `a`, for which `cheap` has a number.
+    fn dropping(&mut self, a: (Ref, u32), t: Ty, depth: u32) {
+        let g = self.g;
+        if let Tk::Array(e, _) = g.tys[t as usize] { return self.dropping(a, e, depth); }
+        let l = if g.is_box(t) { vec![] } else { g.drop_fields(t) };
+        let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop != 0);
+        let up = self.s.up;
+        // Of an enum only this variant has something.
+        let is = if l.is_empty() || l[0].0 == NONE { Is::Always } else { g.is_variant(t, l[0].0) };
+        // If one panics, those behind it are due. Where they are has to be known.
+        let mut nodes = vec![up];
+        if g.unwind && l.len() + own as usize > 1 {
+            let (p, off, x) = if rk(a.0) == ADDR { self.s.locals[ri(a.0)].esc = true; (a.0, a.1, 0) } else {
+                let l = self.local(t::USIZE, MEM); let y = &mut self.s.locals[l as usize]; (y.depth, y.esc) = (0, true); self.store((mk(ADDR, l), 0), t::USIZE, a.0); (mk(ADDR, l), a.1, N_AT) };
+            let mut top = up;
+            for f in l.iter().rev() { self.s.nodes.push(Node { ty: f.2, p, off: off + g.field_off(t, f.1) as u32, x, b: NONE, up: top }); top = self.s.nodes.len() as u32 - 1; nodes.push(top); }
+        }
+        if own {
+            if let Some(n) = nodes.last().filter(|_| nodes.len() > 1) { self.owe(*n); }
+            let (f, i) = self.own_drop(t).unwrap(); let k = self.callee(f, i).unwrap();
+            self.s.frame += k.frame;
+            let a0 = self.s.args.len(); self.s.args.push(Arg::Val(a.0, a.1));
+            self.enter(f, i, k, a0, (NOREF, 0), false, depth, None);
+            if self.s.up != up { self.owe(up); }
+            if self.s.dead { return; }
+        }
+        let end = match is { Is::Always => NONE, Is::Never => return, _ => { let c = self.tested(a, is); if let Some(0) = self.cval(c) { return; } let end = self.label(); self.s.refs[end as usize] += 1; self.u(c); self.put(op::BRF, 0, 0, c, end); end } };
+        let al = g.packed_to(t);
+        for (n, f) in l.iter().enumerate() {
+            if self.s.dead { break; }
+            let k = l.len() - 1 - n; if k < nodes.len() && nodes[k] != self.s.up { self.owe(nodes[k]); }
+            let at = (a.0, a.1.wrapping_add(g.field_off(t, f.1) as u32));
+            if self.cheap(f.2, al, 0).is_some_and(|n| n < 2) { self.dropping(at, f.2, depth); }
+            else { let v = self.solid(at); self.u(v); self.wild(); self.s.ndrops += 1; self.put(op::DROP, if g.layout(f.2).lg > al { DF_PACK } else { 0 }, f.2, v, NONE); }
+        }
+        if self.s.up != up { self.owe(up); }
+        if end != NONE { self.s.dead = false; self.put(op::LABEL, 0, 0, end, 0); }
     }
     /// Local `l` of the callee, a parameter, gets the value `v`.
     fn give(&mut self, k: &Ir, s0: usize, l: usize, v: (Ref, u32)) {
@@ -956,8 +1142,8 @@ impl Inl {
     fn values(&mut self) {
         let g = self.g;
         let s = &mut *self.s;
-        std::mem::swap(&mut s.ins, &mut s.old); std::mem::swap(&mut s.to, &mut s.left); std::mem::swap(&mut s.at, &mut s.at0);
-        s.at.clear(); s.ac = 0;
+        std::mem::swap(&mut s.ins, &mut s.old); std::mem::swap(&mut s.to, &mut s.left); std::mem::swap(&mut s.at, &mut s.at0); std::mem::swap(&mut s.due, &mut s.due0);
+        s.at.clear(); s.ac = 0; s.due.clear(); let mut nd = 0;
         let n = s.old.len();
         s.ins.clear(); s.to.clear(); s.vals.clear(); s.vals.resize(n, NOREF);
         let nl = s.locals.len();
@@ -973,6 +1159,7 @@ impl Inl {
         let mut sets = vec![];
         for k in 0..n {
             self.s.now = k as u32;
+            while nd < self.s.due0.len() && self.s.due0[nd].0 <= k as u32 { let up = self.s.due0[nd].1; nd += 1; self.owe(up); }
             if k as u32 == self.s.aft {
                 let l = self.s.after.iter().find(|x| x.0 + 1 == k as u32).unwrap().1;
                 self.s.aft = self.s.after.iter().map(|x| x.0 + 1).filter(|x| *x > k as u32).min().unwrap_or(NONE);
@@ -1109,7 +1296,8 @@ impl Inl {
     /// Makes the finished form of `b` in `out`.
     fn run(&mut self, b: &Ir) {
         let s = &mut self.s;
-        s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear();
+        s.ins.clear(); s.to.clear(); s.extra.clear(); s.locals.clear(); s.bigs.clear(); s.gcalls.clear(); s.refs.clear(); s.refs.push(0); s.map.clear(); s.subs.clear(); s.stack.clear(); s.args.clear(); s.open.clear(); s.homes.clear(); s.acc.clear(); s.cops.clear(); s.sets.clear(); s.lsets.clear(); s.at.clear(); s.due.clear(); s.nodes.clear(); s.paths.clear(); s.nmap.clear(); s.kept.clear();
+        (s.up, s.ndrops) = (NONE, 0);
         (s.place, s.track, s.lib) = (0, b.track, b.lib);
         s.base = 0; s.split = self.opt.has(crate::opt::SPLIT); s.known = self.opt.has(crate::opt::VALUES); s.cse = self.opt.has(crate::opt::CSE); s.jump = self.opt.has(crate::opt::JUMPS); s.lift = self.opt.has(crate::opt::LOOPS);
         (s.dead, s.took, s.calls, s.frame) = (false, 0, 0, 0);
@@ -1120,7 +1308,11 @@ impl Inl {
             let pair = y.flags & PAIR != 0 || n > 0 && b.locals[n - 1].flags & PAIR != 0;
             // Nobody uses it: then its type may be one that has no size, as in codegen.
             let ty = if y.ty == NONE || y.end == 0 && y.weight == 0 && !pair { NONE } else { res(g, b.ltres, y.ty) };
-            self.s.locals.push(Loc { ty, flags: if y.flags & DFLAG != 0 { 0 } else { y.flags & (MEM | PAIR) | if pair { MEM } else { 0 } }, depth: 0, esc: y.flags & (PAIR | DFLAG) != 0 || pair, reads: 0 });
+            if y.flags & DFLAG != 0 {
+                let on = y.ty == NONE || g.needs_drop(res(g, b.ltres, y.ty));
+                self.s.locals.push(Loc { ty: NONE, flags: if on { MEM | DFLAG } else { 0 }, depth: y.depth, esc: true, reads: 0 }); self.s.subs[n] = Sub { r: mk(ADDR, n as u32), off: 0, ty: NONE, mem: true }; continue;
+            }
+            self.s.locals.push(Loc { ty, flags: y.flags & (MEM | PAIR) | if pair { MEM } else { 0 }, depth: 0, esc: y.flags & PAIR != 0 || pair, reads: 0 });
             let mem = y.flags & MEM != 0 || pair;
             // One pair that is no parameter is one local: it can be split.
             if pair && self.s.split { continue; }
@@ -1148,6 +1340,8 @@ impl Inl {
         self.finish(b);
         if *crate::verify::ON { crate::verify::verify(g, &self.s.out.ir(), "after inlining"); }
     }
+    /// Is there something in `b` that is dropped in a way this cannot deal with?
+    fn skips(&self, b: &Ir) -> bool { if self.opt.has(crate::opt::DROPS) { b.nodes.iter().any(|n| n.x & (N_ENV | N_STATE) != 0) } else { busy(self.g, b) } }
     /// Is there anything in `b` that this could make better: a local in memory that could be split, a loop, or a call that could be taken in?
     fn worth(&mut self, b: &Ir) -> bool {
         let o = self.opt;
@@ -1160,7 +1354,7 @@ impl Inl {
     }
     /// Makes code of `b` better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
-        if b.cabi || b.stop != 0 || !b.hops.is_empty() || busy(self.g, b) { return None; }
+        if b.cabi || b.stop != 0 || !b.hops.is_empty() || self.skips(b) { return None; }
         self.start();
         if !self.worth(b) { return None; }
         self.run(b);
@@ -1191,6 +1385,8 @@ impl Inl {
         o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });
         std::mem::swap(&mut o.bigs, &mut s.bigs); std::mem::swap(&mut o.gcalls, &mut s.gcalls); std::mem::swap(&mut o.extra, &mut s.extra);
         for l in &s.locals { o.locals.push(Local { ty: l.ty, start: u32::MAX, end: 0, weight: 0, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: l.depth, flags: if l.flags & MEM != 0 && !l.esc && l.flags & PAIR == 0 { l.flags | READ } else { l.flags } }); }
+        for l in &mut o.locals { if l.flags & DFLAG != 0 { (l.start, l.end, l.weight) = (0, u32::MAX, 1); o.ndrops = 1; } }
+        o.paths.extend(&s.paths);
         for &p in b.params { let x = &mut o.locals[(p & 0x3fff_ffff) as usize]; x.start = 0; if x.flags & MEM != 0 { x.end = u32::MAX; } }
         if b.sret != NOREF { o.locals[ri(b.sret)].start = 0; }
         let (mut block, mut call) = (0u32, 0u32);
@@ -1206,12 +1402,14 @@ impl Inl {
             if depth > 0 && o.loops[stack[depth - 1] as usize].start >= x.start { let mut d = 0; while o.loops[stack[d] as usize].start < x.start { d += 1; } x.loopid = stack[d]; }
         }
         let mut extra = std::mem::take(&mut o.extra);
-        let (mut does, mut ac) = (0, 0);
+        let (mut does, mut ac, mut nd, mut up) = (0, 0, 0, NONE);
         let out = |r: Ref| if rk(r) == ADDR { 0 } else if r == b.sret { PUTS } else { WRITES };
         for k in 0..n {
             let mut i = s.ins[k];
             let p = o.insts.len() as u32;
             let uses = std::mem::replace(&mut s.to[k], p);
+            while nd < s.due.len() && s.due[nd].0 <= k as u32 { up = s.due[nd].1; nd += 1; }
+            if o.due.last().map_or(NONE, |d| d.1) != up && throws(i.op) { o.due.push((p, up)); }
             if i.op == MARK {
                 if i.a == 1 { o.loops.push(LoopRange { start: p, end: 0, calls: o.ncalls }); stack.push(o.loops.len() as u32 - 1); }
                 else if i.a == 2 { let l = stack.pop().unwrap() as usize; (o.loops[l].end, o.loops[l].calls) = (p, o.ncalls); }
@@ -1251,6 +1449,7 @@ impl Inl {
                 op::JMP => o.labels[i.a as usize].refs += 1,
                 op::BRT | op::BRF => o.labels[i.b as usize].refs += 1,
                 op::RET | op::RETG => { if i.op == op::RETG { does |= PUTS; } rets += 1; if rets == 1 { o.info = p; } }
+                op::DROP => { does |= WRITES; o.ncalls += 1; call = p; ncall += 1; }
                 op::CALL | op::CALLG => {
                     let c = extra[i.b as usize] & NARGS;
                     if i.op == op::CALL { for j in 0..(c as usize).min(8) { let a = extra[i.b as usize + 2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if x.uses == 1 && x.x == 0 && x.op != op::ISVAR && x.op != op::DISC { x.x = HARG + j as u16; } } } }
@@ -1264,6 +1463,11 @@ impl Inl {
             push(&mut o.insts, i); push(&mut s.deep, ncall << 8 | stack.len() as u32);
         }
         o.extra = extra;
+        if s.ndrops != 0 { o.ndrops = s.ndrops; }
+        if !o.due.is_empty() {
+            o.nodes.extend(&s.nodes);
+            for n in &o.nodes { let x = &mut o.locals[ri(n.p)]; x.flags = x.flags & !READ | MEM; (x.start, x.end, x.weight) = (0, u32::MAX, 1); }
+        }
         // The only `RET` is at the end, but for the ends of loops.
         o.info = (rets == 1 && o.insts[o.info as usize + 1..].iter().all(|i| i.op == op::NOP) && !o.insts[..o.info as usize].iter().any(|i| i.op == op::TRAP && false)) as u32 * SINGLE | does;
         let mut frame = 0;
@@ -1274,7 +1478,7 @@ impl Inl {
     }
 }
 #[derive(Clone, Copy)]
-struct Walk { m0: usize, s0: usize, l0: u32 }
+struct Walk { m0: usize, s0: usize, l0: u32, /** The same for nodes, `kept` and paths. */ n0: usize, k0: usize, p0: u32, /** What is due around it. */ up: u32 }
 fn kind(g: &G, t: Ty) -> u8 { if t == NONE || mods(t) != 0 { 15 } else { let k = g.layout(t).kind; if k == 0 { 15 } else { k } } }
 /// Does the check `o` hold for these?
 fn holds(o: u8, p: i64, q: i64) -> bool { match o { op::CHKIDX => (p as u64) < q as u64, op::CHKLE => p as u64 <= q as u64, op::CHKEQ => p == q, _ => p != q } }
