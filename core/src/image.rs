@@ -453,7 +453,7 @@ impl G {
     /// Are there fns declared in `extern` blocks?
     fn externs(&self) -> bool { *self.has_externs || (self.base.fns as usize..self.fns.len()).any(|f| { let f = &self.fns[f]; f.body == 0 && f.tr == 0 && f.import & crate::attr::OWN == 0 }) }
     /// The crate that has the token at `q`, or whose macros made it.
-    pub fn crate_at(&self, q: u32) -> &Crate { let l = &*self.crates; l.iter().rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q }).unwrap_or(&l[0]) }
+    pub fn crate_at(&self, q: u32) -> &Crate { let q = if crate::mac::in_prelude(q) { 0 } else { q }; let l = &*self.crates; l.iter().rfind(|c| if q >= X0 { c.xtok <= q } else { c.tok <= q }).unwrap_or(&l[0]) }
 }
 thread_local! {
     /// The root of the crate whose code this thread compiles, if that is not the one being compiled: `cfg` in its bodies asks for this.

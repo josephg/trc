@@ -2759,6 +2759,7 @@ impl<'g> Fx<'g> {
                 let e = if m && self.on() { self.own(e) } else { e };
                 if self.pk && !raw { self.aligned(e); }
                 if self.cmode && (m || { let t = self.sh(e.ty()); t & LOCAL != 0 || self.g.cells(t) }) { self.cmut = true; }
+                if raw && !self.is_place(e) && e.v() != Unit && self.sh(e.ty()) != t::NEVER { self.p = q; self.err("cannot take address of a temporary"); }
                 let v = self.addr_of(e);
                 if DR { self.d.extm = false; }
                 if self.incl { self.note_ref(v, kd, e.ty()); }

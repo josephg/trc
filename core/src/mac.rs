@@ -1695,6 +1695,9 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
 }
 /// Room for the tokens of `PRELUDE`.
 pub const PTOKS: usize = 4096;
+/// Is `q` a token of `PRELUDE`? They lie behind those of all crates, but belong to core.
+#[inline]
+pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 
 /// How far back `G::offset` looks for a macro call.
 const NEAR: u32 = 4096;
