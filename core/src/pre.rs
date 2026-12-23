@@ -13,7 +13,7 @@ pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4;
 pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ` and `CLO`: the n-th object or closure that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; const SAME: u32 = 8;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -77,7 +77,7 @@ impl G {
     fn old_ob(&self, i: usize) -> &Obj {
         let (o, h) = (&*self.old, &self.old.heads[i]);
         fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> { lent(&l[x.0 as usize..(x.0 + x.1) as usize]) }
-        let n = Box::into_raw(Box::new(Obj { bytes: part(o.bytes, h.bytes), relocs: part(o.relocs, h.relocs), unset: part(o.unset, h.unset), align: h.align, cst: h.flags & 1 != 0, var: h.flags & 2 != 0, own: h.own }));
+        let n = Box::into_raw(Box::new(Obj { bytes: part(o.bytes, h.bytes), relocs: part(o.relocs, h.relocs), unset: part(o.unset, h.unset), align: h.align, cst: h.flags & 1 != 0, var: h.flags & 2 != 0, own: h.own, val: h.flags & 4 != 0 }));
         match unsafe { AtomicPtr::from_ptr(self.objs.raw().add(i) as *mut *mut Obj) }.compare_exchange(std::ptr::null_mut(), n, AcqRel, Acquire) { Ok(_) => unsafe { &*n }, Err(p) => unsafe { &*p } }
     }
     /// The code that object `o` of the image stands for, or `NONE`.
@@ -85,34 +85,16 @@ impl G {
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn obj(&self, o: Obj) -> u32 { if READ.get().0 == 0 { self.new_obj(o) } else { self.read_obj(o) } }
-    /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
-    pub fn same_obj(&self, o: Obj) -> u32 {
-        // Those of a body of an image have numbers by which they are found again.
-        if READ.get().0 != 0 && (self.old.making || !self.old.keys.is_empty()) {
-            let k = next(OBJ);
-            if let Some(i) = self.old_obj(k, &o) { return i; }
-            if self.old.making { return self.made_obj(k, o); }
-        }
-        use std::hash::BuildHasher;
-        let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
-        let mut m = self.sames.lock().unwrap();
-        if let Some(i) = m.get(&h).copied().or_else(|| self.made([SAME, h as u32, (h >> 32) as u32, 0])) { let x = self.ob(i as usize); if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
-        let i = self.new_obj(o);
-        m.insert(h, i);
-        i
-    }
     #[cold]
     #[inline(never)]
-    fn read_obj(&self, o: Obj) -> u32 { let k = next(OBJ); self.old_obj(k, &o).unwrap_or_else(|| self.made_obj(k, o)) }
-    fn old_obj(&self, k: Key, o: &Obj) -> Option<u32> {
-        let i = self.made(k)?;
-        let x = self.ob(i as usize);
-        if x.bytes == o.bytes && x.relocs == o.relocs && x.align == o.align { return Some(i); }
-        // The text of a panic, which only says where it was.
-        assert!(!self.loud, "a body of the library made another object than before");
-        None
-    }
-    fn made_obj(&self, k: Key, o: Obj) -> u32 {
+    fn read_obj(&self, o: Obj) -> u32 {
+        let k = next(OBJ);
+        if let Some(i) = self.made(k) {
+            let x = self.ob(i as usize);
+            if x.bytes == o.bytes && x.relocs == o.relocs && x.align == o.align { return i; }
+            // The text of a panic, which only says where it was.
+            assert!(!self.loud, "a body of the library made another object than before");
+        }
         let i = self.new_obj(o);
         if self.old.making { self.old.made.lock().unwrap().push((k, i)); }
         i
@@ -154,7 +136,6 @@ impl G {
         l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
         l.extend(self.paths.lock().unwrap().iter().map(|(k, o)| ([PATH, (*k >> 32) as u32, *k as u32, 0], *o)));
         l.extend(self.recs.lock().unwrap().iter().map(|(k, o)| ([REC, k.0, k.1, k.2], *o)));
-        l.extend(self.sames.lock().unwrap().iter().map(|(h, o)| ([SAME, *h as u32, (*h >> 32) as u32, 0], *o)));
         let codes: HashMap<u32, u32> = self.fnobjs.lock().unwrap().0.iter().copied().collect();
         l.extend(codes.iter().map(|(o, t)| ([CODE, *t, 0, 0], *o)));
         l.sort_unstable();
@@ -163,7 +144,7 @@ impl G {
         let (mut heads, mut by, mut re, mut un): (_, _, Vec<(u32, u32, u32)>, Vec<(u32, u32)>) = (vec![], vec![], vec![], vec![]);
         for i in 0..self.objs.len() {
             let o = self.ob(i);
-            heads.push(Head { align: o.align, flags: o.cst as u32 | (o.var as u32) << 1, own: o.own, code: codes.get(&(i as u32)).copied().unwrap_or(NONE), bytes: (by.len() as u32, o.bytes.len() as u32), relocs: (re.len() as u32, o.relocs.len() as u32), unset: (un.len() as u32, o.unset.len() as u32) });
+            heads.push(Head { align: o.align, flags: o.cst as u32 | (o.var as u32) << 1 | (o.val as u32) << 2, own: o.own, code: codes.get(&(i as u32)).copied().unwrap_or(NONE), bytes: (by.len() as u32, o.bytes.len() as u32), relocs: (re.len() as u32, o.relocs.len() as u32), unset: (un.len() as u32, o.unset.len() as u32) });
             by.extend(&o.bytes); re.extend(&o.relocs); un.extend(&o.unset);
         }
         [bytes(&keys).to_vec(), bytes(&heads).to_vec(), by, bytes(&re).to_vec(), bytes(&un).to_vec()]

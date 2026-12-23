@@ -34,7 +34,10 @@ fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
         s::CRATE | s::SELF | s::SUPER => (g.first(m, sym, ns), 0),
         // `::`
         s::UNDERSCORE => (mkdef(d::MOD, 0), 0),
-        _ => match look(g, m, sym, ns, strict, m) { (0, _) if ns == 0 => (g.global(m, sym), 0), r => r },
+        _ => match look(g, m, sym, ns, strict, m) {
+            (0, _) => (match if ns == 0 { g.global(m, sym) } else { 0 } { 0 => g.in_prel(m, sym, ns), r => r }, 0),
+            r => r,
+        },
     }
 }
 fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {

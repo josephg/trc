@@ -4370,19 +4370,19 @@ impl<'g> Fx<'g> {
         let (t, neg) = (self.sh(ty), self.neg == tk);
         if is_wide(t) { self.fits(t, v - (v != 0 && neg && is_signed(t)) as u128, tk); return self.wlit(t, v); }
         let r = self.imm(v as i64);
-        E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax() { r } else { self.e1(op::CAST, ty, r, t::I64) } }
+        E::new(ty, S(if !is_int(t) { self.lits.push((ty, v - neg as u128, tk)); if neg || !self.lax(tk) { r } else { self.e1(op::CAST, ty, r, t::I64) } }
             else if self.fits(t, v - (neg && is_signed(t)) as u128, tk) { r } else { self.imm(wrap(v as i64, self.g.layout(t).kind)) }))
     }
     /// The lint can be allowed; where it is so in the crate is not looked at.
     /// For the library only what it says itself counts.
-    fn lax(&self) -> bool {
+    fn lax(&self, tk: u32) -> bool {
         let g = self.g;
-        g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { self.module < *g.root || *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
+        g.syms.find("overflowing_literals").is_some_and(|n| if g.in_core(self.module) { g.old.making || g.old.nsym == 0 || n < g.old.nsym } else { self.module < *g.root || !g.own(tk) || *g.lax.get_or_init(|| g.files.cuts[g.base.cuts as usize..].iter().any(|c| g.toks_at(c.base, c.base + c.n).contains(&(n << 6 | k::IDENT)))) })
     }
     fn fits(&self, t: Ty, v: u128, tk: u32) -> bool {
         let l = self.g.layout(t);
         let ok = v <= u128::MAX >> (128 - 8 * l.size as u32 + is_signed(t) as u32);
-        if !ok && !self.lax() { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
+        if !ok && !self.lax(tk) { fail(tk, format!("literal out of range for `{}`", self.g.tyname(t))); }
         ok
     }
     fn primary(&mut self, want: Ty, mut dst: Dst) -> E {
@@ -5794,13 +5794,51 @@ impl<'g> Fx<'g> {
             self.p += 1;
             return if l.len() == 1 && !comma { l[0] } else { self.tuple(&l) };
         }
+        if t & 63 == k::NTO && { self.p -= 1; let x = self.nt_kind(); self.p += 1; x } == fr::PATH || t & 63 != k::LP && matches!(self.t() & 63, k::PATH | k::LC | k::LP) { self.p -= 1; return self.let_fields(dr); }
         let n = if t == kw(s::MUT) { self.p += 1; self.g.tok(self.p - 1) } else { t };
-        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t(), k::COMMA | k::RP | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
+        if n & 63 != k::IDENT || self.g.patsym.raw_get(n >> 6) & 1 != 0 && matches!(dk(self.scoped(self.module, n >> 6, 1)), d::CONST | d::CTOR | d::VARIANT) || !matches!(self.t() & 63, k::COMMA | k::RP | k::RC | k::COLON | k::SEMI) { self.err("a pattern of this kind needs an initialiser"); }
         let ty = self.newvar(false);
         let l = self.newlocal(ty, 0); self.newlocal(t::USIZE, 0);
         let n = self.bsym(self.p - 1, n >> 6);
         self.push_var(n, ty, Var(l)); self.fast = 0; self.late.push((self.vars.len() as u32 - 1, l));
         if dr { self.declare(ty, Var(l), false); }
+        ty
+    }
+    /// The same for the pattern of a struct.
+    #[cold]
+    fn let_fields(&mut self, dr: bool) -> Ty {
+        let start = self.p;
+        let P::Def(td, vd) = self.path() else { fail(start, "a pattern of this kind needs an initialiser") };
+        let (nx, td) = (self.t() & 63, self.unalias(td));
+        let x = match (nx == k::LC && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td)]) { Some(Tk::Struct(a)) => mkdef(d::CTOR, a), _ => vd };
+        if dk(x) != d::CTOR || !matches!(nx, k::LP | k::LC) { fail(start, "a pattern of this kind needs an initialiser"); }
+        let (ty, fields, n, kind) = self.ctor(x, NONE);
+        let gv = self.app_args(ty);
+        let end = self.p + (self.t() >> 6);
+        self.p += 1;
+        let (mut cnt, mut seen) = (0, vec![]);
+        while self.p < end {
+            let r = self.rest_at(self.p);
+            if r != 0 { self.p += r; if self.p != end { self.err("a pattern of this kind needs an initialiser"); } cnt = n; break; }
+            let i = if nx == k::LP { cnt } else {
+                let q = self.p + (self.t() == kw(s::MUT)) as u32;
+                let nt = self.g.tok(q);
+                if self.g.tok(q + 1) == k::COLON { self.p = q + 2; }
+                if nt & 63 == k::INT && kind == 1 { nt >> 6 } else { self.g.fields.slice(fields as usize, n as usize).iter().position(|f| f.name == nt >> 6 && nt & 63 == k::IDENT).map_or(n, |x| x as u32) }
+            };
+            if i >= n { self.err("no such field in pattern"); }
+            if seen.contains(&i) { self.err("field bound multiple times in the pattern"); }
+            seen.push(i);
+            let f = self.g.fields[(fields + i) as usize];
+            self.see_field(&f, self.p);
+            let t = self.let_names(dr);
+            let want = self.inst(f.ty, gv);
+            self.must(want, t);
+            cnt += 1;
+            if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
+        }
+        if cnt != n { self.err("pattern does not mention all fields"); }
+        self.p += 1;
         ty
     }
     /// The `else` of a `let` at the cursor and the `;` after it; `pat`: where its pattern is, `other`: where the pattern goes if it does not match, `sch`: what was due

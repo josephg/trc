@@ -128,7 +128,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for i in 0..g.objs.len() { if p.oaddr[i] != 0 { for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) { rela.extend(bind(p.oaddr[i] + o as u64, c.1, add as u64)); continue; }
         slots.push((p.oaddr[i] as usize + o as usize, p.oaddr[t as usize] + add as u64)); } } }
-    slots.sort_unstable();
+    slots.sort_unstable(); slots.dedup();
     for s in &slots { rela.extend([s.0 as u64, 8, s.1]); }
     let (mfile, maddr) = (p.dend, p.vend); // file offset and address
     let (osym, ostr) = (32, 32 + sym.len());

@@ -111,7 +111,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.import != 0 {
         if g.tok(fx.p) == k::EQ { fail(kc.tok - 1, "incorrect `static` inside `extern` block: it cannot have a body"); }
         if g.no_size(ty) { fail(kc.tok + 1, "the size for values of the type of this static cannot be known at compilation time"); }
-        kc.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true });
+        kc.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: g.pw, cst: false, own: c as u32, var: true, val: false });
         g.cells.lock().unwrap().push((kc.obj, c as u32));
     }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
@@ -123,7 +123,7 @@ pub fn eval(g: &G, c: usize) {
     if let (Some(v), true) = (v, kd != 0) {
         kc.scalar = true; kc.val = v;
         valid_num(g, ty, v, kc.tok);
-        if kc.kind != 0 { let n = 1usize << (kd & 3); fill(g, kc.obj, Obj { unset: vec![], bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: c as u32, var: true }); }
+        if kc.kind != 0 { let n = 1usize << (kd & 3); fill(g, kc.obj, Obj { unset: vec![], bytes: v.to_le_bytes()[..n].to_vec(), relocs: vec![], align: n as u32, cst: false, own: c as u32, var: true, val: false }); }
     } else {
         fx.store_init(ty);
         kc.obj = run(g, &fx.b.ir(), &fx.marks, kc.tok, kc.kind == 0, if kc.kind != 0 { kc.obj } else { NONE });
@@ -169,11 +169,11 @@ fn legit(g: &G, kind: u8, ty: Ty, o: u32, tk: u32) {
 fn valid(g: &G, ty: Ty, o: u32, tk: u32) { valid_in(g, ty, g.ob(o as usize), tk) }
 /// The same for a scalar that is known without running anything.
 #[inline]
-fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) { if ty >= t::NPRIM || ty == t::BOOL || ty == t::CHAR { valid_in(g, ty, &Obj { bytes: v.to_le_bytes().to_vec(), unset: vec![], relocs: vec![], align: 8, cst: true, own: NONE, var: false }, tk); } }
+fn valid_num(g: &G, ty: Ty, v: i64, tk: u32) { if ty >= t::NPRIM || ty == t::BOOL || ty == t::CHAR { valid_in(g, ty, &Obj { bytes: v.to_le_bytes().to_vec(), unset: vec![], relocs: vec![], align: 8, cst: true, own: NONE, var: false, val: true }, tk); } }
 #[inline(never)]
 fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
     // What is behind an address without anything there: of size 0.
-    let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
+    let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false, val: true };
     let (mut todo, mut seen) = (vec![(ty, o, 0u32, false, 0u64)], std::collections::HashSet::new());
     // `loose`: in a `ManuallyDrop`, where a reference may be to what is gone. `n`: the length of what has no size of its own.
     while let Some((t, ob, off, loose, n)) = todo.pop() {
@@ -285,7 +285,7 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
     for (ft, at) in live(g, t, ob, off) { seek(g, ft, ob, at, r); }
 }
 /// The object of a static, for its address: it need not have a value yet.
-fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true }); } }
+fn reserve(g: &G, c: usize) { let x = g.consts.at(c); if x.obj == 0 { x.obj = g.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 0, cst: false, own: c as u32, var: true, val: false }); } }
 /// The place of the object is a new one: another thread may be looking at the old.
 fn fill(g: &G, o: u32, x: Obj) { unsafe { std::sync::atomic::AtomicPtr::from_ptr(g.objs.raw().add(o as usize) as *mut *mut Obj) }.store(Box::into_raw(Box::new(x)), Release); }
 /// Reads the type of static `c`, whose address another constant takes, and makes it an object. It gets a value when that is read, or later, see `outer`.
@@ -372,7 +372,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
     if mods(ty) != 0 {
         let to = g.deref(ty).1;
         let el = if to == t::STR { t::U8 } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) { e } else { NONE };
-        let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
+        let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false, val: true };
         let (o, at) = match ob.reloc(off as usize) { Some(&(_, x, at)) => (g.ob(x as usize), at), None => (&none, 0) };
         if el == NONE { return list(vec![tree(g, to, o, at, tk, deep + 1)]); }
         let z = g.layout(el).size;
@@ -563,6 +563,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
     if let (true, Tk::Val(ty, _, _)) = (c == CPAR, g.tys[args as usize]) { if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
         let g: &'static G = unsafe { &*(g as *const G) };
         let mut fx = evaluator(g);
+        let _none = crate::pre::Reading::none();
         fx.whole_tree(ty, args);
         fx.finish();
         r.obj = run(g, &fx.b.ir(), &fx.marks, 0, false, NONE);
@@ -618,7 +619,7 @@ pub fn obj(g: &G, i: u32) -> u32 {
     if o.load(Acquire) == 0 {
         let _held = hold(g);
         // Only a scalar has none.
-        if o.load(Relaxed) == 0 { o.store(g.new_obj(Obj { unset: vec![], bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }), Release); }
+        if o.load(Relaxed) == 0 { o.store(g.new_obj(Obj { unset: vec![], bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false, val: true }), Release); }
     }
     o.load(Acquire)
 }
@@ -1055,8 +1056,8 @@ impl Vm<'_> {
         let (mut unset, m) = (vec![], &self.mem[i].unset);
         if m.contains(&true) { let mut a = 0; while a < m.len() { if !m[a] { a += 1; continue; } let s = a; while a < m.len() && m[a] { a += 1; } unset.push((s as u32, a as u32)); } }
         let own = if into != NONE { self.g.ob(into as usize).own } else { NONE };
-        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat };
-        self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else if self.stat || own != NONE { self.g.obj(x) } else { self.g.same_obj(x) };
+        let x = Obj { bytes, unset, relocs, align: self.mem[i].align.max(1), cst, own, var: self.stat, val: !self.stat };
+        self.mem[i].id = if into != NONE { fill(self.g, into, x); into } else { self.g.obj(x) };
         self.mem[i].id
     }
 }

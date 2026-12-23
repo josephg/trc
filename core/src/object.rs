@@ -397,7 +397,7 @@ impl G {
             };
             relocs.push((((3 + i) * pw) as u32, o, 0));
         }
-        let o = self.new_obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.new_obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false, val: false });
         *self.vtabs.lock().unwrap().entry(key).or_insert(o)
     }
     /// The name of `dyn` type `t`.

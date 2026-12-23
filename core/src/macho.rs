@@ -87,7 +87,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
     let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
     if uw.is_some() { slots.push((pers, starts_at(2) as u64)); }
-    slots.sort_unstable();
+    slots.sort_unstable(); slots.dedup();
     let mut starts = vec![0xffffu16; npages];
     for i in 0..slots.len() { let p = (slots[i].0 - text) / PAGE; if starts[p] == 0xffff { starts[p] = (slots[i].0 % PAGE) as u16; } if i + 1 < slots.len() && (slots[i + 1].0 - text) / PAGE == p { slots[i].1 |= ((slots[i + 1].0 - slots[i].0) as u64 / 4) << 51; } }
     fx.u32(segsz as u32); fx.0.extend((PAGE as u16).to_le_bytes()); fx.0.extend(6u16.to_le_bytes()); fx.u64(text as u64); fx.u32(0); fx.0.extend((npages as u16).to_le_bytes());

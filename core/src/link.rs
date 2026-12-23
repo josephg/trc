@@ -271,6 +271,20 @@ pub fn code_at(g: &G, batches: &[Batch], bases: &[usize], ipos: &[u32], fnpos: &
     if fi.import & OWN != 0 { return code_at(g, batches, bases, ipos, fnpos, stubs, stub, fi.import & !OWN); }
     if fi.body == 0 { stubs + fi.import as usize * stub } else { let q = fnpos[t as usize]; if q.0 == LATE { return bases[ipos[q.1 as usize] as usize]; } bases[q.0 as usize] + (q.1 - batches[q.0 as usize].start) as usize }
 }
+/// Equal constants are one object, the first: programs compare addresses of some, such as those of `RawWakerVTable`s. Large ones are not looked at.
+pub fn twins(g: &G, of: impl Iterator<Item = usize>) -> Vec<(usize, usize)> {
+    use std::{collections::hash_map::Entry, hash::BuildHasher};
+    let (mut l, mut seen) = (vec![], crate::HashMap::<u64, usize>::default());
+    for i in of {
+        let o = g.ob(i);
+        if !o.val || o.var || o.own != NONE || o.bytes.is_empty() || o.bytes.len() > 256 { continue; }
+        match seen.entry(Bh::default().hash_one((&o.bytes, &o.relocs, o.align))) {
+            Entry::Occupied(e) => { let x = g.ob(*e.get()); if (&x.bytes, &x.relocs, x.align, &x.unset) == (&o.bytes, &o.relocs, o.align, &o.unset) { l.push((i, *e.get())); } }
+            Entry::Vacant(e) => { e.insert(i); }
+        }
+    }
+    l
+}
 pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s: Shape) -> Place {
     let (first, lit) = (g.base.objs as usize, *g.nstr1 as usize);
     let Order { all: batches, lits, ipos, .. } = o;
@@ -284,10 +298,12 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let ob = |i: usize| g.ob(i);
     let cstart = at;
     for x in fnobjs.iter() { if x.1 & RINST == 0 || ipos[(x.1 & (RINST - 1)) as usize] != u32::MAX { oaddr[x.0 as usize] = code_at(g, &batches, &bases, &ipos, fnpos, extra, s.stub, x.1) as u64; } }
-    for i in first..lit { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    let same = twins(g, (first..lit).chain(lits.iter().copied()));
+    for x in &same { oaddr[x.0] = 1; }
+    for i in first..lit { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !g_static(g, i) { oaddr[i] = at as u64; at += o.bytes.len(); } }
     // String literals of function bodies were numbered in whatever order the workers met them. Laying
     // them out by first use makes the output reproducible and drops those used only by dead code.
-    for &i in &lits { let o = ob(i); if o.align == 1 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
+    for &i in &lits { let o = ob(i); if o.align == 1 && oaddr[i] == 0 && o.relocs.is_empty() && !o.var { oaddr[i] = at as u64; at += o.bytes.len(); } }
     let text = a(at, s.page);
     let mut dat = text + s.dhead;
     let mut zeros = vec![];
@@ -297,5 +313,6 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     let dend = a(dat, s.page);
     let mut vend = dend;
     for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
+    for &(i, j) in &same { oaddr[i] = oaddr[j]; }
     Place { bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }

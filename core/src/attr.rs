@@ -263,16 +263,22 @@ fn value(g: &G, p: u32, end: u32) -> u32 {
 /// `#[link(name = "..")]`: see `link::natives`. `wasm_import_module` matters on wasm only, see `import_module`.
 fn link(g: &G, p: u32, end: u32) {
     if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `link` attribute input"); }
-    let (mut q, mut name, mut wasm, mut kind) = (p + 2, None, false, 0);
+    let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, 0, true);
     while q < end - 1 {
         let n = g.name(g.tok(q) >> 6);
+        if n == "cfg" && g.tok(q + 1) & 63 == k::LP {
+            if !crate::inside() { fail(q, "link cfg is unstable"); }
+            q += 2; on = g.cfg(&mut q); q += 1;
+            if q < end - 1 { q += 1; }
+            continue;
+        }
         if g.tok(q) & 63 != k::IDENT || !matches!(n, "name" | "kind" | "modifiers" | "wasm_import_module") { fail(q, "unsupported argument of `link`"); }
         let v = str_bytes(g.lit(value(g, q, end)), 0);
         if n == "name" { name = Some(v); } else if n == "wasm_import_module" { wasm = true; } else if n == "kind" { kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| fail(q, "unsupported: kind of library")); }
         q += 3;
         if q < end - 1 { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; }
     }
-    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => { if n.is_empty() { fail(p, "link name must not be empty"); } g.libs.lock().unwrap().push((p, String::from_utf8_lossy(&n).into(), kind)); } }
+    match name { None if wasm => {} None => fail(p, "link attribute must include a `name`"), Some(n) => { if n.is_empty() { fail(p, "link name must not be empty"); } if on { g.libs.lock().unwrap().push((p, String::from_utf8_lossy(&n).into(), kind)); } } }
 }
 /// Calls `f(from, end)` for each attribute at `p..end` that holds, also those in `cfg_attr`, `unsafe(..)` and `$x:meta`.
 #[cold]

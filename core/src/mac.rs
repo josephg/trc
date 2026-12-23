@@ -431,6 +431,7 @@ impl Skim<'_> {
     /// `alt`: with alternatives.
     fn pat(&mut self, mut q: u32, alt: bool) -> u32 { if alt && self.t(q) == k::OR { q += 1; } loop { q = self.pat1(q); if !alt || self.t(q) != k::OR { return q; } q += 1; } }
     fn pat1(&mut self, mut q: u32) -> u32 {
+        let from = q;
         let t = self.t(q);
         match t & 63 {
             k::KW if t == kw(s::UNDERSCORE) => return q + 1,
@@ -447,7 +448,7 @@ impl Skim<'_> {
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
             _ => q = self.range_end(q),
         }
-        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) { return self.group(q); }
+        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) || self.t(from) & 63 == k::NTO && self.nt(from) == fr::PATH) { return self.group(q); }
         if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT) as u32; if self.bound_starts(q) { return self.range_end(q); } }
         q
     }
@@ -1094,7 +1095,7 @@ impl<'g> X<'g> {
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { return (core(), q, q + 2); } }
+            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { let m = core(); if !m.is_null() { return (m, q, q + 2); } } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
@@ -1134,6 +1135,7 @@ impl<'g> X<'g> {
                 k::IDENT => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
                     if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
+                    else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.names.get(CORE, MACSYM | t >> 6).ty; if r != 0 { self.uses.push((m, name, r)); } }
                     return end;
                 }
                 _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
@@ -2074,6 +2076,8 @@ pub fn macro_imports(g: &G) -> bool {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
+            // One that every module has.
+            if x == 0 && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.names.get(CORE, MACSYM | sym).ty; if x != 0 { (v, new) = (0, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
