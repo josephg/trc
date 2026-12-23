@@ -1,26 +1,36 @@
 //! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
 
 /// Name; is it on without `-O`?
-const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true)];
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false), ("arrays", true), ("inline", false), ("split", false), ("values", false), ("cse", false), ("jumps", false)];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
 /// Division by a constant without a division.
 pub const DIV: u32 = 2;
 /// Arrays of constants are data.
 pub const ARRAYS: u32 = 4;
+/// Bodies of small fns in place of calls, see `inline.rs`.
+pub const INLINE: u32 = 8;
+/// Aggregates whose address goes nowhere as one local per part; what is known in place of what is read (also in `inline.rs`).
+pub const SPLIT: u32 = 16; pub const VALUES: u32 = 32;
+/// What was computed or loaded before is not computed again (there too).
+pub const CSE: u32 = 64;
+/// A jump goes at once where it ends up, also through a test whose outcome is known there.
+pub const JUMPS: u32 = 128;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
-pub struct Opt { pub on: u32 }
+pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.
+    pub limit: u32 }
 impl Opt {
     #[inline(always)]
     pub fn has(self, x: u32) -> bool { self.on & x != 0 }
-    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum() } }
+    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum(), limit: 16 } }
     /// `+div,-floats`, one after the other; `+all` and `-all` for every one.
     pub fn change(&mut self, l: &str) -> Result<(), String> {
         for x in l.split(',').filter(|x| !x.is_empty()) {
             let n = x.trim_start_matches(['+', '-']);
+            if let Some(v) = n.strip_prefix("inline=") { self.limit = v.parse().map_err(|_| format!("`{n}` needs a number"))?; self.on |= INLINE; continue; }
             let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None => return Err(format!("unknown optimisation `{n}`; known: all, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
             if x.starts_with('-') { self.on &= !m; } else { self.on |= m; }
         }

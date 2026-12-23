@@ -117,7 +117,7 @@ pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub inl: u8 /* `inline::HINT_` or `NEVER` */,pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs { ($($n:ident $s:literal)*) => { pub const LANGS: &[&str] = &[$($s),*]; #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy, PartialEq)] #[repr(u8)] pub enum La { $($n),* } } }
@@ -256,6 +256,8 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 
 pub struct G {
     pub opt: crate::opt::Opt,
+    /// Bodies of up to so many tokens are read first and only get code if a call of them is left; 0: none.
+    pub short: u32, pub done: crate::inline::Done,
     pub target: &'static crate::target::Target,
     /// Of the target: size of a pointer, scalar kind of `usize` and thin pointers.
     pub pw: u32,
@@ -1949,18 +1951,20 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 })
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, anon: false, opaques: 0, gives: false, intr: 0, inl: 0, vis: 0 })
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.
     #[inline]
-    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 { self.dep_fn(f) } else { f } }
+    pub fn plain_fn(&self, f: u32) -> u32 { if f < *self.direct || f >= *self.dfn0 || self.is_short(f) { self.dep_fn(f) } else { f } }
+    /// See `short`.
+    pub fn is_short(&self, f: u32) -> bool { let x = &self.fns[f as usize]; self.short != 0 && x.body != 0 && x.np == 0 && x.opaques == 0 && !x.cabi && f >= self.base.fns && f < *self.dfn0 && f != *self.main && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0 && self.tok(x.body) >> 6 <= if x.inl != 0 { 8 * crate::inline::HINTED as u32 } else { self.short } && !(self.pw == 4 && self.modules[x.module as usize].parent == *self.files.rt) }
     #[cold]
     fn dep_fn(&self, f: u32) -> u32 {
         let x = &self.fns[f as usize];
         let f = if x.body == 0 && x.import & attr::OWN != 0 { x.import & !attr::OWN } else { f };
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
-        if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
+        if f >= self.base.fns && f < *self.dfn0 && !self.is_short(f) || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
     /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
     #[cold]

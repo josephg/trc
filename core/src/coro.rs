@@ -503,7 +503,7 @@ impl Fx<'_> {
         for x in &mut b.shared { if rk(x.1) == TMP { x.1 = map[ri(x.1)]; } }
         b.unsorted = true;
         for x in &mut b.arrs { (x.a, x.b) = (begin[x.a as usize], begin[x.b as usize]); if rk(x.to) == TMP { x.to = map[ri(x.to)]; } }
-        (b.insts, b.extra) = (out, extra);
+        (b.insts, b.extra, b.stops) = (out, extra, true);
         self.b = b;
         (tys, there, only)
     }

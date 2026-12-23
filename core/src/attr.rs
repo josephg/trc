@@ -423,6 +423,7 @@ impl G {
     pub fn connect(&self) -> bool {
         let l = self.exports.lock().unwrap();
         if l.is_empty() { return false; }
+        if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } continue; }

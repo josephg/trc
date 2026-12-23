@@ -1,0 +1,44 @@
+# Taking in small fns, splitting locals, known values (`core/src/inline.rs`)
+
+Items 1, 2, 5 and 11 of docs/research/runtime.md in one pass over the finished IR of a fn, just before code is made of it. Only with `-O`, or with the flags
+`inline`, `split`, `values`, `cse`, `jumps` (SPEC 8.5). Without them nothing of it runs.
+
+## The walks
+| walk | does | cost |
+|---|---|---|
+| `expand` (A) | copies the body; in place of a call the finished body of the callee, with what is passed in place of its parameters. Folds constants. Addresses stay a base and an offset (`(Ref, u32)`) and become an instruction only where one is needed as a value. Tests and sets of enum tags become loads, tests and stores. Notes every access to a local in memory, and what each loop changes | one visit per instruction |
+| `split` | a local whose address is never a value and whose accesses fit in parts that do not overlap becomes one local per part; copies pass parts from one to the other until nothing changes | per access |
+| `values` (B) | forwards once: what each local holds, compares that were made before, joins, jumps to a test that is decided. The state goes back by a log, not by copies | one visit per instruction, one per jump |
+| `finish` (C) | backwards: what nobody needs goes. Forwards: writes the result by the rules of ir.rs (uses, ranges, what crosses labels and calls, hints), so the back ends need not know of the pass | two visits |
+
+## Within `values`
+- **Nothing twice** (`cse`): a table of 256 places, by operation and operands, holds the last instruction of each kind. It counts if the operands have not
+  changed since (`ver` counts changes per local) and if it is *before* this place on every way here: `runs` is a tree of stretches of code without a label,
+  each with the place that all jumps to it are behind. Loads also need that nothing wrote to memory since: any store, copy or call may write anywhere.
+  A loop that writes counts as a write at its start. A store passes its value on to loads of the same place and type.
+- **Jumps** (`jumps`): at each jump `ahead` reads on at the label, at most 14 instructions, with what is known at the jump. If it comes to a test that is
+  decided there, the sets on the way are made here and the jump goes on behind the test, at a label made for that. If the test asks for a comparison made
+  just before the jump, the branch is made here. Never over the start of a loop. A branch over a jump is turned around (`turn`).
+- References are never 0: a store of a value of type `&T` notes that. Copies of parts have the type `usize`, since a part of an `Option<&T>` may be 0.
+
+## Who is taken in
+- The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. It takes in only fns that are before it in
+  an order by (length, place in the source). So no two wait for each other, and the result does not depend on the number of threads.
+- Limit: 16 instructions after the pass (`-C opt=inline=N`), without labels, jumps, returns and stores into the result, which mostly go; 100 for closures, derived fns, fns of other crates and `#[inline]`. Not: `#[inline(never)]`,
+  recursion, variadic and `extern "C"` fns, `read_volatile`/`write_volatile`, bodies with drops, the runtime module on wasm (found by name).
+- A callee may bring 256 bytes of locals in memory to the frame, all of them together 1,024: an array in a callee does not stay in the frame of its caller.
+- A small fn that is taken in everywhere gets no code of its own, unless the linker knows its name. Its errors are reported all the same.
+
+## What stays as it is
+- A panic keeps its place in the order: checks are never dropped unless both sides are known, and never moved. An operation that may panic is kept without a use.
+- Floats are folded with the same operations as at run time; not if the result is NaN, whose bits differ between machines.
+- Unions, transmutes, packed fields, payloads read at another type: two accesses that overlap without being the same part leave the whole local in memory.
+- `core/src/verify.rs` checks the result in debug builds and with `VERIFY` in the environment (the fuzzers).
+
+- Bodies with opaque types stay calls: what they are is known only when all bodies are checked, and the result may not depend on the order.
+- `async`: the pass runs on the state machine. A temporary that is set again where the fn goes on becomes a variable.
+
+## Open
+- Drops (`Box` and what follows): a body with drops is neither changed nor taken in yet. Next step.
+- `#[track_caller]`: panics name no place yet. An inlined callee must keep its own places, a `track_caller` one those of the caller.
+- `read_volatile` and `write_volatile` stay calls that the pass does not look into.
