@@ -52,7 +52,9 @@ pub const RFN: u32 = 0; // bl to function, or to instance with RINST
 pub const ROBJ: u32 = 1 << 30; // adrp+add of object
 pub const RPANIC: u32 = 2 << 30; // bl/b to the panic routine
 /// Not in relocations: through slot `target & SLOT` of the vtable of the first argument.
-pub const RVIRT: u32 = RPANIC | 1 << 29; pub const SLOT: u32 = (1 << 29) - 1;
+pub const RVIRT: u32 = RPANIC | 1 << 29; pub const SLOT: u32 = (1 << 28) - 1;
+/// With this in it that argument is a struct with the pointer in it, such as `Pin<&mut Self>`, see `G::slot_of`.
+pub const AGGR: u32 = 1 << 28;
 pub const RADDR: u32 = 3 << 30; // adrp+add of a function or instance
 
 /// Appends the code of routine `n`; its signature.
@@ -647,20 +649,26 @@ impl<I> Cg<I> where Cg<I>: Emit {
         }
         let mut target = if ins.a & GENF == 0 { RFN | g.plain_fn(ins.a) } else if code != NONE { code } else if ptr.0 != NOREF { NONE } else { let (f, s, n) = b.gcalls[(ins.a & !GENF) as usize]; let t = if n == TUPLE { res(g, b.ltres, s) } else { g.intern_tuple(&b.gargs[s as usize..(s + n) as usize]) }; RFN | self.callee(g, f, t) };
         let mut virt = (NOREF, 0, 0);
-        if target & !SLOT == RVIRT {
+        let held = target & !SLOT == RVIRT | AGGR;
+        if target & !(SLOT | AGGR) == RVIRT && !held {
             // The receiver arrives as an address. The other word of it says where the vtable is.
             if !typed { self.fl.clear(); for j in 0..n { self.fl.push((b.extra[x + 2 + j], 0, 0)); } }
             virt = self.fl.remove(1);
             ptr.0 = virt.0;
             n = self.fl.len();
         }
-        self.place(b, if typed || virt.0 != NOREF { NONE } else { x as u32 + 2 }, n, ptr.0, sret);
+        if held && !typed { self.fl.clear(); for j in 0..n { self.fl.push((b.extra[x + 2 + j], 0, 0)); } }
+        self.place(b, if typed || held || virt.0 != NOREF { NONE } else { x as u32 + 2 }, n, ptr.0, sret);
         for _ in 0..more { self.mem(false, KPTR, Self::arg(0), Self::arg(0), 0); }
         // A fn pointer: found last, so that it needs no register of its own while the arguments are placed.
         if virt.0 != NOREF {
             let at = ((target & SLOT) * 8) as i32;
             let r = if virt.2 == 0 { self.reg(b, virt.0, Self::B) } else { let (n, off) = self.base(b, virt.0, Self::B); self.mem(false, KPTR, Self::B, n, off + virt.1); Self::B };
             self.mem(false, KPTR, Self::B, r, at);
+            target = NONE;
+        } else if held {
+            self.mem(false, KPTR, Self::B, Self::arg(0), 8);
+            self.mem(false, KPTR, Self::B, Self::B, ((target & SLOT) * 8) as i32);
             target = NONE;
         } else if ptr.0 != NOREF { if ptr.1 == 0 { let r = self.reg(b, ptr.0, Self::B); self.mov(Self::B, r); } else { let (n, off) = self.base(b, ptr.0, Self::B); self.mem(false, KPTR, Self::B, n, off); for _ in 1..ptr.1 { self.mem(false, KPTR, Self::B, Self::B, 0); } } }
         if sret != NOREF { let (n, off) = self.base(b, sret, Self::SRET); self.addi(Self::SRET, n, off as i64); }

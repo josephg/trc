@@ -298,6 +298,7 @@ impl Fx<'_> {
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
         if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E::new(to, S(self.e1(op::CAST, to, a, from))); }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
+        if mods(from) | mods(to) == 0 && from >= t::NPRIM && to >= t::NPRIM && self.coerces(to, from) { return self.coerce_struct(e, to, from); }
         // An enum without fields that is not held in a register, because of its alignment.
         if let (Some(a), true) = (self.adt_of(from), is_int(to) && from & LOCAL == 0) {
             let x = self.g.adts[a as usize];
@@ -343,7 +344,7 @@ impl Fx<'_> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ps = self.elems(ps);
-        self.args_from(&ps);
+        self.args_from(&ps, self.hints.len());
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
@@ -370,7 +371,6 @@ impl Fx<'_> {
     /// A call at the `(` `at` that is not an operand: if its result is a number of a type that is not known yet, it is the expected one before closures
     /// are read, `let n: u32 = it.fold(0, |a, b| a.wrapping_add(b))`. Of other types what is expected may only be what the result is converted to.
     pub(super) fn number_ret(&mut self, at: u32, ret: Ty, want: Ty) {
-        let want = if want == NONE && self.mwant.0 == at { self.mwant.1 } else { want };
         if want == NONE || !matches!(self.lk_any(ret), Lt::Var | Lt::IntVar | Lt::FloatVar) { return; }
         let w = self.sh(want);
         let end = self.g.tok(at + (self.g.tok(at) >> 6) + 1);
@@ -378,24 +378,24 @@ impl Fx<'_> {
     }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
-    pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32) {
+    pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32, h: usize) {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
         let ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
-        self.args_from(&ps);
+        self.args_from(&ps, h);
     }
     /// Evaluates arguments up to the `)`.
-    fn args_from(&mut self, ps: &[Ty]) {
+    fn args_from(&mut self, ps: &[Ty], h: usize) {
         for (i, &pt) in ps.iter().enumerate() {
             if self.t() == k::HASH { self.elem(); }
             if self.t() == k::RP { self.err("this function takes more arguments"); }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
                 let at = self.arg_starts(ps.len() - i);
-                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at); }
+                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h); }
             }
-            self.arg(pt, (NONE, NONE));
+            self.arg(pt, h);
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
     }
@@ -430,7 +430,7 @@ impl Fx<'_> {
         }
     }
     /// Checks closures last although they are built in the order written: each argument becomes a piece of code that jumps to the next.
-    fn defer(&mut self, ps: &[Ty], at: &[u32]) {
+    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize) {
         let n = ps.len();
         let id = self.b.loops.len() as u32;
         let p = self.pos();
@@ -454,7 +454,7 @@ impl Fx<'_> {
                 ends[i].0 = self.pos();
                 self.bind(lab[i]);
                 self.p = at[i];
-                self.arg(ps[i], (NONE, NONE));
+                self.arg(ps[i], h);
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }
                 // Later code comes earlier in the IR: registers are not kept for it.

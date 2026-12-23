@@ -110,13 +110,17 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     for t in &types { s.push(0x60); let (r, p) = parts(*t); leb(&mut s, p.len()); s.extend(p.iter().map(|t| 0x7f - t)); s.extend(match r { 0 => &[0u8][..], 1 => &[1, 0x7f], 2 => &[1, 0x7e], 3 => &[1, 0x7d], 4 => &[1, 0x7c], _ => &[2, 0x7f, 0x7f] }); }
     section(&mut o, 1, types.len(), &s);
     s.clear();
-    for (i, t) in imports.iter().zip(&imp_ty) { str(&mut s, if rt.contains(&i.1) { "wasi_snapshot_preview1" } else { "env" }); str(&mut s, i.0); s.push(0); leb(&mut s, *t as usize); }
+    for (i, t) in imports.iter().zip(&imp_ty) { let (m, n) = i.0.split_once('\0').unwrap_or((if rt.contains(&i.1) { "wasi_snapshot_preview1" } else { "env" }, i.0)); str(&mut s, m); str(&mut s, n); s.push(0); leb(&mut s, *t as usize); }
     if !imports.is_empty() { section(&mut o, 2, imports.len(), &s); }
     section(&mut o, 3, OWN.len() + sigs.len(), &sec_fn);
     if !table.is_empty() { s.clear(); s.extend([0x70, 1]); for _ in 0..2 { leb(&mut s, table.len() + 1); } section(&mut o, 4, 1, &s); }
     s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
     s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); section(&mut o, 6, 1, &s);
-    s.clear(); str(&mut s, "memory"); s.extend([2, 0]); str(&mut s, if wasi { "_start" } else { "main" }); s.push(0); leb(&mut s, base as usize + 1); section(&mut o, 7, 2, &s);
+    s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
+    let (main, out) = (*g.main != u32::MAX, g.exported());
+    if main || wasi { str(&mut s, match (wasi, main) { (true, true) => "_start", (true, _) => "_initialize", _ => "main" }); s.push(0); leb(&mut s, base as usize + 1); }
+    for &f in &out { str(&mut s, g.export_name(f)); s.push(0); leb(&mut s, fidx[f as usize] as usize); }
+    section(&mut o, 7, 1 + (main || wasi) as usize + out.len(), &s);
     if !table.is_empty() { s.clear(); s.push(0); cons(&mut s, 1); s.push(0xb); leb(&mut s, table.len()); for f in &table { leb(&mut s, *f as usize); } section(&mut o, 9, 1, &s); }
     // Code: our own fns first.
     let call = |s: &mut Vec<u8>, f: Option<usize>| if let Some(f) = f { s.push(0x10); leb(s, fidx[f] as usize); };
@@ -124,7 +128,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
         let mut f = vec![0];
-        match i { 0 => { call(&mut f, find("__panic")); f.push(0); } 1 => { call(&mut f, Some(*g.main as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
+        match i { 0 => { call(&mut f, find("__panic")); f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();

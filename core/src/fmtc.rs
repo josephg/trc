@@ -95,13 +95,40 @@ impl Fx<'_> {
         let tk = self.p;
         // Without the option only what the arguments do matters. With it the texts of `assert!` and others that say what failed are still missing, and those of panics that no macro makes.
         if self.p < end || self.g.loud {
-            let e = if self.p < end { self.format(end, false, self.g.loud) } else { let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty); self.fmt_text(d, b"explicit panic".to_vec()) };
+            let e = if self.p < end { let e = if self.g.edition_of(tk) < "2021" { self.any_message(tk, end) } else { None }; e.unwrap_or_else(|| self.format(end, false, self.g.loud)) } else { let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty); self.fmt_text(d, b"explicit panic".to_vec()) };
             if self.g.loud && !self.dead && !self.cmode { self.fmt_panic(e, tk - 2); }
         }
         self.p += 1;
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
         self.div = true;
         Self::never()
+    }
+    /// Until 2018, one argument alone is a value of any type, not a format string.
+    #[cold]
+    fn any_message(&mut self, tk: u32, end: u32) -> Option<E> {
+        let mut text = vec![];
+        if self.texts(tk) {
+            self.x.module = self.module; self.x.live = self.scope[*self.g.nsym];
+            let q = self.x.piece(tk, false, &mut text);
+            if q != end && (self.g.tok(q) != k::COMMA || q + 1 != end) { return None; }
+            self.p = end;
+        } else {
+            let e = self.expr(NONE, ND);
+            let e = self.rv(e);
+            if self.cmode && self.sh(e.ty()) != t::STR | REF << 24 { fail(tk, "argument to `panic!()` in a const context must have type `&str`"); }
+            if self.t() == k::COMMA { self.p += 1; }
+            if self.p != end { fail(tk, "format argument must be a string literal"); }
+            text.extend(b"Box<dyn Any>");
+        }
+        if !self.g.loud || self.dead { return Some(Self::never()); }
+        let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty);
+        Some(self.fmt_text(d, text))
+    }
+    /// Is what starts at `q` a string literal, or a macro that gives one?
+    fn texts(&self, mut q: u32) -> bool {
+        while self.g.tok(q) & 63 == k::NTO { q += 1; }
+        let t = self.g.tok(q);
+        t & 63 == k::STR && !matches!(self.g.tok(q + 1) & 63, k::DOT | k::LB) || t & 63 == k::MACID && matches!(self.g.name(t >> 6), "concat" | "stringify" | "include_str" | "env" | "file" | "module_path")
     }
     #[inline(never)]
     fn format_args(&mut self) -> E {

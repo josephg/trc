@@ -403,7 +403,7 @@ fn tail(g: &G, a: &Adt, adt: u32, mut t: Ty, fx: &Fx) -> Ty {
         if mods(t) != 0 || t < t::STR || t & LOCAL != 0 { return t::UNIT; }
         match g.tys[t as usize] {
             _ if t == t::STR => return t,
-            Tk::Slice(_) => return t,
+            Tk::Slice(_) | Tk::Dyn(..) => return t,
             Tk::Param(i) => return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
             Tk::Proj(..) => return if g.open_proj(t) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) { t } else { t::UNIT },
             _ => t = g.tail_type(t),

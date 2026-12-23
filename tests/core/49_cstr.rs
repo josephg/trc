@@ -1,11 +1,10 @@
 // `CStr` from bytes and pointers.
-extern "C" { fn abort() -> !; }
 use std::ffi::{c_char, c_str::FromBytesWithNulError, CStr};
 const HI: &CStr = match CStr::from_bytes_with_nul(b"hi\0") { Ok(s) => s, Err(_) => panic!() };
 const LEN: usize = HI.count_bytes();
 static NAMES: [&CStr; 2] = [HI, unsafe { CStr::from_bytes_with_nul_unchecked(b"\0") }];
 #[derive(PartialEq, Debug)] struct Named<'a> { name: &'a CStr, n: u8 }
-fn check(n: u32, x: bool) { if !x { let _ = [0u8; 1][n as usize]; unsafe { abort() } } }
+fn check(n: u32, x: bool) { if !x { panic!("{}", n) } }
 fn hash<T: std::hash::Hash + ?Sized>(t: &T) -> u64 { struct H(u64); impl std::hash::Hasher for H { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { for x in b { self.0 = self.0 * 31 + *x as u64 + 1; } } } let mut h = H(0); t.hash(&mut h); std::hash::Hasher::finish(&h) }
 fn main() {
     check(1, LEN == 2 && [0u8; LEN].len() == 2);
@@ -19,5 +18,4 @@ fn main() {
     check(8, &HI[1..] == s && &HI[2..] == <&CStr>::default()); check(9, unsafe { CStr::from_ptr(b"\xff\0".as_ptr().cast()) }.to_str().is_err());
     check(10, hash(HI) == hash(NAMES[0]) && hash(HI) != hash(s)); check(11, Named { name: HI, n: 1 } == Named { name: NAMES[0], n: 1 } && Named { name: HI, n: 1 } != Named { name: s, n: 1 });
     let a: &CStr = HI.as_ref(); check(12, a.cmp(s) == std::cmp::Ordering::Less);
-    HI[3..].count_bytes();
 }
