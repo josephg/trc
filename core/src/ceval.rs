@@ -844,8 +844,7 @@ impl Vm<'_> {
                 op::PADD => { let mut p = val!(i.a); p.v += i.b as i64; tmp[pc] = p; }
                 op::FIELD => { let mut p = val!(i.a); p.v += g.field_off(ty, i.b) as i64; tmp[pc] = p; }
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
-                op::DISC if !g.is_enum(ty) => { val!(i.a); tmp[pc] = Cv { v: 0, obj: 0, un: 0 }; }
-                op::DISC => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: g.disc(v as usize), obj: 0, un: 0 }; }
+                op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
                 op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
@@ -889,11 +888,22 @@ impl Vm<'_> {
                         if !g.needs_drop(t) { continue; }
                         if crate::inside() && !matches!(g.tys[t as usize], Tk::Array(..)) { continue; }
                         let bad = || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..if n >> 31 != 0 { 0 } else { n } { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
+                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in (0..if n >> 31 != 0 { 0 } else { n }).rev() { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
                         let a = g.adt(t);
-                        if a.is_some_and(|a| a.drop != 0) { bad() }
+                        if let Some(a) = a.filter(|a| a.drop != 0) {
+                            let im = &g.timpls[a.drop as usize - 1];
+                            if !im.konst { bad() }
+                            let f = di(g.iitems[im.items as usize]) as u32;
+                            let l = if g.fns[f as usize].np == 0 { NONE } else { let Some(s) = g.select(DROP, t, 0) else { fail(a.tok, "`Drop` is not implemented for all types of this kind") }; s.iargs };
+                            self.step();
+                            if self.depth >= g.mac.limit.load(Relaxed).min(1000) { self.bad("reached the configured maximum number of stack frames"); }
+                            let code = self.code(f, l);
+                            self.depth += 1;
+                            self.exec(&code.0, &[p], Cv::default());
+                            self.depth -= 1;
+                        }
                         let is = if a.is_some_and(|a| a.kind == 3) { Some(self.variant(p, t)) } else { None };
-                        for (v, f, ft) in g.drop_fields(t) { if v != NONE && is != Some(v) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
+                        for (v, f, ft) in g.drop_fields(t).into_iter().rev() { if v != NONE && is != Some(v) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
                     }
                 }
                 op::JMP => { let to = c.labels[i.a as usize] as usize; if to <= pc { self.step(); } pc = to; continue; }

@@ -47,3 +47,5 @@ tests/spec_macros/45_panic_unreachable.rs
 tests/spec_macros/46_panic_todo.rs
 tests/spec_macros/47_panic_unimplemented.rs
 tests/spec_macros/48_panic_message.rs
+tests/unwind/catch.rs
+tests/unwind/uncaught.rs

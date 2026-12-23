@@ -639,7 +639,7 @@ impl<'g> Collect<'g> {
                 if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
                 self.define(n, 0, c, vis, at); continue;
             }
-            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
+            self.want(kw(s::FN), "`fn`"); let at = self.p; let (n, f) = self.func(1); self.o.fns[di(f)].tr |= if safe { 0 } else { UNSAFE } | if c { 0 } else { RUST } | if flags & attr::TRACK != 0 { TRACKED } else { 0 }; if flags & attr::SYMBOL != 0 { self.symbol(first, start, f, true); } if let Some(m) = self.from { self.import_from(m, f, n); } self.define(n, 0, f, vis, at);
         }
         true
     }
@@ -1373,7 +1373,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.made.get_mut().sort_unstable();
@@ -1405,6 +1405,8 @@ fn intrinsics(g: &G) {
     let own = g.syms.find("intrinsics_").map(|s| g.names.get(g.core.0, s).ty).filter(|d| dk(*d) == d::MOD).map_or(NONE, |d| di(d) as u32);
     for f in l {
         let x = g.fns.at(f as usize);
+        // One of the real core with a body has another here only where that is for run time alone, as `type_id_eq`.
+        if x.body != 0 { if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
         if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
             let n = g.name(x.name);
@@ -1669,7 +1671,8 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         let (tr, self_ty, igt, _) = of(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED));
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
-    if p.fns.iter().any(|x| x.tr & (INTRF | CDEF) == INTRF && x.body == 0) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| p.fns[i].tr & (INTRF | CDEF) == INTRF && p.fns[i].body == 0).map(|i| b.fns + i as u32)); }
+    let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF && (x.body == 0 || crate::inside());
+    if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);

@@ -395,6 +395,8 @@ impl Emit for Cg<X64> {
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
+    fn word(&self) -> u32 { NONE }
+    fn glue_word(_: u32) -> u32 { NONE }
     fn up(&self) -> Option<u32> { Some(if self.over() { 0 } else { self.adj() + self.saved.count_ones() * 8 }) }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
@@ -652,6 +654,7 @@ impl Emit for Cg<X64> {
     }
     fn tail(&mut self, target: u32) { self.e(0xe9, 1); self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4); }
     fn unless_flag(&mut self, off: i32) -> usize { self.rm(0, 0x80, 7, RSP, off); self.e(0, 1); self.jcc(EQ); self.code.n - 4 }
+    fn or(&mut self, d: u32, s: u32) { self.rr(wd(11), 0x09, s, d); }
     fn among(&mut self, k: u8, r: u32, v: i64, n: u32) -> u32 {
         if n == 1 { if v == 0 { self.rr(wd(k), 0x85, r, r); } else if v as i32 as i64 == v || k & 3 < 3 { self.alu(7, k, false, r, Src::I(v as i32)); } else { self.movi(B, v); self.alu(7, k, false, r, Src::R(B)); } return EQ; }
         self.mov(A, r);

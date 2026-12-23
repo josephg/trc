@@ -1449,7 +1449,7 @@ impl<'g> X<'g> {
         match kind {
             fr::EXPR | fr::EXPR21 | fr::LITERAL => {
                 if t & 63 == k::LC && mode & (WRAP | STMT) == WRAP | STMT { return true; }
-                if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
+                if e == s + 1 && t != k::DOT2 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
                 if mode & (SAFE | STMT) == SAFE { return false; }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
@@ -1507,8 +1507,8 @@ impl X<'_> {
         let t = match n {
             Native::Stringify => string(g.text(s, e).as_bytes()),
             Native::Concat => { let mut b = vec![]; let mut q = s; while q < e { q = self.piece(q, true, &mut b); if q < e { if g.tok(q) != k::COMMA { fail(q, "expected `,`"); } q += 1; } } string(&b) }
-            Native::Line => { none(); number(g.place(g.srcpos(call)).0) }
-            Native::Column => { none(); number(g.place(g.srcpos(call)).1) }
+            Native::Line => { none(); number(g.place(g.callpos(call)).0) }
+            Native::Column => { none(); number(g.place(g.callpos(call)).1) }
             Native::File => { none(); let q = g.srcpos(call); string(g.shown_path(g.cut(q).map_or(&g.path, |c| &c.file.path), q).as_bytes()) }
             Native::ModulePath => { none(); string(g.module_path(self.module).as_bytes()) }
             Native::Cfg => { let mut q = s; let r = g.cfg(&mut q); if q < e && g.tok(q) == k::COMMA { q += 1; } if q != e { fail(q, "expected `)`"); } kw(if r { s::TRUE } else { s::FALSE }) }
@@ -1779,11 +1779,37 @@ impl G {
     pub fn root(&self, mut q: u32, lim: u32) -> u32 { while q >= lim.max(X0) { let w = self.sidew(q); q = if w & CTX == 0 { w } else { self.tok(w & !CTX) }; } q }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a macro.
     pub fn srcpos(&self, q: u32) -> u32 { if q == NONE { q } else { self.root(q, 0) } }
+    /// The same; the name of a macro stands for its whole path.
+    #[inline(never)]
+    pub fn callpos(&self, q: u32) -> u32 {
+        let mut q = self.srcpos(q);
+        if q != NONE && q > 2 && self.tok(q) & 63 == k::MACID { while self.tok(q - 1) & 63 == k::PATH { q -= 1; if matches!(self.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } }
+        q
+    }
+    /// Where the fn whose name or parameters are at `sig` begins: at its first qualifier.
+    #[cold]
+    pub fn fn_start(&self, sig: u32) -> u32 {
+        // The compiler's own have no text.
+        if sig == 0 { return 0; }
+        let mut q = sig;
+        while self.tok(q) != kw(s::FN) { q -= 1; }
+        loop {
+            let t = self.tok(q - 1);
+            if t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::CONST | s::ASYNC | s::EXTERN | s::PUB) || t & 63 == k::STR || t & 63 == k::IDENT && matches!(self.name(t >> 6), "safe" | "default") { q -= 1; }
+            else if t & 63 == k::RP { let mut p = q - 1; while self.tok(p) & 63 != k::LP { p -= 1; } if self.tok(p - 1) != kw(s::PUB) { return q; } q = p - 1; }
+            else { return q; }
+        }
+    }
     /// The edition of the crate where the token at `q` was written.
-    pub fn edition_of(&self, mut q: u32) -> &str {
-        while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
+    pub fn edition_of(&self, q: u32) -> &str {
+        let q = self.written(q);
         if q >= X0 - PTOKS as u32 { return self.edition(q); }
         &self.crate_at(q).edition
+    }
+    /// The token that a macro copied to `q`: in its own text or in its arguments.
+    fn written(&self, mut q: u32) -> u32 {
+        while q >= X0 { let w = self.sidew(q); q = if w & CTX == 0 { w } else { match self.sidew((w & !CTX) + 1) & !INNER { 0 => self.tok(w & !CTX), o => o } }; }
+        q
     }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
@@ -1882,6 +1908,9 @@ impl G {
     #[cold]
     pub fn needs(&self, q: u32, f: u64) {
         if self.core.1 == u32::MAX || crate::inside() || !self.own(q) { return; }
+        // The macros of a library may use what they like.
+        let w = self.written(q);
+        if !self.mine(w) || w < X0 && w >= X0 - PTOKS as u32 { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
     fn has(&self, q: u32, f: u64) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
@@ -2048,7 +2077,7 @@ pub fn macro_imports(g: &G) -> bool {
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
-            if dk(cur) == d::MOD { let mut x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); if x == 0 && g.core.0 != 0 && di(cur) as u32 == g.core.0 && (g.core.0 != *g.root || !crate::inside()) { x = g.names.get(CORE, MACSYM | sym).ty; } x } else { 0 }
+            if dk(cur) == d::MOD { let mut x; (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk); if x == 0 && g.core.0 != 0 && di(cur) as u32 == g.core.0 && !(crate::inside() && g.core.0 == *g.root) { x = g.names.get(CORE, MACSYM | sym).ty; } x } else { 0 }
         };
         if x == 0 { continue; }
         let old = g.names.get(im.module, MACSYM | im.name).ty;

@@ -467,6 +467,8 @@ impl Fx<'_> {
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.tell(pn::EXPLICIT); self.dead = true; }
+        // A part of a constant keeps its place in it, and with that the alignment of the whole.
+        if let Some((p, o)) = self.within.take() { if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over { self.pool.push(body); return E::new(ty, L(p, o)); } }
         if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
         let c = g.consts.extend(&[Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);

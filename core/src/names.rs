@@ -21,7 +21,7 @@ impl G {
             Tk::Array(e, n) => format!("[{}; {}]", self.long(e, bound), if n < LEN { n.to_string() } else { self.long(n & !LEN, bound) }),
             Tk::Slice(e) => format!("[{}]", self.long(e, bound)),
             Tk::Ptr(i) => self.long(i, bound),
-            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().map(|x| self.long(*x, true)).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, if m & 1 != 0 { "extern \"C\" " } else { "" }, p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r, true)) }) }
+            Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); let p: Vec<String> = p.iter().map(|x| self.long(*x, true)).chain((m & 4 != 0).then(|| "...".into())).collect(); format!("{}{}fn({}){}", if m & 2 != 0 { "unsafe " } else { "" }, abi_text(m), p.join(", "), if r == t::UNIT { String::new() } else { format!(" -> {}", self.long(r, true)) }) }
             Tk::FnDef(f, l) => self.fn_path(f, &self.tuple_of(l)),
             Tk::Closure(c, l) => {
                 let x = &self.clos[c as usize];
@@ -63,7 +63,8 @@ impl G {
     /// How many of the last arguments `l` of type `a` are what its parameters have by default: those do not show.
     fn by_default(&self, a: u32, l: &[Ty]) -> usize {
         let x = &self.adts[a as usize];
-        if l.is_empty() || !(x.gt..self.skip_angles(x.gt)).any(|q| self.tok(q) == k::EQ) { return 0; }
+        let gt = x.gt & !GC;
+        if l.is_empty() || !(gt..self.skip_angles(gt)).any(|q| self.tok(q) == k::EQ) { return 0; }
         let mut fx = crate::fx::Fx::new(self);
         (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
     }

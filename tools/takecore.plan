@@ -25,6 +25,12 @@ INTERNAL = '\nuse crate::panic::const_panic?\nuse crate::ub_checks?\nuse crate::
 # Of the real core these are types with impls of `Fn`, whose methods ours has not.
 STRFNS = '''type LinesMap = for<'a> fn(&'a str) -> &'a str;
 const LinesMap: LinesMap = |line| { let Some(line) = line.strip_suffix('\\n') else { return line }; let Some(line) = line.strip_suffix('\\r') else { return line }; line };
+type CharEscapeDebug = fn(char) -> crate::char::EscapeDebug;
+const CharEscapeDebug: CharEscapeDebug = |c| c.escape_debug_ext(crate::char::EscapeDebugExtArgs::ESCAPE_ALL);
+type CharEscapeUnicode = fn(char) -> crate::char::EscapeUnicode;
+const CharEscapeUnicode: CharEscapeUnicode = |c| c.escape_unicode();
+type CharEscapeDefault = fn(char) -> crate::char::EscapeDefault;
+const CharEscapeDefault: CharEscapeDefault = |c| c.escape_default();
 type IsWhitespace = fn(char) -> bool;
 const IsWhitespace: IsWhitespace = |c| c.is_whitespace();
 pub(crate) type IsAsciiWhitespace = for<'a> fn(&'a u8) -> bool;
@@ -45,7 +51,6 @@ def ints(kind, names):
     b = t[t.index('    ) => {\n') + 11:t.rindex('    }\n}')]
     have = {title(b[h:x]) for _, _, h, x in items(b)}; assert names <= have, (kind, names - have)
     return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
-def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
 # Folds are those that the traits have: no program can tell but by the time, and with us not by that either.
 FOLDS = '\ntry_fold? try_rfold? fold? rfold? impl_fold_via_try_fold!?\n' + ITER
 ADAPT = FMT + FOLDS + '\nis_empty?\nuse crate::fmt?\nuse crate::iter::InPlaceIterable?\nuse crate::iter::adapters::SourceIter?\nuse crate::iter::{?\nuse crate::iter::FusedIterator?\nuse crate::num::NonZero?\nuse crate::ops::?\nimpl InPlaceIterable for?\nimpl SourceIter for?\nimpl TrustedFused for?\n'
@@ -62,22 +67,19 @@ PLAN = [
         + write('methods', ('', file('char/methods.rs', INTERNAL)))),
     ('str', STRFNS +
         file('str/mod.rs', INTERNAL + '''
-            use iter::{EscapeDebug
             use crate::char::
-            slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes as_str copy_from_str eq_ignore_case_unnormalized
+            slice_error_fail_ct lossy as_ascii as_ascii_unchecked len as_bytes as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
             impl !crate::error::Error for''', change=[('use crate::{ascii, mem};', 'use crate::mem;', 1), ('crate::intrinsics::const_eval_select((s, begin, end), slice_error_fail_ct, slice_error_fail_rt)', 'slice_error_fail_rt(s, begin, end)', 1)])
         + write('count', ('', file('str/count.rs')))
         + write('converts', ('', file('str/converts.rs', change=[('&*ptr::from_raw_parts(ptr, len)', 'from_utf8_unchecked(crate::slice::from_raw_parts(ptr, len))', 1), ('&mut *ptr::from_raw_parts_mut(ptr, len)', 'from_utf8_unchecked_mut(crate::slice::from_raw_parts_mut(ptr, len))', 1)])))
         + write('error', ('', file('str/error.rs', FMT)))
         + write('lossy', ('', file('str/lossy.rs', change=[('super::char::', 'crate::char::', 1)])))
-        + write('iter', ('', 'use crate::iter::{Copied, Filter, FusedIterator, Map};\nuse super::{BytesIsNotEmpty, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};\n' + file('str/iter.rs', FMT + INTERNAL + ITER + '''
+        + write('iter', ('', 'use crate::iter::{Copied, Filter, FlatMap, FusedIterator, Map};\nuse super::{BytesIsNotEmpty, CharEscapeDebug, CharEscapeDefault, CharEscapeUnicode, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};\n' + file('str/iter.rs', FMT + INTERNAL + ITER + '''
             use crate::iter::
             use crate::num::
-            use crate::ops::Try
             use super::{ BytesIsNotEmpty
-            is_empty? try_fold?
-            EscapeDebug* EscapeDefault* EscapeUnicode* escape_types_impls! escape_types_impls
+            is_empty? into_parts
             ''')))
         + write('pattern', file('str/pattern.rs', FMT + INTERNAL + 'simd_contains small_slice_eq', change=[('target_feature = "sse2"', 'target_feature = "taken"', None), ('target_feature = "neon"', 'target_feature = "taken"', None)]))
         + write('traits', ('', file('str/traits.rs', INTERNAL + '''
@@ -117,7 +119,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
 ''')),
     ('intrinsics_', ('pub(crate) ', 'use crate::intrinsics as super_;\n' + file('intrinsics/fallback.rs', change=[('super::', 'super_::', None)]))),
     # `T::NonZeroInner` is one struct whose niche the compiler knows. Without 128 bits, for which there are no niches.
-    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{fmt, intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
+    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{fmt, intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int') + file('num/nonzero.rs', FMT + INTERNAL + '''
         use crate::clone::
         use crate::marker::
         use crate::num::imp
@@ -126,9 +128,11 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         impl_nonzero_auto_trait!
         impl<T> UseCloned for
         impl<T> TrivialClone for''', change=[('$(#[$Attribute:meta] $Trait:ident)*', '$($Trait:ident)*', 1), ('            #[$Attribute]\n', '', 1), ('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
-            ('    NonZeroU128Inner(u128),\n', '', 1), ('    NonZeroI128Inner(i128),\n', '', 1), ('    u128,\n', '', 1), ('    i128,\n', '', 1),
-            (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroU128', '#[cfg('), '', 1), (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroI128', '#[cfg('), '', 1),
             ('ub_checks::assert_unsafe', 'assert_unsafe', None), ('n.try_map(NonZero::new)', '{ let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }', 1),
+            # For 16 bytes there is no niche.
+            ('        unsafe { intrinsics::transmute_unchecked(n) }\n    }', '        if size_of::<T>() == 16 { return if unsafe { intrinsics::transmute_unchecked::<T, u128>(n) } == 0 { None } else { Some(unsafe { intrinsics::transmute_unchecked(n) }) }; }\n        unsafe { intrinsics::transmute_unchecked(n) }\n    }', 1),
+            ('        let opt_n = unsafe { &mut *(ptr', '        if size_of::<T>() == 16 { return if Self::new(*n).is_none() { None } else { Some(unsafe { &mut *ptr::from_mut(n).cast::<Self>() }) }; }\n        let opt_n = unsafe { &mut *(ptr', 1),
+            ('        let opt_n = unsafe { &*(ptr', '        if size_of::<T>() == 16 { return if Self::new(*n).is_none() { None } else { Some(unsafe { &*ptr::from_ref(n).cast::<Self>() }) }; }\n        let opt_n = unsafe { &*(ptr', 1),
             ('use super::{IntErrorKind', 'use crate::num_::{IntErrorKind', 1), ('imp::int_log10::$Int(self)', 'self.get().ilog10()', 1), ('forward_ref_unop! { impl Neg, neg for NonZero<$Int>,\n         }', "impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }", 1)]))),
     # Without what is of 16 and 128 bits, and of `cell` for now. With us a struct of one pointer is not passed as a pointer is, so a pointer goes to `formatter`.
     ('fmt', 'pub use crate::string::format;\n' + file('fmt/mod.rs', '''
@@ -152,9 +156,9 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
     ('escape', ('pub(crate) ', file('escape.rs', ITER, change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { crate::mem::transmute(*b"0123456789abcdef") }', 1)]))),
     ('drop_guard', file('mem/drop_guard.rs')),
     ('borrow', 'pub use crate::borrow_alloc::{Cow, ToOwned};\n' + file('borrow.rs')),
-    ('option_', ('', 'use crate::option::Option;\nuse crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, slice};\n' + file('option.rs', '''
+    ('option_', ('', 'use crate::option::Option;\nuse crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, pin::Pin, slice};\n' + file('option.rs', '''
         use crate::
-        is_some is_some_and is_none is_none_or as_ref as_mut as_pin_ref as_pin_mut expect unwrap unwrap_or unwrap_or_else unwrap_or_default unwrap_unchecked map map_or map_or_else ok_or ok_or_else and and_then filter or or_else insert get_or_insert_with take replace into_flat_iter len
+        is_some is_some_and is_none is_none_or as_ref as_mut expect unwrap unwrap_or unwrap_or_else unwrap_or_default unwrap_unchecked map map_or map_or_else ok_or ok_or_else and and_then filter or or_else insert get_or_insert_with take replace into_flat_iter len
         impl<T, const N: usize> [Option<T>; N]
         impl<T> Option<&T>
         unwrap_failed expect_failed
@@ -171,14 +175,14 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         impl<T, V: FromIterator<T>> FromIterator
         Option OptionFlatten*''', change=[(between('option.rs', '        unsafe {\n            slice::from_raw_parts(', '    }\n    #[inline]\n    pub const fn as_mut_slice'), '        match self { Some(x) => slice::from_ref(x), None => &[] }\n', 1),
             (between('option.rs', '        unsafe {\n            slice::from_raw_parts_mut(', '    }\n    #[inline]\n    #[track_caller]\n    pub const fn expect'), '        match self { Some(x) => slice::from_mut(x), None => &mut [] }\n', 1)]))),
-    ('result_', ('', 'use crate::result::Result;\nuse crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};\n' + file('result.rs', '''
+    ('result_', ('', 'use crate::result::Result;\n#[track_caller] fn unwrap_failed<T: fmt::Debug>(msg: &str, error: T) -> ! { crate::result::failed(msg, &error) }\nuse crate::{fmt, hint, iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut}};\n' + file('result.rs', '''
         use crate::
         is_ok is_err ok err as_ref as_mut map map_or map_err and_then or_else unwrap_or unwrap_or_else unwrap_or_default unwrap expect unwrap_unchecked unwrap_err unwrap_failed
         impl Clone for Result
         impl crate::clone::UseCloned for
         impl TrustedLen for
         impl<T, E, V: FromIterator<T>> FromIterator
-        Result''', change=[('unwrap_failed(msg, t)', 'panic!("{}", msg)', 1)]))),
+        Result'''))),
     ('cell', 'use crate::ops;\n' + file('cell.rs', FMT + INTERNAL + UNSIZE + '''
         use crate::marker::{
         use crate::ops::{
@@ -258,4 +262,18 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         + write('wake', ('', file('task/wake.rs', 'use crate::any::Any\nuse crate::panic::\nExtData ext', change=[('    ext: AssertUnwindSafe<ExtData<\'a>>,\n', '', 1), ('    ext: ExtData<\'a>,\n', '', 1), ('            ext: ExtData::None(()),\n', '', 1), ('local_waker, ext: AssertUnwindSafe(ext), _marker', 'local_waker, _marker', 1), ('local_waker, ext, _marker', 'local_waker, _marker', 1),
             ('        let ext = match &mut cx.ext.0 {\n            ExtData::Some(ext) => ExtData::Some(*ext),\n            ExtData::None(()) => ExtData::None(()),\n        };\n', '', 1), ('            ext,\n', '', 1)])))),
     ('future_', file('future/mod.rs', 'async_drop join \nuse async_drop::\nuse self::join::join') + ''.join(write(n, ('', file(f'future/{n}.rs'))) for n in ('future', 'into_future', 'pending', 'poll_fn', 'ready'))),
+    # Our `Nanoseconds` has its niche by its name.
+    ('niche', ('pub(crate) ', '''#[lang = "nanoseconds"] #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(transparent)] pub struct Nanoseconds(u32);
+impl Nanoseconds {
+    pub const ZERO: Self = Nanoseconds(0);
+    #[inline] pub const unsafe fn new_unchecked(val: u32) -> Self { Nanoseconds(val) }
+    #[inline] pub const fn as_inner(self) -> u32 { self.0 }
+}
+impl Default for Nanoseconds { #[inline] fn default() -> Self { Self::ZERO } }
+''')),
+    ('net', 'pub use self::{ip_addr::{IpAddr, Ipv4Addr, Ipv6Addr, Ipv6MulticastScope}, parser::AddrParseError, socket_addr::{SocketAddr, SocketAddrV4, SocketAddrV6}};\nuse crate::prelude::v1::*;\n'
+        + ''.join(write(n, ('', 'use crate::prelude::v1::*;\n' + file(f'net/{n}.rs', FMT if n == 'parser' else ''))) for n in ('display_buffer', 'ip_addr', 'parser', 'socket_addr'))),
+    ('time', 'use crate::iter::Iterator;\n' + file('time.rs', 'SECOND WEEK DAY HOUR MINUTE MILLISECOND MICROSECOND NANOSECOND from_weeks from_days as_weeks as_days as_hours as_mins as_millis_f64 as_millis_f32 div_duration_floor div_duration_ceil display_seconds DisplaySeconds*', change=[('crate::num::niche_types', 'crate::niche', 1)])),
+    ('', file('internal_macros.rs', 'test_binder_constraints impl_fn_for_zst', change=[('(#[$attr:meta])+', '(#[$attr:meta])*', None), ('$(#[$attr])+', '$(#[$attr])*', None)])),
+    ('wrapping', ('pub(crate) ', file('num/wrapping.rs', 'wrapping_int_impl wrapping_int_impl! wrapping_int_impl_signed wrapping_int_impl_signed! wrapping_int_impl_unsigned wrapping_int_impl_unsigned!'))), ('saturating', ('pub(crate) ', file('num/saturating.rs'))),
 ]
