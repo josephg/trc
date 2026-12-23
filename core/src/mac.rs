@@ -139,12 +139,12 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`"),
     ("specialization", SPECIAL | SPECALL, "specialization is experimental"), ("min_specialization", SPECIAL, "specialization is experimental"), ("try_blocks", TRYB, "`try` expression is experimental"), ("try_blocks_heterogeneous", TRYH, "`try bikeshed` expression is experimental"), ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`"),
     ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
-    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, ""), ("marker_trait_attr", MARKER, "marker traits is an experimental feature")];
+    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("unsized_fn_params", UNSZ, ""), ("super_let", SUPERLET, "`super let` is experimental"), ("with_negative_coherence", NEGCO, ""), ("marker_trait_attr", MARKER, "marker traits is an experimental feature")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, NEGCO, MARKER]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
 pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
-pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38;
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -510,6 +510,7 @@ impl Skim<'_> {
         if self.t(q) & 63 == k::NTO && self.nt(q) == fr::STMT { return self.group(q); }
         if self.t(q) == k::SEMI { return q + 1; } // an empty one
         let q = self.attrs(q);
+        let q = q + (self.is(q, s::SUPER) && self.is(q + 1, s::LET)) as u32;
         if self.is(q, s::LET) {
             let mut q = self.pat(q + 1, true);
             if self.t(q) == k::COLON { q = self.ty(q + 1, true); }
@@ -535,7 +536,8 @@ impl Skim<'_> {
         if t & 63 == k::NTO { return self.fits(kind, q) != b'n'; }
         match kind {
             fr::BLOCK => t & 63 == k::LC,
-            fr::EXPR | fr::EXPR21 => begins_expr(t) && t != kw(s::LET) && t != kw(s::CONST),
+            fr::EXPR => (begins_expr(t) || t == kw(s::UNDERSCORE)) && t != kw(s::LET),
+            fr::EXPR21 => begins_expr(t) && t != kw(s::LET) && t != kw(s::CONST),
             fr::IDENT => matches!(t & 63, k::IDENT | k::MACID) || t & 63 == k::KW && t != kw(s::UNDERSCORE),
             fr::LIFETIME => t & 63 == k::LIFE,
             fr::LITERAL => literal(t) || t == k::MINUS,
@@ -557,7 +559,7 @@ impl Skim<'_> {
     /// The end of the fragment at `q`, for which `starts` holds.
     fn frag(&mut self, kind: u32, q: u32) -> u32 {
         let t = self.t(q);
-        if t & 63 == k::NTO && self.fits(kind, q) == b'e' { fail(q, format!("expected {}, found a matched fragment", PRE[(s::FR_BLOCK + kind) as usize])); }
+        if t & 63 == k::NTO && self.fits(kind, q) == b'e' { fail(q, format!("expected {}, found a matched fragment", self.g.frag_name(kind))); }
         match kind {
             fr::TT => if opens(t) { self.group(q) } else { self.behind(q, t) },
             fr::EXPR | fr::EXPR21 => if (k::IDENT..=k::BSTR).contains(&(t & 63)) && t & 63 != k::KW && matches!(self.t(q + 1) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::FATARROW) { q + 1 } else { self.expr(q, false) },
@@ -577,6 +579,8 @@ impl Skim<'_> {
 }
 
 impl G {
+    /// An `expr` of a program before 2024 is what `expr_2021` is later.
+    fn frag_name(&self, kind: u32) -> &'static str { let k = if kind == fr::EXPR21 && self.crates.last().is_some_and(|c| c.edition.as_str() < "2024") { fr::EXPR } else { kind }; PRE[(s::FR_BLOCK + k) as usize] }
     /// The end of the statement at `q`, without its `;`.
     pub fn stmt_end(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.stmt(q) }
     /// The end of the statement at `q`, which is cut out, with its `;`.
@@ -661,6 +665,8 @@ impl Def_<'_> {
                 let mut kind = (f >> 6) - s::FR_BLOCK;
                 // Until 2021 a `pat` had no `|` outside of brackets.
                 if kind == fr::PAT && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition(g.srcpos(q)) < "2021" { kind = fr::PATP; }
+                // Until 2024 an `expr` did not begin with `const` or `_`.
+                if kind == fr::EXPR && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition(g.srcpos(q)) < "2024" { kind = fr::EXPR21; }
                 let v = self.arm.vars.len() as u32;
                 self.arm.vars.push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
                 self.arm.nlv += reps.len() + 1;
@@ -706,8 +712,8 @@ impl Def_<'_> {
                     _ => matches!(f, fr::IDENT | fr::TY | fr::PATH) || f == NONE && (t == k::COMMA || matches!(t & 63, k::IDENT | k::KW) && t != kw(s::PRIV) || begins_type(t)),
                 };
                 if !ok {
-                    let n = PRE[(s::FR_BLOCK + kind) as usize];
-                    fail(q, format!("`${}:{n}` is followed by {}, which is not allowed for `{n}` fragments", self.g.name(self.arm.vars[v as usize].sym), if f != NONE { format!("`${}:{}`", self.g.name(self.next_var(j)), PRE[(s::FR_BLOCK + f) as usize]) } else { format!("`{}`", self.g.tok_text(t)) }));
+                    let n = self.g.frag_name(kind);
+                    fail(q, format!("`${}:{n}` is followed by {}, which is not allowed for `{n}` fragments", self.g.name(self.arm.vars[v as usize].sym), if f != NONE { format!("`${}:{}`", self.g.name(self.next_var(j)), self.g.frag_name(f)) } else { format!("`{}`", self.g.tok_text(t)) }));
                 }
             }
         }
@@ -1135,7 +1141,7 @@ impl<'g> X<'g> {
     }
     fn real(&self, m: *const Macro, q: u32) -> (*const Macro, u32, u32) { (if !m.is_null() && unsafe { &*m }.native == Native::Item { self.builtin(q, unsafe { &*m }.name) } else { m }, q, q + 2) }
     #[cold]
-    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | name).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
+    fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | if self.g.name(name) == "const_format_args" { self.g.syms.find("format_args").unwrap() } else { name }).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
         if matches!(n, "format" | "vec" | "thread_local" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
@@ -1324,7 +1330,7 @@ impl<'g> X<'g> {
                     let (l, n) = self.at[v as usize];
                     if l != x.depth { fail(self.g.tok(self.start), format!("variable `{}` is still repeating at this depth", self.g.name(x.sym))); }
                     let (a, b) = self.lv[(x.base + l) as usize][n as usize];
-                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", PRE[(s::FR_BLOCK + x.kind) as usize])); }
+                    if mode & UNFIT != 0 && mode & INARG == 0 { fail(a, format!("cannot use a `{}` macro fragment here", self.g.frag_name(x.kind))); }
                     if mode & CMP != 0 && mode & INARG == 0 && matches!(x.kind, fr::EXPR | fr::EXPR21) { let mut sk = Skim { g: self.g, half: false, eq: false, halfo: false, cmp: false }; sk.expr(a, false); if sk.cmp { fail(a, "comparison operators cannot be chained"); } }
                     self.fragment(a, b, x.kind, mode);
                 }
@@ -1425,7 +1431,7 @@ impl<'g> X<'g> {
         let raw = matches!(kind, fr::TT | fr::IDENT | fr::LIFETIME);
         let whole = |x: u32| s < e && g.tok(s) & 63 == x && s + (g.tok(s) >> 6) + 1 == e;
         if mode & INARG != 0 { return if raw || whole(k::NTO) { self.copy(s, e) } else { self.wrapped(s, e, if kind == fr::EXPR21 { fr::EXPR } else if kind == fr::PATP { fr::PAT } else { kind }) }; }
-        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 { fail(s, format!("unexpected token: `{}` metavariable", PRE[(s::FR_BLOCK + kind) as usize])); }
+        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 { fail(s, format!("unexpected token: `{}` metavariable", self.g.frag_name(kind))); }
         if s >= X0 && (s..e).any(|q| g.tok(q) & 63 == k::NTO) {
             if whole(k::NTO) && mode & WRAP != 0 { return self.copy(s, e); }
             if raw || whole(k::NTO) { return self.flat(s, e, None); }
@@ -1732,6 +1738,10 @@ impl G {
     pub fn near(&self, q: u32, m: u32, sym: u32) -> u32 { if q < X0 || !*self.mac.decls { m } else { self.near1(q, m, sym) } }
     #[cold]
     fn near1(&self, q: u32, m: u32, sym: u32) -> u32 {
+        if let Some(w) = self.scribe(q) {
+            let h = self.names.get(0, crate::glob::BLOCK | w & !CTX).ty;
+            if h != 0 { let h = di(h) as u32; if self.lookup(h, sym, 0) | self.lookup(h, sym, 1) | self.lookup(h, MACSYM | sym, 0) != 0 { return h; } }
+        }
         let s = self.site(q, m);
         if s == m || matches!(sym, s::CRATE | s::SELF | s::SUPER) || self.first(s, sym, 0) != 0 || self.scoped(s, sym, 1) != 0 || self.scoped(s, MACSYM | sym, 0) != 0 { return s; }
         // Code of a library: that has looked at it.
@@ -1741,12 +1751,15 @@ impl G {
     }
     /// The module of the `macro` that wrote the token at `q`, or `m`. What a `macro_rules!` writes counts as written where it is called.
     #[cold]
-    pub fn site(&self, mut q: u32, m: u32) -> u32 {
+    pub fn site(&self, q: u32, m: u32) -> u32 { self.scribe(q).map_or(m, |w| (self.tok((w & !CTX) + 1) >> 6) - HYGIENIC) }
+    /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
+    #[cold]
+    pub fn scribe(&self, mut q: u32) -> Option<u32> {
         loop {
             let w = self.ctx(q);
-            if w == 0 { return m; }
+            if w == 0 { return None; }
             let at = self.tok((w & !CTX) + 1) >> 6;
-            if at >= HYGIENIC && at != GLOBAL { return at - HYGIENIC; }
+            if at >= HYGIENIC && at != GLOBAL { return Some(w); }
             q = self.tok(w & !CTX);
         }
     }

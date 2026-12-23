@@ -165,7 +165,18 @@ fn lang_items(g: &G) {
     for i in g.base.fns as usize..g.fns.len() { let f = &g.fns[i]; if g.name(g.modules[f.module as usize].name) == "alloc" { if let Some(k) = g.name(f.name).strip_prefix("__").and_then(|n| LANGS.iter().position(|x| *x == n)) { l[k] = i as u32; } } }
     for i in 0..g.traits.len() { let t = &g.traits[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
     for i in 0..g.adts.len() { let t = &g.adts[i]; if t.lang != 0 { l[t.lang as usize - 1] = i as u32; } }
+    // The real core has no attribute for these.
+    let at = |m: u32, n: &str, ns| g.syms.find(n).map_or(0, |s| g.lookup(m, s, ns));
+    for (la, m, n) in BY_PATH {
+        if l[la as usize] != 0 { continue; }
+        let m = at(g.core.0, m, 0);
+        let x = if dk(m) == d::MOD { at(di(m) as u32, n, 0) } else { 0 };
+        l[la as usize] = match dk(x) { d::TRAIT => di(x) as u32, d::TYPE => adt_no(g, di(x) as u32).unwrap_or(0), _ => 0 };
+    }
 }
+/// What the compiler must know and rustc finds by other means: module and name.
+const BY_PATH: [(La, &str, &str); 10] = [(La::DISPLAY, "fmt", "Display"), (La::LOWER_HEX, "fmt", "LowerHex"), (La::UPPER_HEX, "fmt", "UpperHex"), (La::OCTAL, "fmt", "Octal"), (La::BINARY, "fmt", "Binary"), (La::LOWER_EXP, "fmt", "LowerExp"),
+    (La::UPPER_EXP, "fmt", "UpperExp"), (La::POINTER, "fmt", "Pointer"), (La::FORMATTER, "fmt", "Formatter"), (La::FMT_ERROR, "fmt", "Error")];
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
 /// Those of a crate that uses `derive_const` count as `const`, also where it says `derive`.
 fn derives(g: &'static G) {

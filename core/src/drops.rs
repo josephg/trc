@@ -360,6 +360,31 @@ impl Fx<'_> {
         (self.d.lim, self.d.labs) = old;
         (self.d.ext, self.d.under, self.d.extm) = (false, false, false);
     }
+    /// `super let`: its variables are named in the block that began at height `m`, but live as long as a temporary of its last expression would.
+    /// If that is until the end of the statement around, `lim` is `m` up to the end of the block.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn super_let(&mut self, m: usize, ext: bool, under: u32) {
+        self.g.needs(self.p, crate::mac::SUPERLET);
+        self.p += 1;
+        let (a, labs) = (self.due(), self.b.labels.len() as u32);
+        if !self.dr { return self.let_::<false>(); }
+        let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
+        self.let_::<true>();
+        for i in a..self.due() {
+            let mut s = self.d.sch[i];
+            if if ext { labs != self.b.labels.len() as u32 } else { lab } {
+                if s.path == NONE { s.path = self.root(s.p, s.ty, COND); self.ev(op::INITP, s.path, 0); } else { self.b.paths[s.path as usize].fld = COND; }
+                self.d.moves += 1; s.cond = true;
+            }
+            s.lim = if ext { self.d.lim } else { m as u32 };
+            if !ext { (s.tail, s.out) = if lab { (self.d.out.1, self.d.out.0) } else { (under, 0) }; }
+            self.d.sch[i] = s;
+        }
+    }
+    /// The block is over.
+    #[inline(never)]
+    pub(super) fn end_super(&mut self, m: usize) { for s in &mut self.d.sch[m..] { if s.lim == m as u32 { s.lim = u32::MAX; } } }
     pub(super) fn due_now(&self) -> Vec<Sch> { self.d.sch.clone() }
     /// Goes back to where `sch` was due and drops all of it since `m`, last what was to live as long as the variables; returns what was due instead.
     pub(super) fn due_was(&mut self, m: usize, sch: Vec<Sch>) -> Vec<Sch> {
