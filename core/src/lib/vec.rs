@@ -2728,8 +2728,8 @@ pub(crate) mod slice_alloc {
             &mut self[..]
         }
     }
-    pub(crate) trait SpecCloneIntoVec<T, A: Allocator> {
-        fn clone_into(&self, target: &mut Vec<T, A>);
+    pub(crate) trait SpecCloneIntoVec<T, A> {
+        fn clone_into(&self, target: &mut Vec<T, A>) where A: Allocator;
     }
     impl<T: Clone, A: Allocator> SpecCloneIntoVec<T, A> for [T] {
         default fn clone_into(&self, target: &mut Vec<T, A>) {

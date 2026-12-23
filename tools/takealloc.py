@@ -153,5 +153,7 @@ s='use crate::{alloc::{Allocator, Global}, borrow::{Borrow, BorrowMut, ToOwned},
 s=s.replace('for (i, b) in s.iter().enumerate().take(slots.len()) {','for (i, b) in s.iter().enumerate() {').replace('vec![]','Vec::new()'); s=fin(s)
 fix=lambda s: re.sub(r'unsafe (impl<[^{]*?\bDrop\b)',r'\1',s)
 out='// `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.\n'
+# A trait with bounds on more than `Self` makes the compiler look at the bounds of every item, see `well_formed`.
+s=sub(s,'trait SpecCloneIntoVec<T, A: Allocator> {\n    fn clone_into(&self, target: &mut Vec<T, A>);','trait SpecCloneIntoVec<T, A> {\n    fn clone_into(&self, target: &mut Vec<T, A>) where A: Allocator;')
 out+=mod('collections',c,'pub ')+mod('borrow',b,'pub ')+mod('raw_vec',fix(r),'pub(crate) ')+mod('vec',fix(v),'pub ')+mod('slice_alloc',s,'pub(crate) ')
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)
