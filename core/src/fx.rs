@@ -5551,7 +5551,7 @@ impl<'g> Fx<'g> {
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf);
         self.gener = fun.np != 0;
         self.cur = f as u32;
-        if f < g.base.fns as usize { self.drops_on(); }
+        if f < g.base.fns as usize || fun.konst && fun.np != 0 { self.drops_on(); }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
         if fun.np != 0 && !fun.derived() { self.module = fun.module; self.generics(fun.igt, fun.gt, fun.of_trait().is_some()); if fun.anon { for i in self.psc.len() as u32..fun.np as u32 { self.psc.push((opaque::NONAME, t::PARAM0 + i, 0)); } } }
         if fun.tr | fun.nb as u32 != 0 { if fun.tr & IMPLF != 0 { self.check_impl_fn(fun); } self.assume_fn(fun); }
