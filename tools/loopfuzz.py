@@ -53,7 +53,11 @@ class Gen:
 def r_op(r): return r.choice(['<', '==', '>', '!='])
 PRE = '''#![allow(warnings)]
 use std::cell::Cell;
-extern "C" { fn putchar(c: i32) -> i32; fn getchar() -> i32; fn fflush(f: *const u8) -> i32; }
+extern "C" { fn putchar(c: i32) -> i32; }
+#[cfg(not(target_family = "wasm"))] extern "C" { fn getchar() -> i32; fn fflush(f: *const u8) -> i32; }
+#[cfg(target_family = "wasm")] #[link(wasm_import_module = "wasi_snapshot_preview1")] extern "C" { fn fd_read(f: i32, v: *const (*mut u8, usize), n: usize, got: *mut usize) -> i32; }
+#[cfg(target_family = "wasm")] unsafe fn getchar() -> i32 { let (mut c, mut got) = (0u8, 0); fd_read(0, &(&mut c as *mut u8, 1), 1, &mut got); c as i32 }
+#[cfg(target_family = "wasm")] unsafe fn fflush(f: *const u8) -> i32 { 0 }
 fn put(v: u32) { unsafe { putchar(97 + (v % 26) as i32); putchar(97 + (v / 26 % 26) as i32); fflush(0 as *const u8); } }
 #[derive(Clone, Copy)] struct P { pn: *const u32, pi: *const u32, pj: *const u32, ps: *const u32, pm: *const u32, pa: *const u32, pd: *const u32, po: *const u32 }
 type F = fn(usize, usize, usize, usize, u32, u32, u32, u32, u32, Option<u32>, &[u32], &u32, &Cell<u32>, *const u32, *mut u32, &P) -> u32;
