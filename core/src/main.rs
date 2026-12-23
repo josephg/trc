@@ -164,7 +164,7 @@ fn lang_items(g: &G) {
             ("non_null" | "unique", n) => match n { "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD, /* that of `NonNull<[T]>` has two words */ "as_non_null_ptr" if g.name(g.modules[f.module as usize].name) == "unique" => intr::WORD, "as_ref" | "as_mut" => intr::WORDAT, "add" | "offset" => intr::WORDADD, "eq" => intr::WORDEQ, _ => 0 },
             ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
             ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("panic", "caller") => intr::CALLER, ("panic", "locate") => intr::LOCATE, ("panic", "stop") => intr::STOP, ("unwind_", "attempt") => intr::TRY, ("unwind_", "begin") => intr::BEGIN, ("imp", "unwinds") => intr::ENDS, ("intrinsics_", "attempt") => intr::TRY, ("panic" | "panicking", "panic_fmt") => intr::PANICF,
-            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop") => intr::STOP, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop" | "nowhere") => intr::STOP, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
         };
     }
     let l = g.lang.get_mut();

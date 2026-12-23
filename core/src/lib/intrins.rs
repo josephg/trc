@@ -10,7 +10,9 @@ use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst},
 /// Ends the program without a word.
 fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
-#[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { stop() }
+/// Nothing gets here: `-O` leaves out the way to it, which `TRAP` says with `x` 1.
+fn nowhere() -> ! { loop {} }
+#[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { nowhere() }
 #[rustc_intrinsic] pub fn breakpoint() { stop() }
 /// Is this a constant that is being computed?
 #[rustc_intrinsic] const fn in_const() -> bool;
