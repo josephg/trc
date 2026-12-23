@@ -51,9 +51,11 @@ mod __derust_c {
         if x == 1 && (*what).ty == 0 { what = what.add(1); }
         __where(at);
         // See `places::pn::ALIGN`.
-        if (*what).ty == 65 { let mut a = 1i64; while y >> 31 == 0 { y = y << 1 | 1; x = (x << 1 | x >> 31) & 0xffffffff; a <<= 1; } y = a; }
+        let null = (*what).ty == 65 && x & 0xffffffff == 0xffffffff;
+        if null { __tell(if y & 1 == 0 { "null pointer dereference occurred" } else { "null reference produced" }); }
+        if (*what).ty == 65 { let mut a = 1i64; x += 1; y |= 1; while y >> 31 == 0 { y = y << 1 | 1; x = (x << 1 | x >> 31) & 0xffffffff; a <<= 1; } y = a; }
         let mut i = 0;
-        while i < (*what).len {
+        while !null && i < (*what).len {
             let p = (*what).text.add(i); let t = (*what).ty;
             if t != 0 && *p < 3 { let v = if *p == 1 { x } else { y }; if t >= 64 { __hex(v as u64); } else if t == 2 { __tell(if v & 1 != 0 { "true" } else { "false" }); } else if t < 10 && v < 0 { __tell("-"); __number(0u64.wrapping_sub(v as u64)); } else { __number(v as u64); } } else { __say(p, 1); }
             i += 1;

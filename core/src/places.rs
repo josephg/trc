@@ -13,8 +13,8 @@ pub mod pn {
     pub const EQ: u32 = 16; pub const NE: u32 = 17;
     /// The text stands there: all of it | what `assert!` was given.
     pub const TEXT: u32 = 18; pub const COND: u32 = 19;
-    /// See `ubchk.rs`: these end the program, and nobody can catch them. The operands of `ALIGN` are the address and the largest one there is, each rotated right by the
-    /// lowest bits, which have to be 0.
+    /// See `ubchk.rs`: these end the program, and nobody can catch them. The operands of `ALIGN` are the address, rotated right by the lowest bits, which have
+    /// to be 0, and 1 less, which makes the largest number of null; and the largest that it may be: this is even, or 1 more and odd if it was to be a reference.
     pub const NULL: u32 = 20; pub const NULLREF: u32 = 21; pub const ALIGN: u32 = 22; pub const ENUM: u32 = 23;
     /// No panic: a call of a fn with `#[track_caller]`, whose panics tell this place.
     pub const CALL: u32 = 24; /// The same if that is what the fn turns out to be: it is known by its trait. Not in the table.

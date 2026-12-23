@@ -244,8 +244,9 @@ unsafe fn rt_say(o: *mut u64, p: *const u8, n: u64, x: u64, y: u64, ty: u8) {
     let mut l = rt_next(&mut p);
     let (mut x, mut y, mut ty) = (x, y, ty);
     if ty == 65 {
-        // Back to the left until all of `y` is set; `y` is then what that is a multiple of.
+        // See `places::pn::ALIGN`. Back to the left until all of `y` is set; `y` is then what that is a multiple of.
         let mut a = 1u64;
+        x = x.wrapping_add(1); y |= 1;
         while y >> 63 == 0 { y = y << 1 | 1; x = x << 1 | x >> 63; a <<= 1; }
         y = a; ty = 64;
     }
@@ -345,6 +346,8 @@ unsafe fn rt_report(regs: *const u64, pc: u64, sp: u64, t: *const u8, write: u64
         else if !again {
             let ty = if kind == 22 { 65 } else if kind == 23 { 64 } else if kind > 15 { let y = *what; what = at!(what, 1, *const u8); y } else { 0 };
             let x = rt_operand(&mut what, regs, sp); let y = rt_operand(&mut what, regs, sp);
+            // Null.
+            let kind = if kind == 22 && x == !0u64 { (y as u8 & 1).wrapping_add(20) } else { kind };
             rt_say(o, texts, kind as u64, x, y, if ty == 0 { 14 } else { ty });
         }
     }

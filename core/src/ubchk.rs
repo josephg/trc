@@ -36,10 +36,23 @@ impl Fx<'_> {
         // `&*p`, `&mut *p`
         let amp = tk - 1 - (g.tok(tk - 1) == kw(s::MUT)) as u32;
         let st = std::mem::replace(&mut self.st, if borrow && g.tok(amp) == k::AND { amp } else { tk });
+        self.good(p, ty, borrow);
+        self.st = st;
+    }
+    fn good(&mut self, p: Ref, ty: Ty, borrow: bool) {
+        let g = self.g;
         let known = self.conc(ty);
-        // Is it a multiple? The low bits come to the top, where they make it too large.
-        let al = if known { g.about(intr::ALIGN as u32, ty) } else { 0 };
-        if al != 1 {
+        let (al, none) = if known { (g.about(intr::ALIGN as u32, ty) as u32, !borrow && g.about(0, ty) == 0) } else { (0, false) };
+        // The same pointer again: it is what it was, unless it is a variable that has been set since, or what was between is not always run.
+        if al != 0 && !none {
+            let now = self.pos();
+            self.good.retain(|x| x.2 <= now && x.2 >= self.block_start);
+            if self.good.iter().any(|x| x.0 == p && x.1 >= al && (rk(p) != LOC || self.b.locals[ri(p)].last_mod <= x.2)) { return; }
+            if self.good.len() == 8 { self.good.remove(0); }
+        }
+        if al == 1 { if !none { self.nonnull(p, if borrow { pn::NULLREF } else { pn::NULL }); } }
+        else {
+            // Is it a multiple? The low bits come to the top, where they make it too large, as 1 less makes null. Nothing of a value without a size is read, so null is good for that.
             let (u, all) = if g.pw == 8 { (t::U64, -1) } else { (t::U32, u32::MAX as i64) };
             let (n, max) = if known { let n = al.trailing_zeros(); (self.imm(n as i64), self.imm((all as u64 >> n) as i64)) } else {
                 let a = self.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0);
@@ -47,19 +60,19 @@ impl Fx<'_> {
                 let m = self.e2(op::WSUB, u, z, a);
                 (n, self.e2(op::ROR, u, m, n))
             };
-            let x = if known { self.ror(u, p, n) } else { self.e2(op::ROR, u, p, n) };
-            self.chk(op::CHKLE, x, max, pn::ALIGN);
+            let one = self.imm(1);
+            let mut x = if known { self.ror(u, p, n) } else { self.e2(op::ROR, u, p, n) };
+            if none { x = self.bin(op::OR, u, x, one); }
+            else if !known && !borrow && !self.kctx {
+                let (n, z) = (self.raw(op::SIZEOF, 0, ty, 0, 0), self.imm(0));
+                let no = self.bin(op::EQ, t::USIZE, n, z);
+                x = self.e2(op::OR, u, x, no);
+            }
+            let x = self.bin(op::WSUB, u, x, one);
+            // Which of the two it is tells the message what null is.
+            if borrow { self.chk(op::CHKIDX, x, max, pn::ALIGN); } else { let max = self.bin(op::WSUB, u, max, one); self.chk(op::CHKLE, x, max, pn::ALIGN); }
         }
-        // Nothing of a value without a size is read.
-        let mut x = p;
-        if !borrow && !(known && g.about(0, ty) != 0) {
-            if known || self.kctx { self.st = st; return; }
-            let (n, z) = (self.raw(op::SIZEOF, 0, ty, 0, 0), self.imm(0));
-            let no = self.bin(op::EQ, t::USIZE, n, z);
-            x = self.e2(op::OR, t::USIZE, p, no);
-        }
-        self.nonnull(x, if borrow { pn::NULLREF } else { pn::NULL });
-        self.st = st;
+        if al != 0 && !none { let now = self.pos(); self.good.push((p, al, now)); }
     }
     fn nonnull(&mut self, x: Ref, kind: u32) {
         let z = self.imm(0);
