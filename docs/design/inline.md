@@ -25,8 +25,10 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 - References are never 0: a store of a value of type `&T` notes that. Copies of parts have the type `usize`, since a part of an `Option<&T>` may be 0.
 
 ## Who is taken in
-- The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. It takes in only fns that are before it in
-  an order by (length, place in the source). So no two wait for each other, and the result does not depend on the number of threads.
+- The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. Nobody takes in a fn that calls itself, directly
+  or through other small ones; those circles are found by Tarjan's algorithm on the way down. So the result does not depend on who asks or on the number of threads.
+  A thread waits for another one only while it makes nothing itself, so no two wait for each other; otherwise both make the body, and the first one counts.
+  (Before, a fn took in only those before it in an order by length. That left calls where a short fn calls a longer one that is short when finished, as `next` of adapters does.)
 - Limit: 16 instructions after the pass (`-C opt=inline=N`), without labels, jumps, returns and stores into the result, which mostly go; 100 for closures, derived fns, fns of other crates and `#[inline]`. Not: `#[inline(never)]`,
   recursion, variadic and `extern "C"` fns, `read_volatile`/`write_volatile`, bodies with drops, the runtime module on wasm (found by name).
 - A callee may bring 256 bytes of locals in memory to the frame, all of them together 1,024: an array in a callee does not stay in the frame of its caller.

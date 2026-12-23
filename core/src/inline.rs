@@ -3,8 +3,8 @@
 //! 1. `expand` copies the body, and in place of a call the finished body of the callee (`callee`), with what is passed in place of its parameters.
 //!    Constants are folded on the way, and addresses stay a base and an offset until something needs them as a value.
 //! 2. `finish` drops what nobody needs and writes the result by the rules of `ir.rs`: uses, ranges, what crosses calls and labels, hints.
-//! The finished body of a small fn is made once, by whoever asks first. It takes in only fns that come before it in an order that depends on the source
-//! alone (`rank`), so it is the same whoever makes it, and nobody waits in a circle.
+//! The finished body of a small fn is made once, by whoever asks first. Nobody takes in one that calls itself, also through
+//! others, so it is the same whoever makes it (`callee1`).
 use crate::{glob::*, ir::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 const MARK: u8 = op::NOP;
 /// Limits: of the body of a callee of core, a closure or a derived one, or with `#[inline]`; of what a fn may grow by; of calls in calls; of the memory
 /// that a callee brings to the frame, and four times that for all of them.
-pub const HINTED: usize = 100; const LARGE: usize = 4000; const DEEP: u32 = 12; const FRAME: u32 = 256;
+pub const HINTED: usize = 100; const LARGE: usize = 4000; const DEEP: u32 = 12; /** In `seen` and `done`: it calls itself. */ const RING: usize = 3; const FRAME: u32 = 256;
 /// `Func::inl`.
 pub const HINT_: u8 = 1; pub const NEVER: u8 = 2; /** The linker knows its name. */ pub const OUT: u8 = 4;
 /// `Ir::info`: its only `RET` is at its end.
@@ -103,11 +103,11 @@ struct Alias { t: u32, slot: u32, next: u32 }
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
 pub struct Inl<'g> { g: &'g G, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
-    seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
+    seen: Vec<(u32, Ty, usize)>, path: Vec<(u32, Ty, u32, bool)>, ring: Vec<(u32, Ty, u32)>, volatile: [u32; 2], limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<Box<crate::fx::Fx<'g>>> }
 
 impl<'g> Inl<'g> {
-    pub fn new(g: &'g G) -> Self { Inl { g, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), limit: g.opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'g G) -> Self { Inl { g, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0); 4096], path: vec![], ring: vec![], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), limit: g.opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -124,53 +124,65 @@ impl<'g> Inl<'g> {
         };
         if p.is_null() { None } else { Some(unsafe { &*p }) }
     }
-    /// The place of a body in the order: its length, and where it is in the source.
-    fn rank(&self, f: u32, b: &Kept) -> (u32, u32) { (b.insts.len() as u32, self.g.ftok(f)) }
     fn limit(&self, f: u32) -> usize { let g = self.g; if f & CLOF != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 { HINTED.max(self.limit) } else { self.limit } }
-    /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made.
+    /// The finished body of `f` for arguments `t` (a tuple type), if it is small enough to be made and calls itself nowhere, not through others either.
     pub fn callee(&mut self, f: u32, t: Ty) -> Option<&'static Kept> {
         let t = if t == self.empty { t::UNIT } else { t };
         let c = (f.wrapping_mul(0x9E37_79B1) ^ t.wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
         let e = self.seen[c];
-        if e.2 != 0 && (e.0, e.1) == (f, t) { match e.2 { 1 => if e.3 >= self.s.rank { return None; }, 2 => return None, p => return Some(unsafe { &*(p as *const Kept) }).filter(|k| k.rank < self.s.rank) } }
-        match self.callee1(f, t) {
-            Err(rank) => { self.seen[c] = (f, t, 1, rank); None }
-            Ok(r) => { self.seen[c] = (f, t, r, (0, 0)); if r == 2 { None } else { Some(unsafe { &*(r as *const Kept) }) } }
+        if e.2 == 0 || (e.0, e.1) != (f, t) {
+            // One that is being made, or was found to be in a circle with one that is.
+            if let Some(n) = self.path.iter().position(|x| (x.0, x.1) == (f, t)).map(|n| n as u32).or_else(|| self.ring.iter().find(|x| (x.0, x.1) == (f, t)).map(|x| x.2)) { let x = self.path.last_mut().unwrap(); x.2 = x.2.min(n); self.path[n as usize].3 = true; return None; }
+            let r = self.callee1(f, t);
+            if r == 0 { return None; }
+            // While a circle is not all seen, each call into it counts.
+            if r != RING || self.ring.is_empty() { self.seen[c] = (f, t, r); }
+            return if r <= RING { None } else { Some(unsafe { &*(r as *const Kept) }) };
         }
+        if e.2 <= RING { None } else { Some(unsafe { &*(e.2 as *const Kept) }) }
     }
-    /// As `seen` has it; an error is the place in the order of one that comes later.
-    fn callee1(&mut self, f: u32, t: Ty) -> Result<usize, (u32, u32)> {
+    /// 0: not known yet; 2: never; `RING`: it calls itself.
+    ///
+    /// The result may not depend on who asks first. So nobody takes in a fn of a circle, and what is in one is found by Tarjan's algorithm: `path` has the
+    /// fns being made here, each with the first of them that it reaches. Another thread may be at the same fn. It would have to wait for one that this
+    /// thread is at, so waits only if there is none; otherwise both make it.
+    fn callee1(&mut self, f: u32, t: Ty) -> usize {
         let g = self.g;
-        let Some(k) = self.first(f) else { return Ok(2) };
-        if k.insts.len() > 4 * self.limit(f) || k.cabi || k.late || !k.hops.is_empty() { return Ok(2); }
-        let rank = self.rank(f, k);
-        if rank >= self.s.rank { return Err(rank); }
+        let Some(k) = self.first(f) else { return 2 };
+        if k.insts.len() > 4 * self.limit(f) || k.cabi || k.late || !k.hops.is_empty() { return 2; }
+        if self.path.len() > 300 { return 0; }
         let slot: &'static AtomicUsize = self.g.done.maps[(f ^ t.wrapping_mul(7)) as usize & 63].lock().unwrap().entry((f, t)).or_insert_with(|| Box::leak(Box::new(AtomicUsize::new(0))));
         loop { match slot.load(Acquire) {
-            0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
-                struct Fail(&'static AtomicUsize);
-                impl Drop for Fail { fn drop(&mut self) { let _ = self.0.compare_exchange(1, 2, Release, Relaxed); } }
-                let _f = Fail(slot);
-                let mut r = 2;
-                if !(t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t))) {
-                    let mut own = self.own.pop().unwrap_or_default();
-                    let new = self.pool.pop().unwrap_or_default();
-                    let old = std::mem::replace(&mut self.s, new);
-                    self.s.rank = rank;
-                    let b = k.instance(g, if t == t::UNIT { self.empty } else { t }, &mut own);
-                    if b.ndrops == 0 || !b.drops(g) { if b.deadb { b.required(g); } self.run(&b); self.s.out.rank = rank; r = self.s.out.store(g) as usize; }
-                    let used = std::mem::replace(&mut self.s, old);
-                    self.pool.push(used); self.own.push(own);
-                }
-                slot.store(r, Release);
-                return Ok(r);
-            },
-            1 => std::thread::yield_now(),
-            p => return Ok(p),
+            0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() { break; },
+            1 => if self.path.is_empty() { std::thread::yield_now(); } else { break; },
+            // Who else is in the circle has to be seen here.
+            RING => break,
+            p => return p,
         } }
+        struct Fail(&'static AtomicUsize);
+        impl Drop for Fail { fn drop(&mut self) { let _ = self.0.compare_exchange(1, 2, Release, Relaxed); } }
+        let _f = Fail(slot);
+        let mut r = 2;
+        if !(t != t::UNIT && (g.tuple_of(t).iter().any(|t| g.no_size(*t)) || crate::is_open(g, k, t))) {
+            let me = self.path.len() as u32;
+            self.path.push((f, t, me, false));
+            let mut own = self.own.pop().unwrap_or_default();
+            let new = self.pool.pop().unwrap_or_default();
+            let old = std::mem::replace(&mut self.s, new);
+            let b = k.instance(g, if t == t::UNIT { self.empty } else { t }, &mut own);
+            let ok = b.ndrops == 0 || !b.drops(g);
+            if ok { if b.deadb { b.required(g); } self.run(&b); }
+            let (_, _, low, hit) = self.path.pop().unwrap();
+            if low < me { r = RING; self.ring.push((f, t, low)); let x = self.path.last_mut().unwrap(); x.2 = x.2.min(low); }
+            else { if hit { r = RING; } self.ring.retain(|x| x.2 < me); if ok && r != RING { r = self.s.out.store(g) as usize; } }
+            let used = std::mem::replace(&mut self.s, old);
+            self.pool.push(used); self.own.push(own);
+        }
+        // The first result counts.
+        match slot.compare_exchange(1, r, AcqRel, Acquire) { Ok(_) => r, Err(p) => p }
     }
     /// The body for code of its own, where a call of it is left.
-    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.s.rank = (u32::MAX, 0); self.callee(f, t) }
+    pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.path.clear(); self.ring.clear(); self.callee(f, t) }
 
     // ------------------------------------------------------------ making instructions
     fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref { let s = &mut self.s; s.ins.push(Inst { op, uses: 0, x, ty, a, b }); s.to.push(0); mk(TMP, s.ins.len() as u32 - 1) }
@@ -1109,7 +1121,6 @@ impl<'g> Inl<'g> {
     /// Makes code of `b` better, if there is anything to do: then `out` has the result.
     pub fn top(&mut self, b: &Ir) -> Option<Ir<'_>> {
         if b.cabi || !b.hops.is_empty() || b.ndrops != 0 && b.drops(self.g) { return None; }
-        self.s.rank = (u32::MAX, 0);
         if !self.worth(b) { return None; }
         self.run(b);
         if self.s.took == 0 && !self.s.split && !self.s.known { return None; }
