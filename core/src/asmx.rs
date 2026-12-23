@@ -169,7 +169,7 @@ impl Fx<'_> {
         self.args.extend([(block.p, t0), (mk(OBJ, obj), t0)]);
         self.emit_call(f, t::UNIT, base, ND, SIMDC);
         if has(NORETURN) { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Self::never(); }
-        for o in &ops { if let Some(pl) = o.to { let v = E::new(pl.ty(), L(block.p, o.at)); let v = if self.is_var(pl.ty()) { E::new(pl.ty(), S(self.s(v))) } else { self.rv(v) }; let path = if self.dr { self.path_at(pl) } else { NONE }; self.assign(pl, v); if self.dr { self.filled(path); } } }
+        for o in &ops { if let Some(pl) = o.to { let v = if self.is_var(pl.ty()) { E::new(pl.ty(), M(block.p, o.at)) } else { self.rv(E::new(pl.ty(), L(block.p, o.at))) }; let path = if self.dr { self.path_at(pl) } else { NONE }; self.assign(pl, v); if self.dr { self.filled(path); } } }
         Self::unit()
     }
     /// Is what starts at `q` a string, or a macro that gives one?
@@ -196,8 +196,6 @@ impl Fx<'_> {
             let ty = self.norm(t, true);
             if ty & LOCAL != 0 { fail(q, "type annotations needed"); }
             self.asm_known(ty, c, q, input);
-            // It was taken for a number.
-            if self.cls(ty) != Cls::Scalar { fail(q, "unsupported: the type of this operand of `asm!` is known only later"); }
         }
     }
     fn asm_known(&self, ty: Ty, c: Class, q: u32, input: bool) {

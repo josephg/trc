@@ -338,7 +338,7 @@ pub const UNION: u32 = 512; pub const INT: u32 = 10;
 pub const COERCE: u32 = 1 << INT;
 /// One of `LegacyReceiver`.
 pub const RECV: u32 = 2 << INT;
-/// `repr(simd)`: a vector of the array in it.
+/// `repr(simd)`: a vector of the array in it. An enum has part of its integer type there, as with the two above.
 pub const SIMD: u32 = 4 << INT;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
@@ -443,7 +443,7 @@ impl G {
         match self.tys[t as usize] {
             Tk::Array(e, _) => self.inside(e, what),
             Tk::Tuple(a, n) => (a..a + n).any(|i| self.inside(self.tylist[i as usize], what)),
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => { let a = self.adt(t).unwrap(); let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] }; a.repr & what != 0 || (a.f0..a.f0 + a.nf).any(|i| self.inside(self.subst(self.fields[i as usize].ty, l), what)) }
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => { let a = self.adt(t).unwrap(); let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] }; a.repr & what & if a.kind == 3 { !SIMD } else { !0 } != 0 || (a.f0..a.f0 + a.nf).any(|i| self.inside(self.subst(self.fields[i as usize].ty, l), what)) }
             _ => false,
         }
     }

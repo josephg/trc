@@ -134,6 +134,8 @@ fn lines(t: &Target, text: &str) -> Result<Vec<Line>, String> {
     let (ends, notes): (&str, &[&str]) = match (t.arch, t.os) { (Arch::Arm64, "macos") => ("%%", &["//", ";", "#!"]), (Arch::Arm64, _) => (";", &["//"]), _ => (";", &["##", "#", "//"]) };
     let mut l = vec![];
     for s in s.lines() {
+        // A line for the C preprocessor, which takes no notice of it.
+        if t.arch == Arch::Arm64 && s.trim_start().starts_with('#') { continue; }
         let s = notes.iter().filter_map(|n| s.find(n)).min().map_or(s, |i| &s[..i]);
         for s in s.split(ends) {
             let (mut s, mut labels) = (s.trim(), vec![]);

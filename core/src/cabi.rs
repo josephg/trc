@@ -43,7 +43,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
 fn special(g: &G, t: Ty) {
     if mods(t) != 0 { return; }
     let Some(a) = g.adt(t) else { return };
-    if g.inside(t, attr::ALIGNED | attr::PACKED) { fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t))); }
+    if g.inside(t, attr::ALIGNED | attr::PACKED | attr::SIMD) { fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t))); }
 }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, ret, NONE) }
 /// With `fixed` parameters before `...`. For wasm only those may be given.

@@ -24,15 +24,16 @@ The first try, core with core_arch in it and our compiler as it was, stopped at 
 `#[repr(simd)] struct V([T; N])`, one field, an array of numbers or pointers; E0075, E0076, E0077 as rustc. Size: that of the array, rounded up to a power of two. Alignment: the size.
 **A vector is an aggregate**: it lives in memory, and travels between our fns by address, as every struct of more than 16 bytes; rustc's own ABI passes vectors by reference too. So nothing in the
 type checker, in moves, in drops, in layouts of others, or in the three backends changes. What it costs: a load and a store around each operation. Registers for them can come with the pass that splits structs (HANDOVER, optimiser, item 3).
-For `extern "C"`: arm64 v0 to v7, x86-64 xmm; no crate we have does it. An error, "unsupported", until one does.
+For `extern "C"`: arm64 v0 to v7, x86-64 xmm; no crate we have does it. By value an error, "unsupported", until one does.
 
 ## Operations
 Three layers. Each works without the next.
 1. **Bodies in Rust** (core/src/lib/simd.rs), by lanes, for each `simd_*` that the real core only declares, as lib/intrins.rs has them for the other intrinsics. They hold for all targets, for all types and in constants. Slow, and right.
-2. **`op::VEC`**, one instruction of the IR: operands are addresses of vectors or scalars, the result goes to an address or is a scalar. It names a line of a table; the line has the machine's code with
-   registers that are always the same (arm64: operands in v0, v1, v2, .. in their order, result in v0; scalars for general registers in x16 and x17). The backend loads, copies the code word, stores. So a new operation is a line in a table and
-   no code. Vectors larger than a register are done in pieces, if the operation goes lane by lane.
-   The tables are made by tools/simdtab.py: it writes assembly for each name, lets the system's assembler make the words and prints the table. The tool runs on a developer's machine only.
+2. **Instructions**: a call whose callee has a line in a table (`SIMDC` in the `extra` of the call; `Emit::simd` in neon.rs and sse.rs). For all passes it stays a call that takes addresses, so none of them had to learn anything; the backend loads
+   the operands, copies the code word and stores the result, instead of calling. A new operation is a line in a table and no code. neon.txt: registers that are always the same (operands in v0, v1, .., result in v0, scalars in x16 and x17), from
+   tools/simdtab.py. sse.txt: from tools/simdtab_x86.py; several lines per name and type, the first whose needs are met wins. The needs are a level (SSE2, SSSE3, SSE4.1, SSE4.2, AVX, AVX2, and FMA) that the calling fn has by its `target_feature`
+   and that travels with the call (`LEVEL`). Vectors larger than a register, or than the level has, go in pieces of 16 bytes if the operation goes lane by lane; what no line has goes to the bodies in Rust.
+   The tools let the system's assembler make the words and run on a developer's machine only.
 3. **Calls of small fns of core_arch** become their instruction at once: `vaddq_u8(a, b)` is a call of a fn whose body is one `VEC` on its parameters. That is for the inliner.
 
 `simd_shuffle` has its lanes as a constant, which may depend on the instance (`vextq_u8::<N>`). The instruction names the constant; the backend evaluates it for the instance, as `FILL` does already, puts it into read-only data as bytes and makes a table lookup (`tbl`, `pshufb`, `i8x16.shuffle`).
@@ -47,8 +48,8 @@ LLVM's names have no bodies in Rust but where an operand is a constant of the in
 - `is_aarch64_feature_detected!` and `is_x86_feature_detected!` are macros of `std_detect` and come with the real std: `sysctlbyname`, `getauxval`, or `cpuid`, which is `asm!`.
 
 ## Cost for programs without
-Nothing new per token or per fn: attributes and ABIs are looked at where the parser already has a slow path. `core::arch` is 44% of the text of core on x86-64, so it must not be in the image that all map: it is an image of its own that is read when a path
-names `core::arch` (design of precompiled.md; until then a module that is left out unless the program's text has the word `arch`).
+Nothing new per token or per fn: attributes and ABIs are looked at where the parser already has a slow path. `core::arch` is in the image of core that all map: 85 MB instead of 60 on arm64, of which a program touches little.
+[Measured, arm64, `println!` on the real std, -j 1] 0.3 of 18 ms more (reading the image, looking up names); LLVM's names are kept out of the list of symbols, or it would be 1.2 ms.
 
 ## Assembly
 [Counted] In the registry 13 crates have `asm!` for arm64 and 16 for x86-64; with 50 and 60 different mnemonics, nearly each in one or two crates. Most: `mrs`, `svc`, `mov`, `isb`; `mov`, `xchg`, `syscall`, `cpuid`. `global_asm!`: 1 crate, `naked_asm!`: 2 (wasmtime's fibers).
@@ -68,8 +69,7 @@ Three of our crates that fail: constant_time_eq (7 mnemonics), portable-atomic (
 - `naked_asm!`: a fn whose body is the text and nothing else. `global_asm!`: needs symbols and sections, after the others; not in any of the failing crates.
 - wasm: `asm!` is unstable there (E0658). Nothing.
 
-## Order
-1. (language) `repr(simd)`, the two ABIs, `rustc_legacy_const_generics`, bodies of `simd_*`. Test: core_arch compiles as a part of the real core.
-2. (arm64) `VEC` with the table for the names in use, then for all 173 families that are not of 32 bits. Test: each intrinsic with random operands against rustc.
-3. `target_feature` with its errors.
-4. `asm!` on arm64. 5. x86-64: `VEC`, `asm!`. 6. wasm: `VEC`. 7. AVX: a VEX or EVEX prefix in the table, alignment 32 and 64.
+## State [2026-12-24]
+Done: types, all of core_arch on arm64 and x86-64 in the real core, NEON (3,658 fns compared with rustc), SSE to AVX2 with FMA, AES, SHA, PCLMULQDQ and BMI (851 fns), `target_feature`, `asm!`. The real std has hashbrown's groups of NEON or SSE2 and `is_*_feature_detected!`.
+Tests: tools/neontest.py (each NEON fn with random operands), tools/asmtest.py (our assembler against clang's, line by line), tools/layfuzz.py --simd (vectors in all sorts of types), tests/run_surface/{repr_simd,asm_*,target_features}.rs.
+To do: wasm simd128 (`core::arch` is cut out of the real core there); AVX-512 (compiles, and is an error where it is called); vectors in registers; `sym`, `label` and constants of generics in `asm!`, `global_asm!`, `naked_asm!`; f16 and what needs it.

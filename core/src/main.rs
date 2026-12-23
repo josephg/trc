@@ -1674,7 +1674,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     for r in l { if let Err(e) = r { std::panic::resume_unwind(Box::new(e)); } }
     subt("layouts");
     *g.ready.get_mut() = 3;
-    for i in b..g.adts.len() { if g.adts[i].repr & (attr::TRANSPARENT | attr::SIMD) != 0 { attr::thin(g, &g.adts[i]); } }
+    for i in b..g.adts.len() { let a = &g.adts[i]; if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && a.kind != 3 { attr::thin(g, &g.adts[i]); } }
     let mut fx = fx::Fx::new(g);
     collect::within_check(g);
     fn_signatures(g, &mut fx, threads);

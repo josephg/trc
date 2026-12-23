@@ -153,6 +153,8 @@ pub fn one(n: &str, l: &[String], to: &dyn Fn(&str) -> Result<i64, String>) -> R
         ("fmadd" | "fmsub" | "fnmadd" | "fnmsub", [F(d, a @ (2 | 3)), F(s, b), F(m, c), F(r, e)]) if a == b && b == c && c == e => 0x1f00_0000 | (a - 2) << 22 | (n.starts_with("fn") as u32) << 21 | m << 16 | (n.ends_with("sub") as u32) << 15 | r << 10 | s << 5 | d,
         ("fcmp" | "fcmpe", [F(s, a @ (2 | 3)), F(m, b)]) if a == b => 0x1e20_2000 | (a - 2) << 22 | m << 16 | s << 5 | ((n == "fcmpe") as u32) << 4,
         ("cnt", [V(d, 0, q), V(s, 0, p)]) if p == q => 0x0e20_5800 | (*q as u32) << 30 | s << 5 | d,
+        ("mvn" | "not", [V(d, 0, q), V(s, 0, p)]) if p == q => 0x2e20_5800 | (*q as u32) << 30 | s << 5 | d,
+        ("neg" | "abs", [V(d, z, q), V(s, y, p)]) if p == q && y == z && (*q || *z < 3) => 0x0e20_b800 | ((n == "neg") as u32) << 29 | (*q as u32) << 30 | z << 22 | s << 5 | d,
         ("addv", [F(d, z), V(s, y, q)]) if z == y && (*z < 2 || *z == 2 && *q) => 0x0e31_b800 | (*q as u32) << 30 | z << 22 | s << 5 | d,
         ("shrn" | "shrn2", [V(d, z, q), V(s, y, true), I(i)]) if *q == (n == "shrn2") && z + 1 == *y && *i > 0 && *i <= 8 << z => 0x0f00_8400 | (*q as u32) << 30 | ((16 << z) - *i as u32) << 16 | s << 5 | d,
         ("add" | "sub" | "cmeq" | "cmgt" | "cmge" | "cmhi" | "cmhs", [V(d, z, q), V(s, y, p), V(m, x, r)]) if z == y && y == x && p == q && q == r && (*q || *z < 3) => 0x0e20_0400 | match n { "add" => 0x8000, "sub" => 0x2000_8000, "cmeq" => 0x2000_8800, "cmgt" => 0x3000, "cmge" => 0x3800, "cmhi" => 0x2000_3000, _ => 0x2000_3800 } | (*q as u32) << 30 | z << 22 | m << 16 | s << 5 | d,
