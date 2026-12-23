@@ -42,6 +42,7 @@ syms! { NPRE:
   FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
+  INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env" OPTION_ENV "option_env"
   CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
@@ -84,6 +85,8 @@ pub struct Syms {
     room: *const std::sync::atomic::AtomicUsize, text: usize, end: usize,
     /// Edition 2021 or later: names directly before a literal or `#` are reserved.
     pub strict: bool,
+    /// Edition 2015: `async`, `await` and `try` are no keywords.
+    pub e15: bool,
 }
 #[repr(C, align(16))]
 struct Slot {
@@ -129,7 +132,7 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per 130. Room
         // to spare costs a few page faults, too little a second probe for some names.
-        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true };
+        let t = Syms { tabs: Self::levels((src_len / 400).max(4096).next_power_of_two()), next: Alone(AtomicU32::new(0)), names: VArr::new(old + src_len + PRE.len() + 2 + FRESH), old: vec![], macs: false.into(), rules: false.into(), room: std::ptr::null(), text: 0, end: 0, strict: true, e15: false };
         t
     }
     pub fn text_at(&mut self, room: *const std::sync::atomic::AtomicUsize, src: &[u8], strict: bool) { (self.room, self.text, self.end, self.strict) = (room, src.as_ptr() as usize, src.len(), strict); }
@@ -178,7 +181,7 @@ impl Syms {
             if cur == key {
                 loop {
                     let id = s.id.load(Acquire);
-                    if id != 0 { return Some(id - 1); }
+                    if id != 0 { debug_assert!(self.same(id - 1, off), "two names have the same hash"); return Some(id - 1); }
                     std::hint::spin_loop();
                 }
             }
@@ -193,6 +196,23 @@ impl Syms {
             i += 1;
         }
         None
+    }
+    /// For the build with assertions: names are told apart by hash alone, so is the text of symbol `id` the one at `off`? Numbers are not compared, which may have a suffix, nor
+    /// what is not ASCII, which has more than one spelling.
+    fn same(&self, id: u32, off: u32) -> bool {
+        if self.text == 0 { return true; }
+        let at = |o: u32, i: usize| unsafe { *((self.text + o as usize + i) as *const u8) };
+        let of = |i: usize| if id < s::NPRE { PRE[id as usize].as_bytes().get(i).copied().unwrap_or(0) } else { at(self.names.raw_get(id), i) };
+        let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        if at(off, 0).is_ascii_digit() { return true; }
+        let mut i = 0;
+        loop {
+            let (a, b) = (of(i), at(off, i));
+            if a > 127 || b > 127 { return true; }
+            if a != b { return i > 0 && !part(a) && !part(b); }
+            if i > 0 && !part(a) { return true; }
+            i += 1;
+        }
     }
     /// The symbol of a name, if it occurs.
     pub fn find(&self, n: &str) -> Option<u32> {
@@ -328,7 +348,22 @@ static PUNCT: [[u8; 4]; 128] = { // without `!` and `#`: [single, with '=', doub
 /// Works on bitmaps: one bit per token start (identifier runs, and every punctuation byte), so
 /// whitespace costs nothing and identifier lengths come from a count-trailing-zeros.
 pub fn lex(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, pos: Option<&mut Vec<u32>>, loose: Option<&mut Loose>) -> Result<usize, LexErr> {
-    if pos.is_some() { lex1::<true>(src, begin, end, out, syms, pos, loose) } else { lex1::<false>(src, begin, end, out, syms, None, loose) }
+    let r = if pos.is_some() { lex1::<true>(src, begin, end, out, syms, pos, loose) } else { lex1::<false>(src, begin, end, out, syms, None, loose) };
+    if syms.e15 { if let Ok(n) = r { unkey(unsafe { std::slice::from_raw_parts_mut(out, n) }, syms); } }
+    r
+}
+/// See `Syms::e15`.
+fn unkey(l: &mut [u32], syms: &Syms) {
+    for i in 0..l.len() {
+        if l[i] & 63 != k::KW || !matches!(l[i] >> 6, s::ASYNC | s::AWAIT | s::TRY | s::DYN) { continue; }
+        // `dyn` is one only before a bound.
+        if l[i] == kw(s::DYN) { if let Some(&n) = l.get(i + 1) {
+            if matches!(n & 63, k::IDENT | k::LIFE) || n == odd::DOLLAR || n == odd::QUEST || matches!(n, x if x == kw(s::FOR) || x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER)) || n & 63 == k::LP && i > 0 && (matches!(l[i - 1] & 63, k::AND | k::LT | k::LIFE) || l[i - 1] == kw(s::MUT)) { continue; }
+        } }
+        let mac = l.get(i + 1) == Some(&k::BANG);
+        if mac { syms.macs.store(true, Relaxed); }
+        l[i] = tok(if mac { k::MACID } else { k::IDENT }, l[i] >> 6);
+    }
 }
 /// `POS`: `pos` is there.
 fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, syms: &Syms, mut pos: Option<&mut Vec<u32>>, mut loose: Option<&mut Loose>) -> Result<usize, LexErr> {
@@ -719,7 +754,21 @@ fn doc(src: &[u8], begin: usize, (st, s, e): (usize, usize, usize), out: *mut u3
         _ => {
             let o = o.unwrap();
             let (after, list) = (o > 0 && matches!(t(o - 1) & 63, k::IDENT | k::RP | k::RB | k::GT), t(o) & 63 == k::LP);
-            let param = { let mut q = o; loop { if q == 0 || matches!(t(q - 1) & 63, k::SEMI | k::LC | k::RC) { break false; } q -= 1; if t(q) == kw(s::FN) { break true; } } };
+            let param = {
+                let (mut q, mut d) = (o, 0);
+                loop {
+                    if q == 0 { break false; }
+                    q -= 1;
+                    match t(q) & 63 {
+                        k::RP | k::RB | k::RC if d > 0 || t(q) & 63 != k::RC => d += 1,
+                        k::LP | k::LB | k::LC if d > 0 => d -= 1,
+                        k::LP | k::LB | k::LC | k::RC => break false,
+                        _ if d == 0 && t(q) == k::SEMI => break false,
+                        _ if d == 0 && t(q) == kw(s::FN) => break true,
+                        _ => {}
+                    }
+                }
+            };
             !param && (matches!(prev, k::COMMA | k::RB) || n - 1 == o && after == list)
         }
     };

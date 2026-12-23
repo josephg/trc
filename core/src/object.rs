@@ -196,8 +196,17 @@ impl G {
         self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
     }
     fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool { let t = t & BASE; f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f)) }
+    /// The numbers of the parameters in `t`, each as often as it is there.
+    pub fn params_in(&self, t: Ty, out: &mut Vec<u32>) {
+        let t = t & BASE;
+        if t.wrapping_sub(t::PARAM0) < t::NPARAM { out.push(t - t::PARAM0); return; }
+        if let Tk::Array(_, n) = self.tys[t as usize] { if n >= LEN { self.params_in(n & BASE, out); } }
+        for t in self.parts_of(t) { self.params_in(t, out); }
+    }
+    /// The type arguments of the applied struct or enum `t`.
+    pub fn app_list(&self, t: Ty) -> &[Ty] { let Tk::App(_, s, n) = self.tys[t as usize] else { return &[] }; self.tylist.slice(s as usize, n as usize) }
     /// The types that `t` is made of.
-    fn parts_of(&self, t: Ty) -> Vec<Ty> {
+    pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
         match self.tys[t as usize] {
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => vec![e],
             Tk::App(_, s, n) | Tk::Tuple(s, n) => self.tylist.slice(s as usize, n as usize).to_vec(),
@@ -388,13 +397,23 @@ impl G {
 }
 
 impl Fx<'_> {
+    /// Until 2018, a trait at `start` where a type is due is one without the `dyn`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn bare_dyn(&mut self, start: u32) -> Ty {
+        let g = self.g;
+        if g.edition_of(start) >= "2021" { fail(start, "expected a type, found a trait"); }
+        self.p = start;
+        let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
+        self.dyn_ty(near)
+    }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
         let start = self.p;
-        self.p += 1;
+        if self.t() == kw(s::DYN) { self.p += 1; }
         let (binds, sized, relaxes) = (std::mem::take(&mut self.binds), self.sized, std::mem::take(&mut self.relaxes));
         let mut l = vec![];
         // `!` stands for `Self`, which has no name here.
@@ -554,6 +573,14 @@ impl Fx<'_> {
         let g = self.g;
         if let Some(r) = self.coerce_refs(e, to, from) { return r; }
         let (a, b) = (self.der(from).1, self.der(to).1);
+        // Where only the target is an object, rustc settles for making one, whether that can be done or not.
+        let (mut x, mut y) = (self.sh(a), self.sh(b));
+        loop {
+            if self.dynamic(y) && !self.dynamic(x) && !self.is_var(x) { fail(self.p - 1, format!("the trait bound `{}: {}` is not satisfied, or its size cannot be known", self.tn(x), self.tn(y).trim_start_matches("dyn "))); }
+            if self.adt_of(x).is_none() || self.adt_of(x) != self.adt_of(y) { break; }
+            let (Some(p), Some(q)) = (self.last_ty(x), self.last_ty(y)) else { break };
+            (x, y) = (p, q);
+        }
         let (a, b) = (self.end_ty(a), self.end_ty(b));
         if self.is_var(a) || self.is_var(b) { return e.typed(to); }
         let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
@@ -568,15 +595,18 @@ impl Fx<'_> {
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
         let mut t = self.sh(t);
-        loop {
-            let (d, s, n) = match if mods(t) != 0 { return t } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => match self.adt_of(t) { Some(d) => (d, 0, 0), None => return t } };
-            let x = self.g.adts[d as usize].tail;
-            if x == t::UNIT { return t; }
-            let gv = self.ltl.len() as u32;
-            for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
-            let x = self.inst(x, gv);
-            t = self.sh(x);
-        }
+        while let Some(x) = self.last_ty(t) { t = x; }
+        t
+    }
+    /// Of a struct that may end in a type without a size, the last field's type.
+    fn last_ty(&mut self, t: Ty) -> Option<Ty> {
+        let (d, s, n) = match if mods(t) != 0 { return None } else { self.lk(t) } { Lt::App(d, s, n) => (d, s, n), _ => (self.adt_of(t)?, 0, 0) };
+        let x = self.g.adts[d as usize].tail;
+        if x == t::UNIT { return None; }
+        let gv = self.ltl.len() as u32;
+        for i in 0..n { let a = self.telem(t, s, i); self.ltl.push(a); }
+        let x = self.inst(x, gv);
+        Some(self.sh(x))
     }
     /// A method called `name` whose `self` is a value of type `c`, or a reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
     #[cold]
