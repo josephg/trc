@@ -756,6 +756,9 @@ impl G {
     }
     /// Re-applies pointer levels to a base type.
     pub fn remod(&self, mut b: Ty, ms: u32) -> Ty { if ms & 7 != 0 { b = self.ptr_to(b, ms & 7); } if ms >> 3 != 0 { b = self.ptr_to(b, ms >> 3); } b }
+    /// Is that a type of a trait like `Pointee`, which does not wait for impls?
+    #[cold]
+    fn metadata(&self, it: u32) -> bool { self.innate(self.atys[it as usize].tr).is_some() }
     /// Replaces generic parameters by `args`, and associated types that are then known.
     pub fn subst(&self, t: Ty, args: &[Ty]) -> Ty {
         if !self.hasv(t) { return t; }
@@ -770,7 +773,7 @@ impl G {
             Tk::Closure(c, e) => self.intern(Tk::Closure(c, self.subst(e, args))),
             Tk::Tuple(a, n) => self.intern_tuple(&Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
             Tk::App(d, a, n) => self.intern_app(d, &Few::new(a, n, |i| self.subst(self.tylist[i as usize], args))),
-            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
+            Tk::Proj(it, a) => { let a = self.subst(a, args); if self.opaque(it) { if shown() { self.reveal(it, a) } else { self.intern(Tk::Proj(it, a)) } } else if self.hasp(a) || *self.ready == 0 && !self.metadata(it) { self.intern(Tk::Proj(it, a)) } else { self.proj(it, a) } }
             _ => t & BASE,
         };
         self.remod(r, mods(t))

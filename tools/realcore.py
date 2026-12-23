@@ -105,6 +105,14 @@ def sizes(m, f):
     """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
     b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
     return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
+ASYNC = """use crate::future::Future; use crate::marker::Tuple;
+#[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
+#[lang = "async_fn_mut"] pub trait AsyncFnMut<Args: Tuple>: AsyncFnOnce<Args> + FnMut<Args> {}
+#[lang = "async_fn"] pub trait AsyncFn<Args: Tuple>: AsyncFnMut<Args> + Fn<Args> {}
+impl<A: Tuple, F: ?Sized + FnOnce<A, Output: Future>> AsyncFnOnce<A> for F { type Output = <<F as FnOnce<A>>::Output as Future>::Output; }
+impl<A: Tuple, F: ?Sized + FnMut<A, Output: Future>> AsyncFnMut<A> for F {}
+impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
+"""
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/raw.rs') else whole(m, f)),
@@ -117,6 +125,8 @@ RULES = [
     ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('names in backtraces: they need gimli and object, and these memchr with `core::arch`', r'\bany\(not\(backtrace_in_libstd\), feature = ~+\)', lambda m, f: 'not(backtrace_in_libstd)' if f.path.endswith('symbolize/mod.rs') else None),
+    ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'(?s)\A.*\Z', lambda m, f: ASYNC if f.path.endswith('/core/src/ops/async_function.rs') else None),
+    ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'\bimpl<[^{;]*>\s+(?=AsyncFn(?:Once|Mut)?<\w+>\s+for\s+(?:Box|SyncView)<)', lambda m, f: (m.start(), f.pair[f.mask.index('{', m.end())] + 1, '')),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]

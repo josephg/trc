@@ -1095,7 +1095,7 @@ impl<'g> X<'g> {
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { let m = core(); if !m.is_null() { return (m, q, q + 2); } } }
+            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { let own = || { let x = g.names.get(0, g.tok(a) >> 6).ty; x == 0 || x == mkdef(d::MOD, g.core.0) }; if a + 2 == q && (a != p && own() || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { let m = core(); if !m.is_null() { return (m, q, q + 2); } } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
@@ -1135,7 +1135,7 @@ impl<'g> X<'g> {
                 k::IDENT => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
                     if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
-                    else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.names.get(CORE, MACSYM | t >> 6).ty; if r != 0 { self.uses.push((m, name, r)); } }
+                    else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.global_mac(m, t >> 6); if r != 0 { self.uses.push((m, name, r)); } }
                     return end;
                 }
                 _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
@@ -1729,6 +1729,12 @@ pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 // The word where `G::around` was last.
 thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
+    /// The macro `sym` that module `m` has without a `use`: of the prelude or built in.
+    fn global_mac(&self, m: u32, sym: u32) -> Def {
+        let p = self.prel_in(m);
+        let x = if p != 0 && p != NONE { self.lookup(p, MACSYM | sym, 0) } else { 0 };
+        if x != 0 { x } else { self.names.get(CORE, MACSYM | sym).ty }
+    }
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
@@ -2077,7 +2083,7 @@ pub fn macro_imports(g: &G) -> bool {
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
             // One that every module has.
-            if x == 0 && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.names.get(CORE, MACSYM | sym).ty; if x != 0 { (v, new) = (0, true); } }
+            if x == 0 && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.global_mac(im.module, sym); if x != 0 { (v, new) = (0, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);
