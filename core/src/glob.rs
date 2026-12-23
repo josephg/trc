@@ -1192,6 +1192,7 @@ impl G {
             Tk::Tuple(a, n) => list(a, n),
             Tk::Closure(c, a) => { let c = &self.clos[c as usize]; let a = self.tuple_of(a); let l: Vec<Ty> = self.tylist.slice(c.caps as usize, c.ncaps as usize).iter().map(|t| self.subst(*t, a)).collect(); if l.iter().any(|t| self.hasp(*t)) { return false; } self.builtin(COPY, self.intern_tuple(&l)) as u8 | (self.builtin(CLONE, self.intern_tuple(&l)) as u8) << 1 }
             Tk::FnDef(..) | Tk::FnPtr(_) | Tk::Val(..) => 3,
+            Tk::Proj(..) => (COPY..=CLONE).map(|i| (self.by_opaque(i, t) as u8) << i).sum(),
             Tk::Array(e, _) => self.builtin(COPY, e) as u8 | (self.builtin(CLONE, e) as u8) << 1,
             _ => if t == t::STR || t >= t::NPRIM { 0 } else { 3 },
         };
@@ -1326,7 +1327,27 @@ impl G {
         self.sels[i as usize].im != 0
     }
     /// Is `args: tr` true for concrete types?
-    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if self.is_auto(tr) { self.auto_held(tr, args) } else if tr & BIND != 0 { let (a, t) = self.pair(args); self.try_proj(tr & !BIND, a) == Some(t) } else if tr <= CLONE && !self.by_hand(tr, args) { if self.adt(args).is_some_and(|a| a.derive >> HAND != 0) { self.derived(tr, args) } else { self.builtin(tr, args) } } else if tr > CLONE && tr <= FN { let (f, a) = self.pair(args); match self.callable(f) { Some((k, p, _)) => k as u32 > tr - FNONCE && p == a, None => self.sel(tr, args, depth).im != 0 } } else { self.sel(tr, args, depth).im != 0 } }
+    pub fn holds(&self, tr: u32, args: Ty, depth: u32) -> bool { if self.is_auto(tr) { self.auto_held(tr, args) } else if tr & BIND != 0 { let (a, t) = self.pair(args); self.try_proj(tr & !BIND, a) == Some(t) } else if tr <= CLONE && !self.by_hand(tr, args) { if self.adt(args).is_some_and(|a| a.derive >> HAND != 0) { self.derived(tr, args) } else { self.builtin(tr, args) } } else if tr > CLONE && tr <= FN { let (f, a) = self.pair(args); match self.callable(f) { Some((k, p, _)) => k as u32 > tr - FNONCE && p == a, None => self.sel(tr, args, depth).im != 0 || self.by_opaque(tr, args) } } else { self.sel(tr, args, depth).im != 0 || self.by_opaque(tr, args) } }
+    /// Do the bounds of the opaque type that `args` is about say `args: tr`?
+    #[cold]
+    #[inline(never)]
+    fn by_opaque(&self, tr: u32, args: Ty) -> bool {
+        let l = self.trargs(tr, &args)[0];
+        let Tk::Proj(it, a) = self.tys[(l & BASE) as usize] else { return false };
+        if mods(l) != 0 || !self.opaque(it) { return false; }
+        let (x, a) = (&self.atys[it as usize], self.tuple_of(a));
+        let mut l: Vec<Bound> = self.bounds.slice(x.b0 as usize, x.nb as usize).iter().map(|b| Bound { tr: b.tr, args: self.subst(b.args, a) }).collect();
+        let mut i = 0;
+        while i < l.len() {
+            let b = l[i];
+            i += 1;
+            if (b.tr, b.args) == (tr, args) { return true; }
+            if b.tr & BIND != 0 { continue; }
+            let t = &self.traits[b.tr as usize];
+            for s in self.bounds.slice(t.b0 as usize, t.na as usize) { let s = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr, &b.args)) }; if !l.contains(&s) { l.push(s); } }
+        }
+        false
+    }
     /// The impl that proves `args: tr` for concrete types, if any.
     pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
         let s = self.sel(tr, args, depth);
