@@ -106,9 +106,8 @@ struct Merge { /* where the arms so far go */ out: u32, /* whether earlier arms 
 enum P { Mac, Var(u32), Def(Def, Def), SizeOf(Ty), MinMax(Ty, bool), /** A const parameter and its type. */ Par(Ty, Ty), /** A method of a type that has no definition. */ Method(Ty, u32) }
 
 /// See `Fx::coro`.
-#[derive(Clone, Copy)]
-struct Coro { out: Ty, cx: Ref, env: u32 }
-const NO_CORO: Coro = Coro { out: NONE, cx: NOREF, env: 0 };
+struct Coro { out: Ty, cx: Ref, env: u32, end: u32, held: Vec<(u32, Ty, V)> }
+const NO_CORO: Coro = Coro { out: NONE, cx: NOREF, env: 0, end: 0, held: vec![] };
 
 /// `Fx::tagc`: a place with an enum, a local with what tells its variant, whether that is the discriminant, and the type: another enum may begin there too.
 const NOTAG: (Ref, u32, Ref, bool, Ty) = (NOREF, 0, NOREF, false, NONE);
@@ -295,7 +294,7 @@ pub struct Fx<'g> {
     unsure: bool,
     /// Is a promoted constant read, and did an operator in it overflow?
     prom: bool, over: bool,
-    /// In an async body: the type of its value (else NONE), `cx`, and the first instruction behind the prologue.
+    /// In an async body: the type of its value (else NONE), `cx`, the first instruction behind the prologue, the end of the block, and what is in scope at each `YIELD` (a label): type and place.
     coro: Coro, /// The type after `->` of the `async fn` whose body is read.
     aout: Ty, /// The closure that comes next is one.
     is_coro: bool,
@@ -2227,7 +2226,8 @@ impl<'g> Fx<'g> {
     /// Address of a place, spilling rvalues to a function-long temporary.
     fn addr_of(&mut self, e: E) -> V {
         match e.v() {
-            M(..) if self.dr && self.nd(e.ty()) => { let e = self.own_temp(e, false); self.addr_of(e) }
+            // An async body asks what is there at an `.await`.
+            M(..) if self.dr && (self.nd(e.ty()) || self.coro.out != NONE) => { let e = self.own_temp(e, false); self.addr_of(e) }
             L(p, o) if !self.b.shared.is_empty() && let Some(i) = self.shared(p) => {
                 // The same place in the const itself, should nothing in it need drop.
                 let (l, q) = self.b.shared[i];

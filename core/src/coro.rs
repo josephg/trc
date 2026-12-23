@@ -59,7 +59,7 @@ impl Fx<'_> {
         let cx = self.context(tk);
         let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
         let ret = self.apply(tk, poll, &[out]);
-        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0 });
+        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![] });
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
@@ -74,6 +74,7 @@ impl Fx<'_> {
             // The switch over the states goes here.
             (s.coro.cx, s.coro.env, s.block_start) = (mk(LOC, c), s.pos(), s.pos());
             f(s, x);
+            s.coro.end = s.p + (s.t() >> 6);
             let e = s.block(out, ND);
             if !s.dead { s.ret_(e); } else { s.coerce(e, out); }
             Self::never()
@@ -152,7 +153,7 @@ impl Fx<'_> {
         let c = self.has(r.ty(), p, o, a.variants);
         self.br(true, c, done);
         let div = self.div;
-        if !self.dead { let to = if self.dr { resume } else { again }; self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(None)); }
+        if !self.dead { let to = if self.dr { resume } else { again }; self.in_scope(to, ty); self.raw(op::YIELD, 0, 0, to, 0); self.unowing(|s| s.ready(None)); }
         self.div = div;
         self.dead = true;
         self.bind(done);
@@ -164,8 +165,29 @@ impl Fx<'_> {
         self.leave(m);
         e
     }
-    /// Makes the body that was just read, in `self.b`, one that goes on where it stopped. `clo` captures `caps`. Returns the types of the fields behind the state.
-    pub(super) fn states(&mut self, clo: Ty, caps: &[Ty]) -> Vec<Ty> {
+    /// Notes what is in scope at an `.await`, of a future of type `ty`.
+    fn in_scope(&mut self, at: u32, ty: Ty) {
+        let base = self.vbase;
+        self.coro.held.push((at, ty, Unit));
+        let mut l: Vec<(u32, u32)> = self.undo.iter().flat_map(|u| [(u.1, u.0), (self.scope[u.0 as usize], u.0)]).filter(|i| i.0 > base).collect();
+        l.sort_unstable();
+        l.dedup();
+        for (i, s) in l {
+            let e = self.vars[i as usize - 1];
+            // The IR says nothing of what has no size.
+            if e.v() == Unit && (e.ty() == t::UNIT || !(self.p..self.coro.end).any(|q| self.g.tok(q) == k::IDENT | s << 6)) { continue; }
+            self.coro.held.push((at, e.ty(), e.v()));
+        }
+        self.coro.held.extend(self.d.owed().map(|(t, p, o)| (at, t, L(p, o))));
+    }
+    /// The locals that a reference was made to.
+    pub(super) fn lent(&self) -> Vec<u32> {
+        let at = |mut r: Ref| { while rk(r) == TMP { let x = self.b.insts[ri(r)]; if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) { break; } r = x.a; } (rk(r) == ADDR).then_some(ri(r) as u32) };
+        self.notes.borrows().filter_map(at).collect()
+    }
+    /// Makes the body that was just read, in `self.b`, one that goes on where it stopped. `clo` captures `caps`. Returns the types of the fields behind the state,
+    /// and those of all that is there at some `.await`: what is used after it, and what is still in scope and was `lent`.
+    pub(super) fn states(&mut self, lent: &[u32], clo: Ty, caps: &[Ty]) -> (Vec<Ty>, Vec<Ty>) {
         let n = caps.len() as u32;
         let mut b = std::mem::take(&mut self.b);
         let head = self.coro.env;
@@ -238,6 +260,35 @@ impl Fx<'_> {
         // In memory: what is mentioned before an `.await`, for its address may be anywhere.
         let mut first = vec![usize::MAX; nl];
         for i in 0..len { if gone[i] { continue; } let mut x = b.insts[i]; operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let f = &mut first[ri(*r)]; *f = (*f).min(i); }); }
+        let held = std::mem::take(&mut self.coro.held);
+        // What is in memory is there if it is used later, before it is made anew; not told from its address alone.
+        let mut used: Vec<Bits> = inn.iter().map(|x| vec![0; x.len()]).collect();
+        let mut more = !held.is_empty();
+        while more {
+            more = false;
+            let mut live: Bits = vec![0; words];
+            for i in (0..len).rev() {
+                if gone[i] { continue; }
+                let mut x = b.insts[i];
+                match x.op {
+                    op::JMP => { live = used[label(&b, x.a) as usize].clone(); continue; }
+                    op::RET | op::RETG | op::TRAP => live.fill(0),
+                    op::BRT | op::BRF | op::YIELD => { let l = label(&b, if x.op == op::YIELD { x.a } else { x.b }) as usize; for (a, b) in live.iter_mut().zip(&used[l]) { *a |= b; } }
+                    op::LABEL => { let l = x.a as usize; if used[l] != live { used[l].clone_from(&live); more = true; } continue; }
+                    _ => {}
+                }
+                operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { if first[ri(*r)] == i { cut(&mut live, ri(*r)); } else { put(&mut live, ri(*r)); } });
+            }
+        }
+        let mut there: Vec<Ty> = vec![];
+        for &(at, ty, v) in &held {
+            let at = label(&b, at) as usize;
+            if inn[at].is_empty() { continue; }
+            let l = match v { Unit => { there.push(ty); continue; } Var(l) => l as usize, L(p, _) | M(p, _) if matches!(rk(p), ADDR | LOC) => ri(p), _ => continue };
+            if !own[l] && (has(&inn[at], l) || has(&used[at], l) || !inreg(&b, l) && lent.contains(&(l as u32))) { there.push(ty); }
+        }
+        there.sort_unstable();
+        there.dedup();
         // The two words of one value are one field.
         let two = { let t = self.mkslice(t::U8); self.ptr_to(t, REF) };
         let second = |b: &Body, i: usize| i > 0 && b.locals[i - 1].flags & (MEM | PAIR) == MEM | PAIR;
@@ -393,7 +444,7 @@ impl Fx<'_> {
         b.unsorted = true;
         (b.insts, b.extra) = (out, extra);
         self.b = b;
-        tys
+        (tys, there)
     }
     /// The body of `FCORO`: what drops the future of type `t` at an address.
     #[cold]

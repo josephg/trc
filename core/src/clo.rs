@@ -4,7 +4,7 @@
 use super::*;
 
 /// A closure of the fn being checked. Its types may still be inferred.
-pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real` */, pub tok: u32, pub body: Body }
+pub struct PClo { pub id: u32, pub kind: u8, pub params: Ty, pub ret: Ty, pub caps: Vec<Ty>, pub real: Vec<Ty> /* see `Clo::real`; of `CORO` these and then `Clo::inner` */, pub tok: u32, pub body: Body }
 /// How a place is used, strongest last.
 const READ: u8 = 0;
 const WRITE: u8 = 1;
@@ -25,7 +25,7 @@ pub struct Notes {
     /// Loads of the pointer of a box, whose type this is.
     boxes: Vec<(u32, Ty)>,
 }
-impl Notes { fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); self.boxes.clear(); } }
+impl Notes { /** Addresses of what references are made to. */ pub(super) fn borrows(&self) -> impl Iterator<Item = Ref> + '_ { self.uses.iter().filter(|u| u.2 != MOVE_).map(|u| u.0) } fn clear(&mut self) { self.roots.clear(); self.uses.clear(); self.taken.clear(); self.peeks.clear(); self.order.clear(); self.boxes.clear(); } }
 /// Step from a captured variable to a place in it. `off`: constant offset in the parent before the step.
 #[derive(Clone, Copy, PartialEq)]
 enum Step { Var(u32), Field(u32, Ty), Deref(Ty, Ty) /* type of the pointer; of the box, or `NONE` */, Elem }
@@ -544,7 +544,7 @@ impl Fx<'_> {
         (self.rdst, self.gret, self.block_start, self.last_call, self.last_side, self.dead, self.div, self.cmode, self.kctx, self.tagc) = (ND, NOREF, 0, 0, 0, false, false, false, false, NOTAG);
         let kclo = self.kclo; self.kclo |= saved.5.6;
         let coro = std::mem::take(&mut self.is_coro);
-        let old_coro = if coro { self.coro } else { replace(&mut self.coro, NO_CORO) };
+        let old_coro = if coro { None } else { Some(replace(&mut self.coro, NO_CORO)) };
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
@@ -563,16 +563,17 @@ impl Fx<'_> {
         let e = f(self, &vals);
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, st: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
+        let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
+        let lent = if coro { self.lent() } else { vec![] };
         let (nodes, items, kind) = self.captures(mv, ty);
         if self.dr { self.elab(); }
         if !items.is_empty() && !coro { self.b.params.insert(0, env); }
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() { let x = self.b.insts[i]; if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) { self.b.insts[i].ty = t::USIZE; } }
-        let (saved_tys, out) = if coro { (self.states(ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { (vec![], NONE) };
-        self.coro = old_coro;
+        let (across, out) = if coro { (self.states(&lent, ty, &items.iter().map(|i| if i.val { i.at.ty } else { NONE }).collect::<Vec<_>>()), self.coro.out) } else { ((vec![], vec![]), NONE) };
+        if let Some(c) = old_coro { self.coro = c; }
         // Back in the enclosing body.
         self.whalf.0 = NOREF;
         let body = replace(&mut self.b, outer);
@@ -592,7 +593,7 @@ impl Fx<'_> {
             self.land(s0);
             if coro { g.clos.at(id as usize).st = items.len() as u32; let q = self.addr(ds.p, ds.off); let f = self.e1(op::FIELD, ty, q, items.len() as u32); let z = self.imm(0); self.store(t::U8, f, 0, z); }
         }
-        let (kind, ret) = if coro { for l in [&mut caps, &mut real] { l.push(t::U8); l.extend(&saved_tys); } (CORO, out) } else { (kind, ret) };
+        let (kind, ret) = if coro { caps.push(t::U8); caps.extend(&across.0); real.extend(&across.1); (CORO, out) } else { (kind, ret) };
         self.pclos.push(PClo { id, kind, params, ret, caps, real, tok: tk, body });
         E::new(ty, v)
     }
@@ -981,6 +982,7 @@ impl Fx<'_> {
             let caps0 = g.tylist.extend(&caps);
             let real: Vec<Ty> = c.real.iter().map(|t| known(self, *t, c.tok)).collect();
             let x = g.clos.at(c.id as usize);
+            if c.kind == CORO { x.inner = (g.tylist.extend(&real[x.st as usize..]), real.len() as u32 - x.st); }
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
             x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
         }

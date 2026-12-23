@@ -54,6 +54,7 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
+impl Drops { /** The values that are due and their places. */ pub fn owed(&self) -> impl Iterator<Item = (Ty, Ref, u32)> + '_ { self.sch.iter().filter(|s| s.ty != NONE).map(|s| (s.ty, s.p, s.off)) } }
 /// `Drops::tail` in the last expression of a labelled block before edition 2024.
 pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
@@ -253,7 +254,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn part(&mut self, ty: Ty, p: Ref, off: u32) { if ty >= t::NPRIM && mods(ty) == 0 { self.part1(ty, p, off); } }
     #[inline(never)]
-    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
+    fn part1(&mut self, ty: Ty, p: Ref, off: u32) { if self.nd(ty) || self.coro.out != NONE { self.d.sch.push(Sch { ty, p, off, path: NONE, lim: u32::MAX, tail: u32::MAX, own: Own::Part, cond: false, out: 0 }); } }
     #[inline]
     pub(super) fn land(&mut self, m: usize) { if self.due() > m { let mut i = 0; self.d.sch.retain(|s| { i += 1; i <= m || s.own != Own::Part }); } }
     #[inline(never)]
