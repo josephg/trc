@@ -176,7 +176,7 @@ def sizes(m, f):
 RULES = [
     ('attributes that change nothing for a right program', r'(?:(?<=\[)|(?<=\[unsafe\())(?P<x>' + IGN + r')(?=[\s(\]=])', 'stable'),
     ('attributes that change nothing for a right program', r'#\[\s*unsafe\(\s*rustc_(?!allow_lifetime_dependent_specialization)\w+\s*\)\s*\]', ''),
-    ('crate attributes', r'#!\[\s*(?:no_core|stable|needs_allocator|needs_panic_runtime|default_lib_allocator)\b' + A + r'\]', ''),
+    ('crate attributes', r'#!\[\s*(?:no_core|stable|needs_allocator|needs_panic_runtime|unstable_removed|default_lib_allocator)\b' + A + r'\]', ''),
     ('crate attributes', r'#!\[\s*feature\b' + A + r'\]', features),
     ('cfg_attr', r'#!?\[\s*cfg_attr\b(?!' + A + r'\bpath\b)' + A + r'\]', ''),
     ('files with documentation', r'\binclude!\(~+\);', ''),
