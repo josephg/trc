@@ -602,7 +602,7 @@ fn inst1(g: &G, c: u32, args: Ty, h: u64, depth: usize) -> u32 {
         fx.whole_tree(ty, args);
         fx.finish();
         r.obj = run(g, &fx.b.ir(), &fx.marks, 0, false, NONE);
-        POOL.with(|p| p.borrow_mut().push(fx));
+        done(fx);
         return g.kmap.get(h, eq, || g.kinsts.push(r));
     } }
     if c >= CPAR_HI {

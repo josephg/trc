@@ -94,7 +94,7 @@ impl Fx<'_> {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
             Lt::Array(e, n) => n != 0 && self.nd(e),
             Lt::Tuple(s, n) => any(s, n),
-            Lt::App(d, s, n) => { let l: Vec<Ty> = (0..n).map(|i| t::PARAM0 + i).collect(); match self.g.nd(self.g.intern_app(d, &l)) { 0 => false, 1 => any(s, n), _ => true } }
+            Lt::App(d, s, n) => match self.g.nd(self.intern_app(d, &Few::new(0, n, |i| t::PARAM0 + i))) { 0 => false, 1 => any(s, n), _ => true },
             Lt::Link(_) if t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Closure(..)) => if self.pclos.is_empty() { self.g.needs_drop(t) } else { self.clo_of(t).caps.iter().any(|c| self.nd(*c)) },
             _ => false,
         }

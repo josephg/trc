@@ -45,6 +45,22 @@ fn put(b: &mut [u64], i: usize) { b[i / 64] |= 1 << (i % 64); }
 /// New nodes for `l`, of which the first is done first, then `up`; the number of the first.
 fn chain(nodes: &mut Vec<Node>, l: &[Node], mut up: u32) -> u32 { for x in l.iter().rev() { nodes.push(Node { up, ..*x }); up = nodes.len() as u32 - 1; } up }
 fn cut(b: &mut [u64], i: usize) { b[i / 64] &= !(1 << (i % 64)); }
+/// The numbers in `b`, in order.
+fn each(b: &[u64]) -> impl Iterator<Item = usize> + '_ { b.iter().enumerate().flat_map(|(w, x)| { let mut x = *x; std::iter::from_fn(move || (x != 0).then(|| { let i = x.trailing_zeros() as usize; x &= x - 1; w * 64 + i })) }) }
+/// What is in one of many sets at least, in the order found; what is in more than one; and in which first.
+struct Sum { list: Vec<usize>, one: Bits, two: Bits, first: Vec<u32> }
+fn sum<'a>(n: usize, l: impl Iterator<Item = &'a Bits>) -> Sum {
+    let mut s = Sum { list: vec![], one: vec![0; n.div_ceil(64)], two: vec![0; n.div_ceil(64)], first: vec![NONE; n] };
+    for (k, b) in l.enumerate() {
+        for (w, x) in b.iter().enumerate() {
+            let new = x & !s.one[w];
+            s.two[w] |= x & s.one[w];
+            s.one[w] |= x;
+            for i in each(&[new]) { s.first[w * 64 + i] = k as u32; s.list.push(w * 64 + i); }
+        }
+    }
+    s
+}
 
 impl Fx<'_> {
     /// `async [move] { .. }`; the cursor is after `async`.
@@ -292,7 +308,8 @@ impl Fx<'_> {
             op::DISC => t::I64,
             _ => t::USIZE,
         }; } }
-        for &y in &yields { let l = &inn[label(&b, b.insts[y].a) as usize]; for i in 0..nl { if field[i] == NONE && has(l, i) { field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); } } }
+        let regs = sum(nl, yields.iter().map(|y| &inn[label(&b, b.insts[*y].a) as usize]));
+        for &i in &regs.list { field[i] = n + 1 + tys.len() as u32; let t = b.locals[i].ty; tys.push(if b.locals[i].flags & DFLAG != 0 { t::BOOL } else if t == NONE { kept[i] } else { t }); }
         // In memory. Where a local is first mentioned, it is made. An address may be in a register, or in a reference.
         let mut first = vec![usize::MAX; nl];
         let mut away = vec![false; nl];
@@ -342,25 +359,36 @@ impl Fx<'_> {
         }
         there.sort_unstable();
         there.dedup();
-        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last || yields.iter().any(|y| has(&used[label(&b, b.insts[*y].a) as usize], i))) {
+        let mems = sum(nl, yields.iter().map(|y| &used[label(&b, b.insts[*y].a) as usize]));
+        if let Some(&last) = yields.last() { for i in 0..nl { if !inreg(&b, i) && !own[i] && !second(&b, i) && (away[i] && first[i] < last || has(&mems.one, i)) {
             field[i] = n + 1 + tys.len() as u32;
             if b.locals[i].flags & PAIR != 0 { field[i + 1] = field[i]; }
             tys.push(if b.locals[i].flags & PAIR != 0 { two } else if b.locals[i].ty == NONE { t::USIZE } else { b.locals[i].ty });
         } } }
         // ---- states that need each field. What only one needs can share its room with what only others need, if they are never there at once.
         let end: Vec<usize> = { let mut e = vec![len; nl]; for &(l, p) in &self.coro.ends { let e = &mut e[l as usize]; *e = if *e == len { p as usize } else { (*e).max(p as usize) }; } e };
-        let at_yield = |i: usize, y: usize| { let l = label(&b, b.insts[y].a) as usize; if inreg(&b, i) { has(&inn[l], i) } else { has(&used[l], i) || away[i] && (first[i]..end[i]).contains(&y) } };
         let mut only = vec![NONE; tys.len()];
         let mut some: Vec<usize> = vec![];
         for i in 0..nl { if field[i] != NONE && !second(&b, i) {
-            let mut l = yields.iter().enumerate().filter(|y| at_yield(i, *y.1)).map(|y| y.0 as u32);
-            if let (Some(k), None) = (l.next(), l.next()) { only[(field[i] - n - 1) as usize] = k; if !inreg(&b, i) { some.push(i); } }
+            let l = if inreg(&b, i) { &regs } else { &mems };
+            // What may be pointed to is also needed from where it is made to where it ends.
+            let (from, to) = if !inreg(&b, i) && away[i] { let at = |p: usize| yields.partition_point(|y| *y < p); (at(first[i]), at(end[i])) } else { (0, 0) };
+            let k = match to.saturating_sub(from) { 0 => l.first[i], 1 if l.first[i] == NONE || l.first[i] == from as u32 => from as u32, _ => NONE };
+            if k != NONE && !has(&l.two, i) { only[(field[i] - n - 1) as usize] = k; if !inreg(&b, i) { some.push(i); } }
         } }
         let w = some.len().div_ceil(64);
         let mut meet: Vec<Bits> = vec![vec![0; w]; some.len()];
         let which: Vec<usize> = { let mut l = vec![usize::MAX; nl]; for (k, i) in some.iter().enumerate() { l[*i] = k; if *i + 1 < nl && second(&b, *i + 1) { l[*i + 1] = k; } } l };
         if some.len() > 1 {
-            let mut live: Bits = vec![0; words];
+            // All sets here are of places in `some`.
+            let used: Vec<Bits> = used.iter().map(|l| { let mut r = vec![0; w]; for i in each(l) { if which[i] != usize::MAX { put(&mut r, which[i]); } } r }).collect();
+            // What may be pointed to, from where it ends back to where it is made.
+            let mut ends: Vec<(usize, usize)> = some.iter().enumerate().filter(|(_, l)| away[**l] && first[**l] <= end[**l]).map(|(k, l)| (end[*l], k)).collect();
+            let mut makes: Vec<(usize, usize)> = ends.iter().map(|e| (first[some[e.1]], e.1)).collect();
+            ends.sort_unstable();
+            makes.sort_unstable();
+            let mut lent: Bits = vec![0; w];
+            let mut live: Bits = vec![0; w];
             let mut last: Bits = vec![0; w];
             for i in (0..len).rev() {
                 if gone[i] { continue; }
@@ -371,18 +399,20 @@ impl Fx<'_> {
                     op::BRT | op::BRF | op::YIELD => { let l = label(&b, if x.op == op::YIELD { x.a } else { x.b }) as usize; for (a, b) in live.iter_mut().zip(&used[l]) { *a |= b; } }
                     _ => {}
                 }
-                let mut now: Bits = vec![0; w];
-                for (k, l) in some.iter().enumerate() { if has(&live, *l) || away[*l] && (first[*l]..=end[*l]).contains(&i) { put(&mut now, k); } }
+                while let Some(e) = ends.pop_if(|e| e.0 >= i) { put(&mut lent, e.1); }
+                while let Some(m) = makes.pop_if(|m| m.0 > i) { cut(&mut lent, m.1); }
+                let mut now: Bits = live.iter().zip(&lent).map(|(a, b)| a | b).collect();
                 if x.op == op::SET && which[x.a as usize] != usize::MAX { put(&mut now, which[x.a as usize]); }
                 let made = x.op != op::DROP;
                 operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) {
                     let l = ri(*r); let l = l - second(&b, l) as usize;
-                    if which[l] != usize::MAX { put(&mut now, which[l]); }
-                    if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); }
+                    if which[l] == usize::MAX { return; }
+                    put(&mut now, which[l]);
+                    if first[l] == i && made { cut(&mut live, which[l]); } else { put(&mut live, which[l]); }
                 });
-                if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
-                for r in asked(i) { if matches!(rk(*r), ADDR | LOC) { let l = ri(*r) - second(&b, ri(*r)) as usize; if which[l] != usize::MAX { put(&mut now, which[l]); } put(&mut live, l); } }
-                if now != last { for k in 0..some.len() { if has(&now, k) { for (a, b) in meet[k].iter_mut().zip(&now) { *a |= b; } } } last = now; }
+                if x.op == op::SET && first[x.a as usize] == i && which[x.a as usize] != usize::MAX && !second(&b, x.a as usize) { cut(&mut live, which[x.a as usize]); }
+                for r in asked(i) { if matches!(rk(*r), ADDR | LOC) { let k = which[ri(*r) - second(&b, ri(*r)) as usize]; if k != usize::MAX { put(&mut now, k); put(&mut live, k); } } }
+                if now != last { for k in each(&now) { for (a, b) in meet[k].iter_mut().zip(&now) { *a |= b; } } last = now; }
             }
         }
         let many = |k: usize| meet[k].iter().map(|x| x.count_ones()).sum::<u32>();
@@ -584,7 +614,7 @@ impl Fx<'_> {
         for x in &mut b.shared { if rk(x.1) == TMP { x.1 = map[ri(x.1)]; } }
         b.unsorted = true;
         for x in &mut b.arrs { (x.a, x.b) = (begin[x.a as usize], begin[x.b as usize]); if rk(x.to) == TMP { x.to = map[ri(x.to)]; } }
-        (b.insts, b.extra) = (out, extra);
+        (b.insts, b.extra, b.stops) = (out, extra, true);
         self.b = b;
         (tys, there, only)
     }
