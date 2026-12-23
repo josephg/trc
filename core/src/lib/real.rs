@@ -14232,6 +14232,335 @@ fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     }
 }
 }
+mod iter_more {
+use crate::{fmt, iter::FusedIterator, marker, mem::MaybeUninit, num::NonZero};
+pub const fn empty<T>() -> Empty<T> {
+    Empty(marker::PhantomData)
+}
+pub struct Empty<T>(marker::PhantomData<fn() -> T>);
+impl<T> fmt::Debug for Empty<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Empty").finish()
+    }
+}
+impl<T> Iterator for Empty<T> {
+type Item = T;
+fn next(&mut self) -> Option<T> {
+        None
+    }
+fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(0))
+    }
+}
+impl<T> DoubleEndedIterator for Empty<T> {
+fn next_back(&mut self) -> Option<T> {
+        None
+    }
+}
+impl<T> ExactSizeIterator for Empty<T> {
+fn len(&self) -> usize {
+        0
+    }
+}
+impl<T> FusedIterator for Empty<T> {
+
+}
+impl<T> Clone for Empty<T> {
+fn clone(&self) -> Empty<T> {
+        Empty(marker::PhantomData)
+    }
+}
+impl<T> Default for Empty<T> {
+fn default() -> Empty<T> {
+        Empty(marker::PhantomData)
+    }
+}
+#[inline]
+pub fn from_fn<T, F>(f: F) -> FromFn<F>
+where
+    F: FnMut() -> Option<T>,
+{
+    FromFn(f)
+}
+#[derive(Clone)]
+pub struct FromFn<F>(F);
+impl<T, F> Iterator for FromFn<F>
+where
+    F: FnMut() -> Option<T>,
+{
+type Item = T;
+#[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        (self.0)()
+    }
+}
+impl<F> fmt::Debug for FromFn<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FromFn").finish()
+    }
+}
+pub fn once<T>(value: T) -> Once<T> {
+    Once { inner: Some(value).into_iter() }
+}
+#[derive(Clone, Debug)]
+pub struct Once<T> {
+    inner: crate::option::IntoIter<T>,
+}
+impl<T> Iterator for Once<T> {
+type Item = T;
+fn next(&mut self) -> Option<T> {
+        self.inner.next()
+    }
+fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+impl<T> DoubleEndedIterator for Once<T> {
+fn next_back(&mut self) -> Option<T> {
+        self.inner.next_back()
+    }
+}
+impl<T> ExactSizeIterator for Once<T> {
+fn len(&self) -> usize {
+        self.inner.len()
+    }
+}
+impl<T> FusedIterator for Once<T> {
+
+}
+#[inline]
+pub fn once_with<A, F: FnOnce() -> A>(make: F) -> OnceWith<F> {
+    OnceWith { make: Some(make) }
+}
+#[derive(Clone)]
+pub struct OnceWith<F> {
+    make: Option<F>,
+}
+impl<F> fmt::Debug for OnceWith<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.make.is_some() {
+            f.write_str("OnceWith(Some(_))")
+        } else {
+            f.write_str("OnceWith(None)")
+        }
+    }
+}
+impl<A, F: FnOnce() -> A> Iterator for OnceWith<F> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        let f = self.make.take()?;
+        Some(f())
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.make.iter().size_hint()
+    }
+}
+impl<A, F: FnOnce() -> A> DoubleEndedIterator for OnceWith<F> {
+fn next_back(&mut self) -> Option<A> {
+        self.next()
+    }
+}
+impl<A, F: FnOnce() -> A> ExactSizeIterator for OnceWith<F> {
+fn len(&self) -> usize {
+        self.make.iter().len()
+    }
+}
+impl<A, F: FnOnce() -> A> FusedIterator for OnceWith<F> {
+
+}
+#[inline]
+pub fn repeat<T: Clone>(elt: T) -> Repeat<T> {
+    Repeat { element: elt }
+}
+#[derive(Clone, Debug)]
+pub struct Repeat<A> {
+    element: A,
+}
+impl<A: Clone> Iterator for Repeat<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        Some(self.element.clone())
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+#[inline]
+    fn nth(&mut self, n: usize) -> Option<A> {
+        let _ = n;
+        Some(self.element.clone())
+    }
+fn last(self) -> Option<A> {
+        panic!("iterator is infinite");
+    }
+fn count(self) -> usize {
+        panic!("iterator is infinite");
+    }
+}
+impl<A: Clone> DoubleEndedIterator for Repeat<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        Some(self.element.clone())
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        let _ = n;
+        Some(self.element.clone())
+    }
+}
+impl<A: Clone> FusedIterator for Repeat<A> {
+
+}
+#[inline]
+pub fn repeat_n<T: Clone>(element: T, count: usize) -> RepeatN<T> {
+    RepeatN { inner: RepeatNInner::new(element, count) }
+}
+#[derive(Clone, Copy)]
+struct RepeatNInner<T> {
+    count: NonZero<usize>,
+    element: T,
+}
+impl<T> RepeatNInner<T> {
+fn new(element: T, count: usize) -> Option<Self> {
+        let count = NonZero::<usize>::new(count)?;
+        Some(Self { element, count })
+    }
+}
+#[derive(Clone)]
+pub struct RepeatN<A> {
+    inner: Option<RepeatNInner<A>>,
+}
+impl<A> RepeatN<A> {
+#[inline]
+    fn take_element(&mut self) -> Option<A> {
+        self.inner.take().map(|inner| inner.element)
+    }
+}
+impl<A: fmt::Debug> fmt::Debug for RepeatN<A> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (count, element) = match self.inner.as_ref() {
+            Some(inner) => (inner.count.get(), Some(&inner.element)),
+            None => (0, None),
+        };
+        f.debug_struct("RepeatN").field("count", &count).field("element", &element).finish()
+    }
+}
+impl<A> Default for RepeatN<A> {
+fn default() -> Self {
+        RepeatN { inner: None }
+    }
+}
+impl<A: Clone> Iterator for RepeatN<A> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        let inner = self.inner.as_mut()?;
+        let count = inner.count.get();
+        if let Some(decremented) = NonZero::<usize>::new(count - 1) {
+            let tmp = inner.element.clone();
+            inner.count = decremented;
+            return Some(tmp);
+        }
+        self.take_element()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+        (len, Some(len))
+    }
+#[inline]
+    fn last(mut self) -> Option<A> {
+        self.take_element()
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.len()
+    }
+}
+impl<A: Clone> ExactSizeIterator for RepeatN<A> {
+fn len(&self) -> usize {
+        self.inner.as_ref().map(|inner| inner.count.get()).unwrap_or(0)
+    }
+}
+impl<A: Clone> DoubleEndedIterator for RepeatN<A> {
+#[inline]
+    fn next_back(&mut self) -> Option<A> {
+        self.next()
+    }
+#[inline]
+    fn nth_back(&mut self, n: usize) -> Option<A> {
+        self.nth(n)
+    }
+}
+impl<A: Clone> FusedIterator for RepeatN<A> {
+
+}
+#[inline]
+pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> {
+    RepeatWith { repeater }
+}
+#[derive(Copy, Clone)]
+pub struct RepeatWith<F> {
+    repeater: F,
+}
+impl<F> fmt::Debug for RepeatWith<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RepeatWith").finish_non_exhaustive()
+    }
+}
+impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> {
+type Item = A;
+#[inline]
+    fn next(&mut self) -> Option<A> {
+        Some((self.repeater)())
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (usize::MAX, None)
+    }
+}
+impl<A, F: FnMut() -> A> FusedIterator for RepeatWith<F> {
+
+}
+pub fn successors<T, F>(first: Option<T>, succ: F) -> Successors<T, F>
+where
+    F: FnMut(&T) -> Option<T>,
+{
+    Successors { next: first, succ }
+}
+#[derive(Clone)]
+pub struct Successors<T, F> {
+    next: Option<T>,
+    succ: F,
+}
+impl<T, F> Iterator for Successors<T, F>
+where
+    F: FnMut(&T) -> Option<T>,
+{
+type Item = T;
+#[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.next.take()?;
+        self.next = (self.succ)(&item);
+        Some(item)
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.next.is_some() { (1, None) } else { (0, Some(0)) }
+    }
+}
+impl<T, F> FusedIterator for Successors<T, F> where F: FnMut(&T) -> Option<T> {
+
+}
+impl<T: fmt::Debug, F> fmt::Debug for Successors<T, F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Successors").field("next", &self.next).finish()
+    }
+}
+}
 pub mod slice {
 pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};
 use crate::cmp::Ordering::{self, Equal, Greater, Less};

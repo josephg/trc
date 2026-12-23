@@ -47,6 +47,9 @@ def ints(kind, names):
     return f'macro_rules! more_{kind} {{ ($SelfT:ident $ActualT:ident ${"Signed" if kind == "uint" else "Unsigned"}T:ident) => {{ impl $SelfT {{\n' + pick(b, lambda n, inner: n in names).replace(old('highest'), new('Self::BITS - 1 - self.leading_zeros()')).replace(old('lowest'), new('self.trailing_zeros()')) + '} }; }\n'
 def no128(t): return re.sub(r', [ui]128\b', '', re.sub(r'\n\w+!\([ui]128\b.*\);|\n\w+!\(.*=> [ui]128\);', '', t))
 TRY = 'Output Residual TryType from_output branch from_residual'
+# Folds are those that the traits have: no program can tell but by the time, and with us not by that either.
+FOLDS = '\ntry_fold? try_rfold? fold? rfold? impl_fold_via_try_fold!?\n' + ITER
+ADAPT = FMT + FOLDS + '\nis_empty?\nuse crate::fmt?\nuse crate::iter::InPlaceIterable?\nuse crate::iter::adapters::SourceIter?\nuse crate::iter::{?\nuse crate::iter::FusedIterator?\nuse crate::num::NonZero?\nuse crate::ops::?\nimpl InPlaceIterable for?\nimpl SourceIter for?\nimpl TrustedFused for?\n'
 PLAN = [
     ('', MACROS),
     ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
@@ -152,6 +155,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
         + write('dec2flt', file('num/imp/dec2flt/mod.rs', 'common decimal decimal_seq fpu lemire parse slow table\nimpl Lemire for f16') + write('common', file('num/imp/dec2flt/common.rs')) + write('decimal', file('num/imp/dec2flt/decimal.rs')) + write('decimal_seq', file('num/imp/dec2flt/decimal_seq.rs', change=[('(x_a >> 11) as _', '(x_a >> 11) as usize', 1)])) + write('fpu', file('num/imp/dec2flt/fpu.rs')) + write('lemire', file('num/imp/dec2flt/lemire.rs')) + write('parse', file('num/imp/dec2flt/parse.rs', change=[('offset_from(start) as _', 'offset_from(start) as usize', 1)])) + write('slow', file('num/imp/dec2flt/slow.rs')) + write('table', file('num/imp/dec2flt/table.rs'))))),
     ('ascii', file('ascii.rs', ITER + 'ascii_char') + write('ascii_char', ('', 'use crate::fmt;\n' + file('ascii/ascii_char.rs', 'use crate::{assert_unsafe_precondition', change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { transmute(*b"0123456789abcdef") }', 1)])))),
     ('escape', ('pub(crate) ', file('escape.rs', ITER, change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { crate::mem::transmute(*b"0123456789abcdef") }', 1)]))),
+    ('iter_more', ('', 'use crate::{fmt, iter::FusedIterator, marker, mem::MaybeUninit, num::NonZero};\n' + ''.join(file(f'iter/sources/{n}.rs', ADAPT + d) for n, d in (('empty', 'use crate::{fmt, marker}'), ('from_fn', ''), ('once', ''), ('once_with', ''), ('repeat', ''), ('repeat_n', ''), ('repeat_with', ''), ('successors', ''))))),
     # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
     ('slice',
         'pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};\n' + file('slice/mod.rs', FMT + INTERNAL + '''
