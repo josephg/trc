@@ -2,7 +2,7 @@
 addr2line 0.27.1 no
 ahash 0.8.12 no
 alloc-stdlib 0.2.4 no
-alloca 0.4.0 no
+alloca 0.4.0 ok
 android_system_properties 0.1.6 no
 annotate-snippets 0.12.5 no
 anstream 1.0.0 no
@@ -12,7 +12,7 @@ arbtest 0.3.2 no
 argminmax 0.6.3 no
 async-compression 0.4.18 no
 async-trait 0.1.92 no
-atoi 3.1.0 no
+atoi 3.1.1 no
 atoi_simd 0.18.1 no
 atty 0.2.14 no
 bit-set 0.8.0 no
@@ -39,14 +39,14 @@ codespan 0.13.1 no
 codespan-reporting 0.13.1 no
 comfy-table 8.0.0 no
 console 0.15.8 no
-core-foundation 0.10.0 no
+core-foundation 0.10.1 no
 cpufeatures 0.3.1 no
 cranelift-assembler-x64 0.139.0-rc.1 no
 cranelift-assembler-x64-meta 0.139.0-rc.1 no
 cranelift-bitset 0.139.0-rc.1 no
 cranelift-codegen-meta 0.139.0-rc.1 no
 cranelift-entity 0.139.0-rc.1 no
-crc 3.2.1 no
+crc 3.2.1 ok
 crc32fast 1.5.6 no
 criterion-plot 0.8.2 no
 crossbeam 0.8.4 no
@@ -59,6 +59,7 @@ crypto-common 0.1.7 no
 csv 1.4.0 no
 csv-core 0.1.13 no
 ctrlc 3.4.5 no
+darling_core 0.24.1 no
 datafusion-macros 55.2.0 no
 debugid 0.8.0 no
 derive_arbitrary 1.5.0 no
@@ -79,7 +80,7 @@ env_logger 0.11.11 no
 errno 0.3.15 no
 escape8259 0.5.2 no
 fern 0.7.1 no
-ff 0.13.0 no
+ff 0.13.1 no
 filetime 0.2.16 no
 flatbuffers 25.12.19 no
 framehop 0.13.2 no
@@ -91,7 +92,7 @@ futures-lite 1.13.0 no
 futures-macro 0.3.34 no
 futures-util 0.3.34 no
 fxhash 0.2.1 no
-generic-array 0.14.7 no
+generic-array 0.14.9 no
 getrandom 0.4.3 no
 globset 0.4.18 no
 goblin 0.10.5 no
@@ -125,7 +126,7 @@ lzma-rs 0.3.0 no
 macro-string 0.3.0 no
 matchers 0.2.0 no
 memfd 0.6.6 no
-memmap2 0.9.11 no
+memmap2 0.9.12 no
 miette-derive 7.2.0 no
 mime_guess 2.0.5 no
 miniz_oxide 0.9.1 no
@@ -168,8 +169,8 @@ pyo3 0.29.3 no
 pyo3-build-config 0.29.3 no
 pyo3-ffi 0.29.3 no
 pyo3-macros-backend 0.29.3 no
-quick-xml 0.32.0 no
-quinn-udp 0.5.9 no
+quick-xml 0.42.0 no
+quinn-udp 0.5.16 no
 quote 1.0.47 no
 rand 0.10.4 no
 rand_chacha 0.9.0 no
@@ -181,8 +182,8 @@ rayon 1.12.0 no
 rayon-core 1.13.0 no
 recursive-proc-macro-impl 0.1.1 no
 redox_syscall 0.5.18 no
-ref-cast 1.0.23 no
-ref-cast-impl 1.0.23 no
+ref-cast 1.0.27 no
+ref-cast-impl 1.0.27 no
 regex 1.13.2 no
 region 3.0.2 no
 ropey 1.6.1 no
@@ -194,10 +195,11 @@ rustls-webpki 0.103.17 no
 scroll_derive 0.13.1 no
 secrecy 0.8.0 no
 security-framework 2.10.0 no
-security-framework-sys 2.10.0 no
+security-framework-sys 2.17.0 no
 serde 1.0.229 no
 serde-value 0.7.0 no
 serde_derive 1.0.229 no
+serde_with 3.24.0 no
 sharded-slab 0.1.4 no
 signal-hook 0.4.6 no
 signal-hook-registry 1.4.8 no
@@ -213,7 +215,7 @@ strum_macros 0.28.0 no
 supports-color 3.0.0 no
 syn 3.0.10 no
 synstructure 0.14.0 no
-system-configuration 0.6.1 no
+system-configuration 0.7.0 no
 system-configuration-sys 0.6.0 no
 term_size 0.3.2 no
 terminal_size 0.4.4 no
@@ -222,8 +224,8 @@ test-log-macros 0.2.18 no
 thiserror 2.0.21 no
 thiserror-impl 2.0.21 no
 thread_local 1.1.4 no
-time 0.3.37 no
-time-macros 0.2.19 no
+time 0.3.55 no
+time-macros 0.2.32 no
 tint 1.0.1 no
 tinystr 0.8.5 no
 tokio 1.54.1 no
@@ -261,8 +263,8 @@ windows 0.52.0 no
 windows-implement 0.60.2 no
 windows-interface 0.59.3 no
 windows-result 0.4.1 no
-windows-strings 0.5.1 no
-windows-sys 0.101.0 no
+windows-strings 0.5.1 ok
+windows-sys 0.101.0 ok
 wstd-macro 0.6.6 no
 wyz 0.5.1 no
 yaml-rust 0.4.5 no
