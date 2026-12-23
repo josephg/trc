@@ -1,0 +1,486 @@
+rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 6210cad8ab6908cc
+? aarch64-apple-darwin x86_64-unknown-linux-gnu
+= alloc/src/boxed.rs
+2058 0 0 #[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } 
+2414-2416
+2418-2421
+2424-2428
+2430-2433
+2436-2440
+= backtrace/src/symbolize/mod.rs
+444 8 51 not(backtrace_in_libstd
+= backtrace/src/windows_sys.rs
+668-668
+= core/src/clone.rs
+443 13 16     f32 f64     
+458 41 7 ?
+468 39 7 ?
+731 8 16     f32 f64     
+751 18 7 ?
+761 25 7 ?
+765 18 7 ?
+775 25 7 ?
+780 18 7 ?
+791 25 7 ?
+794 12 7 ?
+798 12 7 ?
+= core/src/cmp.rs
+253 31 34 ?Sized = Self>: 
+353 46 12
+395 35 7 ?
+1045 61 12
+1458 32 7 ?
+1459 29 12
+1607 31 7 ?
+1608 7 7 ?
+2185 70 16     f32 f64     
+2290 24 16     f32 f64     
+2447 18 24 ?Sized, B: ?
+2462 18 24 ?Sized, B: ?
+2505 18 7 ?
+2516 18 7 ?
+2522 18 24 ?Sized, B: ?
+2537 18 24 ?Sized, B: ?
+2580 18 7 ?
+2591 18 7 ?
+2595 18 24 ?Sized, B: ?
+2611 18 24 ?Sized, B: ?
+= core/src/cmp/clamp.rs
+102-103
+106-107
+= core/src/convert/mod.rs
+220 25 27 ?Sized>: 
+372 25 27 ?Sized>: 
+714 14 24 ?Sized, U: ?
+727 14 24 ?Sized, U: ?
+748 14 24 ?Sized, U: ?
+= core/src/convert/num.rs
+81-81
+84-84
+109-112
+222-223
+226-226
+229-229
+231-232
+234-235
+238-238
+241-241
+243-244
+248-257
+259-260
+295-308
+317-328
+= core/src/default.rs
+183-183
+186-186
+= core/src/fmt/float.rs
+247-254
+256-263
+265-272
+274-281
+283-289
+= core/src/fmt/mod.rs
+1053 17 12
+1187 19 12
+1263 17 12
+1322 18 12
+1377 20 12
+1432 20 12
+1491 19 12
+1542 20 12
+1593 20 12
+2871 16 7 ?
+2875 16 7 ?
+2995 8 7 ?
+3047 8 7 ?
+3054 8 7 ?
+3061 8 7 ?
+3070 8 7 ?
+3076 8 7 ?
+= core/src/hash/mod.rs
+185 16 20
+941 21 15 ?
+949 21 15 ?
+957 21 15 ?
+967 21 15 ?
+= core/src/hint.rs
+281 15 4 none
+285 15 4 none
+289 15 4 none
+290 15 4 none
+291 19 29 none = "aarch64", target_none
+296 19 4 none
+309 15 4 none
+310 15 4 none
+= core/src/intrinsics/bounds.rs
+11 18 12
+14 15 7 ?
+17 15 7 ?
+20 15 7 ?
+23 15 7 ?
+27 27 7 ?
+30 12 29 ?Sized + 'a, U: ?
+33 12 29 ?Sized + 'a, U: ?
+36 8 24 ?Sized, U: ?
+39 8 24 ?Sized, U: ?
+56-67
+95-106
+= core/src/intrinsics/mod.rs
+91-91
+1104-1113
+1128-1134
+1136-1145
+1160-1166
+1178-1178
+1186-1186
+1199-1199
+1207-1207
+1210-1219
+1243-1252
+1264-1264
+1272-1272
+1285-1285
+1293-1293
+1306-1306
+1314-1314
+1327-1327
+1335-1335
+1348-1348
+1356-1356
+1359-1371
+1388-1395
+1397-1412
+1445-1460
+1462-1472
+1489-1496
+1498-1508
+1525-1532
+1534-1544
+1561-1568
+1570-1581
+1603-1611
+1613-1623
+1640-1647
+2931 20 7 ?
+3231 58 7 ?
+3275-3298
+3352-3375
+3377-3400
+3452-3475
+3477-3500
+3554-3577
+3579-3601
+3651-3673
+3689-3698
+3723-3732
+= core/src/iter/traits/accum.rs
+208 21 16     f32 f64     
+= core/src/lib.rs
+255-258
+356-375
+377-378
+380-390
+392-394
+396-398
+403-403
+408-408
+413-413
++
++pub struct DynAny;
+= core/src/marker.rs
+97 8 7 ?
+99 8 7 ?
+105 22 7 ?
+158 17 9
+175 21 12
+235 20 27 ?Sized>: 
+272 12 7 ?
+476 8 20      f32, f64,      
+478 12 7 ?
+479 12 7 ?
+488 8 7 ?
+672 8 7 ?
+674 8 7 ?
+811 26 7 ?
+814 8 7 ?
+820 8 7 ?
+827 8 7 ?
+830 8 7 ?
+837 8 7 ?
+844 8 7 ?
+847 8 7 ?
+855 15 7 ?
+859 14 7 ?
+866 8 7 ?
+909 8 7 ?
+913 12 7 ?
+914 12 7 ?
+915 12 7 ?
+916 12 7 ?
+917 12 7 ?
+931 8 7 ?
+935 12 7 ?
+936 12 7 ?
+937 12 7 ?
+938 12 7 ?
+939 12 7 ?
+940 12 7 ?
+941 12 7 ?
+1042 12 7 ?
+1043 12 7 ?
+1049 12 7 ?
+1050 12 7 ?
+1063 26 12
+= core/src/mem/alignment.rs
+101 27 4 ?
+157 38 4 ?
+= core/src/mem/mod.rs
+195-227
+= core/src/mem/type_info.rs
+23 24 7 ?
+27 8 7 ?
+= core/src/num/float_parse.rs
+83-87
+89-93
+= core/src/num/imp/libm.rs
+15-16
+19-20
+23-24
+27-28
+31-32
+35-36
+39-40
+43-44
+47-48
+51-52
+55-56
+59-60
+64-65
+67-68
+71-72
+75-76
+148-167
+= core/src/ops/arith.rs
+113 64 16     f32 f64     
+225 64 16     f32 f64     
+359 64 16     f32 f64     
+524 18 16     f32 f64     
+648 18 16     f32 f64     
+728 38 16     f32 f64     
+799 71 16     f32 f64     
+870 71 16     f32 f64     
+932 71 16     f32 f64     
+993 71 16     f32 f64     
+1058 71 16     f32 f64     
+= core/src/ops/async_function.rs
+1 26 0  use crate::marker::Tuple;
+2 0 25 #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args: Tuple>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
+3 0 0 #[lang = "async_fn_mut"] pub trait AsyncFnMut<Args: Tuple>: AsyncFnOnce<Args> + FnMut<Args> {}
+4 0 63 #[lang = "async_fn"] pub trait AsyncFn<Args: Tuple>: AsyncFnMut<Args> + Fn<Args> {}
+5 0 3 impl<A: Tuple, F: ?Sized + FnOnce<A, Output: Future>> AsyncFnOnce<A> for F { type Output = <<F as FnOnce<A>>::Output as Future>::Output; }
+6 0 72 impl<A: Tuple, F: ?Sized + FnMut<A, Output: Future>> AsyncFnMut<A> for F {}
+7 0 54 impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
+8-15
+17-30
+32-35
+37-48
+50-53
+55-58
+60-62
+64-72
+74-82
+84-87
+89-95
+97-100
+102-110
+112-115
+117-123
+125-129
+131-155
+= core/src/ops/deref.rs
+139 23 12
+270 42 12
+297 28 12
+371 20 12
+398 26 12
+403 8 7 ?
+406 8 7 ?
+= core/src/ops/function.rs
+315 0 19 #[unstable(feature = ~~~~~~~~~~~, issue = ~~~~~~~~)]
+316 4 56 #[lang = ~~~~~~]
+317 4 52 pub struct Code;
+318-320
+= core/src/ops/unsize.rs
+36 27 7 ?
+42 20 36 ?Sized + Unsize<U>, U: ?
+48 20 36 ?Sized + Unsize<U>, U: ?
+51 12 36 ?Sized + Unsize<U>, U: ?
+54 12 36 ?Sized + Unsize<U>, U: ?
+58 20 36 ?Sized + Unsize<U>, U: ?
+61 12 36 ?Sized + Unsize<U>, U: ?
+65 8 36 ?Sized + Unsize<U>, U: ?
+68 8 36 ?Sized + Unsize<U>, U: ?
+72 8 36 ?Sized + Unsize<U>, U: ?
+128 12 36 ?Sized + Unsize<U>, U: ?
+131 12 36 ?Sized + Unsize<U>, U: ?
+134 8 36 ?Sized + Unsize<U>, U: ?
+137 8 36 ?Sized + Unsize<U>, U: ?
+= core/src/panic/unwind_safe.rs
+182 8 7 ?
+184 24 7 ?
+186 24 7 ?
+188 24 7 ?
+190 21 7 ?
+192 24 7 ?
+= core/src/pat.rs
+80 8 24 ?Sized, U: ?
+87 8 7 ?
+89 15 7 ?
+91 15 7 ?
+= core/src/prelude/mod.rs
++
++pub use self::rust_2024::*;
+= core/src/ptr/const_ptr.rs
+7 8 7 ?
+132 11 7 ?
+1596 8 7 ?
+1610 8 7 ?
+1618 8 7 ?
+1638 8 7 ?
+= core/src/ptr/metadata.rs
+59 19 12
+85 42 12
+100 25 7 ?
+116 31 7 ?
+129 35 7 ?
+159 28 7 ?
+164 0 19 struct VTable;
+165-170
+172 10 7 ?
+213 17 7 ?
+214 17 7 ?
+216 10 7 ?
+224 10 7 ?
+226 10 7 ?
+228 10 7 ?
+236 17 7 ?
+238 10 7 ?
+240 10 7 ?
+247 10 7 ?
+255 10 7 ?
+262 10 7 ?
+= core/src/ptr/mod.rs
+831 37 7 ?
+848 40 7 ?
+877 21 7 ?
+902 25 7 ?
+1125 25 7 ?
+1175 25 7 ?
+2510 13 7 ?
+2534 18 24 ?Sized, U: ?
+2617 15 7 ?
+= core/src/ptr/mut_ptr.rs
+8 8 7 ?
+115 11 7 ?
+2039 8 7 ?
+2053 8 7 ?
+2061 8 7 ?
+2081 8 7 ?
+= core/src/ptr/non_null.rs
+79 22 7 ?
+86 8 7 ?
+91 8 7 ?
+207 8 7 ?
+1621 8 7 ?
+1629 8 7 ?
+1633 15 7 ?
+1636 8 24 ?Sized, U: ?
+1639 8 24 ?Sized, U: ?
+1642 8 7 ?
+1649 8 7 ?
+1656 8 7 ?
+1659 8 7 ?
+1668 8 7 ?
+1677 8 7 ?
+1686 8 7 ?
+1695 14 7 ?
+1704 14 7 ?
+1716 14 7 ?
+= core/src/ptr/unique.rs
+35 21 7 ?
+50 22 7 ?
+57 22 7 ?
+79 8 7 ?
+158 8 7 ?
+166 8 7 ?
+170 15 7 ?
+173 8 24 ?Sized, U: ?
+176 8 24 ?Sized, U: ?
+179 8 7 ?
+186 8 7 ?
+194 14 7 ?
+206 14 7 ?
+= core/src/slice/ascii.rs
+6 21 4 none
+72 23 4 none
+73 23 4 none
+121 19 4 none
+122 19 4 none
+599 15 4 none
+600 15 4 none
+601 15 4 none
+701 17 4 none
+704 17 4 none
+735 17 4 none
+740 17 4 none
+743 17 4 none
+788 15 4 none
+789 15 4 none
+797 21 4 none
+799 21 4 none
+819 29 4 none
+821 29 4 none
+831 17 4 none
+= core/src/slice/mod.rs
+17-17
+4625-4681
+4683-4686
+4688-4716
+4718-4721
+= core/src/str/pattern.rs
+1001 31 4 none
+1002 31 4 none
+1003 31 4 none
+1889 15 4 none
+1890 15 4 none
+1891 15 4 none
+2023 15 4 none
+2024 15 4 none
+2025 15 4 none
+= core/src/sync/sync_view.rs
+259-264
+266-266
+268-271
+274-282
+284-287
+290-298
+= std/src/lib.rs
+619-622
+657-663
+665-667
+669-670
+672-674
+701-710
+712-728
+801-801
+806-806
+811-811
+= std/src/os/fortanix_sgx/mod.rs
+40-40
+= std/src/sys/cmath.rs
+34-51
+? x86_64-unknown-linux-gnu
+= core/src/ffi/va_list.rs
+461-463
+= std/src/sys/args/unix.rs
+117-135
