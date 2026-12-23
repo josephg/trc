@@ -79,13 +79,13 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     (names, exit)
 }
 /// Code that a program has if it can panic, and the table behind it. See `Table`.
-pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32 }
+pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32, /** See `G::hook`. */ pub hook: u32 }
 impl Panics {
     pub fn new<C: Gen>(g: &G, cgs: &[C], o: &Order, names: &mut Vec<&str>) -> Option<Panics> {
         if o.report == NONE { return None; }
         let t = crate::places::Table::new(g, cgs, &o.all)?;
         let mut import = |n| names.iter().position(|x| *x == n).unwrap_or_else(|| { names.push(n); names.len() - 1 });
-        Some(Panics { t, write: import("write"), abort: import("abort"), report: o.report })
+        Some(Panics { t, write: import("write"), abort: import("abort"), report: o.report, hook: o.hook })
     }
     /// How much room it needs with `code` bytes of code.
     pub fn size(&self, code: usize) -> usize { (code + self.t.b.len()).next_multiple_of(16) }
@@ -160,7 +160,7 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 }
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
-pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool }
+pub struct Order { /** Objects that stand for code, and it: those of the program, and those of the image that something refers to. */ pub fnobjs: Vec<(u32, u32)>, pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext, /** `routines::REPORT`, if anything panics. */ pub report: u32, pub hook: u32, /** Has the program tables for the unwinder? Only if there is anything to do when something panics. */ pub unw: bool, /** Does it call `unwind_::attempt`? */ pub tries: bool }
 /// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
 struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
@@ -179,7 +179,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     let (lit, base) = (*g.nstr1 as usize, g.base.objs as usize);
     let fnobjs = g.fnobjs.lock().unwrap().0.clone();
     let own = fnobjs.len();
-    let mut w = Walk { g, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, unw: false, tries: false } };
+    let mut w = Walk { g, insts, miss, base, n: 0, code: fnobjs.iter().copied().collect(), seen: vec![false; g.objs.len()], o: Order { fnobjs, all: batches.to_vec(), lits: vec![], ipos: vec![u32::MAX; g.insts.len()], ext: Ext::new(g), report: NONE, hook: NONE, unw: false, tries: false } };
     let mut lates = g.lates.lock().unwrap().clone();
     lates.sort_unstable();
     for f in lates { w.add(RINST | fnpos[f as usize].1); }
@@ -197,7 +197,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
             if r.target >> 30 == 1 { let o = (r.target & 0x3fff_ffff) as usize; if (o >= lit || o < base) && !w.seen[o] { reach(g, o, lit, &mut w.seen, &mut w.o.lits); w.found(); } }
             else if r.target >> 30 != 2 { w.add(r.target); }
             else if !w.o.tries && r.target == RPANIC | 2 && g.unwinds { w.o.tries = true; w.o.unw |= g.unwind; }
-            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); } }
+            else if w.o.report == NONE { let r = g.report.load(Relaxed); if r != NONE { w.o.report = RINST | r; w.add(RINST | r); let h = g.hook.load(Relaxed); if h != NONE { w.o.hook = RINST | h; w.add(RINST | h); } } }
         }
         if w.o.unw && !uws { uws = true; for x in &g.uws { w.add(RINST | x.load(Relaxed)); } }
     }

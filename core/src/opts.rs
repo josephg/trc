@@ -127,7 +127,7 @@ pub fn parse(args: &[String]) -> Opts {
         if a.starts_with("--") {
             let (n, v) = a.split_once('=').map_or((a, None), |(n, v)| (n, Some(v)));
             match n {
-                "--time" | "--map" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
+                "--time" | "--map" | "--routines" | "--reproducible" | "--no-panic-messages" | "--no-precompiled" | "--library" | "--core" | "--no-core" | "--verbose" | "--version" | "--help" | "--test" => l.push((n, "")),
                 "--target" | "--cfg" | "--check-cfg" | "--dep-info" | "--reps" | "--crate-type" | "--crate-name" | "--extern" | "--edition" | "--emit" | "--out-dir" | "--codegen" | "--print" | "--error-format" | "--json" | "--cap-lints" | "--color" | "--diagnostic-width" | "--remap-path-prefix" | "--remap-path-scope" | "--image"
                     | "--warn" | "--allow" | "--deny" | "--forbid" | "--force-warn" => l.push((if n == "--codegen" { "-C" } else { n }, v.unwrap_or_else(value))),
                 _ => bad(format!("unknown option `{a}`\n{USAGE}")),
@@ -190,6 +190,7 @@ pub fn parse(args: &[String]) -> Opts {
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
     match codegen("panic").as_str() { "" | "abort" | "immediate-abort" => {} "unwind" if target.unwinds() => {} "unwind" => bad("unsupported: `-C panic=unwind` for this target".into()), v => bad(format!("`-C panic={v}`: abort, unwind or immediate-abort")) }
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
+    crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
     let mut o = Opts {
         pre: !has("--no-precompiled") && (libopt || opt.on & !crate::opt::WRAP == crate::opt::Opt::level(true).on), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind: codegen("panic") == "unwind", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),

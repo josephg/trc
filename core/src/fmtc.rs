@@ -353,11 +353,13 @@ impl Fx<'_> {
         // The name of a variant without fields goes to where one call prints it.
         let (short, plain) = (self.label(), list.iter().filter(|x| x.4 == 0).count() > 1);
         let (p, n) = if plain { (self.newlocal(t::USIZE, 0), self.newlocal(t::USIZE, 0)) } else { (0, 0) };
+        // The real core takes the names of the fields one by one, or a list of them.
+        let real = g.core.0 != 0 && self.panic_fn("panic_fmt").is_some();
         for (i, &(v, name, kind, f0, nf)) in list.iter().enumerate() {
             let next = self.label();
             if i + 1 < list.len() { let c = self.has(ty, a.0, a.1, v); self.br(false, c, next); }
             let mut text = g.name(name).as_bytes().to_vec();
-            if kind == 0 { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
+            if kind == 0 && !real { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
             let len = self.imm(text.len() as i64);
             let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
             if nf == 0 && plain { self.set(p, o); self.set(n, len); self.jmp(short); self.bind(next); continue; }
@@ -371,11 +373,23 @@ impl Fx<'_> {
             let base = self.args.len();
             self.push_arg(f);
             self.push_arg(E::new(t::STR | REF << 24, F(o, len)));
-            let name = if nf == 0 { "write_str".to_string() } else { format!("debug_struct_field{}_finish", if nf > 5 { "s".to_string() } else { nf.to_string() }) };
+            let name = if nf == 0 { "write_str".to_string() } else { format!("debug_{}_field{}_finish", if kind != 0 && real { "tuple" } else { "struct" }, if nf > 5 { "s".to_string() } else { nf.to_string() }) };
             let d = self.core_def(ft, if nf == 0 { "debug_struct_field1_finish" } else { &name });
-            let dynd = g.tylist[(g.fns[d].params + 2) as usize];
+            // The list of values, or the last of them.
+            let dynd = g.tylist[(g.fns[d].params + g.fns[d].nparams - 1) as usize];
             let (dynt, arr) = if nf > 5 { let Tk::Slice(e) = g.tys[g.deref(dynd).1 as usize] else { unreachable!() }; (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, nf)))) } else { (g.deref(dynd).1, ND) };
+            let named = kind == 0 && real;
+            let mut names = vec![];
+            if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false })), n)); } }
+            if named && nf > 5 {
+                let st = t::STR | REF << 24;
+                let l = self.memlocal(g.intern(Tk::Array(st, nf)));
+                for (i, x) in names.iter().enumerate() { let F(p, n) = *x else { unreachable!() }; let off = l.off + i as u32 * 2 * g.pw; self.store(t::USIZE, l.p, off, p); self.store(t::USIZE, l.p, off + g.pw, n); }
+                let n = self.imm(nf as i64);
+                self.push_arg(E::new(g.tylist[(g.fns[d].params + 2) as usize], F(l.p, n)));
+            }
             for (i, &(r, t)) in vals.iter().enumerate() {
+                if named && nf <= 5 { self.push_arg(E::new(t::STR | REF << 24, names[i])); }
                 let l = self.tuple(&[t, dynt]);
                 let m = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
                 if nf > 5 { let off = arr.off + i as u32 * 2 * g.pw; self.store(t::USIZE, arr.p, off, r); self.store(t::USIZE, arr.p, off + g.pw, m); } else { self.push_arg(E::new(dynd, F(r, m))); }
@@ -397,11 +411,22 @@ impl Fx<'_> {
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
     /// The body of the fn that calls `main` if that has a result: `ExitCode::end(main())`.
-    pub(super) fn start(&mut self) {
+    pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
+        // The real std does more around it: `lang_start(main, argc, argv, 0)`.
+        if let Some(l) = g.real_std("rt", "lang_start", 1) {
+            let ty = self.mkfndef(f as u32, g.intern_tuple(&[]));
+            let e = self.reify(E::new(ty, V::Unit));
+            self.push_arg(e);
+            for a in args { let a = self.pre(*a); self.push_arg(a); }
+            let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
+            let gv = self.fresh_on(g.fns[f].ret, 1);
+            let e = self.call_end(di(l), base, ND, gv, NONE);
+            return self.ret_(e);
+        }
         let e = self.call_end(f, base, ND, 0, NONE);
         let gv = self.fresh_on(e.ty(), 1);
         if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
@@ -441,6 +466,26 @@ impl Fx<'_> {
         self.ret_(Self::unit());
     }
     /// The fn `name` of core's type `ty`.
-    fn core_def(&mut self, ty: Ty, name: &str) -> usize { let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
-    fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }
+    pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> usize {
+        // The real core has it as a fn of its own.
+        if name == "panic_fmt" { if let Some(f) = self.panic_fn(name) { return f; } }
+        let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
+    /// The fn `core::panicking::NAME`, which only the real core has.
+    fn panic_fn(&self, name: &str) -> Option<usize> {
+        let g = self.g;
+        let m = g.lookup(g.core.0, g.syms.find("panicking")?, 0);
+        if dk(m) != d::MOD { return None; }
+        let f = g.lookup(di(m) as u32, g.syms.find(name)?, 1);
+        (dk(f) == d::FN).then(|| di(f))
+    }
+    /// The call of an intrinsic that we do not have: in the real core that is an error only for a program that comes there.
+    #[cold]
+    pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
+        let text = format!("unsupported: intrinsic `{}`", self.g.name(fun.name));
+        if !crate::inside() || !self.g.in_core(self.module) { self.err(text); }
+        self.args.truncate(base);
+        if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
+        E::new(ret, self.poison(ret))
+    }
+    pub(super) fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }
 }

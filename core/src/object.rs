@@ -362,8 +362,16 @@ impl G {
     }
     /// What `FNADDR` with a kind that is not 0 is the address of: 1: the vtable of a type for an object, 2: its name.
     pub fn data_of(&self, kind: u32, t: Ty, depth: u32) -> u32 { if kind == 1 { let (t, o) = self.pair(t); self.vtable(t, o, depth) } else { self.name_obj(t).0 } }
+    /// What `t: Unsize<u>` is about: of structs, their last fields.
+    #[cold]
+    pub fn unsized_end(&self, mut t: Ty, mut u: Ty) -> (Ty, Ty) {
+        while mods(t) | mods(u) == 0 { let (Tk::App(d, a, _), Tk::App(x, b, _)) = (self.tys[t as usize], self.tys[u as usize]) else { break }; if d != x { break; } let i = self.adts[d as usize].tail - t::PARAM0; (t, u) = (self.tylist[(a + i) as usize], self.tylist[(b + i) as usize]); }
+        (t, u)
+    }
     /// The object with the vtable of `t` for the `dyn` type `o`.
     pub fn vtable(&self, t: Ty, o: Ty, depth: u32) -> u32 {
+        let (t, o) = self.unsized_end(t, o);
+        if !self.is_dyn(o) { return self.vtable_for(t, None, depth); }
         let Some(b) = self.dyn_ref(o, o) else { return self.vtable_for(t, None, depth) };
         self.vtable_for(t, Some(b), depth)
     }
@@ -581,6 +589,48 @@ impl Fx<'_> {
         let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
         Some(E::new(w, F(p, v)))
     }
+    /// What `a: Unsize` says of its types where not all are known: an array becomes a slice of the same elements, and only the end of a struct changes. Is it settled?
+    #[cold]
+    #[inline(never)]
+    pub(super) fn known_unsize(&mut self, a: Ty) -> bool {
+        let (f, w) = self.pair(a);
+        let (f, w) = (self.sh(f), self.sh(w));
+        if mods(f) | mods(w) != 0 || self.is_var(f) || self.is_var(w) { return false; }
+        match (self.lk(f), self.lk(w)) {
+            (Lt::Array(x, _), Lt::Slice(y)) => self.unify(x, y),
+            (Lt::App(d, s, n), Lt::App(e, z, _)) if d == e => {
+                let i = self.g.adts[d as usize].tail.wrapping_sub(t::PARAM0);
+                if i >= n || self.g.adts[d as usize].kind == 3 { return false; }
+                for j in 0..n { if j != i { let (x, y) = (self.telem(f, s, j), self.telem(w, z, j)); if !self.unify(x, y) { return false; } } }
+                let l = [self.telem(f, s, i), self.telem(w, z, i)];
+                let l = self.tuple(&l); self.known_unsize(l)
+            }
+            _ => false,
+        }
+    }
+    /// Is there a bound `f: Unsize<o>`?
+    #[inline]
+    pub(super) fn by_unsize(&self, f: Ty, o: Ty) -> bool { let tr = self.g.lang[La::UNSIZE as usize]; self.env.iter().any(|b| b.tr == tr && self.g.tuple_of(b.args) == [f, o]) }
+    /// The pointer `e` to `f` as one of type `w`, to `o`: by a bound, so that only an instance knows the metadata.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn to_param(&mut self, e: E, w: Ty, o: Ty, f: Ty) -> Option<E> {
+        if self.may_open(f) && !self.g.asks_size(f, &self.env) { self.err("unsupported: a coercion by a bound from a type that may have no size"); }
+        // Such instances have a second body.
+        if !self.is_open_ptr(w) { return Some(e.typed(w)); }
+        let p = self.s(e);
+        let l = self.tuple(&[f, o]);
+        let k = self.raw(op::SIZEOF, 0, l, intr::ULEN as u32, 0);
+        let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
+        self.set(r, k);
+        let z = self.imm(-1);
+        let c = self.bin(op::EQ, t::USIZE, k, z);
+        self.br(false, c, end);
+        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l);
+        self.set(r, v);
+        self.bind(end);
+        Some(self.pack(E::new(w, F(p, mk(LOC, r)))))
+    }
     /// The raw pointer `e` as another one, neither of which is thin: coerced if possible, else both must have the same metadata. `check_ptr_ptr_cast` in rustc.
     #[cold]
     #[inline(never)]
@@ -704,6 +754,7 @@ impl Fx<'_> {
         if mods(w) != 0 && mods(f) != 0 {
             let (w, f) = (self.der(w).1, self.der(f).1);
             let (w, f) = (self.sh(w), self.sh(f));
+            if self.by_unsize(f, w) { return true; }
             if self.dynamic(w) { return w != f && !self.is_var(f) && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _), Lt::Dyn(y, _)) if x == y); }
             return mods(w) == 0 && mods(f) == 0 && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..))) || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y && self.g.adts[x as usize].tail != t::UNIT) && self.shrinks(w, f));
         }
@@ -830,8 +881,11 @@ impl Fx<'_> {
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        // What `const_eval_select` calls tells of the caller of that.
+        self.b.track = g.loud && g.fns[g.tracked(t) as usize].track;
         let me = if once { t } else { g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF }) };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
+        self.unsz = once && g.no_size(t);
         let pls = self.params(&[me, a], ret, false);
         let base = self.args.len();
         let e = E::new(me, pls[0]);
@@ -847,6 +901,7 @@ impl Fx<'_> {
         let d = self.rdst;
         if once { if let L(p, _) | M(p, _) = at.v() { self.owe_callee(t, p); } }
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if self.b.track { let i = self.last_call; self.tell_at(i, pn::CALL); }
         if once { if let L(p, _) | M(p, _) = at.v() { self.drop_callee(t, p); } }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
@@ -969,6 +1024,8 @@ impl Fx<'_> {
     fn drop_body(&mut self, t: Ty, p: Ref, m: Ref) {
         let g = self.g;
         let whole = |s: &mut Self, t: Ty, p: Ref| if s.nd(t) { s.b.ncalls += 1; s.b.ndrops += 1; s.u(p); let r = s.raw(op::DROP, 0, t, p, NONE); s.last_call = r; s.last_side = s.pos(); };
+        // A slice of a type that needs none may be longer than one can count to.
+        if !g.is_dyn(t) && !g.needs_drop(t) { return; }
         if !g.no_size(t) { return whole(self, t, p); }
         if g.is_dyn(t) {
             let (f, end) = (self.load(t::USIZE, m, 0), self.label());

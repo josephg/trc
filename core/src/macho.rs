@@ -151,7 +151,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             for i in (0..30).step_by(2) { w.push(0xa90003e0 | i << 15 | (i + 1) << 10 | i); }
             w.extend([0xa90f7ffe, 0x910003e0, 0xaa1e03e1, 0x910443e2]);
             let d = (table - at - w.len() * 4) as u32; w.push(0x10000003 | (d & 3) << 29 | (d >> 2) << 5);
-            let pc = at + w.len() * 4; w.extend([adr(pc, write, 4), 0xf9400084 | ((write as u32 & 4095) / 8) << 10, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
+            let pc = at + w.len() * 4; let hook = p.hook != NONE; let to = if hook { code(p.hook) as u64 } else { write };
+            w.extend([adr(pc, to, 4), if hook { 0x91000084 | (to as u32 & 4095) << 10 } else { 0xf9400084 | ((to as u32 & 4095) / 8) << 10 }, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks + 2 * hook as u32) << 10]);
             let bl = |w: &mut Vec<u32>, to: usize| { let d = to as i64 - (at + w.len() * 4) as i64; w.push(0x94000000 | (d / 4) as u32 & 0x3ffffff); };
             bl(&mut w, code(p.report));
             if asks == 0 && uw.is_some() {
