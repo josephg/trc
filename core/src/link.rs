@@ -319,6 +319,6 @@ pub fn place(g: &G, o: Order, fnobjs: &[(u32, u32)], fnpos: &VArr<(u32, u32)>, s
     for &i in &lits { let o = ob(i); if oaddr[i] == 0 && (o.align != 1 || !o.relocs.is_empty() || o.var) { if o.var && zero(o) { zeros.push(i); continue; } dat = a(dat, o.align.max(8) as usize); oaddr[i] = dat as u64; dat += o.bytes.len(); } }
     let dend = a(dat, s.page);
     let mut vend = dend;
-    for &i in &zeros { vend = a(vend, 16); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
+    for &i in &zeros { vend = a(vend, ob(i).align.max(16) as usize); oaddr[i] = vend as u64; vend += ob(i).bytes.len(); }
     Place { bases, ipos, extra, cstart, at, text, dat, dend, vend: a(vend, s.page), oaddr, batches }
 }
