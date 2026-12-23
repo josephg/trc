@@ -82,6 +82,7 @@ pub const HELD: u8 = 4; // was read, then used after a store or call
 pub const PAIR: u8 = 2; // the following local must be adjacent in memory
 pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the constant has its value
 pub const DFLAG: u8 = 8; // drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1
+pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]
 pub struct Local { pub ty: u32, pub start: u32, pub end: u32, pub weight: u32, pub call_s: u32, pub call_e: u32, pub last_mod: u32, pub loopid: u32, pub depth: u8, pub flags: u8 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
@@ -146,6 +147,8 @@ fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
+    /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on.
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {

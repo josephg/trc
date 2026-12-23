@@ -1,15 +1,15 @@
 #!/bin/bash
 # check.sh [--pgo] [--leaf] : builds (with --pgo the profile-guided binary of tools/pgo.sh), then: differential tests for this host's
 # target and for wasm32-wasip1, programs that must be rejected, the tests of tests/spec_*, large outputs, the same output for every thread count and for every cut of the source, also into files, and one hash per target over
-# all outputs. --leaf: the same on the Linux machine at the same time, with the working tree as it is, and the hashes of both hosts must agree.
+# all outputs. --leaf: the same on the Linux machine (tools/host.sh) at the same time, with the working tree as it is, and the hashes of both hosts must agree.
 # Nothing runs for FreeBSD here, only its hashes are compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
 unset REMOTE; cd "$(dirname "$0")/.."; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
 for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
 if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
-  ( ssh leaf "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests leaf:src/derust/$dir/ && ssh leaf "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
-cd ~/src/derust; r=$PWD; exec 9>> target/build.lock; flock 9; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
-export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=8; taskset -c 8-15,24-31 timeout 600 tools/check.sh "$@"
+  ( . tools/host.sh; put_locks; ssh $host "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests $host:src/derust/$dir/ && ssh $host "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
+cd ~/src/derust; r=$PWD; cd $1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
+export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=12; "$r/busy" timeout 1500 tools/check.sh "$@"
 R
   ) > $T/leaf 2>&1; echo "exit $?" >> $T/leaf & fi
 M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/null && pwd); export ORACLE=${ORACLE:-${M:-$PWD}/target/oracle}
@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2257 "${bad[@]}"; need tests 754 "${here[@]}"; need wasm 740 "${wasm[@]}"; need cuts 591 "${cuts[@]}"
+need rejects 2299 "${bad[@]}"; need tests 761 "${here[@]}"; need wasm 747 "${wasm[@]}"; need cuts 595 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad

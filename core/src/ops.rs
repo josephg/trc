@@ -192,6 +192,8 @@ impl<'g> Fx<'g> {
         let x = self.ptr_to(i, MUTREF);
         let e = self.rv(E::new(x, L(p, off)));
         if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
+        // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
+        if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
         let r = self.deref(e);
         if let (true, L(q, o)) = (self.dr, r.v()) { self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)); }
         r
@@ -210,7 +212,7 @@ impl<'g> Fx<'g> {
             if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.
-            let Some(y) = next else { self.b.insts.truncate(n as usize); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
+            let Some(y) = next else { self.b.cut(n); self.b.extra.truncate(x); self.last_call = self.last_call.min(n); self.last_side = self.last_side.min(n); return None };
             e = y;
             self.learn(e.ty());
             if self.same(e.ty(), to) != 0 && self.unify(e.ty(), to) { break; }

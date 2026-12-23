@@ -177,6 +177,9 @@ def dynprog(r):
             main.append(f'{{ let mut s = V {{ d: D(20), w: W {{ a: 1, b: 2, t: {e} }} }}; w{i}(&mut s); }}')
             if X()<.5: main.append(f"{{ let mut s = ManuallyDrop::new({e}); let x: &mut (dyn {d} + Send) = &mut *s; unsafe {{ std::ptr::drop_in_place(x); }} }}")
             if X()<.5: main.append(f"{{ let mut s = ManuallyDrop::new(V {{ d: D(21), w: W {{ a: 1, b: 2, t: {e} }} }}); let x: &mut V<dyn {d}> = &mut *s; unsafe {{ std::ptr::drop_in_place(x); }} }}")
+            # Closures that capture a boxed object, a box of one, and the last field of a struct in a box.
+            main.append(f"{{ let mut b: Box<dyn {d}> = Box::new({e}); {{ let c = || size_of_val(&*b); show(c()); }} {{ let mut c = || t{i}(&mut *b); c(); }} let mut b = Box::new(b); (|| {{ let c = || size_of_val(&**b); show(c()); }})(); (|| g{i}(&mut **b))(); let c = move || {{ let mut b = b; g{i}(&mut **b); }}; show(size_of_val(&c)); c(); }}")
+            main.append(f"{{ let mut o: Box<V<dyn {d}>> = Box::new(V {{ d: D(22), w: W {{ a: 1, b: 2, t: {e} }} }}); (|| w{i}(&mut o))(); {{ let mut c = || g{i}(&mut o.w.t); c(); }} let c = || o.w.b as usize + size_of_val(&o.w.t); show(c()); }}")
     r.shuffle(main)
     return '\n'.join(out)+'\nfn main() {\n'+'\n'.join(main)+'\n}\n'
 def run(cmd, t):
