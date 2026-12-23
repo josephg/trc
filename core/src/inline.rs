@@ -57,10 +57,6 @@ pub fn each_ref(ins: &mut Inst, extra: &mut [u32], mut f: impl FnMut(&mut Ref)) 
     } }
 }
 
-/// Adds to a list that has room for it.
-#[inline(always)]
-fn push<T>(v: &mut Vec<T>, x: T) { let n = v.len(); assert!(n < v.capacity()); unsafe { v.as_mut_ptr().add(n).write(x); v.set_len(n + 1); } }
-
 /// `z` bytes at `a` + `o` are the value `v` of type `ty`; versions of `a` and `v`.
 #[derive(Clone, Copy)]
 struct Cell { a: Ref, o: u32, z: u32, ty: Ty, v: Ref, va: u32, vv: u32 }
@@ -77,7 +73,7 @@ enum Arg { Val(Ref, u32), Mem((Ref, u32), u32, Ty) }
 struct Ret { sret: (Ref, u32), gret: bool, l: (u32, u32), end: u32, single: bool }
 
 #[derive(Default)]
-struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, rank: (u32, u32), out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
+struct State { snaps: Vec<(u32, Ref)>, /** What is in memory, of this block: see `cell`. */ cells: Vec<Cell>, /** It has calls with `SIMDC`, see `merge`. */ vecs: bool, ins: Vec<Inst>, /** `at` has places of what went before a loop, out of order. */ moved: bool, extra: Vec<u32>, locals: Vec<Loc>, bigs: Vec<i64>, gcalls: Vec<(u32, u32, u32)>, refs: Vec<u32>, map: Vec<(Ref, u32)>, subs: Vec<Sub>, stack: Vec<(u32, Ty)>, /** Per loop around here with a test that comes at its end: where that is in `old`, and the label of the body. `ends`: where loops end. */ tops: Vec<(u32, u32, u32)>, ends: Vec<u32>, args: Vec<Arg>, dead: bool, took: u32, calls: u32, /** What callees brought to it. */ frame: u32, out: Body, to: Vec<u32>, /// Of an instruction of the result: calls before it << 8 | loops around it.
     deep: Vec<u32>, open: Vec<u32>, /** See `home`: a local of the body that is copied, and what it is here. */ homes: Vec<(u32, u32)>,
     // See `split` and `values`.
     acc: Vec<Acc>, cops: Vec<Cop>, /** What is written, in order: a local, and if that is in memory where in it and as what type, or `NONE`: anywhere. */ sets: Vec<(u32, u32, Ty)>, lsets: Vec<(u32, u32)>, pos: Vec<u32>, parts: Vec<Part>, first: Vec<u32>, /** When a local got a part last, or stayed whole. */ when: Vec<u32>, split: bool,
@@ -1456,8 +1452,13 @@ impl Inl {
         // Backwards: what nobody needs goes, and with it what only that needed.
         for k in (0..n).rev() {
             let mut i = s.ins[k];
-            if s.jump && matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); i = s.ins[k]; }
-            let gone = match i.op { op::SET => s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0, op::LABEL => s.refs[i.a as usize] == 0, o => READS[o as usize] & 8 != 0 && s.to[k] == 0 };
+            // Most only compute.
+            let gone = if READS[i.op as usize] & 8 != 0 { s.to[k] == 0 } else { match i.op {
+                op::SET => s.locals[i.a as usize].reads == 0 && s.locals[i.a as usize].flags & MEM == 0,
+                op::LABEL => s.refs[i.a as usize] == 0,
+                op::BRT | op::BRF => { if s.jump && rk(i.a) == TMP && (op::LT..=op::GE).contains(&s.ins[ri(i.a)].op) && rk(s.ins[ri(i.a)].b) == IMM { s.range(g, k); } continue; }
+                _ => continue,
+            } };
             if gone {
                 let (to, locals) = (&mut s.to, &mut s.locals);
                 each_ref(&mut i, &mut s.extra, |r| match rk(*r) { TMP => to[ri(*r)] -= 1, LOC => locals[ri(*r)].reads -= 1, _ => {} });
@@ -1465,6 +1466,7 @@ impl Inl {
             }
         }
         let o = &mut s.out;
+        let mut insts = std::mem::take(&mut o.insts); if insts.len() < n { insts.resize(n, Inst { op: op::NOP, uses: 0, x: 0, ty: 0, a: 0, b: 0 }); }
         o.clear();
         (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS | crate::pre::CHECKED));
         o.ltres.clear(); o.unsorted = true; o.info = 0; o.frame = 0;
@@ -1482,16 +1484,16 @@ impl Inl {
             }
             (locals[l].reads & !NUM) as usize
         }
-        macro_rules! loc { ($l:expr) => { { let l = $l as usize; let r = s.locals[l].reads; if r & NUM != 0 { (r & !NUM) as usize } else { number(o, &mut s.locals, l) } } } }
-        macro_rules! lab { ($l:expr) => { { let l = $l as usize; if s.refs[l] & NUM == 0 { s.refs[l] = NUM | o.labels.len() as u32; o.labels.push(Lab { refs: 0, alias: 0 }); } s.refs[l] & !NUM } } }
+        if s.deep.len() < n { s.deep.resize(n, 0); }
+        let (ins, to, locals, refs, at, deep, stack, out) = (&s.ins[..n], &mut s.to[..n], &mut s.locals[..], &mut s.refs[..], &s.at[..], &mut s.deep[..n], &mut s.open, &mut insts[..n]);
+        macro_rules! loc { ($l:expr) => { { let l = $l as usize; let r = locals[l].reads; if r & NUM != 0 { (r & !NUM) as usize } else { number(o, locals, l) } } } }
+        macro_rules! lab { ($l:expr) => { { let l = $l as usize; if refs[l] & NUM == 0 { refs[l] = NUM | o.labels.len() as u32; o.labels.push(Lab { refs: 0, alias: 0 }); } refs[l] & !NUM } } }
         lab!(0);
         for &p in b.params { let n = loc!(p & 0x3fff_ffff); o.params.push(p & 0xc000_0000 | n as u32); let x = &mut o.locals[n]; x.start = 0; if x.flags & MEM != 0 { x.end = u32::MAX; } }
         o.sret = b.sret; if b.sret != NOREF { let n = loc!(ri(b.sret)); o.sret = mk(rk(b.sret), n as u32); o.locals[n].start = 0; }
         let sret = o.sret;
         let (mut block, mut call) = (0u32, 0u32);
-        s.deep.clear(); s.deep.reserve(n); o.insts.reserve(n);
-        let stack = &mut s.open;
-        let mut rets = 0;
+        let (mut rets, mut p) = (0, 0u32); // `p`: how many there are in `out`
         fn mention(o: &mut Body, stack: &[u32], l: usize, p: u32) {
             let (depth, nc) = (stack.len(), o.ncalls);
             let x = &mut o.locals[l];
@@ -1501,46 +1503,47 @@ impl Inl {
             if depth > 0 && o.loops[stack[depth - 1] as usize].start >= x.start { let mut d = 0; while o.loops[stack[d] as usize].start < x.start { d += 1; } x.loopid = stack[d]; }
         }
         let mut extra = std::mem::take(&mut o.extra);
-        let (mut does, mut ac) = (0, 0);
-        let out = |r: Ref| if rk(r) == ADDR { 0 } else if r == sret { PUTS } else { WRITES };
+        let (mut does, mut ac, mut cost) = (0, 0, 0);
+        let goes = |r: Ref| if rk(r) == ADDR { 0 } else if r == sret { PUTS } else { WRITES };
         for k in 0..n {
-            let mut i = s.ins[k];
-            let p = o.insts.len() as u32;
-            let uses = std::mem::replace(&mut s.to[k], p);
+            let mut i = ins[k];
+            let uses = std::mem::replace(&mut to[k], p);
             if i.op == MARK {
                 if i.a == 1 { o.loops.push(LoopRange { start: p, end: 0, calls: o.ncalls }); stack.push(o.loops.len() as u32 - 1); }
                 else if i.a == 2 { let l = stack.pop().unwrap() as usize; (o.loops[l].end, o.loops[l].calls) = (p, o.ncalls); }
-                if i.a != 0 { o.insts.push(Inst { a: 0, b: 0, ..i }); push(&mut s.deep, 0); }
+                if i.a != 0 { out[p as usize] = Inst { a: 0, b: 0, ..i }; deep[p as usize] = 0; p += 1; }
                 continue;
             }
             let last = p.wrapping_sub(1) as usize;
-            let to = &s.to;
             each_ref(&mut i, &mut extra, |r| match rk(*r) {
                 TMP => {
                     let t = to[ri(*r)] as usize; *r = mk(TMP, t as u32);
-                    if o.insts[t].x & CROSS == 0 && ((t as u32) < block || (t as u32) < call) {
+                    if out[t].x & CROSS == 0 && ((t as u32) < block || (t as u32) < call) {
                         let l = o.locals.len() as u32;
-                        let (d, y) = (s.deep[t] as u8, o.insts[t]);
+                        let (d, y) = (deep[t] as u8, out[t]);
                         let ty = if !matches!(y.op, op::EQ..=op::GE | op::PADD | op::ELEM | op::FIELD | op::ACADDR | op::FNADDR | op::RET2) && y.ty != NONE && mods(y.ty) == 0 && self.opt.has(crate::opt::FLOATS) && g.layout(y.ty).kind & FL != 0 { y.ty } else { NONE };
-                        o.locals.push(Local { ty, start: t as u32, end: 0, weight: 1 << (3 * d.min(5)), call_s: s.deep[t] >> 8, call_e: 0, last_mod: 0, loopid: 0, depth: d, flags: 0 });
+                        o.locals.push(Local { ty, start: t as u32, end: 0, weight: 1 << (3 * d.min(5)), call_s: deep[t] >> 8, call_e: 0, last_mod: 0, loopid: 0, depth: d, flags: 0 });
                         if l >= HINT as u32 { o.bigcross.push((t as u32, l)); }
-                        if y.x == FUSED { o.insts[t].x = 0; }
-                        o.insts[t].x = CROSS | l.min(HINT as u32) as u16;
+                        if y.x == FUSED { out[t].x = 0; }
+                        out[t].x = CROSS | l.min(HINT as u32) as u16;
                     }
-                    if o.insts[t].x & CROSS != 0 { let h = o.insts[t].x & HINT; let l = if h != HINT { h as usize } else { o.bigcross.iter().find(|c| c.0 == t as u32).unwrap().1 as usize }; mention(o, stack, l, p); }
+                    if out[t].x & CROSS != 0 { let h = out[t].x & HINT; let l = if h != HINT { h as usize } else { o.bigcross.iter().find(|c| c.0 == t as u32).unwrap().1 as usize }; mention(o, stack, l, p); }
                 }
                 LOC => { let l = loc!(ri(*r)); *r = mk(LOC, l as u32); mention(o, stack, l, p) }
                 ADDR => { let l = loc!(ri(*r)); *r = mk(ADDR, l as u32); let x = &mut o.locals[l]; x.flags |= MEM; x.end = u32::MAX; x.weight = 1; x.start = x.start.min(p); }
                 _ => {}
             });
+            i.uses = uses.min(255) as u8;
+            // Most only compute.
+            if READS[i.op as usize] & 8 != 0 { out[p as usize] = i; deep[p as usize] = o.ncalls << 8 | stack.len() as u32; p += 1; cost += 1; continue; }
             match i.op { op::SET => i.a = loc!(i.a) as u32, op::LABEL | op::JMP => i.a = lab!(i.a), op::BRT | op::BRF => i.b = lab!(i.b), _ => {} }
             // Hints are for values with one use.
-            if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && o.insts[last].uses == 1 && i.a < (HINT - HLOC) as u32 && o.insts[last].x == 0 && o.insts[last].op != op::RET2 { o.insts[last].x = HLOC + i.a as u16; }
-            if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) == last && o.insts[last].uses == 1 && o.insts[last].x == 0 && ((op::EQ..=op::GE).contains(&o.insts[last].op) || o.insts[last].op == op::ISVAR) { o.insts[last].x = FUSED; }
+            if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && out[last].uses == 1 && i.a < (HINT - HLOC) as u32 && out[last].x == 0 && out[last].op != op::RET2 { out[last].x = HLOC + i.a as u16; }
+            if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) == last && out[last].uses == 1 && out[last].x == 0 && ((op::EQ..=op::GE).contains(&out[last].op) || out[last].op == op::ISVAR) { out[last].x = FUSED; }
             let mut ncall = o.ncalls;
             match i.op {
-                op::STORE | op::SETVAR => { does |= out(i.a); if rk(i.a) == ADDR { o.locals[ri(i.a)].flags &= !READ; } }
-                op::COPY | op::FILL => { let d = extra[i.a as usize]; does |= out(d); if rk(d) == ADDR { o.locals[ri(d)].flags &= !READ; } }
+                op::STORE | op::SETVAR => { does |= goes(i.a); if rk(i.a) == ADDR { o.locals[ri(i.a)].flags &= !READ; } }
+                op::COPY | op::FILL => { let d = extra[i.a as usize]; does |= goes(d); if rk(d) == ADDR { o.locals[ri(d)].flags &= !READ; } }
                 op::ALOAD..=op::AMIN | op::ACAS | op::FENCE => does |= WRITES,
                 op::SET => { mention(o, stack, i.a as usize, p); o.locals[i.a as usize].last_mod = p + 1; }
                 op::LABEL => block = p + 1,
@@ -1549,24 +1552,23 @@ impl Inl {
                 op::RET | op::RETG => { if i.op == op::RETG { does |= PUTS; } rets += 1; if rets == 1 { o.info = p; } }
                 op::CALL | op::CALLG => {
                     let c = extra[i.b as usize] & NARGS;
-                    if i.op == op::CALL { for j in 0..(c as usize).min(8) { let a = extra[i.b as usize + 2 + j]; if rk(a) == TMP { let x = &mut o.insts[ri(a)]; if x.uses == 1 && x.x == 0 && x.op != op::ISVAR && x.op != op::DISC { x.x = HARG + j as u16; } } } }
+                    if i.op == op::CALL { for j in 0..(c as usize).min(8) { let a = extra[i.b as usize + 2 + j]; if rk(a) == TMP { let x = &mut out[ri(a)]; if x.uses == 1 && x.x == 0 && x.op != op::ISVAR && x.op != op::DISC { x.x = HARG + j as u16; } } } }
                     does |= WRITES;
                     o.max_args = o.max_args.max(if i.op == op::CALLG { 2 * c } else { c }); o.ncalls += 1; call = p; ncall += 1;
                 }
                 _ => {}
             }
-            i.uses = uses.min(255) as u8;
-            if READS[i.op as usize] & 8 == 0 { while ac < s.at.len() && (s.at[ac].i as usize) < k { ac += 1; } if let Some(a) = s.at.get(ac) { if a.i as usize == k { o.at.push(At { i: p, ..*a }); } } }
-            push(&mut o.insts, i); push(&mut s.deep, ncall << 8 | stack.len() as u32);
+            { while ac < at.len() && (at[ac].i as usize) < k { ac += 1; } if let Some(a) = at.get(ac) { if a.i as usize == k { o.at.push(At { i: p, ..*a }); } } }
+            // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
+            cost += match i.op { op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => 0, op::STORE => (i.a != sret || sret == NOREF) as u32, _ => 1 };
+            out[p as usize] = i; deep[p as usize] = ncall << 8 | stack.len() as u32; p += 1;
         }
-        o.extra = extra;
+        insts.truncate(p as usize); (o.insts, o.extra, o.cost) = (insts, extra, cost);
         // The only `RET` is at the end, but for the ends of loops.
-        o.info = (rets == 1 && o.insts[o.info as usize + 1..].iter().all(|i| i.op == op::NOP) && !o.insts[..o.info as usize].iter().any(|i| i.op == op::TRAP && false)) as u32 * SINGLE | does;
+        o.info = (rets == 1 && o.insts[o.info as usize + 1..].iter().all(|i| i.op == op::NOP)) as u32 * SINGLE | does;
         let mut frame = 0;
         for l in &mut o.locals { if l.start == u32::MAX { l.start = 0; } if l.flags & MEM != 0 && l.end != 0 && l.ty != NONE { frame += g.layout(l.ty).size; } }
         o.frame = frame;
-        // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
-        o.cost = o.insts.iter().filter(|i| match i.op { op::NOP | op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => false, op::STORE => i.a != sret || sret == NOREF, _ => true }).count() as u32;
     }
 }
 impl State {
