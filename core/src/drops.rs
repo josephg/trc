@@ -202,7 +202,8 @@ impl Fx<'_> {
     /// Emits the drop of the value at `p + off`. It counts as a call.
     fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
         if self.dead { return; }
-        let a = self.addr(p, off);
+        // `states` and `const_drops` want to see a place as it is, also if `safe`: it is read at once.
+        let a = if off == 0 { p } else { self.addr(p, off) };
         self.b.ncalls += 1; self.b.ndrops += 1;
         self.u(a);
         let r = self.raw(op::DROP, x, ty, a, path);
