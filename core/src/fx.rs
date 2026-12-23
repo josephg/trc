@@ -1919,19 +1919,23 @@ impl<'g> Fx<'g> {
     /// Item `sym` of a trait that `ty` implements, by a bound or a trait in scope.
     #[cold]
     fn trait_item(&mut self, ty: Ty, sym: u32, tk: u32) -> Def {
-        if self.is_var(ty) { fail(tk, "type annotations needed"); }
+        // `<_>::default()`: the only trait in scope that has such an item.
+        let open = self.is_var(ty);
         for env in [true, false] {
+            if open && env { continue; }
             let mut hit = 0;
             let mut i = self.g.tsym.raw_get(sym);
             while i != 0 {
                 let it = self.g.titems[i as usize - 1];
                 i = it.next;
                 if dk(it.def) == d::ATYPE || !self.applies(it.tr, ty, env) { continue; }
+                if hit != 0 && open { hit = 0; break; }
                 if hit != 0 { fail(tk, format!("multiple applicable items in scope: `{}`", self.g.name(sym))); }
                 hit = it.def;
             }
             if hit != 0 { return hit; }
         }
+        if open { fail(tk, "type annotations needed"); }
         0
     }
     /// `n` fresh inference variables in `ltl`; returns where they start.

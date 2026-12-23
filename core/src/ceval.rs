@@ -833,11 +833,22 @@ impl Vm<'_> {
                         if !g.needs_drop(t) { continue; }
                         if crate::inside() && !matches!(g.tys[t as usize], Tk::Array(..)) { continue; }
                         let bad = || self.bad(format!("destructor of `{}` cannot be evaluated at compile-time", g.tyname(t)));
-                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in 0..if n >> 31 != 0 { 0 } else { n } { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
+                        if let Tk::Array(e, n) = g.tys[t as usize] { for k in (0..if n >> 31 != 0 { 0 } else { n }).rev() { let mut p = p; p.v += k as i64 * g.layout(e).size as i64; todo.push((e, p)); } continue; }
                         let a = g.adt(t);
-                        if a.is_some_and(|a| a.drop != 0) { bad() }
+                        if let Some(a) = a.filter(|a| a.drop != 0) {
+                            let im = &g.timpls[a.drop as usize - 1];
+                            if !im.konst { bad() }
+                            let f = di(g.iitems[im.items as usize]) as u32;
+                            let l = if g.fns[f as usize].np == 0 { NONE } else { let Some(s) = g.select(DROP, t, 0) else { fail(a.tok, "`Drop` is not implemented for all types of this kind") }; s.iargs };
+                            self.step();
+                            if self.depth >= g.mac.limit.load(Relaxed).min(1000) { self.bad("reached the configured maximum number of stack frames"); }
+                            let code = self.code(f, l);
+                            self.depth += 1;
+                            self.exec(&code.0, &[p], Cv::default());
+                            self.depth -= 1;
+                        }
                         let is = if a.is_some_and(|a| a.kind == 3) { Some(self.variant(p, t)) } else { None };
-                        for (v, f, ft) in g.drop_fields(t) { if v != NONE && is != Some(v) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
+                        for (v, f, ft) in g.drop_fields(t).into_iter().rev() { if v != NONE && is != Some(v) { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; todo.push((ft, p)); }
                     }
                 }
                 op::JMP => { let to = c.labels[i.a as usize] as usize; if to <= pc { self.step(); } pc = to; continue; }

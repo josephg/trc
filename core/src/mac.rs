@@ -1448,7 +1448,7 @@ impl<'g> X<'g> {
         match kind {
             fr::EXPR | fr::EXPR21 | fr::LITERAL => {
                 if t & 63 == k::LC && mode & (WRAP | STMT) == WRAP | STMT { return true; }
-                if e == s + 1 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
+                if e == s + 1 && t != k::DOT2 || matches!(t & 63, k::LP | k::LB | k::NTO) && s + (t >> 6) + 1 == e { return false; }
                 if e == s + 2 && t == k::MINUS { return mode & WRAP != 0; }
                 if mode & (SAFE | STMT) == SAFE { return false; }
                 if t & 63 == k::NTO { let mut q = s; while g.tok(q) & 63 == k::NTO { q += 1; } if blocklike(g.tok(q)) { return true; } }
