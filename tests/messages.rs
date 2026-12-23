@@ -1,0 +1,107 @@
+// What panics print, see messages.sh. One panic per case. Not here: `10i32.pow(20)`, whose message is not rustc's.
+#![allow(unconditional_panic, arithmetic_overflow, unused, dead_code)]
+use std::panic::Location;
+#[derive(Debug, PartialEq, Clone, Copy)] struct P { x: i32, y: u8 }
+#[inline(never)] fn id<T>(x: T) -> T { x }
+#[track_caller] fn deep(o: Option<u8>) -> u8 { mid(o) }
+#[track_caller] #[inline(never)] fn mid(o: Option<u8>) -> u8 { let v = [1u64; 20]; if v[id(3)] == 1 { o.unwrap() } else { 0 } }
+#[track_caller] fn idx(a: &[u8], i: usize) -> u8 { a[i] }
+#[track_caller] fn here() -> &'static Location<'static> { Location::caller() }
+trait T1 { #[track_caller] fn at(&self) -> u32 { Location::caller().line() } #[track_caller] fn no(&self, a: &[u8]) -> u8 { a[9] } fn plain(&self) -> u32 { Location::caller().column() } }
+impl T1 for u8 {} impl T1 for i8 { #[track_caller] fn no(&self, a: &[u8]) -> u8 { a[8] / 2 } }
+fn gen<X: T1>(x: X) -> u8 { println!("{} {}", x.at(), x.plain()); x.no(&[1, 2]) }
+macro_rules! fails { ($e:expr) => { if id(true) { id(200u8) + $e } else { 0 } }; ($a:expr, $b:expr) => { assert!($a == $b); }; (say $($t:tt)*) => { panic!($($t)*) }; (none $o:expr) => { $o.unwrap() } }
+struct Bad; impl std::fmt::Debug for Bad { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("bad ")?; None::<std::fmt::Result>.unwrap() } }
+struct W(u8); impl std::ops::Index<usize> for W { type Output = u8; fn index(&self, i: usize) -> &u8 { assert!(i < 2, "no {i}"); &self.0 } }
+#[track_caller] const fn tracked() -> &'static std::panic::Location<'static> { std::panic::Location::caller() }
+const fn nested() -> &'static std::panic::Location<'static> { tracked() }
+async fn later(x: u8) -> u8 { x + 1 }
+fn poll<F: std::future::Future>(f: std::pin::Pin<&mut F>) { let mut c = std::task::Context::from_waker(std::task::Waker::noop()); let _ = f.poll(&mut c).is_ready(); }
+#[cfg(oracle)] fn case() -> u32 { std::env::args().nth(1).unwrap().parse().unwrap() }
+#[cfg(not(oracle))] fn case() -> u32 { CASE }
+fn main() {
+    let z = id(0i32); let s = [1, 2, 3, 4]; let s = id(&s[..]);
+    match case() {
+        0 => { s[id(7)]; }
+        1 => { let a = id(200u8) + id(100); }
+        2 => { id(i32::MIN) - id(1); }
+        3 => { id(i64::MAX) * id(2); }
+        4 => { id(1) / z; }
+        5 => { id(1) % z; }
+        6 => { id(i32::MIN) / id(-1); }
+        7 => { id(i32::MIN) % id(-1); }
+        8 => { -id(i32::MIN); }
+        9 => { id(1u8) << id(9); }
+        10 => { id(1u32) >> id(40); }
+        11 => { &s[id(3)..id(1)]; }
+        12 => { &s[id(9)..]; }
+        13 => { &s[..id(9)]; }
+        14 => { None::<u8>.unwrap(); }
+        15 => { None::<u8>.expect("no byte"); }
+        16 => { Err::<u8, P>(P { x: 1, y: 2 }).unwrap(); }
+        17 => { Err::<u8, &str>("bad").expect("it is"); }
+        18 => { Ok::<u8, &str>(4).unwrap_err(); }
+        19 => { panic!(); }
+        20 => { panic!("text"); }
+        21 => { panic!("{} and {:?}", z, "x"); }
+        22 => { unreachable!(); }
+        23 => { unreachable!("why {z}"); }
+        24 => { todo!(); }
+        25 => { todo!("later"); }
+        26 => { unimplemented!(); }
+        27 => { unimplemented!("no {}", 1); }
+        28 => { assert!(z == 1); }
+        29 => { assert!(z == 1, "z is {z}"); }
+        30 => { assert_eq!(z, 1); }
+        31 => { assert_eq!(z + 5, id(-1)); }
+        32 => { assert_eq!(z, 1, "msg {}", 2); }
+        33 => { assert_ne!(z, 0); }
+        34 => { assert_ne!(z, 0, "ne"); }
+        35 => { assert_eq!(P { x: 1, y: 2 }, id(P { x: 1, y: 3 })); }
+        36 => { assert_eq!("a\n", id("b")); }
+        37 => { assert_eq!(id(1.5f64), 2.5); }
+        38 => { assert_eq!(id('a'), 'b'); }
+        39 => { assert_eq!(id(true), false); }
+        40 => { assert_eq!(id(255u8), 3); }
+        41 => { deep(None); }
+        42 => { idx(&[1, 2], id(2)); }
+        43 => { println!("{} {}", here(), Location::caller()); assert!(std::ptr::eq(here(), here()) || true); println!("{:?}", here().line()); }
+        44 => { id(u128::MAX) + id(1); }
+        45 => { id(u128::MAX) * id(2); }
+        46 => { id(1u128) / id(0); }
+        47 => { id(i128::MIN) / id(-1); }
+        48 => { id(i128::MIN) % id(-1); }
+        49 => { id(1i128) % id(0); }
+        50 => { let mut a = id(250u8); a += id(6); }
+        51 => { let mut v = [1u8, 2]; v[id(2)] = 3; }
+        52 => { let f: fn(Option<u8>) -> u8 = deep; f(Some(1)); let c = |i: usize| s[i]; c(id(4)); }
+        53 => { debug_assert!(z > 3 && s.len() < 9); }
+        54 => { let x = dbg!(z + 2) * 3; dbg!(); dbg!(x, P { x, y: 1 }); }
+        55 => { assert_eq!(Some(1), id(None), "opt"); }
+        56 => { id(1i64) << id(64); }
+        58 => { id(5u32).ilog2(); id(0u32).ilog10(); }
+        59 => { id(3i32).div_euclid(z); }
+        60 => { gen(5u8); }
+        61 => { gen(5i8); }
+        62 => { let d: &dyn T1 = &3u8; println!("{}", d.at()); d.no(&[1, 2, 3]); }
+        63 => { fails!(id(56)); }
+        64 => { fails!(z, 1); }
+        65 => { fails!(say "in a macro {}", 1); }
+        66 => { fails!(none None::<u8>); }
+        67 => { let x = Some(Bad); println!("{:?}", x); }
+        68 => { let mut f = std::pin::pin!(later(1)); poll(f.as_mut()); poll(f.as_mut()); }
+        69 => { let v = [1u8, 2, 3]; let n: usize = v.iter().map(|x| *x as usize).sum(); let t = &v[n - 7..]; }
+        70 => { let c = std::cell::Cell::new(1u32); c.set(c.get() - id(2)); }
+        71 => { let mut a = [[0u8; 2]; 2]; a[id(1)][id(2)] += 1; }
+        72 => { for i in (0..id(3usize)).rev() { let x = 1 / (i as i32); } }
+        73 => { "a\u{e4}b"[..id(2)].len(); }
+        74 => { char::from_digit(1, id(40)); }
+        75 => { let mut b = [1u8, 2, 3]; b.copy_from_slice(&[1, 2][..id(2)]); }
+        76 => { [1u8, 2, 3].split_at(id(4)); }
+        77 => { [1u8].chunks(id(0)); }
+        78 => { let w = W(1); w[id(0)] ; w[id(3)]; }
+        79 => { println!("{}", stringify!(z == 1)); fails!(say "{}", stringify!(z  +1)); }
+        80 => { const A: (u32, u32, u32) = (tracked().line(), nested().line(), std::panic::Location::caller().column()); println!("{A:?} {}", tracked().line()); }
+        _ => {}
+    }
+}

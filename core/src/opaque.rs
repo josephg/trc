@@ -289,7 +289,7 @@ impl Fx<'_> {
             if self.is_var(v) {
                 // A part of another type that nothing tells, unless it is that of what never returns.
                 let me = self.sh(v);
-                if !self.divs.iter().any(|d| self.sh(*d) == me) && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me))) { fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed"); }
+                if !self.divs.iter().any(|d| self.sh(*d) == me) && (me != v || self.ret != NONE && self.sh(self.ret) != me || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me))) { fail(self.g.atys[self.hid[i].0 as usize].tok, "type annotations needed"); }
                 self.unify(v, t::UNIT);
             }
         }
