@@ -18,6 +18,8 @@ one() { f=${1%/} k=${1//\//_} all=$1; [ -d "$1" ] && { all=$(find "$1" -type f |
     RUSTC_BOOTSTRAP=1 limit 60 rustc --edition 2021 -A warnings -C debug-assertions=on -C overflow-checks=on -C panic=abort --target $OT "$f" -o "$W/$k.rs" 2>"$W/$k.rerr" || { echo "ORACLE-REJECTS $f"; return; }
     limit 20 $ora "$W/$k.rs" > "$W/$k.exp" 2>/dev/null; r=$?; [ $r = 134 ] && r=101; echo "exit $r" >> "$W/$k.exp"; cp "$W/$k.exp" "$e.$$" && mv "$e.$$" "$e"; rm -f "$W/$k.rs"
   fi
+  # A test that panics with rustc too shows nothing of what comes behind; one that means to is in tests/panic* or in the list.
+  case $f in tests/panic*) ;; tests/*) [ "$(tail -c 9 "$e")" != "exit 101" ] || grep -qxF "$f" tests/panics.txt || { echo "ORACLE-PANICS $f (if it is meant to: tests/panics.txt)"; return; };; esac
   if [ -n "$GOT" ]; then [ -f "$GOT/$k" ] || { echo "COMPILE-FAIL $f: $(head -2 "$W/bin.$k.err" 2>/dev/null | tr '\n' ' ')"; return; }; cmp -s "$e" "$GOT/$k" || { [ $k = tests_run_libc_21_libm.rs ] && close "$e" "$GOT/$k"; } && echo "ok $f" || { echo "FAIL $f"; diff -a "$e" "$GOT/$k" | head -${LINES_:-4} | cut -c1-200; }; return; fi
   if [ -n "$WITH_BIN" ]; then b=$WITH_BIN/$k; [ -f "$b" ] || { echo "MISSING $f"; return; }
   else b=$W/$k.out; limit 10 "$cc" --target $T "$f" -o "$b" 2>"$W/$k.err" || { echo "COMPILE-FAIL $f: $(head -2 "$W/$k.err" | tr '\n' ' ')"; return; }; fi

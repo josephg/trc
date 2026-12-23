@@ -13,7 +13,7 @@ pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
 /// From `attrs`: `#[repr]`.
 pub const REPR: u32 = 1 << 3;
 /// From `attrs`: `#[global_allocator]`.
-pub const GALLOC: u32 = 1 << 28;
+pub const GALLOC: u32 = 1 << 29;
 /// Before a variant; there was `#[default]`.
 pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
@@ -60,6 +60,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) { if (m.is_empty() && g.syms.find("derive_macro_global_path").is_some() || m.starts_with("prelude")) && matches!(g.name(g.tok(q) >> 6), "derive" | "test" | "bench" | "global_allocator" | "cfg_eval") { return attr(g, q, end, r); } }
         if matches!(n, "core" | "std") { refuse(g, end, p, "unsupported: this path to an attribute of the library"); return; }
+        if *g.mac.procs { *r |= PROC; return; }
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
     form(g, p, end, n);
@@ -92,6 +93,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
+        // Of a derive, or a macro.
+        _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
         _ => refuse(g, end, p, format!("cannot find attribute `{n}` in this scope")),
     }
 }
