@@ -1211,7 +1211,8 @@ pub fn is_final(g: &G, sig: u32) -> bool {
 }
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
-    if g.tok(*q) != kw(s::PUB) { return g.real(m); }
+    // What a `macro` makes in a block is seen there only: outside its tokens are elsewhere.
+    if g.tok(*q) != kw(s::PUB) { return if g.modules[m as usize].block && g.site(*q, m) != m { m } else { g.real(m) }; }
     *q += 1;
     let t = g.tok(*q);
     if t & 63 != k::LP { return 0; }
