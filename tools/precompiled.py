@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """precompiled.py [--target T] [-j N] COMPILER FILE.. [-- FLAG..]: compiles every program twice, with the code of the library that is in its image and without
 (--no-precompiled), and compares the bytes; and that with it one thread makes the same as eight. A program that is wrong must be so both ways, with the same message.
+A compiler that ends by a signal, with another code than 0 and 1 or not at all is a failure, also if it does so every time.
 A test may be a directory with a main.rs, and may say `// flags: ..`. Design: docs/design/precompiled.md."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -23,15 +24,17 @@ def one(f):
         except subprocess.TimeoutExpired: res.append(('endless', b'')); continue
         if r.returncode: res.append((r.returncode, re.sub(rb'\(\d+\) panicked', b'panicked', r.stderr)))
         else: res.append((0, open(out, 'rb').read())); os.unlink(out)
+    for r, how in zip(res, ('', '--no-precompiled ', '-j1 ')):
+        if r[0] not in (0, 1): return 'CRASH', f, f'{how}exit {r[0]}: ' + r[1].decode(errors='replace')[:300]
     if res[0] == res[1] == res[2]: return 'same' if res[0][0] == 0 else 'same error', f, ''
     if res[1] != res[0]:
         what = [r[1].decode(errors='replace')[:300] if r[0] else f'{len(r[1])} bytes' for r in res[:2]]
         return 'DIFFERENT', f, f'with: {what[0]}; without: {what[1]}'
     return 'DIFFERENT', f, '-j1 and -j8'
-n = {}
+n, BAD = {}, ('DIFFERENT', 'CRASH')
 with ThreadPoolExecutor(jobs) as p:
     for k, f, why in p.map(one, files):
         n[k] = n.get(k, 0) + 1
-        if k == 'DIFFERENT': print(f'{k} {f}: {why}', flush=True)
+        if k in BAD: print(f'{k} {f}: {why}', flush=True)
 print(', '.join(f'{v} {k}' for k, v in sorted(n.items())))
-sys.exit('DIFFERENT' in n)
+sys.exit(any(k in n for k in BAD))
