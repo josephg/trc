@@ -55,6 +55,20 @@ impl Fx<'_> {
         } else { self.apb.extend(l); }
         me
     }
+    /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`.
+    #[cold]
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32) -> Ty {
+        let g = self.g;
+        let tr = self.lang(La::FUTURE);
+        if tr == 0 { fail(tk, "unsupported: async without the traits of core"); }
+        let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
+        let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: tk, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }]);
+        self.chain.1 = it + 1;
+        let me = g.intern(Tk::Proj(it, g.intern_tuple(&l)));
+        let x = g.atys.at(it as usize);
+        (x.b0, x.nb) = (g.bounds.extend(&[Bound { tr, args: me }, Bound { tr: BIND | g.traits[tr as usize].t0, args: g.intern_tuple(&[me, out]) }]), 2);
+        me
+    }
     /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
     fn rets(&self, t: u32, start: u32) -> u32 { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }).unwrap() }
     /// `impl A + B` at `start`, in the result of a trait's fn: an associated type of the trait, with the parameters of the fn as its own. `collect` has made
@@ -212,6 +226,7 @@ impl Fx<'_> {
         let mut l = vec![];
         for i in 0..self.hid.len() { let x = &g.atys[self.hid[i].0 as usize]; for b in g.bounds.slice(x.b0 as usize, x.nb as usize) { l.push((b.tr, self.inst(b.args, gv), x.tok)); } }
         self.hiding = false;
+        if f.asyn { self.aout = self.pair(l.last().unwrap().1).1; }
         for (tr, a, tk) in l { self.oblige(tr, a, tk); }
         r
     }
