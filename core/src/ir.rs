@@ -94,6 +94,8 @@ pub const GRET: u32 = 1 << 31;
 pub const CCALL: u32 = 1 << 30; /** A constant calls the next one of `gcalls` instead, see `Fx::choice`. */ pub const CHOICE: u32 = 1 << 24; pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
+/// `x` of a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
+pub const WHOLE: u16 = 1;
 /// Four bits from here on, on x86-64: which vector instructions the fn may use that calls an intrinsic. See `Fx::level`.
 pub const LEVEL: u32 = 25;
 pub const TUPLE: u32 = u32::MAX;

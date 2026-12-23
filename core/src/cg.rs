@@ -144,6 +144,8 @@ pub trait Emit: Sized {
     fn blob(&mut self, _: &G, _: &Ir, _: usize) {}
     /// Emits the call at `i`, one with `SIMDC`, as instructions, if there are some for it.
     fn simd(&mut self, _: &G, _: &Ir, _: usize) -> bool { false }
+    /// 16 bytes, all read before the first is written.
+    fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32);
     fn tail(&mut self, target: u32);
     /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set.
     fn unless_flag(&mut self, off: i32) -> usize;
@@ -179,6 +181,7 @@ pub struct Stats { pub insts: usize, pub bytes: usize, pub spills: usize, pub lo
 pub struct Cg<I> {
     pub code: Code,
     pub relocs: Vec<Reloc>,
+    /** The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it wrote it. */ pub vlast: (usize, usize, Ref),
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
     pub loc: Vec<Loc>,
@@ -221,7 +224,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { vlast: (0, 0, NOREF), insts: Default::default(), modes: false, extra: 0, more: 0, ix: None, aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), rows: vec![], steps: vec![], fut: NONE, nodes: vec![], now: NONE, left: vec![], stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], quiet: false, busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
     fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.unw) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r), Unw::lent(r)); x }
@@ -670,7 +673,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                     if matches!(rk(ins.b), IMM | BIG) && k & FL == 0 && self.modes && self.fits(k, b.cval(ins.b).unwrap()) { let (n, off) = self.base(b, ins.a, Self::B); self.store_i(k, b.cval(ins.b).unwrap(), n, ix, off + ins.x as i32); }
                     else { let v = self.reg(b, ins.b, Self::A); let (n, off) = self.base(b, ins.a, Self::B); self.memx(true, k, v, n, ix, off + ins.x as i32); }
                 }
-                op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
+                op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); if ins.x & WHOLE != 0 && l.size == 16 { self.copy16(d, d0 + x[1] as i32, s, so + x[3] as i32); } else { self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); } }
                 op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
                     let v = b.extra[ins.a as usize + 2];
                     if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = g.ob(o as usize); o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
@@ -789,10 +792,29 @@ impl<I> Cg<I> where Cg<I>: Emit {
         self.addi(d, n, (o + off) as i64);
         self.fin(b, i, d);
     }
+    /// Is the vector at `r` what the call just before the one at `i` made, with nothing in between? Then the first vector register has it.
+    pub fn just(&self, g: &G, b: &Ir, i: usize, r: Ref, t: Ty) -> bool {
+        let (j, n, l) = self.vlast;
+        n == self.code.n && l == r && r != NOREF && rk(r) == ADDR && j < i && b.insts[j + 1..i].iter().all(|x| x.op == op::NOP) && g.layout(t).size <= 16 && {
+            let c = b.insts[j]; matches!(c.op, op::CALL | op::CALLG) && b.extra[c.b as usize + 1] == r && g.layout(crate::cabi::callee(g, b, c.a).1).size == g.layout(t).size
+        }
+    }
+    /// The instructions of a call with `SIMDC` use registers of arguments as they like: its operands at `x` go elsewhere.
+    #[cold]
+    fn clear_extra(&mut self, b: &Ir, x: usize) {
+        for j in 1..2 + (b.extra[x] & NARGS) as usize {
+            let r = b.extra[x + j];
+            if r == NOREF || rk(r) != TMP { continue; }
+            let l = self.loc[ri(r)];
+            if !l.own || !matches!(l.k, Lk::Reg | Lk::Addr) || 1 << l.r & self.extra & Self::EXTRA == 0 { continue; }
+            let d = self.take(self.temps(), ri(r) as u32);
+            self.mov(d, l.r as u32); self.release(l.r as u32); self.loc[ri(r)].r = d as u8;
+        }
+    }
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
-        if b.extra[x] & SIMDC != 0 && self.simd(g, b, i) { return; }
+        if b.extra[x] & SIMDC != 0 { if self.extra != 0 { self.clear_extra(b, x); } if self.simd(g, b, i) { return; } }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
