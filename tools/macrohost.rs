@@ -123,18 +123,19 @@ fn names(m: &[u8]) -> Vec<(u8, String, Vec<String>)> {
         Some((m[p], n, h))
     };
     // Behind each, perhaps after its attributes, is the head of its definition: in the root, a macro.
-    let (mut l, mut p, mut first) = (vec![], 0, vec![]);
+    let (mut l, mut p, mut first, mut end) = (vec![], 0, vec![], 0);
     while let Some(e) = find(m, &[1, 0, 7], p) {
         let mut c = (p..e).filter_map(|q| at(q).map(|x| (q, x)));
-        if first.is_empty() { first = c.collect(); if let Some(x) = first.first() { l.push(x.clone()); } } else { l.extend(c.next()); }
+        if first.is_empty() { first = c.collect(); if let Some(x) = first.first() { l.push(x.clone()); end = e; } } else if let Some(x) = c.next() { l.push(x); end = e; }
         p = e + 3;
     }
     // Behind them is a list: of each the number of its definition and how far it is, the first from the list and the others from the one before. Only there it can be seen where they begin.
     let num = |p: &mut usize| -> Option<usize> { let (mut r, mut s) = (0, 0); loop { let b = *m.get(*p)?; *p += 1; r |= ((b & 127) as usize) << s; s += 7; if b < 128 { return Some(r); } if s > 28 { return None; } } };
-    let is = |x: usize| (l.last().unwrap().0..m.len()).any(|a| {
+    // It follows the last definition: its name and two places.
+    let is = |x: usize| (end..end + 200).any(|a| {
         let mut p = a;
         let mut last = None;
-        std::iter::once(x).chain(l[1..].iter().map(|y| y.0)).all(|q| { let d = num(&mut p).and_then(|_| num(&mut p)); let ok = d == Some(match last { None => a - q, Some(l) => q - l }); last = Some(q); ok })
+        std::iter::once(x).chain(l[1..].iter().map(|y| y.0)).all(|q| { let d = num(&mut p).and_then(|_| num(&mut p)); let ok = d == Some(match last { None => a.wrapping_sub(q), Some(l) => q - l }); last = Some(q); ok })
     });
     let f: Vec<_> = first.into_iter().filter(|x| is(x.0)).collect();
     if let [x] = &f[..] { l[0] = x.clone(); } else if !l.is_empty() { fail(&format!("which is the first macro of {f:?}?")); }
