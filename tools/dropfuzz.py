@@ -608,7 +608,8 @@ class Gen:
         x = [f'x{s.fresh()}' for _ in range(s.r.choice([0, 1, 3, 8, 14]))]; i = f'i{s.fresh()}'; n = s.r.randrange(1, 9)
         out = [f'let mut {v}: i32 = id({s.r.randrange(99)});' for v in x]
         turn = [f'{a} = {a}.wrapping_mul(3) ^ {b};' for a, b in zip(x, x[1:] + x[:1])] + ([f'say({x[0]} & 63);'] if x and s.p(.4) else [])
-        a, b = s.pick([(f'i32::MAX - {n}', f'{i} += 1;'), (f'{n}u8', f'{i} -= 1;'), (f'{n}', f'{i} -= 1; say(60 / {i});'), ('0usize', f'say([1, 2, 3][{i}]); {i} += 1;'), (f'{n}', f'{i} = less({i});')])
+        # With -O there are no checks of overflow: then the same is asked for, or the loop would never end.
+        a, b = s.pick([(f'i32::MAX - {n}', f'{i} += 1;' if OVER else f'{i} = {i}.checked_add(1).unwrap();'), (f'{n}u8', f'{i} -= 1;' if OVER else f'{i} = {i}.checked_sub(1).unwrap();'), (f'{n}', f'{i} -= 1; say(60 / {i});'), ('0usize', f'say([1, 2, 3][{i}]); {i} += 1;'), (f'{n}', f'{i} = less({i});')])
         t = [b] + turn if s.p(.5) else turn + [b]
         s.dead = True; return out + [f'let mut {i} = {a};', 'loop { ' + ' '.join(t) + ' }']
     def fn(s, name, stuck=False):
@@ -650,7 +651,7 @@ def same(a, x, y):
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
-UNWIND = False; EVENT = None
+UNWIND = False; EVENT = None; OVER = False
 def unwinding(p, ends):
     """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
     in any case, so that no code comes behind it."""
@@ -696,6 +697,8 @@ if __name__ == '__main__':
     p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
     a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; RC = a.rc; HALF = a.half; MACROS = a.macros; UNWIND = a.unwind
+    # Is overflow checked with the options that COMPILER stands for?
+    OVER = 'debug_assertions' in subprocess.run([a.cc, '--print', 'cfg'], capture_output=True, text=True).stdout.split()
     if HALF:
         LET_ELSE = LABELS = CORE = BOX = True; BOXED.append('L'); TYPES += ['L', 'L', 'bool', 'bool']; PARTS['L'] = [('d', 'D'), ('e', 'D')]; READS['L'] = [('d', 'D'), ('e', 'D')]
     if RC: TYPES += ['Rc<D>', 'Rc<D>', 'Arc<P>']; BOX_HEAD = RC_HEAD + BOX_HEAD
