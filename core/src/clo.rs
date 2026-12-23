@@ -35,8 +35,9 @@ struct Node { par: u32, off: u32, step: Step }
 #[derive(Clone, Copy, PartialEq)]
 struct Place { node: u32, off: u32, size: u64, ty: Ty }
 /// A captured place: its value, or a reference to it. `reborrow`: the value is a reference, of which only the target is borrowed.
+/// `bx`: it is the pointer in a box of that type.
 #[derive(Clone, Copy)]
-struct Item { var: u32, at: Place, val: bool, mode: u8, reborrow: bool }
+struct Item { var: u32, at: Place, val: bool, mode: u8, reborrow: bool, bx: Ty }
 struct Use { acc: u32, it: Item }
 type Addr = (u32, u32, u32);
 /// Buffers of `captures`, kept from closure to closure.
@@ -767,18 +768,18 @@ impl Fx<'_> {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
-                items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty() }, val: us.iter().any(|u| u.it.val), mode: us.iter().map(|u| u.it.mode).max().unwrap(), reborrow: false });
+                items.push(Item { var: v, at: Place { node, off: 0, size: INF, ty: self.vars[v as usize].ty() }, val: us.iter().any(|u| u.it.val), mode: us.iter().map(|u| u.it.mode).max().unwrap(), reborrow: false, bx: NONE });
                 for u in us { of[u.acc as usize] = k0 as u32; }
             }
         }
         for it in &mut items {
-            let Node { par, off, step: Step::Deref(t, NONE) } = nodes[it.at.node as usize] else { continue };
-            // A reference to all that one points to is a copy of that one.
-            if !it.val && it.at.size == INF { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, ..*it }; }
+            let Node { par, off, step: Step::Deref(t, bx) } = nodes[it.at.node as usize] else { continue };
+            // A reference to all that one points to is a copy of that one. So is one to what a box holds, if that has a length or a vtable: these are only in the box.
+            if !it.val && it.at.size == INF && (bx == NONE || self.is_fat(t)) { *it = Item { at: Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t }, val: true, reborrow: true, bx, ..*it }; }
         }
         let mut own: Vec<u32> = if self.dr { items.iter().map(|it| self.path_for(&im, &lm, it.at)).collect() } else { vec![] };
         let mut ways: Vec<Vec<(u32, Ty)>> = own.iter().map(|q| { let mut l = self.chain(*q); if let Some(i) = l.iter().position(|x| x.0 == drops::CONTENT) { l.truncate(i); } l }).collect();
-        for (q, it) in own.iter_mut().zip(&items) { if !it.val { *q = NONE; } }
+        for (q, it) in own.iter_mut().zip(&items) { if !it.val || it.bx != NONE { *q = NONE; } }
         if own.iter().filter(|q| **q != NONE).count() > 1 {
             // The parts of one variable are dropped in the order of their fields.
             for v in &vars {
@@ -859,13 +860,11 @@ impl Fx<'_> {
             if outer != NONE { let Node { par, off, step: Step::Deref(t, x) } = nodes[outer as usize] else { unreachable!() }; at = if x != NONE { Place { node: par, off, size: self.size_of(x), ty: x } } else { Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t } }; }
         } else if inner != NONE {
             let n = inner;
-            let Node { par, off, step: Step::Deref(t, x) } = nodes[n as usize] else { unreachable!() };
+            let Step::Deref(t, _) = nodes[n as usize].step else { unreachable!() };
             let (k, inner) = self.der(t);
-            // rustc borrows what is in the box: two words here too, while a reference to the box, which does the same, is one.
-            if x != NONE && self.is_fat(t) { at = Place { node: par, off, size: self.size_of(x), ty: x }; }
-            else if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
+            if k == REF || self.is_fat(t) || at.node == n && at.off == 0 && at.size >= self.size_of(inner) { at = Place { node: n, off: 0, size: INF, ty: inner }; }
         }
-        (kind, Item { var, at, val, mode, reborrow: false })
+        (kind, Item { var, at, val, mode, reborrow: false, bx: NONE })
     }
     /// Does place `a` hold all of `b` (2), some of it or the reverse (1), or nothing (0)?
     fn holds(nodes: &[Node], a: Place, b: Place) -> u8 {
@@ -938,7 +937,7 @@ impl Fx<'_> {
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
         let r = self.rv(E::new(ty, v));
         if self.incl && mods(ty) != 0 && self.der(ty).0 <= MUTREF {
-            if let S(q) | F(q, _) = r.v() { if it.reborrow { let i = self.der(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
+            if let S(q) | F(q, _) = r.v() { if it.bx != NONE { self.note_box(q, it.bx); } if it.reborrow { let i = self.der(ty).1; self.note(q, 0, it.mode, i, q); } else if let L(p, o) = v { self.note(p, o, MOVE_, ty, q); } }
         }
         let f = field(self);
         self.put(Dst { p: f, off: 0 }, r);

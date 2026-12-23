@@ -147,6 +147,8 @@ fn words<T>(v: &[T]) -> usize { std::mem::size_of_val(v).div_ceil(8) }
 #[derive(Default)]
 pub struct Own { ltres: Vec<u32>, params: Vec<u32> }
 impl Body {
+    /// Drops what comes from `n` on. Locals made there stay in the list, and start behind those that are made from now on.
+    pub fn cut(&mut self, n: u32) { self.insts.truncate(n as usize); if self.locals.last().is_some_and(|l| l.start > n) { self.unsorted = true; } }
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new `ltres`,
     /// one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {

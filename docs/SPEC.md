@@ -782,7 +782,8 @@ macros that define macros, and calls as expressions, statements, patterns, types
   also as `std::m!` and `core::m!`. A panic exits like any other (8.3).
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. Arguments are checked and evaluated; formatted and printed only with `--panic-messages`.
 - **Formatting**: 7.3.
-- **Not there**: `format!`, `vec!`, `dbg!`, procedural macros, `include!`, `asm!`.
+- **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
+- **Not there**: `format!`, `vec!`, `dbg!`, `include!`, `asm!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;

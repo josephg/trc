@@ -26,7 +26,7 @@ const LONG: usize = 1 << 24;
 pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)> }
+pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* `Opts::remap` */ pub remap: Vec<(String, String)>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32, /* other libraries it links, see `link::own_libs` */ pub libs: Vec<(String, u64)>, /* crates of macros: name, file */ pub procs: Vec<(String, String)> }
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Sec { region: u32, _pad: u32, at: u64, off: u64, len: u64 }
@@ -81,6 +81,7 @@ impl Info {
             o.n(c.id); o.s(&c.name); o.s(&c.metadata); o.s(&c.edition); o.l(&c.cfgs, |o, x| o.s(x)); o.l(&c.remap, |o, x| { o.s(&x.0); o.s(&x.1); }); o.l(&c.externs, |o, x| { o.s(&x.0); o.n(x.1); });
             for x in [c.root, c.dollar, c.tok, c.xtok] { o.n(x as u64); }
             o.l(&c.libs, |o, x| { o.s(&x.0); o.n(x.1); });
+            o.l(&c.procs, |o, x| { o.s(&x.0); o.s(&x.1); });
         });
         o.l(&self.files, |o, f| { o.s(&f.0); o.n(f.1); o.n(f.2); o.n(f.3 as u64); });
         o.l(&self.cuts, |o, c| for x in c { o.n(*x); });
@@ -91,7 +92,7 @@ impl Info {
     fn unpack(b: &[u8]) -> Option<Info> {
         let mut i = In(b);
         let below = i.l(|i| Some((i.s()?, i.n()?)))?.pop();
-        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))? }))?.pop()?;
+        let krate = i.l(|i| Some(Crate { id: i.n()?, name: i.s()?, metadata: i.s()?, edition: i.s()?, cfgs: i.l(|i| i.s())?, remap: i.l(|i| Some((i.s()?, i.s()?)))?, externs: i.l(|i| Some((i.s()?, i.n()?)))?, root: i.n()? as u32, dollar: i.n()? as u32, tok: i.n()? as u32, xtok: i.n()? as u32, libs: i.l(|i| Some((i.s()?, i.n()?)))?, procs: i.l(|i| Some((i.s()?, i.s()?)))? }))?.pop()?;
         let files = i.l(|i| Some((i.s()?, i.n()?, i.n()?, i.n()? as u32)))?;
         let cuts = i.l(|i| Some([i.n()?, i.n()?, i.n()?, i.n()?, i.n()?]))?;
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
@@ -226,7 +227,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u
     let ends = |i: usize| info.cuts.iter().map(|c| if i == 0 { c[1] as usize + PAD } else { (c[2] + c[3]) as usize + 2 }).chain(info.files.iter().map(|f| if i == 0 { f.2 as usize + PAD } else { 0 })).chain(base.map(|b| if i == 0 { b.head.text } else { b.head.toks } as usize)).max().unwrap_or(0).next_multiple_of(PAGE);
     let mut h = Head { magic: MAGIC, compiler: ID, target: g.target.id as u64, size: 0, sum: 0, info: (0, 0), secs: (0, 0), symtab: (0, 0), keys: (0, 0), names: (0, 0), types: (0, 0), parts: [0; 16], patches: (0, 0), nth: below.len() as u64, bound: [g.modules.len() as u64, g.traits.len() as u64, g.tys.len() as u64], key0: 0, nsym: nsym as u64, text: ends(0) as u64, toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64, xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        flags: (*g.dr && g.core.0 != *g.root) as u64 | ((*g.dr || g.base.dr) as u64) << 8 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7, hsum: 0, mtime: 0 };
+        flags: (*g.dr && g.core.0 != *g.root) as u64 | ((*g.dr || g.base.dr) as u64) << 9 | (*g.hc as u64) << 1 | (*g.adtb as u64) << 2 | (macs as u64) << 3 | (*g.mac.core as u64) << 4 | (g.externs() as u64) << 5 | (g.packed.load(Relaxed) as u64) << 6 | (g.owned.load(Relaxed) as u64) << 7 | (*g.mac.procs as u64) << 8, hsum: 0, mtime: 0 };
     // The images whose tables are taken over. Each has its last crates again, 1 2 1 4 1 2 1 8 .. of them: so there are few tables to ask, and each crate is in few.
     let over: Vec<&Image> = base.map_or(vec![], |b| b.tables().into_iter().take_while(|m| m.head.nth > h.nth - lowbit(h.nth)).collect());
     h.key0 = over.last().or(base.map(|b| &**b).as_ref()).map_or(0, |m| if over.is_empty() { m.head.nsym } else { m.head.key0 });
@@ -300,10 +301,12 @@ fn names(n: &Names, over: &[&Image]) -> Vec<NameSlot> {
     }
     v
 }
-
+/// Is there something at `path` that is written into, not replaced: a device or a pipe?
+pub fn special(path: &str) -> bool { std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) }
 /// Writes an image so that nobody sees half of one, and notes the time of the file in it: as long as that and the size are right, `open` trusts it.
 /// With `plain` it does not, so that the bytes are always the same, and `open` has to read all.
 pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
+    if special(path) { return std::fs::write(path, b); }
     static N: AtomicU64 = AtomicU64::new(0);
     let t = std::time::SystemTime::now();
     let ns = t.duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
@@ -389,7 +392,7 @@ impl Image {
         (l[0].0.clone(), l.iter().map(|f| (f.0.clone(), text(f.1, f.2))).collect())
     }
     /// Does the method name `drop` belong to `Drop` in it?
-    pub fn drops(&self) -> bool { self.head.flags >> 8 & 1 != 0 }
+    pub fn drops(&self) -> bool { self.head.flags >> 9 & 1 != 0 }
     /// Puts all of it in place, and what is below. The tables of `g` are still empty.
     pub fn load(&self, g: &G) -> std::io::Result<()> {
         let h = &self.head;
@@ -418,6 +421,7 @@ impl Image {
         g.mac.xnext.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
+        *g.mac.procs.get_mut() = h.flags & 256 != 0;
         let l = &self.info.lang;
         (*g.core.get_mut(), *g.prel.get_mut()) = ((l[0], l[1]), l[2]);
         g.lang.get_mut().copy_from_slice(&l[3..]);

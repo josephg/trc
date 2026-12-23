@@ -13,7 +13,11 @@ struct B { v: V }
 impl MulAssign<&B> for B { fn mul_assign(&mut self, r: &B) { self.v *= &r.v; } }
 struct G<T>(T);
 impl<T: Copy + AddAssign> AddAssign<&T> for G<T> { fn add_assign(&mut self, r: &T) { self.0 += *r; } }
+struct W(i64);
+impl MulAssign<&W> for W { fn mul_assign(&mut self, r: &W) { self.0 *= r.0; } }
+impl Add<&W> for W { type Output = i64; fn add(self, r: &W) -> i64 { self.0 + r.0 } }
 fn main() {
+    let mut a = W(3); let b = &mut W(2); a *= b; a *= &mut *b; b.0 += 1; n(a.0); n(a + b);
     let mut x = B { v: V { a: [1, 2, 3, 4], n: 0 } }; let y = B { v: V { a: [5, 6, 7, 8], n: 0 } };
     x *= &y; x.v *= &[2i64, 3][..]; n(x.v.a[0]); n(x.v.a[1]); n(x.v.a[3]); n(x.v.n as i64);
     let mut z = V { a: [1; 4], n: 0 }; z *= &mut x.v; n(z.a[3]); n(z - &y.v);
