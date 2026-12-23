@@ -218,7 +218,8 @@ impl Fx<'_> {
         l.extend((0..self.due() as u32).map(|i| { let x = &self.d.sch[i as usize]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i + 2 }, i) }));
         if l.windows(2).any(|w| w[0].0 > w[1].0) { l.sort_unstable(); }
         let node = |s: Sch| (s.own == Own::Env || self.nd(s.ty)).then_some(Node { ty: s.ty, p: s.p, off: s.off, x: 0, b: s.path, up: 0 });
-        let k = l.iter().position(|x| x.1 as usize >= self.d.low).unwrap_or(l.len());
+        // Temporaries that live as long as the variables are below them.
+        let k = l.iter().position(|x| x.1 as usize >= self.d.low && self.d.sch[x.1 as usize].lim != self.d.low as u32).unwrap_or(l.len());
         ns.extend(l[..k].iter().filter_map(|x| node(self.d.sch[x.1 as usize])));
         // Bound by a pattern, but not variables yet.
         for (i, x) in self.d.pend.iter().enumerate() { if x.done && !self.d.pend[..i].iter().any(|y| y.p == x.p) && self.nd(x.ty) { ns.push(Node { ty: x.ty, p: x.p, off: 0, x: 0, b: self.b.lroot.get(ri(x.p)).map_or(NONE, |q| q.wrapping_sub(1)), up: 0 }); } }

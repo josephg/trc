@@ -639,18 +639,20 @@ def same(a, x, y):
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
 UNWIND = False
-def unwinding(p):
-    """The program run again and again, each time with a panic after one more of the things it says, until none comes."""
+def unwinding(p, ends):
+    """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
+    in any case, so that no code comes behind it."""
+    if ends: assert p.endswith('    ch(10);\n}\n'); p = p[:-2] + '    let _last = (mk(1), 0); let _p = std::panic::resume_unwind(Box::new(0));\n}\n'
     a = 'fn ch(c: i32) { unsafe { putchar(c); } }'
     assert p.count(a) == 1 and p.count('fn main() {') == 1
     p = p.replace(a, 'static mut EV: i32 = 0; fn ch(c: i32) { unsafe { putchar(c); if EV > 0 && (c < 48 || c > 57) { EV -= 1; if EV == 0 { std::panic::resume_unwind(Box::new(c)); } } } }')
     # Fns that call nothing fail a check instead.
     p = re.sub(r'(fn (?:swap|fst|either)<[^{]*\{ )', r'\1let z = [0u8; 1]; let _z = z[unsafe { if EV > 0 { EV -= 1; (EV == 0) as usize } else { 0 } }]; ', p)
-    return p.replace('fn main() {', 'fn main() { let mut n = 1; loop { unsafe { SEED = 0; EV = n; } let r = std::panic::catch_unwind(run); unsafe { EV = 0; } ch(if r.is_ok() { 43 } else { 124 }); ch(10); if r.is_ok() { return; } n += 1 + n / 32; } }\nfn run() {')
+    return p.replace('fn main() {', 'fn main() { let mut n = 1; loop { unsafe { SEED = 0; EV = n; } let r = std::panic::catch_unwind(run); let over = unsafe { let e = EV; EV = 0; e > 0 }; ch(if r.is_ok() { 43 } else { 124 }); ch(10); if over || r.is_ok() { return; } n += 1 + n / 32; } }\nfn run() {')
 def one(a, seed):
     b = f'{a.tmp}/d{seed}'
     how = ['-C', 'panic=unwind'] if UNWIND else ['-C', 'panic=abort']
-    open(b + '.rs', 'w').write((unwinding if UNWIND else str)(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed)))
+    open(b + '.rs', 'w').write((lambda p: unwinding(p, seed & 1) if UNWIND else p)(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed)))
     r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0'] + how + a.t + [b + '.rs', '-o', b + '.ref'])
     if r.returncode: res = 'rejected', r.stderr.decode()
     else:
