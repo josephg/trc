@@ -159,7 +159,7 @@ impl Fx<'_> {
                 for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
                 self.args.truncate(base);
                 match what {
-                    intr::TRANSMUTE => return Some(E::new(to, S(self.retype(a[0], ty, to)))),
+                    intr::TRANSMUTE => { let e = E::new(to, S(self.retype(a[0], ty, to))); return Some(if self.incl && mods(ty) != 0 { self.raw_value(e) } else { e }); }
                     intr::ADD | intr::SUB | intr::MUL => return Some(self.overflowing(what, ty, a[0], a[1])),
                     intr::ROL | intr::ROR => self.rotate(ty, a[0], a[1], what == intr::ROL),
                     _ if is_float(ty) => self.funary(what - intr::CTPOP, ty, a[0]),

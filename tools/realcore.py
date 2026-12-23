@@ -103,18 +103,15 @@ impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
 """
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
-    ('portable-simd', r'\bmod\s+(?:core_simd|simd)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/intrinsics/mod.rs') else whole(m, f)),
     ('vectors of f16: their modules', r'\bmod\s+(?=(?:avx512fp16|avxneconvert)\s*;)|\buse self::(?=(?:avx512fp16|avxneconvert)::)', whole),
-    ('code for processors, which needs `core::arch`', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('names in backtraces: they need gimli and object, and these memchr with `core::arch`', r'\bany\(not\(backtrace_in_libstd\), feature = ~+\)', lambda m, f: 'not(backtrace_in_libstd)' if f.path.endswith('symbolize/mod.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'(?s)\A.*\Z', lambda m, f: ASYNC if f.path.endswith('/core/src/ops/async_function.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'\bimpl<[^{;]*>\s+(?=AsyncFn(?:Once|Mut)?<\w+>\s+for\s+(?:Box|SyncView)<)', lambda m, f: (m.start(), f.pair[f.mask.index('{', m.end())] + 1, '')),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
-# On wasm `core::arch` is there without vectors and atomics, and `core::simd` is not.
+# On wasm `core::arch` is there without atomics.
 wasm = any('wasm' in x for x in more)
-RULES = [r for r in RULES if wasm or r[0] != 'portable-simd' and not r[0].startswith('code for processors')]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
@@ -137,14 +134,14 @@ if crate == 'core':
     RULES = [('f16, f128 in core_arch', r'\b(?!\w*(?:extract|insert|perm2|permute2|broadcast)f128)\w*(?:float16|f16|f128)\w*|\b(?:mod|use self::)\s*(?:avx512fp16|avxneconvert)\b', lambda m, f: whole(m, f) if f.item(m.start()) else None)]
     if wasm:
         there = lambda m, f: whole(m, f) if f.path.endswith('/wasm32/mod.rs') else None
-        RULES += [('vectors and atomics on wasm', r'\b(?:mod|use self::)\s*(?:simd128|relaxed_simd|atomic)\b', there),
+        RULES += [('atomics on wasm', r'\b(?:mod|use self::)\s*atomic\b', there),
                   ('the memory of wasm', r'\bunsafe extern ~+ \{[^}]*\}', lambda m, f: 'unsafe extern "C" { #[link_name = "__memory_grow"] fn llvm_memory_grow(pages: usize) -> usize; #[link_name = "__memory_size"] fn llvm_memory_size() -> usize; }' if f.path.endswith('/wasm32/memory.rs') else None),
                   ('the memory of wasm', r'(?<=llvm_memory_grow\()MEM, |(?<=llvm_memory_size\()MEM(?=\))', '')]
     for d, _, l in os.walk(f'{src}/stdarch/crates/core_arch/src'):
         for n in l:
             if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 # `core::simd` likewise: what names f16 there.
-if crate == 'core' and 'portable-simd' not in [r[0] for r in RULES]:
+if crate == 'core':
     RULES = [('f16 in portable-simd', x, '') for x in (r'\bf16 = \{[^}]*\}', r'\bunsafe impl Simd(?:Element|Cast) for f16 \{[^}]*\}', r'\bf16 \{[^}]*\},', r'\bf16,(?= f32)', r'\bpub use super::\{f16x1[^;]*;', r'\bimpl<const N: usize> Neg for Simd<f16, N>', r'\bfrom_transmute! \{ unsafe f16\w* => \w+ \}', r'\btuple!\(f16[^;]*;')]
     for d, _, l in os.walk(f'{src}/portable-simd/crates/core_simd/src'):
         for n in l:

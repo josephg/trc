@@ -515,7 +515,7 @@ impl<'g> Collect<'g> {
         let name = if self.eat(kw(s::AS)) { if self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() } } else if own { fail(tk, "`extern crate self;` requires renaming") } else { sym };
         self.want(k::SEMI, "`;`");
         if sym == s::ALLOC { g.alloc.store(true, std::sync::atomic::Ordering::Relaxed); }
-        if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if sym == s::STD { g.std.store(true, std::sync::atomic::Ordering::Relaxed); g.mac.feats.fetch_or(crate::mac::WITHSTD, std::sync::atomic::Ordering::Relaxed); }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.outside(*g.root, sym) == 0 {
             if name != sym && name != s::UNDERSCORE { fail(tk, "unsupported: another name for a crate of the library"); }
@@ -1288,7 +1288,7 @@ fn no_std(g: &G) {
     if std == 0 || std == g.core.0 || !g.feat(crate::mac::NOSTD) || g.std.load(std::sync::atomic::Ordering::Relaxed) { return; }
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
-    let used = g.crates[k + 1..n].iter().any(|c| c.feats & crate::mac::NOSTD == 0);
+    let used = g.crates[k + 1..n].iter().any(|c| c.feats & (crate::mac::NOSTD | crate::mac::WITHSTD) != crate::mac::NOSTD);
     *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
 }
 /// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
@@ -1417,11 +1417,13 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         (*g.main.get_mut(), *g.start.get_mut()) = (f, f);
     } else if dk(f) == d::FN && g.fns[di(f)].body != 0 {
         *g.main.get_mut() = di(f) as u32;
-        // Room for the fn that calls it and looks at its result, see `Fx::start`.
+        // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW || g.has_begin() { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
-    g.mac.log.get_mut().sort_by_key(|x| x.0);
+    // With the real library there are thousands, and few programs add some.
+    let log = g.mac.log.get_mut();
+    if !log.is_sorted_by_key(|x| x.0) { log.sort_by_key(|x| x.0); }
     g.mac.made.get_mut().sort_unstable();
     g.check_features();
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);

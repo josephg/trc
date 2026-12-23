@@ -16,5 +16,7 @@ one() {
   rm -rf $n.*
 }
 export -f one
+# The places of all tokens of the library, once: they do not depend on the program.
+echo 'fn main() {}' > $T/lib.rs; for o in "" "$FLAGS"; do DERUST_PLACES=1 perl -e 'alarm 60; exec @ARGV' $T/derust $o $T/lib.rs -j 2 -o $T/lib.out > $T/lib.log 2>&1 || { echo "BAD places of the library: $(head -3 $T/lib.log | tr '\n' ' ')"; exit 1; }; done
 printf '%s\0' "$@" | xargs -0 -n 1 -P ${JOBS:-4} bash -c 'one "$0"' > $T/all
 grep -v '^ok' $T/all; n=$(grep -c '^ok' $T/all); echo "no assertion failed: $n of $# ok"; [ $n = $# ]

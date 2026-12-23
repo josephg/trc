@@ -642,10 +642,11 @@ pub mod mem {
 }
 #[macro_export] macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
 #[macro_export] macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
+#[macro_export] macro_rules! __global_asm { ($($t:tt)*) => { const _: () = { fn global_asm_() { builtin # global_asm($($t)*) } }; } }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
-pub mod arch { pub use super::{__asm as asm, __naked_asm as naked_asm}; }
+pub mod arch { pub use super::{__asm as asm, __naked_asm as naked_asm, __global_asm as global_asm}; }
 pub mod ptr {
     use super::{cmp::Ordering, intrinsics, ops::FnPtr};
     impl<F: FnPtr> super::fmt::Debug for F { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::pointer_fmt_inner(self.addr(), f) } }
@@ -871,8 +872,8 @@ pub mod panic {
             #[cfg(panic = "unwind")] unsafe { let mut l = NOWHERE; locate(&mut l); crate::unwind_::begin(&message, &l); }
             unsafe { locate(ptr::null_mut()); }
             // The note comes from the runtime, which knows whether it was written before.
-            #[cfg(unix)] super::stdio::_eprint(message);
-            #[cfg(not(unix))] super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
+            #[cfg(unix)] super::stdio::tell(message);
+            #[cfg(not(unix))] super::stdio::tell(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
             stop()
         }
     }
@@ -1798,9 +1799,111 @@ pub mod thread {
 }
 pub mod process {
     #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
-    #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
+    #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; pub fn signal(n: i32, f: usize) -> usize; pub fn fcntl(fd: i32, what: i32, ...) -> i32; pub fn open(path: *const i8, how: i32, ...) -> i32; } }
     pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] panic!() }
     pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] panic!() }
+    /// What comes before `main`: a pipe that nobody reads is an error for who writes to it, not a signal. Files 0 to 2 are open, or the next file that the
+    /// program opens would get what it prints. A stack that overflows says so.
+    #[cfg(unix)] pub(crate) fn __program_begin() {
+        unsafe {
+            let mut fd = 0;
+            while fd < 3 { if c::fcntl(fd, 1 /* F_GETFD */) < 0 && c::open(c"/dev/null".as_ptr(), 2 /* O_RDWR */) < 0 { overflow::abort(); } fd = fd.wrapping_add(1); }
+            c::signal(13, 1);
+        }
+        overflow::watch();
+    }
+    /// After std's sys/pal/unix/stack_overflow, with less to do at the start: only when there is a signal the handler looks where the stack ends.
+    /// Nothing in here can panic, or every program would have the code for that.
+    #[cfg(unix)]
+    pub(crate) mod overflow {
+        use super::c;
+        const LINUX: bool = cfg!(target_os = "linux");
+        // libc's structs, as far as we need them.
+        #[cfg(target_os = "linux")] #[repr(C)] struct Action { f: usize, mask: [u64; 16], flags: i32, restorer: usize }
+        #[cfg(target_vendor = "apple")] #[repr(C)] struct Action { f: usize, mask: u32, flags: i32 }
+        #[cfg(target_os = "freebsd")] #[repr(C)] struct Action { f: usize, flags: i32, mask: [u32; 4] }
+        #[cfg(target_os = "linux")] #[repr(C)] struct Stack { at: *mut u8, flags: i32, size: usize }
+        #[cfg(not(target_os = "linux"))] #[repr(C)] struct Stack { at: *mut u8, size: usize, flags: i32 }
+        unsafe extern "C" {
+            // Without `!`: what comes behind such a call can panic.
+            pub fn abort();
+            fn write(fd: i32, p: *const u8, n: usize) -> isize;
+            fn sigaltstack(new: *const Stack, old: *mut Stack) -> i32;
+            fn sigaction(n: i32, new: *const Action, old: *mut Action) -> i32;
+        }
+        /// SA_SIGINFO and SA_ONSTACK.
+        const FLAGS: i32 = if LINUX { 0x0800_0004 } else { 0x41 };
+        /// The handler's own stack, for the other one is full.
+        static mut SPARE: [u8; SPACE] = [0; SPACE];
+        const SPACE: usize = 0x8000;
+        pub fn watch() {
+            unsafe {
+                sigaltstack(&Stack { at: &raw mut SPARE as *mut u8, size: SPACE, flags: 0 }, 0 as *mut Stack);
+            }
+            catch(11); catch(if LINUX { 7 } else { 10 });
+        }
+        fn catch(n: i32) {
+            let mut old = action(0);
+            unsafe {
+                sigaction(n, &action(fault as extern "C" fn(i32, *const usize, *mut u8) as usize), &mut old);
+                // Who started us wants it to be ignored.
+                if old.f != 0 { sigaction(n, &old, 0 as *mut Action); }
+            }
+        }
+        #[cfg(target_os = "linux")] fn action(f: usize) -> Action { Action { f, mask: [0; 16], flags: FLAGS, restorer: 0 } }
+        #[cfg(target_vendor = "apple")] fn action(f: usize) -> Action { Action { f, mask: 0, flags: FLAGS } }
+        #[cfg(target_os = "freebsd")] fn action(f: usize) -> Action { Action { f, flags: FLAGS, mask: [0; 4] } }
+        /// Any other fault comes again when this returns, and is then what it would have been without us.
+        extern "C" fn fault(n: i32, info: *const usize, _: *mut u8) {
+            unsafe {
+                let (at, low) = (*info.add(if LINUX { 2 } else { 3 }), lowest());
+                // Nothing else lies in the 1 MB below: a large frame may skip the first page. FreeBSD's guard page is the last one of the stack.
+                if low != 0 && at < low.wrapping_add(if cfg!(target_os = "freebsd") { 4096 } else { 0 }) && at >= low.wrapping_sub(0x10_0000) {
+                    let text = "\nthread 'main' has overflowed its stack\nfatal runtime error: stack overflow, aborting\n";
+                    write(2, text.as_ptr(), text.len());
+                    abort();
+                }
+                sigaction(n, &action(0), 0 as *mut Action);
+            }
+        }
+        /// Where main's stack ends, or 0.
+        #[cfg(target_vendor = "apple")]
+        fn lowest() -> usize {
+            unsafe extern "C" { fn pthread_self() -> usize; fn pthread_get_stackaddr_np(t: usize) -> usize; fn pthread_get_stacksize_np(t: usize) -> usize; }
+            unsafe { let t = pthread_self(); pthread_get_stackaddr_np(t).wrapping_sub(pthread_get_stacksize_np(t)) }
+        }
+        /// The number at the start of the line that ends in `[stack]`. libc would tell too, but it allocates, and the fault may have been in there.
+        #[cfg(target_os = "linux")]
+        fn lowest() -> usize {
+            unsafe extern "C" { fn read(fd: i32, p: *mut u8, n: usize) -> isize; }
+            let fd = unsafe { c::open(c"/proc/self/maps".as_ptr(), 0) };
+            let (mut buf, mut low, mut number, mut last) = ([0u8; 1024], 0, true, 0u64);
+            loop {
+                let n = unsafe { read(fd, &raw mut buf as *mut u8, 1024) };
+                if n <= 0 { return 0; }
+                let (mut p, end) = (&raw const buf as *const u8, unsafe { (&raw const buf as *const u8).add(n as usize) });
+                while p != end {
+                    let b = unsafe { *p };
+                    match b {
+                        b'\n' if last << 8 == u64::from_be_bytes(*b"[stack]\0") => return low,
+                        b'\n' => (low, number) = (0, true),
+                        b'-' => number = false,
+                        _ if number => low = low << 4 | (if b > b'9' { b.wrapping_sub(b'a' - 10) } else { b.wrapping_sub(b'0') }) as usize,
+                        _ => {}
+                    }
+                    last = last << 8 | b as u64;
+                    p = unsafe { p.add(1) };
+                }
+            }
+        }
+        #[cfg(target_os = "freebsd")]
+        fn lowest() -> usize {
+            unsafe extern "C" { fn getrlimit(n: i32, r: *mut [usize; 2]) -> i32; fn sysctlbyname(n: *const i8, p: *mut usize, len: *mut usize, new: *const u8, size: usize) -> i32; }
+            let (mut top, mut limit) = (0, [0; 2]);
+            if unsafe { sysctlbyname(c"kern.usrstack".as_ptr(), &mut top, &mut 8, 0 as *const u8, 0) != 0 || getrlimit(3, &mut limit) != 0 } || limit[0] > top { return 0; }
+            top.wrapping_sub(limit[0])
+        }
+    }
     #[lang = "ExitCode"] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct ExitCode(u8);
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);
@@ -1813,7 +1916,7 @@ pub mod process {
     impl Termination for () { fn report(self) -> ExitCode { ExitCode::SUCCESS } }
     impl Termination for ! { fn report(self) -> ExitCode { self } }
     impl Termination for ExitCode { fn report(self) -> ExitCode { self } }
-    impl<T: Termination, E: super::fmt::Debug> Termination for Result<T, E> { fn report(self) -> ExitCode { match self { Ok(val) => val.report(), Err(err) => { eprintln!("Error: {err:?}"); ExitCode::FAILURE } } } }
+    impl<T: Termination, E: super::fmt::Debug> Termination for Result<T, E> { fn report(self) -> ExitCode { match self { Ok(val) => val.report(), Err(err) => { super::stdio::tell(format_args!("Error: {err:?}\n")); ExitCode::FAILURE } } } }
 }
 // What `print!` and `eprint!` call, until there is `std::io`: standard output is line buffered, also if it is a pipe, and standard error is not buffered.
 #[doc(hidden)]
@@ -1822,19 +1925,23 @@ pub mod stdio {
     #[cfg(any(unix, target_os = "wasi"))]
     mod sys {
         unsafe extern "C" { fn write(fd: i32, p: *const u8, n: usize) -> isize; fn __cxa_atexit(f: extern "C" fn(*mut u8), p: *mut u8, d: *mut u8) -> i32; }
-        #[cfg(unix)] unsafe extern "C" { #[cfg_attr(target_os = "linux", link_name = "__errno_location")] #[cfg_attr(any(target_vendor = "apple", target_os = "freebsd"), link_name = "__error")] fn errno() -> *mut i32; fn signal(n: i32, f: usize) -> usize; }
+        #[cfg(unix)] unsafe extern "C" { #[cfg_attr(target_os = "linux", link_name = "__errno_location")] #[cfg_attr(any(target_vendor = "apple", target_os = "freebsd"), link_name = "__error")] fn errno() -> *mut i32; fn strerror(n: i32) -> *const u8; }
+        /// Why `put` could not write, or 0.
+        static mut WHY: i32 = 0;
+        /// Nothing if it was not the system that failed.
+        #[cfg(unix)] pub fn why() -> Option<(&'static str, i32)> { unsafe { if WHY == 0 { return None; } let p = strerror(WHY); let mut n = 0; while *p.add(n) != 0 { n += 1; } Some((super::super::str::from_utf8_unchecked(super::super::slice::from_raw_parts(p, n)), WHY)) } }
         /// All of it, or false. Who has closed the file wants nothing of it.
         pub fn put(fd: i32, mut s: &[u8]) -> bool {
             while !s.is_empty() {
                 let n = unsafe { write(fd, s.as_ptr(), if s.len() < 0x7fff_f000 { s.len() } else { 0x7fff_f000 }) };
                 if n > 0 { s = &s[n as usize..]; continue; }
-                #[cfg(unix)] if n < 0 { match unsafe { *errno() } { 4 => continue, 9 => return true, _ => {} } }
+                #[cfg(unix)] if n < 0 { match unsafe { *errno() } { 4 => continue, 9 => return true, e => unsafe { WHY = e; } } }
                 return false;
             }
             true
         }
-        /// `f` is to run at the end of the program: when `main` returns or something calls `exit`. A pipe that nobody reads is an error, not a signal.
-        pub fn at_exit(f: extern "C" fn(*mut u8)) { unsafe { __cxa_atexit(f, 0 as *mut u8, 0 as *mut u8); #[cfg(unix)] signal(13, 1); } }
+        /// `f` is to run at the end of the program: when `main` returns or something calls `exit`.
+        pub fn at_exit(f: extern "C" fn(*mut u8)) { unsafe { __cxa_atexit(f, 0 as *mut u8, 0 as *mut u8); } }
     }
     #[cfg(not(any(unix, target_os = "wasi")))]
     mod sys { pub fn put(_: i32, _: &[u8]) -> bool { true } pub fn at_exit(_: extern "C" fn(*mut u8)) {} }
@@ -1868,8 +1975,16 @@ pub mod stdio {
     struct Err;
     impl Write for Out { fn write_str(&mut self, s: &str) -> fmt::Result { unsafe { let o = &raw mut OUT; if (*o).put(s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } } }
     impl Write for Err { fn write_str(&mut self, s: &str) -> fmt::Result { if sys::put(2, s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } }
-    pub fn _print(args: Arguments<'_>) { if fmt::write(&mut Out, args).is_err() { panic!("failed printing to stdout"); } }
-    pub fn _eprint(args: Arguments<'_>) { if fmt::write(&mut Err, args).is_err() { panic!("failed printing to stderr"); } }
+    #[cold]
+    fn failed(to: &str) -> ! {
+        #[cfg(unix)] if let Some((why, n)) = sys::why() { panic!("failed printing to {to}: {why} (os error {n})"); }
+        #[cfg(target_os = "wasi")] if true { panic!("failed printing to {to}"); }
+        panic!("a formatting trait implementation returned an error when the underlying stream did not")
+    }
+    pub fn _print(args: Arguments<'_>) { if fmt::write(&mut Out, args).is_err() { failed("stdout"); } }
+    /// The text of a panic: that nobody reads it changes nothing.
+    pub(crate) fn tell(args: Arguments<'_>) { let _ = fmt::write(&mut Err, args); }
+    pub fn _eprint(args: Arguments<'_>) { if fmt::write(&mut Err, args).is_err() { failed("stderr"); } }
 }
 pub mod prelude {
     pub mod v1 {

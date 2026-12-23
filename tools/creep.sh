@@ -17,7 +17,7 @@ new=$(git rev-parse --verify "${1:-HEAD}^{commit}") base=$(git rev-parse --verif
 built=$(tools/leaf.sh $REF,$base,$new)
 exe=($(sed -n 's/^pgo build \([^ ]*\).*/\1/p' <<< "$built")); [ ${#exe[@]} = 3 ] || { echo "$built" >&2; exit 1; }
 r=$(ssh $host "cd ~/src/derust && ./quiet python3 - $n ${exe[*]}" <<'P'
-import subprocess, sys, re, os, tempfile
+import subprocess, sys, re, os, tempfile, random
 n, exe = int(sys.argv[1]), sys.argv[2:]
 tmp = tempfile.mkdtemp(dir='target/tmp'); out = tmp + '/out'
 open(tmp + '/empty.rs', 'w').write('fn main() {}\n')
@@ -41,7 +41,8 @@ for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
         l = [{} for _ in exe]
         new = name[:4] == 'n100' # needs the features: only against the base, and in no row of the account
         for _ in range(max(5, n // 2) if name in ('r1m', 'm1') else n * 3 if name == 'empty' else n):
-            for x, b in list(zip(l, exe))[new:]:
+            o = list(zip(l, exe))[new:]; random.shuffle(o) # always in turn, one after the same other, k100 -j8 came out 11 to 14 % too good for the last
+            for x, b in o:
                 for k, v in run(b, f, j).items(): x[k] = min(v, x.get(k, v))
         if new: l[0] = {k: float('nan') for k in l[2]}
         a, b, c = (x['total'] for x in l)
