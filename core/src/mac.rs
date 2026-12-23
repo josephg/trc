@@ -182,7 +182,7 @@ pub struct Shared {
     /// Sorted once all items are collected.
     pub log: Phase<Vec<(u32, u32)>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
-    pub items: Phase<Vec<bool>>,
+    pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
     /// Calls in bodies that were expanded to find the items they make: position, first token, end. Sorted once all items are collected.
     pub made: Phase<Vec<(u32, u32, u32)>>,
     /// Are there macros that are programs of their own? Then: the names of their attributes, and of the helpers of their derives; those derives of the library that
@@ -193,7 +193,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
 }
 /// A macro as it is in an image.
@@ -2069,17 +2069,9 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     while matches!(g.tok(q) & 63, k::IDENT | k::KW) && g.tok(q + 1) == k::PATH { q += 2; }
     q != p && g.tok(q) & 63 == k::MACID
 }
-/// In what `collect::attrs` returns: `#[macro_use]`, `#[macro_export]`.
-pub const USED: u32 = 1 << 6;
-pub const EXPORTED: u32 = 1 << 7;
+pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// In the word next to `Macro::open`: `Macro::inner`.
 const INNER: u32 = 1 << 30;
-/// The same as `USED`: with `local_inner_macros`.
-pub const LOCAL_INNER: u32 = 1 << 26;
-/// The same: `#[rustc_builtin_macro]`.
-pub const BUILTIN: u32 = 1 << 24;
-/// The same: a `macro` with the hygiene of a `macro_rules!`.
-pub const SEMI: u32 = 1 << 25;
 
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all others.
 pub fn macro_imports(g: &G) -> bool { imports_of(g, false) || imports_of(g, true) }

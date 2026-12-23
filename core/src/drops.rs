@@ -15,7 +15,7 @@ pub enum Own {
 /// A value due to be dropped. `path`: NONE if nothing can move it. `lim`: not a temporary of its statement but of the `let` that began when
 /// the stack was this high, else `u32::MAX`. `tail`: a temporary of a statement, or
 /// of the last expression of a block, which began at that height: a jump drops it before what is below, after what is above. `cond`: such a one that may not come to be.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Sch { ty: Ty, p: Ref, off: u32, path: u32, lim: u32, tail: u32, own: Own, cond: bool, out: u32 /* label + 1 in `cx` of the outermost labelled block around, if it is a temporary of the statement around that */ }
 /// A binding by value of a pattern not known to match yet: moves path `src` to `p`. `sel`: only if each of these locals has the
 /// value given, innermost first.
@@ -49,6 +49,8 @@ pub struct Drops {
     /// The nodes of what was due last, the lowest first; what else is due in the next call, on top.
     /// `low`: what a pattern has bound goes below what is due from this height on.
     chain: Vec<(Node, u32)>, low: usize, /** The variable of a `let`, whose temporaries are being dropped. */ newest: Option<Node>, /** For `note_due`. */ bufs: (Vec<(u32, u32)>, Vec<Node>), pub more: Vec<Node>,
+    /// `sch` when `chain` was made, if nothing else was due then; the last instruction that `note_due` saw; has a path changed since?
+    seen: Vec<Sch>, plain: bool, noted: u32, moved: bool,
     /// `Sch::out` and `Sch::tail` for `LABT`.
     pub out: (u32, u32),
     labs: u32,
@@ -77,7 +79,7 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn y24(&self, q: u32) -> bool { if q < crate::load::X0 { self.d.y24 } else { self.g.edition_of(q) >= "2024" } }
     #[inline(never)]
-    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.held.2 = NOREF; d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.chain.clear(); d.more.clear(); (d.plain, d.noted, d.moved) = (false, 0, true); d.low = usize::MAX; d.newest = None; d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
     /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
     pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
     /// May a value of this type need drop?
@@ -152,7 +154,7 @@ impl Fx<'_> {
     pub(super) fn trim_recs(&mut self, n: usize) { self.d.recs.truncate(n); }
     /// Instructions from `n` on are gone.
     pub(super) fn trim_paths(&mut self, n: u32) { self.d.boxes.retain(|q| rk(*q) != TMP || (ri(*q) as u32) < n); for a in &mut self.d.at { if rk(a.0) == TMP && ri(a.0) as u32 >= n { a.0 = NOREF; } } }
-    fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); if o == op::MOVEP { self.d.moves += 1; } } }
+    fn ev(&mut self, o: u8, a: u32, b: u32) { if !self.dead { self.raw(o, 0, 0, a, b); self.d.moved = true; if o == op::MOVEP { self.d.moves += 1; } } }
     /// The value at this place is used up by whoever reads it now.
     #[inline]
     pub(super) fn moved(&mut self, p: Ref, off: u32, ty: Ty) { if !self.b.paths.is_empty() || matches!(rk(p), OBJ | TMP) && ty & BASE >= t::NPRIM { self.moved1(p, off, ty); } }
@@ -210,11 +212,20 @@ impl Fx<'_> {
     // ------------------------------------------------------------ what is due
     /// Behind each instruction, in a body that may own something: if a panic may come out of it, notes what is to be dropped then.
     #[inline]
-    pub(super) fn may_unwind(&mut self, o: u8) { if (o <= op::SHR || o >= op::CHKIDX && o <= op::CHKNE || matches!(o, op::CALL | op::CALLG | op::DROP | op::NEG | op::TRAP)) && self.unw && !self.dead && !self.cmode && !(self.b.due.is_empty() && self.d.sch.is_empty() && self.d.pend.is_empty() && self.d.newest.is_none() && self.d.more.is_empty()) { self.note_due(); } }
+    pub(super) fn may_unwind(&mut self, o: u8) { if (o <= op::SHR || o >= op::CHKIDX && o <= op::CHKNE || matches!(o, op::CALL | op::CALLG | op::DROP | op::NEG | op::TRAP)) && self.unw && !self.dead && !self.cmode && !(self.b.due.is_empty() && self.d.sch.is_empty() && self.d.pend.is_empty() && self.d.newest.is_none() && self.d.more.is_empty()) { self.note_due(o == op::DROP); } }
     /// The same order as `exit_to(0)`.
     #[inline(never)]
-    fn note_due(&mut self) {
+    fn note_due(&mut self, drop: bool) {
         let i = self.pos() - 1;
+        let plain = self.d.pend.is_empty() && self.d.newest.is_none() && self.d.more.is_empty() && self.d.low == usize::MAX;
+        let (last, moved) = (std::mem::replace(&mut self.d.noted, i), std::mem::replace(&mut self.d.moved, drop) || drop);
+        if plain && self.d.plain && self.d.sch == self.d.seen {
+            // The same, and it is not another way that leads here: what `last` has found counts on.
+            if moved || self.block_start > last { let top = self.d.chain.last().map_or(NONE, |x| x.1); self.due_at(i, top); }
+            return;
+        }
+        self.d.plain = plain;
+        if plain { self.d.seen.clone_from(&self.d.sch); }
         let (mut l, mut ns) = std::mem::take(&mut self.d.bufs);
         l.clear(); ns.clear();
         l.extend((0..self.due() as u32).map(|i| { let x = &self.d.sch[i as usize]; (if x.lim != u32::MAX { 2 * x.lim } else if x.tail != u32::MAX { 2 * x.tail + 1 } else { 2 * i + 2 }, i) }));
@@ -230,9 +241,13 @@ impl Fx<'_> {
         ns.extend_from_slice(&self.d.more);
         for n in &ns { self.findable(n.p); }
         let top = Self::nodes(&mut self.b.nodes, &mut self.d.chain, &ns);
-        if top != NONE || self.b.due.last().is_some_and(|d| d.1 != NONE) || !self.b.paths.is_empty() && !self.b.due.is_empty() { self.b.due.push((i, top)); }
+        self.due_at(i, top);
         self.d.bufs = (l, ns);
     }
+    /// Instructions are gone.
+    #[inline]
+    pub(super) fn again_due(&mut self) { self.d.plain = false; }
+    fn due_at(&mut self, i: u32, top: u32) { if top != NONE || self.b.due.last().is_some_and(|d| d.1 != NONE) || !self.b.paths.is_empty() && !self.b.due.is_empty() { self.b.due.push((i, top)); } }
     /// The node for `ns`, the lowest first, where `last` are those of the one made before.
     fn nodes(nodes: &mut Vec<Node>, last: &mut Vec<(Node, u32)>, ns: &[Node]) -> u32 {
         let same = last.iter().zip(ns).take_while(|(a, b)| Node { up: 0, ..a.0 } == **b).count();
@@ -605,6 +620,10 @@ impl Fx<'_> {
         let mut reached = vec![false; b.labels.len()];
         let mut flag = vec![NONE; np];
         let mut late: Vec<(u32, u32)> = vec![];
+        // What a panic finds: room for the state, and for the nodes.
+        let (mut then, mut ns): (Vec<u64>, Vec<Node>) = (vec![], vec![]);
+        // The same for the last entry of `due`: what it was found from, and the result.
+        let (mut was, mut was_top, mut got): (Vec<u64>, _, _) = (vec![], NONE, NONE);
         let mut last = false;
         // Paths from the root down with their state, `ST_*` or a flag, without those that are as their parents are. Empty if nothing is there.
         fn walk(q: u32, l: &mut Vec<(u32, u32)>, st: &dyn Fn(u32) -> u32, first: &[u32], next: &[u32]) {
@@ -642,10 +661,16 @@ impl Fx<'_> {
                 while b.due.get(nd).is_some_and(|d| d.0 < i) { nd += 1; }
                 if last && live && b.due.get(nd).is_some_and(|d| d.0 == i) {
                     // What a drop is about is gone if it panics, or the new value is there instead.
-                    let mut cur = cur.clone();
                     let mut top = b.due[nd].1;
+                    let whole = x.op != op::DROP || x.b == NONE;
+                    if whole && top == was_top && was == cur { if due.last().map_or(NONE, |d| d.1) != got { due.push((i, got)); } }
+                    else {
+                    if whole { was.clone_from(&cur); } else { was.clear(); }
+                    let from = top;
+                    then.clone_from(&cur);
+                    let cur = &mut then;
                     if x.op == op::DROP && x.b != NONE { let (a, u) = cur.split_at_mut(w); below(x.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
-                    let mut ns: Vec<Node> = vec![];
+                    ns.clear();
                     while top != NONE { let n = b.nodes[top as usize]; top = n.up; if n.x & N_TO != 0 && n.b != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, true); set(u, q, false); }); } ns.push(Node { up: 0, ..n }); }
                     ns.retain_mut(|n| {
                         if n.x != 0 || n.b == NONE || inner[n.b as usize] { n.b = NONE; return true; }
@@ -660,6 +685,8 @@ impl Fx<'_> {
                     ns.reverse();
                     let top = Self::nodes(&mut nodes, &mut chain, &ns);
                     if due.last().map_or(NONE, |d| d.1) != top { due.push((i, top)); }
+                    if whole { (was_top, got) = (from, top); }
+                    }
                 }
                 match x.op {
                     _ if live && !matches!(x.op, op::LABEL | op::JMP | op::BRT | op::BRF | op::YIELD | op::RET | op::RETG | op::TRAP | op::INITP | op::MOVEP | op::VARP | op::DROP) => {}

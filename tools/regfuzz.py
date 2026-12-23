@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""regfuzz.py --cc COMPILER [-n PROGRAMS] [-s SEED] [-b PROGRAMS_IN_A_FILE] [-j JOBS] [-t TARGET,..] [--save DIR | --expect DIR] [--reduce SEED] [--show SEED]
+"""regfuzz.py --cc COMPILER [--flags=OPTIONS_FOR_IT] [-n PROGRAMS] [-s SEED] [-b PROGRAMS_IN_A_FILE] [-j JOBS] [-t TARGET,..] [--save DIR | --expect DIR] [--reduce SEED] [--show SEED]
 Random programs that press the register allocator and the addresses that wait: 128 bits, wide pointers and structs in arrays, by variable index;
 references and locals that change inside arguments, indices and operators; many live values, floats among them; divisions and shifts by variables; copies
 of structs and calls with 0 to 12 arguments between; loops and blocks that `break` with a value. Nothing panics and `usize` only counts, so that one
@@ -355,7 +355,7 @@ def oracle(f, ps):
     return res[0].stdout, ps, bad, None
 def ours(f, src, t):
     """What the program prints as we compile it."""
-    o = f'{f}.{t or "host"}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
+    o = f'{f}.{t or "host"}'; open(o + '.rs', 'w').write(src); p = sh(*([a.cc, *a.flags.split()] if a.cc != 'rustc' else RUSTC + MODES[1][1]), o + '.rs', '-o', fresh(o), *(['--target', t] if t else []))
     if p.returncode: return None, f'compiler: {p.returncode} {p.stderr[:300]}'
     q = sh(*(['wasmtime', 'run'] if 'wasm' in t else []), o); return q.stdout, f'exit {q.returncode}' if q.returncode else ''
 def one(first):
@@ -424,8 +424,8 @@ def reduce(seed, only):
             if j is not None: n, i, y, _ = c[j]; n.p[i] = y; done = False; k = 0 if size() < 400 else max(0, k - 16)
     src = join([(seed, text())]); open(f'{D}/reduced.rs', 'w').write(src); print(str(root)); print(f'{t}, fn f{only}: {D}/reduced.rs')
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--cc'); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-b', type=int, default=20); ap.add_argument('-j', type=int, default=4); ap.add_argument('-t', default='')
+    os.environ['VERIFY'] = '1'; ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--cc'); ap.add_argument('--flags', default=''); ap.add_argument('-n', type=int, default=200); ap.add_argument('-s', type=int, default=1); ap.add_argument('-b', type=int, default=20); ap.add_argument('-j', type=int, default=4); ap.add_argument('-t', default='')
     ap.add_argument('--save'); ap.add_argument('--expect'); ap.add_argument('--reduce'); ap.add_argument('--show', type=int); a = ap.parse_args()
     if a.show is not None: print(join([(a.show, Gen(a.show).text())])); sys.exit()
     if a.save: os.makedirs(a.save, exist_ok=True)

@@ -559,9 +559,9 @@ These conditions panic, checked at run time:
 Casts and `wrapping_*` never panic. A program must also avoid undefined behaviour as Rust defines it (invalid raw
 pointer access and so on).
 
-**Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
-all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding, no destructors, unless with `-C panic=unwind`. A
-message on stderr is that of rustc (7.3). Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Where a check is and what it says is in a table, see docs/design/panics.md.
+**Panic action**: control goes to a cold `noreturn` runtime routine that writes the message and unwinds (docs/design/unwind.md); a program in which nobody could see that ends at once with libc's `exit(101)`, as those do that
+cannot unwind (wasm). `exit` flushes stdio, so all output before the panic is observable. With `-C panic=abort` it is `abort()`: no destructors, and what stdout still holds is lost, as with rustc. The
+message on stderr is that of rustc (7.3). Where a check is and what it says is in a table, see docs/design/panics.md.
 
 ### 8.4 Foreign functions
 C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which passes variadic arguments on the stack. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
@@ -582,31 +582,36 @@ Each has a name and can be switched alone.
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. On by default, **also with `-O`** (unlike rustc). As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
-| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: `catch_unwind` works and what is due is dropped on the way up, on arm64 macOS and x86-64 Linux and FreeBSD (docs/design/unwind.md); an error on wasm |
+| `-C panic=unwind\|abort` | `unwind`: `catch_unwind` works, and what is due is dropped on the way up (docs/design/unwind.md). By itself so on arm64 macOS, x86-64 Linux and x86-64 FreeBSD, as in rustc; an error on wasm. `abort`: a panic ends the program with SIGABRT after its message, and nothing is dropped. A program that unwinds cannot use a library made with `abort` |
 
 | Name | Without `-O` | What it does |
 |---|---|---|
 | `floats` | on | a float that lives across a jump or a call waits in a float register, or in the frame, and not in an integer register |
 | `div` | off | `/` and `%` by a constant by a multiplication (arm64, x86-64; engines for wasm do it themselves) |
 | `arrays` | on | an array literal of four or more constants (numbers, structs and tuples of them, `&'static str`) is data that is copied as a whole, not stored element by element; one that is only read, and whose address goes nowhere, is not copied at all |
+| `inline` | off | the body of a small fn takes the place of a call. `inline=N`: up to `N` instructions (16); fns with `#[inline]`, closures, derived fns and those of other crates up to 100. Never fns with `#[inline(never)]` |
+| `split` | off | a local struct, tuple, enum or array of up to 8 elements whose address goes nowhere is kept as one local per part, so in registers |
+| `values` | off | what is known at a place takes the place of what is read, computed or tested there. `cse` and `jumps` need it |
+| `cse` | off | what was computed, checked or loaded before and is still the same is not done again |
+| `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
+| `loops` | off | what is the same in every round of an innermost loop is loaded before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
 
 ## 9. Conformance and differential testing
 
 Oracle build:
 
 ```sh
-rustc --edition 2021 -A warnings -C opt-level=0 -C debug-assertions=on -C overflow-checks=on -C panic=abort t.rs -o t
+rustc --edition 2021 -A warnings -C opt-level=0 -C debug-assertions=on -C overflow-checks=on t.rs -o t
 ```
 
 Run both executables with stdout captured to a file and a timeout, then compare:
 - Oracle exits 0: Mini must exit 0 with byte-identical stdout.
-- Oracle is killed by SIGABRT (shell: 134) and its stderr contains `panicked at`: Mini must exit 101 with byte-identical
+- Oracle exits 101, or is killed by SIGABRT (shell: 134), and its stderr contains `panicked at`: Mini must end in the same way with byte-identical
   stdout. Do not compare stderr.
 - Anything else: the test is invalid (UB, stack overflow, …).
 
-`panic=abort` is needed because an unwinding oracle runs destructors, which may print. macOS `abort` was observed to
-flush stdio here (rustc 1.100.1, macOS 27); glibc's does not, so on Linux the oracle's stdout may be only a prefix of
-Mini's.
+For wasm the oracle needs `-C panic=abort`, as an unwinding one runs destructors, which may print, and Mini exits with 101 there. macOS `abort` was observed to
+flush stdio (rustc 1.100.1, macOS 27); glibc's does not, so there the oracle's stdout may be only a prefix of Mini's.
 
 **rustc rejects some programs through deny-by-default lints.** They are not valid Mini, so tests and the generator must
 avoid them:

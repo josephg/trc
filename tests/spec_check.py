@@ -27,7 +27,7 @@ def case(name):
     h = head(f)
     flags = next((shlex.split(l[9:]) for l in h if l.startswith('// flags:')), [])
     out = f'{T}/{name}.bin'
-    if rustc: modes = [(['--edition', '2021', '-A', 'warnings', '-C', 'panic=abort', '-C', 'debug-assertions=on'] + (['--emit=metadata'] if err else []), None)]
+    if rustc: modes = [(['--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on'] + (['--emit=metadata'] if err else []), None)]
     else: modes = [(['-j', '1'], None), (['-j', '8'], None), (['-j', '8'], dict(os.environ, CHUNK='64'))]
     for opts, env in modes:
         what = ' '.join(opts) + ' CHUNK=64' * (env is not None) if not rustc else 'rustc'

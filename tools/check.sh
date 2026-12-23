@@ -29,15 +29,17 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2634 "${bad[@]}"; need tests 1047 "${here[@]}"; need wasm 1031 "${wasm[@]}"; need cuts 680 "${cuts[@]}"
+need rejects 2634 "${bad[@]}"; need tests 1068 "${here[@]}"; need wasm 1052 "${wasm[@]}"; need cuts 681 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
-tests/messages.sh $D || touch $T/bad; tests/messages.sh $D wasm32-wasip1 wasmtime || touch $T/bad
+for f in "" " -O"; do tests/messages.sh "$D$f" || touch $T/bad; tests/messages.sh "$D$f" wasm32-wasip1 wasmtime || touch $T/bad; done
+# Panics that end the program at once.
+FLAGS="-C panic=abort" tests/target.sh $D $host tests/panic/*.rs tests/run_{drop,closures,async}/*.rs || touch $T/bad
 # Without any optimisation, and with all of them.
 for f in "-C opt=-all" -O; do echo "with $f:"; FLAGS=$f tests/target.sh $D $host "${here[@]}" || touch $T/bad; FLAGS=$f tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad; done
-for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
+for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; python3 tools/hashes.py $D -j 1,2,8 -t $t -O "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad
 BUILT=1 tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,privacy}/*.rs > $T/a || { head -20 $T/a; touch $T/bad; }; tail -1 $T/a
@@ -48,14 +50,14 @@ tools/routines.sh $D --check || touch $T/bad
 for f in tests/run_{traits,surface,closures}/*.rs; do for l in 0 4000000000; do $D "$f" -o $T/l$l -Z crowd-items=$l -Z crowd-impls=$l || touch $T/bad; done; cmp $T/l0 $T/l4000000000 || touch $T/bad; done
 NO_ORACLE=1 tests/reject.sh "$D -Z crowd-items=0 -Z crowd-impls=0" tests/reject/crowd_*.rs > $T/r; ! grep -v '^ok' $T/r || touch $T/bad
 # The same bytes with the code of the library that is in its image and without.
-for f in "--target $host" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=unwind"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
+for f in "--target $host" "--target $host -O" "--target wasm32-wasip1 -O" "--target aarch64-apple-darwin -O" "--target $host -O -C panic=abort" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=abort"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | while read f; do case $f in lib/pers.rs) echo '#[cfg(panic = "unwind")] mod pers_ { use crate::unwind_::imp::*;'; cat core/src/$f; echo '}';; *) cat core/src/$f;; esac; done > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-tests/unwind.sh $D || touch $T/bad
+{ tests/unwind.sh $D && tests/unwind.sh "$D -O"; } || touch $T/bad
 # The real core, alloc and std. From RUST_SRC, or rust-src next to target/bench, or the rustc at hand; with another version of it there these tests are left out.
 src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; echo 'fn main() {}' > $T/e.rs
 if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
@@ -67,5 +69,5 @@ n=$( (perl -e 'alarm 10; exec @ARGV' $D --no-panic-messages target/bench/r100.rs
 echo "r100 as a tree of files: $((n)) distinct outputs (want 1)"; [ $((n)) = 1 ] || touch $T/bad
 [ -z "$SLOT_PID" ] || kill -USR1 $SLOT_PID # this machine is done: its place is free for others while we wait for the other one
 wait
-if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 9 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
+if [ "$leaf" ]; then sed 's/^/leaf: /' $T/leaf; grep -q '^exit 0' $T/leaf || touch $T/bad; [ $(grep -c '^hash' $T/h) = 14 ] && cmp <(grep '^hash' $T/h) <(grep '^hash' $T/leaf) && echo "same hashes on both hosts" || { echo "HASHES DIFFER between the hosts"; touch $T/bad; }; fi
 [ -e $T/bad ]; r=$?; rm -rf $T; [ $r = 1 ] && echo "all checks passed" || { echo "CHECK FAILED"; exit 1; }

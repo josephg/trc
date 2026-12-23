@@ -2,28 +2,63 @@
 use crate::{collect::*, glob::*, lex::*, mac::{AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND}};
 use std::sync::atomic::Ordering::*;
 
-/// From `attrs`: there is one that names a symbol for the linker.
-pub const SYMBOL: u32 = 1 << 2;
-/// From `attrs`: `#[rustc_intrinsic]`.
-pub const INTR: u32 = 1 << 4;
-/// From `attrs`: `#[track_caller]`; before a trait it is `ALWAYS`.
-pub const TRACK: u32 = 1 << 27;
-/// From `attrs`: `#[target_feature]`; of a macro `BUILTIN`.
-pub const FEAT: u32 = 1 << 24;
-/// From `attrs`: `#[rustc_drops_only_contents]`, see `drop_impl`.
-pub const INERT: u32 = 1 << 15; // before a type: `#[non_exhaustive]`, see `OPEN`
+/// Do any two of these have a bit in common?
+pub const fn apart(l: &[u32]) -> bool { let (mut i, mut all) = (0, 0); while i < l.len() { if l[i] == 0 || all & l[i] != 0 { return false; } all |= l[i]; i += 1; } true }
+/// The bits of what `attrs` returns, all in one place, so that no two are the same. None is left: a new mark has to share one, below the list and by its name.
+macro_rules! marks { ($($(#[$d:meta])* $n:ident $v:expr;)*) => { $($(#[$d])* pub const $n: u32 = $v;)* const _: () = assert!(apart(&[$($n),*]), "two marks with the same bit"); } }
+marks! {
+    /// Traits to derive, by their bits in `Adt::derive`.
+    DERIVED 1 << COPY | 1 << CLONE | 127 << 8;
+    /// There is one that names a symbol for the linker.
+    SYMBOL 1 << 2;
+    /// `#[repr]`.
+    REPR 1 << 3;
+    /// `#[rustc_intrinsic]`.
+    INTR 1 << 4;
+    /// What follows is cut out by a `cfg`.
+    OFF 1 << 5;
+    /// `#[macro_use]`.
+    USED 1 << 6;
+    /// `#[macro_export]`.
+    EXPORTED 1 << 7;
+    /// `#[rustc_drops_only_contents]`, see `drop_impl`; before a type: `#[non_exhaustive]`, see `OPEN`.
+    INERT 1 << 15;
+    /// `#[lang]`: the number of the item + 1.
+    LANG 255 << 16;
+    /// `#[rustc_builtin_macro]`.
+    BUILTIN 1 << 24;
+    /// A `macro` with the hygiene of a `macro_rules!`.
+    SEMI 1 << 25;
+    /// Of a trait: that impls may specialize on it. `MARK` ones have no items, impls of `ALWAYS` ones are held to it by themselves.
+    MARK 1 << 26;
+    ALWAYS 1 << 27;
+    /// There is an attribute or a derive that only a foreign macro can explain.
+    PROC 1 << 28;
+    /// `#[global_allocator]`.
+    GALLOC 1 << 29;
+    /// Before a variant.
+    HELPER 1 << 30;
+    /// Before a variant, so only with `HELPER`: `#[default]`.
+    DEFAULT 1 << 31;
+}
+// Those that share a bit, each with one that something else than its own kind of item has.
+/// Before a macro: with `local_inner_macros`.
+pub const LOCAL_INNER: u32 = MARK;
+/// `#![no_implicit_prelude]`.
+pub const BARE: u32 = GALLOC;
+/// Before a fn: `#[track_caller]`.
+pub const TRACK: u32 = ALWAYS;
+/// Before a fn: `#[target_feature]`.
+pub const FEAT: u32 = BUILTIN;
+/// Before a fn: `#[inline]`.
+pub const HINT: u32 = INERT;
+/// Before a fn: `#[inline(never)]` or `#[cold]`.
+pub const NEVER: u32 = DEFAULT;
+/// Before a trait: `#[marker]`, its impls may overlap.
+pub const OVERLAP: u32 = HELPER;
+const _: () = assert!(LANGS.len() < 255);
 /// In `Adt::der`.
 pub const OPEN: u8 = 1 << 7;
-/// Of a trait: that impls may specialize on it. `MARK` ones have no items, impls of `ALWAYS` ones are held to it by themselves.
-pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
-/// From `attrs`: `#[repr]`.
-pub const REPR: u32 = 1 << 3;
-/// From `attrs`: `#[global_allocator]`.
-pub const GALLOC: u32 = 1 << 29;
-/// Before a variant; there was `#[default]`.
-pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
-/// Before a trait: `#[marker]`, its impls may overlap.
-pub const OVERLAP: u32 = 1 << 31;
 
 /// Hints, lints and what only tools or other crates see.
 const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "automatically_derived", "collapse_debuginfo", "coverage", "debugger_visualizer", "deprecated", "forbid",
@@ -98,7 +133,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "track_caller" => *r |= TRACK,
         "target_feature" => { *r |= FEAT; if g.tok(p + 1) & 63 == k::LP { crate::features::check(g, p, end); } }
         "global_allocator" => *r |= GALLOC,
-        "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
+        "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
         "rustc_specialization_trait" => { g.needs(p, crate::mac::RUSTC); *r |= ALWAYS; }
@@ -136,7 +171,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
-        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
+        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         // The real core has no other name for these.
         "rustc_diagnostic_item" if crate::inside() => if g.tok(p + 2) & 63 == k::STR {
             let l = &str_bytes(g.lit(value(g, p, end)), 0)[..];
@@ -515,6 +550,8 @@ impl G {
 pub const ALLOCATOR: u32 = u32::MAX - 1;
 /// The same of `#[panic_handler]`.
 const HANDLER: u32 = u32::MAX - 2;
+/// `Func::import` of what the real alloc declares, which has a body then: does nothing | the four fns of the global allocator, up to `TOALLOC3`.
+pub const NOALLOC: u32 = 5; pub const TOALLOC: u32 = 6; pub const TOALLOC3: u32 = 9;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
@@ -544,48 +581,71 @@ impl G {
     pub fn symbol_fn(&self, n: &str) -> Option<u32> { self.exports.lock().unwrap().iter().find(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && self.linked(self.fns[x.0 as usize].name, x.1) == n).map(|x| x.0) }
     /// What the linker calls something in `G::exports`.
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
+    /// For the image of the real std: how many fns and constants there are, then the fns that are only declared but among `names`, each with its `import`. Nothing if one is a static.
+    fn declared(&self, names: &std::collections::HashMap<&str, u32>, lits: &std::collections::HashMap<u32, u32>) -> Vec<(u32, u32)> {
+        let mut l = vec![(self.fns.len() as u32, self.consts.len() as u32)];
+        for i in 0..self.fns.len() {
+            let x = &self.fns[i];
+            if x.body != 0 || x.tr != 0 { continue; }
+            let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
+            let n = self.link_name(&Func { import, ..*x });
+            if names.contains_key(n) || matches!(n, "__rust_alloc_error_handler" | "__rust_no_alloc_shim_is_unstable_v2" | "__rust_alloc" | "__rust_dealloc" | "__rust_realloc" | "__rust_alloc_zeroed") { l.push((i as u32, import)); }
+        }
+        if (0..self.consts.len()).any(|i| self.consts[i].import != 0 && names.contains_key(self.link_name_of(&self.consts[i]))) { return vec![]; }
+        l
+    }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {
         let l = self.exports.lock().unwrap();
         if l.is_empty() { return false; }
+        // The images know which of their declarations somebody defines. That holds as long as the program defines nothing with a name for the linker.
+        let (ds, making) = (&self.old.decls, self.old.making);
+        let lib = if making || crate::inside() { (0, 0) } else { ds.first().copied().unwrap_or((0, 0)) };
+        let known = lib.0 != 0 && l.iter().all(|x| x.0 & !OWN < if x.0 & OWN != 0 { lib.1 } else { lib.0 });
+        // Of what is connected in an image: as which it was declared.
+        let mut lits: std::collections::HashMap<u32, u32> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
+        if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let mut names = std::collections::HashMap::new();
         let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || crate::inside(), "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
         for &(f, lit) in l.iter() {
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
-                if x.import != 0 { x.import = lit | LINK; continue; }
+                if x.import != 0 { if !known { x.import = lit | LINK; } continue; }
                 let n = self.linked(x.name, lit);
                 if n == "main" || names.insert(n, f).is_some() { fail(x.tok - 1, format!("symbol `{n}` is already defined")); }
                 continue;
             }
             let x = self.fns.at(f as usize);
-            if x.body == 0 { x.import = lit | LINK; continue; }
+            if x.body == 0 { if known { } else if x.import & OWN != 0 { lits.insert(f, lit | LINK); } else { x.import = lit | LINK; } continue; }
             // The real std has two crates for that, with the same names.
             if f < self.base.fns && others.contains(&self.crate_of(x.module)) { continue; }
             let n = self.linked(x.name, lit);
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }
         // The crates of the library find each other's symbols only in a program.
-        if crate::inside() { return true; }
-        for i in 0..self.fns.len() {
+        // But its last one has the code of those below, whose signatures are known by now.
+        let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
+        if making { *self.old.found.lock().unwrap() = self.declared(&names, &lits); }
+        for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 || x.intr == intr::OTHER { continue; }
-            let n = self.link_name(x);
+            let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
+            let n = self.link_name(&Func { import, ..*x });
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
-            if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
+            if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, TOALLOC + k as u32); continue; } }
             // What rustc puts between alloc and std.
             let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
-            if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }
-            let Some(&f) = f else { continue };
+            if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, NOALLOC); continue; }
+            let Some(&f) = f else { if x.import != import { self.fns.at(i).import = import; } continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
-            // Its code is not there yet: `Walk::far` sees to that, but on wasm.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a slot, which is another instruction, unless it was connected when the image was made.
+            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && match self.target.arch { crate::target::Arch::Wasm32 => true, crate::target::Arch::X64 => x.cabi && old & OWN == 0, _ => false } { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
-        for i in 0..self.consts.len() {
+        for i in if known { lib.1 as usize } else { 0 }..nc {
             let x = self.consts.at(i);
             if x.import == 0 { continue; }
             let Some(&f) = names.get(self.link_name_of(x)) else { continue };

@@ -310,7 +310,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def run(cmd, t=20, cwd=None):
     try: r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=t, cwd=cwd); return r.returncode, r.stdout, r.stderr.decode(errors='replace')
     except subprocess.TimeoutExpired: return 'timeout', b'', ''
-RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on', '-C', 'panic=abort']
+RUSTC = ['rustc', '--edition', '2021', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-C', 'debug-assertions=on']
 def build(cc, f, out, more=[]):
     c = run((RUSTC if os.path.basename(cc) == 'rustc' else [cc]) + [f, '-o', out] + FLAGS + more, 60 if cc == 'rustc' else 10)
     if c[0] != 0: return ('no', c[0], c[2])

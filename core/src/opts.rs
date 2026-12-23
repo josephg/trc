@@ -20,10 +20,10 @@ pub struct Opts {
     pub repro: bool,
     /// Do panics say what and where? Not with `--no-panic-messages` or `-C panic=immediate-abort`.
     pub loud: bool,
-    /// `-C panic=unwind`.
+    /// `-C panic=unwind`, or what is usual on the target.
     pub unwind: bool,
-    /// Another `-C panic`. Without any, programs on the real std unwind where that is possible, as with rustc.
-    pub abort: bool,
+    /// `-C panic=abort` was asked for: a panic ends the program with a signal, not with 101.
+    pub aborts: bool,
     /// `--remap-path-prefix` where its scope covers what programs see: `file!()` and the places of panics.
     pub remap: Vec<(String, String)>,
     /// Files to write; none if empty.
@@ -50,7 +50,7 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, abort: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, ub: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, ub: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const CODEGEN: &str = "opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode \
@@ -166,6 +166,7 @@ pub fn parse(args: &[String]) -> Opts {
     let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let features = crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
+    let unwind = match codegen("panic").as_str() { "" => target.unwinds(), v => v == "unwind" };
     let (mut types, extra) = (vec![], codegen("extra-filename"));
     for t in all("--crate-type").iter().flat_map(|t| t.split(',')) { types.push(t); }
     if free.len() > 1 { bad(format!("several files given: `{}` and `{}`", free[0], free[1])); }
@@ -182,7 +183,7 @@ pub fn parse(args: &[String]) -> Opts {
         let asserts = all("-C").iter().rev().find_map(|x| x.strip_prefix("debug-assertions")).is_none_or(|v| !matches!(v, "=off" | "=no" | "=n" | "=false"));
         // For tools/realstd.sh.
         if last("--print") == Some("std-sum") { println!("{:016x}", crate::realstd::sum(std::path::Path::new(last("--rust-src").unwrap_or(""))).unwrap_or(0)); std::process::exit(0); }
-        for p in all("--print") { print(p, target, asserts, codegen("panic") == "unwind", &types, &format!("{name}{extra}"), &features); }
+        for p in all("--print") { print(p, target, asserts, unwind, &types, &format!("{name}{extra}"), &features); }
         std::process::exit(0);
     }
     let Some(input) = free.first() else { bad(format!("no input file\n{USAGE}")) };
@@ -213,7 +214,7 @@ pub fn parse(args: &[String]) -> Opts {
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target); }
     let mut o = Opts {
         features,
-        pre: !has("--no-precompiled") && (libopt || opt.on & !crate::opt::WRAP == crate::opt::Opt::level(true).on), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind: codegen("panic") == "unwind", abort: !matches!(&codegen("panic")[..], "" | "unwind"), loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
+        pre: !has("--no-precompiled") && (libopt || opt.on & !crate::opt::WRAP == crate::opt::Opt::level(true).on), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, ub, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
