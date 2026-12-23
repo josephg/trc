@@ -30,7 +30,7 @@ syms! { NPRE:
   // What items begin with; see `itemlike`. The last one is no keyword.
   CONST "const" ENUM "enum" EXTERN "extern" FN "fn" IMPL "impl" MOD "mod" STATIC "static" STRUCT "struct" TRAIT "trait" TYPE "type" USE "use" MACRO "macro"
   UNION "union"
-  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64"
+  BOOL "bool" TCHAR "char" I128 "i128" I8 "i8" I16 "i16" I32 "i32" I64 "i64" ISIZE "isize" U8 "u8" U16 "u16" U32 "u32" U64 "u64" USIZE "usize" U128 "u128" TSTR "str" F32 "f32" F64 "f64" F16 "f16" F128 "f128"
   MAIN "main" LEN "len" AS_BYTES "as_bytes" WADD "wrapping_add" WSUB "wrapping_sub" WMUL "wrapping_mul" WNEG "wrapping_neg"
   IS_NULL "is_null" PADD "add" CORE "core" MEM "mem" SIZE_OF "size_of" MIN "MIN" MAX "MAX"
   SIZED "Sized" FCLONE "clone" DERIVE "derive" DERIVE_CONST "derive_const" CLONE "Clone" COPY "Copy" ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
@@ -633,8 +633,9 @@ fn prefix(src: &[u8], begin: usize, q: usize, lit: bool) -> Option<usize> {
     let raw = |at: usize| at > begin + 1 && src[at - 2..].starts_with(b"r#") && (at < begin + 3 || CLASS[src[at - 3] as usize] & 1 == 0 && !(lit && matches!(src[at - 3], b'"' | b'\'')));
     // Of a name with others than ASCII letters this may be the end only.
     let all = q - src[begin..q].iter().rev().take_while(|c| **c > 127 || CLASS[**c as usize] & 1 != 0).count();
-    let raw = raw(q - n) || all < q - n && raw(all) && all + unicode::more(&src[all..]) == q;
-    (n != 0 && !raw && src[q - n] > b'9' && !(q - n > begin && src[q - n - 1] == b'\'')).then_some(q - n)
+    let life = |at: usize| at > begin && src[at - 1] == b'\'';
+    let no = |at: usize| raw(at) || life(at);
+    (n != 0 && src[q - n] > b'9' && !(no(q - n) || all < q - n && no(all) && all + unicode::more(&src[all..]) == q)).then_some(q - n)
 }
 const PREFIX: &str = "unknown literal prefix"; pub const SUFFIX: &str = "suffixes on string, byte and char literals are invalid"; const NOEND: &str = "unterminated string"; const CR: &str = "bare CR not allowed in this literal"; const NONASCII: &str = "non-ASCII character in byte literal";
 const ONE: &str = "character literal may only contain one codepoint";
@@ -925,7 +926,7 @@ pub fn float_lit(src: &[u8], off: usize) -> Option<(String, u32)> {
     let e = number(src, off).ok()?.0;
     let t: String = src[off..e].iter().filter(|c| **c != b'_').map(|c| *c as char).collect();
     let n = t.bytes().position(|c| !(c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'))).unwrap_or(t.len());
-    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, _ => return None };
+    let suf = match &t[n..] { "" => 0, "f32" => s::F32, "f64" => s::F64, "f16" => s::F16, "f128" => s::F128, _ => return None };
     Some((t[..n].into(), suf))
 }
 /// Value and suffix symbol of an INTBIG literal at `off`.

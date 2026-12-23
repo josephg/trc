@@ -50,3 +50,4 @@ tests/spec_macros/48_panic_message.rs
 tests/unwind/catch.rs
 tests/unwind/uncaught.rs
 tests/realstd/stops.rs
+tests/realstd/spin_intrinsic.rs

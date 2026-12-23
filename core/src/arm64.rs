@@ -355,7 +355,7 @@ impl Emit for Cg<Arm64> {
         let s = sf(k);
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
+        let nochk = b.nochk(g);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::EQ..=op::GE => { self.cmp(b, k, x, y); let d = self.dst(b, i); self.w(0x1a9f07e0 | d | (Self::cc(ins.op, k) ^ 1) << 12); self.fin(b, i, d); }
@@ -384,6 +384,7 @@ impl Emit for Cg<Arm64> {
                 } else { self.w(word | d | s | fl); if chk { self.trap_if(if sg { VS } else if isub { LO } else { HS }); } }
                 self.fin(b, i, d);
             }
+            op::ALOAD if y != 0 => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, None, off); self.fin(b, i, d); }
             op::ALOAD => { let n = self.plain_at(b, x); let d = self.dst(b, i); self.w(0x08dffc00 | ((k & 3) as u32) << 30 | n << 5 | d); if small && sg { self.ext(d, d, k); } self.fin(b, i, d); }
             op::ASTORE => { let m = self.reg(b, y, B); let n = self.plain_at(b, x); self.w(0x089ffc00 | ((k & 3) as u32) << 30 | n << 5 | m); }
             op::AXCHG..=op::AMIN => {
@@ -509,6 +510,7 @@ impl Emit for Cg<Arm64> {
         if ins.x & CROSS != 0 { let h = self.home[cross(b, i)]; if h < 0 { self.mem(true, KPTR, 0, SP, !h); } else if h != i32::MAX { self.mov(h as u32, 0); } }
         else if ins.uses != 0 { self.free &= !1; self.owner[0] = i as u32; self.loc[i] = Loc { k: Lk::Reg, own: true, r: 0, off: 0 }; if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 { self.free &= !2; let r = self.alloc(i as u32); self.mov(r, 0); self.loc[i].r = r as u8; self.free |= 3; } }
     }
+    fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32) { self.copy(d, doff, s, soff, 16); }
     fn copy(&mut self, d: u32, mut doff: i32, s: u32, mut soff: i32, size: u32) {
         let mut n = size;
         let (mut d, mut s) = (d, s);

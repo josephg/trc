@@ -143,11 +143,12 @@ impl Fx<'_> {
     /// A literal, or a constant by its path: its value.
     fn patlit(&mut self, ty: Ty) -> i128 {
         let v = self.patlit1(ty);
-        if self.is_flo(ty) && fold(op::EQ, v as i64, v as i64, self.fkind(ty)) == Some(0) { self.err("cannot use NaN in patterns"); }
+        if self.is_flo(ty) && !self.less(ty, v, v, op::EQ) { self.err("cannot use NaN in patterns"); }
         v
     }
     /// The kind of a type that is some float.
-    fn fkind(&self, ty: Ty) -> u8 { match self.kind(ty) { 0 => KF64, k => k } }
+    fn fkind(&self, ty: Ty) -> u8 { match self.kind(ty) { 0 => KF64, 9 => KF16, k => k } }
+    fn less(&self, ty: Ty, a: i128, b: i128, o: u8) -> bool { if self.wide(ty) { soft::quads(o, a as u128, b as u128) } else { fold(o, a as i64, b as i64, self.fkind(ty)) == Some(1) } }
     fn patlit1(&mut self, ty: Ty) -> i128 {
         if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH) || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) {
             let q = self.p;
@@ -330,13 +331,14 @@ impl Fx<'_> {
             k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => { let q = self.p + 1; if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) { return self.str_pat(e, q, fl); } let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
             k::STR | k::BSTR => self.str_pat(e, self.p, fl),
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
+            k::BANG => self.err("`!` patterns are experimental"),
             _ => { let (e, _) = self.strip(e, mode); self.range_or_lit(e, fl); }
         }
     }
     /// The value of a scrutinee, in a register that all tests can use.
     fn held(&mut self, e: E) -> Ref {
         let e = if self.incl { self.leaf(e) } else { e };
-        let v = self.s(e);
+        let e = self.pre0::<false>(e); let v = self.s(e);
         if rk(v) == TMP { let l = self.newlocal(e.ty(), 0); self.set(l, v); mk(LOC, l) } else { v }
     }
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
@@ -374,7 +376,7 @@ impl Fx<'_> {
         let (kd, fl_) = (self.kind(ty), self.is_flo(ty));
         let ord = |v: i128| if fl_ { v } else { order(ty, if ty == t::U128 || kd & 4 != 0 || kd == 0 { v } else { v as u64 as i128 }) };
         if fl_ {
-            let less = |a: i128, b: i128, o: u8| fold(o, a as i64, b as i64, if kd == 0 { KF64 } else { kd }) == Some(1);
+            let less = |a: i128, b: i128, o: u8| self.less(ty, a, b, o);
             if let (Some(l), Some(h)) = (lo, hi) { if t == k::DOT2 && !less(l, h, op::LT) { fail(start, "lower range bound must be less than upper"); } if t == k::DOT2EQ && !less(l, h, op::LE) { fail(start, "lower range bound must be less than or equal to upper"); } }
         } else
         if let Some(h) = hi {
@@ -393,6 +395,7 @@ impl Fx<'_> {
         let S(v) = v.v() else { unreachable!() };
         // One of an open type may still become an `f32`.
         let n = if self.is_flo(ty) && self.kind(ty) == 0 { let f = f64::from_bits(n as u64); let (a, b) = (self.imm(n as i64), self.imm((f as f32).to_bits() as i64)); self.raw(op::FCONST, 0, ty, a, b) } else { self.imm(n as i64) };
+        if ty == t::F16 { let c = self.half_op(o, v, n); if fl != 0 { self.br(false, c, fl); } return; }
         self.test(o, ty, v, n, fl);
     }
     /// Is `v` the number `n`?
@@ -629,7 +632,7 @@ impl Fx<'_> {
         if ty < t::NPRIM {
             let wide = is_wide(ty);
             let v = if wide { let Cv::Num(v) = self.wide_cv(c) else { unreachable!() }; v } else { num(c, l.kind) as i128 };
-            if is_float(ty) && fold(op::EQ, v as i64, v as i64, l.kind) == Some(0) { fail(tk, "cannot use NaN in patterns"); }
+            if is_float(ty) && !self.less(ty, v, v, op::EQ) { fail(tk, "cannot use NaN in patterns"); }
             self.num_node(ty, v);
             let r = if wide { self.pre0::<false>(e) } else { E::new(ty, S(self.held(e))) };
             return self.is_num(r, ty, v, fl);

@@ -11,11 +11,16 @@ use std::sync::{atomic::{AtomicPtr, AtomicU32, Ordering::*}, Mutex};
 pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4; pub const ALL: u32 = 0x80;
 /// More bits there, never in `Old::mask`: without the checks of `ub_checks()`, which it or a generic fn that it calls would have; there is another one with them | that one.
 pub const LAX: u32 = 8; pub const STRICT: u32 = 16;
-/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there.
-pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8;
+/// More than any caller takes in, whatever the flags: who meets a call of it need not look. Not of one in a circle, see `Inl::callee1`.
+pub const BIG: u32 = 32;
+/// A plain fn that calls others and has no `#[inline]`: as in rustc it is not taken in outside of the library.
+pub const OWN: u32 = 64;
+/// Bits of `Body::lib`: made with the optimisations for the library | without checks for overflow | the program's flags decide something | see there | with checks for overflow, also if the
+/// program has none.
+pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4; /** It asks `ub_checks()`, in the real library. */ pub const ASKS: u8 = 16; /** The code of a `naked_asm!` and nothing else. */ pub const NAKED: u8 = 8; /** The body of a coroutine: what it drops, and the flags for that, are in its state. */ pub const CORO: u8 = 64; pub const CHECKED: u8 = 32;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ`, `CLO` and `CON`: the n-th object, closure or constant with parameters that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; pub const CON: u32 = 8; /** Of an instance with `LAX`, the one with the checks. */ pub const TWIN: u32 = 9; /** Of one with `STRICT`, the one without, if that came later. */ pub const PLAIN: u32 = 10; /** The n-th closure of a fn as its body for arguments without a size has it, see `G::wclos`. */ pub const WCLO: u32 = 11;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -105,7 +110,7 @@ impl G {
     /// Object `i`.
     #[inline]
     pub fn ob(&self, i: usize) -> &Obj {
-        let p = unsafe { AtomicPtr::from_ptr(self.objs.raw().add(i) as *mut *mut Obj) }.load(Acquire);
+        let p = unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.load(Acquire);
         if p.is_null() { self.old_ob(i) } else { unsafe { &*p } }
     }
     #[cold]
@@ -114,7 +119,7 @@ impl G {
         let (o, h) = self.old_head(i);
         fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> { lent(&l[x.0 as usize..(x.0 + x.1) as usize]) }
         let n = Box::into_raw(Box::new(Obj { bytes: part(o.bytes, h.bytes), relocs: part(o.relocs, h.relocs), unset: part(o.unset, h.unset), align: h.align, cst: h.flags & 1 != 0, var: h.flags & 2 != 0, own: h.own, val: h.flags & 4 != 0 }));
-        match unsafe { AtomicPtr::from_ptr(self.objs.raw().add(i) as *mut *mut Obj) }.compare_exchange(std::ptr::null_mut(), n, AcqRel, Acquire) { Ok(_) => unsafe { &*n }, Err(p) => unsafe { &*p } }
+        match unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.compare_exchange(std::ptr::null_mut(), n, AcqRel, Acquire) { Ok(_) => unsafe { &*n }, Err(p) => unsafe { &*p } }
     }
     fn old_head(&self, i: usize) -> (&Part, &Head) { let p = self.old.parts.iter().rfind(|p| p.from[0] as usize <= i).unwrap(); (p, &p.heads[i - p.from[0] as usize]) }
     /// The code that object `o` of the image stands for, or `NONE`.
@@ -136,6 +141,8 @@ impl G {
         if self.old.making { self.old.made.lock().unwrap().insert(k, i); }
         i
     }
+    /// For the image: see `WCLO`.
+    pub fn note_wide(&self, f: u32, n: u32, c: u32) { if self.old.making { self.old.made.lock().unwrap().insert([WCLO, f, n, 0], c); } }
     pub fn new_clo(&self, c: Clo) -> u32 {
         if READ.get().0 == 0 { return self.clos.extend(&[c]); }
         let k = next(CLO);
@@ -209,6 +216,8 @@ impl G {
     pub fn of_image(&self, i: u32) -> bool { self.libopt && (self.old.making || self.old.some.load(Acquire) && self.old.again.lock().unwrap().1.get(&i).is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0)) }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: u32) -> u32 { if target & RINST == 0 || !self.old.some.load(Acquire) { return target; } self.old.again.lock().unwrap().1.get(&(target & (RINST - 1))).map_or(target, |i| RINST | i) }
+    /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be short: it has less taken in. So may one without messages.
+    pub fn noted(&self, f: u32, args: Ty) -> u32 { self.peek(f, args).filter(|i| *i < self.base.insts).map_or(0, |i| { let d = self.insts[i as usize].depth; if d & (LAX | STRICT) != 0 { self.insts[self.twin(i) as usize].depth } else { d } }) & if self.loud { BIG | OWN } else { OWN } }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) { self.old.notes.lock().unwrap().push((i, flags)); }
     /// The IR of fn, closure or const `i`, if the image has it and it is right for this program.

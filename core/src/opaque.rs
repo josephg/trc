@@ -447,7 +447,7 @@ impl Fx<'_> {
 pub fn check(g: &G, fx: &mut Fx) {
     for it in g.base.atys..g.atys.len() as u32 {
         let x = g.atys[it as usize];
-        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || !g.hasp(x.hid - 1) { continue; }
+        if x.tr & OPAQUE == 0 || x.al == 0 || x.al & DEF != 0 || x.hid == 0 || !g.hasp(x.hid - 1) || g.clo_in(x.hid - 1, 0) { continue; }
         let (b0, nb) = if x.al == ALIAS { (x.w0, x.nw) } else { let im = &g.timpls[(x.al - ALIAS - 1) as usize]; (im.b0, im.nb) };
         fx.enter_wf(b0, nb, None, x.tok);
         let id: Vec<Ty> = (0..t::NPARAM).map(|i| t::PARAM0 + i).collect();
