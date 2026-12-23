@@ -446,6 +446,11 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets }: Job) -> i32 {
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
         g.syms.get_mut().text_at(&g.mac.text.0, g.src, o.edition.as_str() >= "2021"); g.syms.get_mut().e15 = o.edition == "2015";
+        if let Some(b) = &base { b.load_syms(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
+    });
+    if let Err(e) = r { report(g, &e); return 1; }
+    // With several threads, one does this while the others lex.
+    let rest = || guard(|| {
         match &base { None => builtin(g), Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))) }
         let foreign = pm::enter(g, &procs);
         if *g.mac.procs { g.note_foreign(); }
@@ -475,9 +480,8 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets }: Job) -> i32 {
         if base.is_some() && g.core.0 != 0 { prelude_of(g, &o.edition); }
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
     });
-    if let Err(e) = r { report(g, &e); return 1; }
     mark!("setup");
-    let r = guard(|| load::load(g, at, len, if o.lib { "" } else { wasmlink::runtime(target) }, &mut threads, more && !one));
+    let r = guard(|| load::load(g, rest, at, len, if o.lib { "" } else { wasmlink::runtime(target) }, &mut threads, more && !one));
     mark!("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
