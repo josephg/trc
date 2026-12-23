@@ -348,6 +348,8 @@ pub struct Fx<'g> {
 }
 
 const NCB: u32 = 11;
+/// In place of a name in `cached`, for a fn: 2 if it is unstable, else 1.
+const UNSTABLE: u32 = NONE - 1;
 /// In a key of `ncache`: seen from outside the module.
 const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
@@ -408,7 +410,10 @@ impl<'g> Fx<'g> {
     fn around(&self, mut m: u32, sym: u32, ns: usize) -> Def {
         while self.g.modules[m as usize].block { m = self.g.modules[m as usize].parent; let r = self.lookup(m, sym, ns); if r != 0 { return r; } }
         if ns == 0 && self.g.crates.len() > 2 { let r = self.g.other_crate(m, sym); if r != 0 { return r; } }
-        self.g.in_prel(m, sym, ns)
+        if *self.g.prel == 0 { return 0; }
+        // The one of std is globs of globs.
+        let p = self.g.prel_in(m);
+        if p == NONE { 0 } else { self.cached(p, sym, ns, || self.g.lookup(p, sym, ns)) }
     }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
@@ -4102,7 +4107,7 @@ impl<'g> Fx<'g> {
         self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
     }
     #[inline]
-    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && self.g.own(self.p) && !self.g.in_lib(self.module) && crate::collect::is_unstable(self.g, f as u32) }
+    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && self.g.own(self.p) && !self.g.in_lib(self.module) && self.cached(f as u32, UNSTABLE, 0, || 1 + crate::collect::is_unstable(self.g, f as u32) as Def) == 2 }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {
