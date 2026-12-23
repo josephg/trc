@@ -26,8 +26,8 @@ thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 impl State {
     fn add(&mut self, t: &str) -> u32 { let r: Rc<str> = t.into(); let i = self.texts.len() as u32; self.texts.push(r.clone()); self.ids.entry(r).or_insert(i); i }
 }
-fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) = s.ids.get(t) { *i } else { s.add(t) }) }
-fn text(i: u32) -> Rc<str> { STATE.with_borrow(|s| s.texts[i as usize].clone()) }
+pub(crate) fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) = s.ids.get(t) { *i } else { s.add(t) }) }
+pub(crate) fn text(i: u32) -> Rc<str> { STATE.with_borrow(|s| s.texts[i as usize].clone()) }
 
 // ---------------------------------------------------------------- the pipe
 extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; }
@@ -70,7 +70,7 @@ fn send(kind: u32, b: &TokenStream, a: u32) {
         s.sent = s.texts.len();
     })
 }
-pub enum Run { One(fn(TokenStream) -> TokenStream), Two(fn(TokenStream, TokenStream) -> TokenStream) }
+pub enum Run { One(fn(TokenStream) -> TokenStream), Two(fn(TokenStream, TokenStream) -> TokenStream), Any(Box<dyn Fn(TokenStream, TokenStream) -> TokenStream>) }
 /// Serves the calls for these macros until the compiler goes away.
 pub fn run(l: &[(&str, Run)]) -> ! {
     // Macros may print, but not into the frames.
@@ -93,7 +93,7 @@ pub fn run(l: &[(&str, Run)]) -> ! {
         let Some(m) = l.iter().find(|m| *m.0 == *name) else { panic!("there is no macro `{name}` in this program") };
         // If the compiler is killed, nobody else would stop a macro that hangs.
         unsafe { alarm(f.args[2]); }
-        let r = match m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b) };
+        let r = match &m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b), Run::Any(f) => f(a, b) };
         unsafe { alarm(0); }
         send(F_DONE, &r, 0);
     }
@@ -117,7 +117,7 @@ pub fn is_available() -> bool { STATE.with_borrow(|s| s.on) }
 
 // ---------------------------------------------------------------- spans
 #[derive(Clone, Copy)]
-pub struct Span(u32);
+pub struct Span(pub(crate) u32);
 /// File, text, line, column, last line, column after the end.
 type Place = (Rc<str>, Rc<str>, [u32; 4]);
 impl Span {
@@ -288,7 +288,7 @@ impl fmt::Display for TokenTree { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> f
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delimiter { Parenthesis, Brace, Bracket, None }
 #[derive(Clone)]
-pub struct Group { d: Delimiter, s: TokenStream, open: Span, close: Span }
+pub struct Group { pub(crate) d: Delimiter, pub(crate) s: TokenStream, pub(crate) open: Span, pub(crate) close: Span }
 impl Group {
     pub fn new(d: Delimiter, s: TokenStream) -> Group { Group { d, s, open: Span(0), close: Span(0) } }
     pub fn delimiter(&self) -> Delimiter { self.d }
@@ -318,7 +318,7 @@ impl fmt::Display for Punct { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::
 impl fmt::Debug for Punct { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Punct").field("ch", &self.c).field("spacing", &self.j).field("span", &self.s).finish() } }
 
 #[derive(Clone)]
-pub struct Ident { t: u32, raw: bool, s: Span }
+pub struct Ident { pub(crate) t: u32, pub(crate) raw: bool, pub(crate) s: Span }
 impl Ident {
     // The compiler looks at it again.
     fn make(t: &str, raw: bool, s: Span) -> Ident {
@@ -336,7 +336,7 @@ impl fmt::Display for Ident { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::
 impl fmt::Debug for Ident { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Ident").field("ident", &self.to_string()).field("span", &self.s).finish() } }
 
 #[derive(Clone)]
-pub struct Literal { t: u32, s: Span }
+pub struct Literal { pub(crate) t: u32, pub(crate) s: Span }
 macro_rules! numbers { ($($t:ident $a:ident $b:ident)*) => { $(
     pub fn $a(n: $t) -> Literal { Self::make(&format!("{n}{}", stringify!($t))) }
     pub fn $b(n: $t) -> Literal { Self::make(&n.to_string()) }

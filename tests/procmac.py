@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """procmac.py COMPILER [cases..] : proc macros. Each case in tests/procmac is one file: `//@ m.rs` is a crate of macros as one writes them for rustc, other parts are crates that may use it
 (`//@ a.rs: b`: that crate uses `b`; the last one is main.rs), `//@ env` as in crates.py. The macros are compiled by rustc, twice: as they are, and with our `proc_macro` (core/src/lib/proc_macro.rs) as a program of their own,
-which derust runs. The program made with rustc and those of derust with -j 1 and -j 8 must print the same, and the latter two be the same.
+which derust runs. The program made with rustc and those of derust with -j 1 and -j 8 must print the same, and the latter two be the same. Once more with what rustc made of the macros, which tools/macrohost.rs loads.
 A case with `//~ TEXT` in a line must be rejected there with that text in the message, by derust; the first line may say `// ours only` if rustc is not to be asked."""
 import os, re, resource, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -48,7 +48,7 @@ def one(name):
         e = build(f[:-3], t, d, 'program' if ours else 'both')
         if e: return f'{name}: {f}: {e[:600]}'
     outs = []
-    for mode in (['0'] if not ours else []) + ['1', '8']:
+    for mode in (['0'] if not ours else []) + ['1', '8'] + (['4h'] if not ours else []):
         rustc = mode == '0'
         for f, deps, t in parts:
             if f == 'env' or any(f == m[0] for m in macs): continue
@@ -56,8 +56,8 @@ def one(name):
             ex = []
             for x in deps:
                 u, _, c = x.partition('='); c = c or u; mac = any(c + '.rs' == m[0] for m in macs)
-                ex += ['--extern', f'{u}=' + (f'lib{c}.{SO}' if mac and rustc else f'{c}.mac' if mac else f'lib{c}{mode}.rlib')]
-            r, o, e = run((RUSTC if rustc else [cc, '-j', mode]) + [f] + ex + ['--crate-name', n] + (['-L', '.', '-o', 'main' + mode] if f == 'main.rs' else ['--crate-type', 'lib', '-o', f'lib{n}{mode}.rlib']), d, env)
+                ex += ['--extern', f'{u}=' + (f'lib{c}.{SO}' if mac and mode in '04h' else f'{c}.mac' if mac else f'lib{c}{mode}.rlib')]
+            r, o, e = run((RUSTC if rustc else [cc, '-j', mode[0]]) + [f] + ex + ['--crate-name', n] + (['-L', '.', '-o', 'main' + mode] if f == 'main.rs' else ['--crate-type', 'lib', '-o', f'lib{n}{mode}.rlib']), d, env)
             want = [(i + 1, l.split('//~', 1)[1].strip()) for i, l in enumerate(t.splitlines()) if '//~' in l]
             if want:
                 if r == 0: return f'{name}, -j {mode}: {f} accepted'
@@ -73,6 +73,10 @@ def one(name):
     if outs and open(f'{d}/main1', 'rb').read() != open(f'{d}/main8', 'rb').read(): return f'{name}: -j 1 and -j 8 differ'
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='procmac') as T:
+        # Its interface is not stable, but it is for tests alone and refuses files of another rustc.
+        r = run(RUSTC + ['-O', f'{ROOT}/tools/macrohost.rs', '-o', 'macrohost'], T, dict(os.environ, RUSTC_BOOTSTRAP='1', HOST_RUSTC=run(['rustc', '-V'], T)[1].strip()))
+        if r[0]: sys.exit(r[2])
+        os.environ['DERUST_MACRO_HOST'] = f'{T}/macrohost'
         r = run(RUSTC + ['-O', '--crate-type', 'rlib', '--crate-name', 'proc_macro', f'{ROOT}/core/src/lib/proc_macro.rs', '-o', 'libproc_macro.rlib'], T)
         if r[0]: sys.exit(r[2])
         with ThreadPoolExecutor(3) as p: bad = [x for x in p.map(one, cases) if x]
