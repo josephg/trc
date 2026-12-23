@@ -808,7 +808,9 @@ impl<'g> Fx<'g> {
     fn async_fns(&self, tr: u32) -> bool { let a = self.lang(La::ASYNC_ONCE); a != 0 && tr.wrapping_sub(a) < 3 }
     fn trself(&self, tr: u32, args: Ty) -> Ty { if self.g.traits[tr as usize].np == 1 { return self.sh(args); } let Lt::Tuple(s, _) = self.lk(args) else { unreachable!() }; self.sh(self.telem(args, s, 0)) }
     /// Reads `Trait<..>`, applied to `me`.
-    pub fn trait_ref(&mut self, me: Ty) -> Bound {
+    pub fn trait_ref(&mut self, me: Ty) -> Bound { self.trait_ref0(me, false) }
+    /// `value`: in the path of a value, where `Fn<(A,)>` needs no feature.
+    fn trait_ref0(&mut self, me: Ty, value: bool) -> Bound {
         let start = self.p;
         let t = self.t();
         if !matches!(t & 63, k::IDENT | k::KW | k::PATH) { self.err("expected trait"); }
@@ -819,7 +821,7 @@ impl<'g> Fx<'g> {
         let tr = di(cur) as u32;
         let old = self.binds.len();
         let fns = tr.wrapping_sub(FNONCE) <= FN - FNONCE || matches!(self.t() & 63, k::LP | k::LT) && self.async_fns(tr);
-        let l = if self.at_lt(0) { if fns && !self.g.in_core(self.module) { self.g.needs(start, crate::mac::UNBOXED); } self.argof = cur; self.targ_list() } else if fns && self.t() & 63 == k::LP {
+        let l = if self.at_lt(0) { if fns && !value && !self.g.in_core(self.module) { self.g.needs(start, crate::mac::UNBOXED); } self.argof = cur; self.targ_list() } else if fns && self.t() & 63 == k::LP {
             let im = std::mem::replace(&mut self.impls, 0);
             let a = self.ty_list(false);
             let r = if self.eat(k::ARROW) { self.lf |= 1; self.ty() } else { t::UNIT };
@@ -4396,7 +4398,7 @@ impl<'g> Fx<'g> {
         let q = self.p;
         let ty = self.ty_unsized();
         if !self.eat(kw(s::AS)) { let own = self.just_self(q); self.close_gt(); return self.tyrel(ty, own); }
-        let b = self.trait_ref(ty);
+        let b = self.trait_ref0(ty, true);
         if self.constrained() { self.err("associated item constraints are not allowed here"); }
         self.close_gt(); self.want(k::PATH, "`::`");
         let sym = self.ident();
