@@ -31,6 +31,8 @@ impl Fx<'_> {
             intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.srcpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             intr::STOP => { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
+            intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
+            intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
             _ => {}
         }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }

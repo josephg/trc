@@ -449,7 +449,7 @@ impl Fx<'_> {
         self.ret_(Self::unit());
     }
     /// The fn `name` of core's type `ty`.
-    fn core_def(&mut self, ty: Ty, name: &str) -> usize {
+    pub(super) fn core_def(&mut self, ty: Ty, name: &str) -> usize {
         // The real core has it as a fn of its own.
         if name == "panic_fmt" { if let Some(f) = self.panic_fn(name) { return f; } }
         let mut f = self.assoc(ty, self.g.syms.find(name).unwrap()); if dk(f) == d::CANDS { f = self.pick(f, ty, self.p); } if dk(f) != d::FN { self.err(format!("the library has no `{name}`")); } di(f) }
@@ -470,5 +470,5 @@ impl Fx<'_> {
         if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
         E::new(ret, self.poison(ret))
     }
-    fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }
+    pub(super) fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }
 }
