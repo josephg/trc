@@ -219,7 +219,9 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             self.code.hi = self.code.hi.max(self.code.n); self.code.n = n0; self.relocs.truncate(r0);
         }
         if !self.sites.raw.is_empty() || b.track { self.track(g, b); } else { self.sites.none(self.start); }
-        self.unw.note(n0 as u32, self.word());
+        let w = self.word();
+        self.unw.note(n0 as u32, w);
+        if b.stop && w != NONE { self.unw.kind(crate::unwind::kind::ABORT); g.ask_unwind(); }
         self.stats.insts += b.insts.len(); self.stats.bytes += self.code.n - n0;
         (n0 as u32, self.code.n as u32)
     }

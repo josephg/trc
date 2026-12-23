@@ -815,11 +815,14 @@ pub mod panic {
         /// A panic with a message that has arguments.
         #[track_caller] #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>) -> ! {
             unsafe { locate(ptr::null_mut()); }
-            super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
+            // The note comes from the runtime, which knows whether it was written before.
+            #[cfg(unix)] super::stdio::_eprint(message);
+            #[cfg(not(unix))] super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
             stop()
         }
     }
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
+    pub use crate::unwind_::{catch_unwind, resume_unwind};
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
         use crate::{cell::UnsafeCell, future_::Future, pin_::Pin, task_::{Context, Poll}, ops::{Deref, DerefMut}, ptr::NonNull};

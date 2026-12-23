@@ -1,6 +1,6 @@
 # Unwinding: design
 
-Nothing of this is built yet. Marks: [M] measured or tried on the Mac, 2026-12-23; [R] read in rustc's source; [I] inferred, to be checked in the step named.
+Built: step 1 on arm64 macOS, behind `-C panic=unwind` (below, "As built"). Until step 2 nothing is dropped on the way up. Marks: [M] measured or tried on the Mac, 2026-12-23; [R] read in rustc's source; [I] inferred, to be checked in the step named.
 
 ## Goal
 `panic=unwind` is the default, as in rustc: a panic drops what is alive on its way up, `catch_unwind` and `JoinHandle::join` get the payload, `resume_unwind` goes on with one.
@@ -159,11 +159,25 @@ such body, and `poll` in state 2 panics with "resumed after panicking"; dropping
 A call with a node *reads* the places of that chain. A pass that removes stores or keeps a field in a register has to know that; one that moves an instruction that can panic must not move it over a change of the chain. Best as one fn, `reads(call, place)`, that all passes ask.
 Checks and calls proven not to panic lose their rows. The other way round nothing gets harder: there are no extra edges in the flow graph, which is what makes unwinding expensive for LLVM.
 
+## As built
+- `Unw` (core/src/unwind.rs), one per thread of code generation: a list of `Fr` (offset of the code, word for its frame, where its rows and their references begin), the bytes of the rows, the references. Only `Emit::word`, `glue_word` and the
+  linker's part know the machine; the lists are the same for x86-64.
+- The first byte of a frame's rows is its kind: 0 rows, 1 catches (then a varint: from its beginning to the pad), 2 `extern "C"`, which a panic may not leave. No rows: "go on".
+- **"No tables" is decided in `link::order`**: when a batch of code that is reached has a frame with rows, or a call of `attempt`. Only then are `__unwind_start`, `__unwind_main` and `__unwind_personality` (core/src/lib/unwind.rs) reached too.
+  Else the program is byte for byte that of `-C panic=abort`. Without `-C panic=unwind` neither can happen (`G::unwind`).
+- The linker makes `attempt` (`rt_try` above) and the code around `main`, which is the last to catch and gives 101. The panic routine, once the message is written, puts back what it saved and jumps to `__unwind_start`, as if the check had called it.
+- `extern "C"` counts as something that sees a panic, so a program with one that is reached has tables. Fns of core and `extern "C-unwind"` do not count.
+- An exception of others passes our frames; `catch_unwind` and the start of the program end with "Rust cannot catch foreign exceptions", as in rustc.
+- C code *linked into* the program (a static library) has no unwind info here, since the linker drops its `__compact_unwind`: a panic through it ends with "failed to initiate panic, error 5". C of dynamic libraries is fine (`qsort` in tests/unwind/stops.rs).
+- A panic whose `Display` panics prints its head before the message is made; rustc makes the message first. Comes right with the payloads (step 3), which are a `Box<&str>` until then whatever the message was.
+
+`tests/unwind.sh` compares stdout, stderr and exit code with rustc. Cost at `-j 1`, instructions, with and without the option alike: r100 +0.2%, k100 +0.2%, r1m +0.1%, m1 +0.3%, r100cd +0.2%; programs +0.3% where they are long (r1m, m1).
+
 ## Steps
 Each can be merged by itself; until 3 is done behind `-C panic=unwind`.
 
 1. **Frames and tables without drops.** arm64 prologue, leaf stubs, `__unwind_info`; `.eh_frame` and header; `rt_try`, personality, stubs for `_Unwind_*`; a catch at the start. *Done when* `catch_unwind` works across fns that own nothing, on arm64 and x86-64; k100 and r1m byte for byte as long as class 1 says so, apart from prologues.
-   First thing here: the demo again on Linux with libgcc, because `GetCFA` and calling out of the personality are only proven on macOS.
+   Done on arm64 macOS. x86-64: `docs/research/unwind_demo/run.sh` first, on Linux and FreeBSD, because `GetCFA` and calling out of the personality are only proven on macOS; the assembly for it assembles, nothing of it has run.
 2. **Nodes** from the body pass, `elab`, glue. *Done when* `order.rs` agrees and `dropfuzz --unwind` is quiet: each program counts its events and panics at event n, for all n, against rustc. The generator exists; that one switch tests everything here.
 3. **Aborts and std's side**: `extern "C"`, panic in cleanup, hook, payloads, count. Default on. *Done when* the 21 files with `needs-unwind` in tests/ui/panics and the 11 in tests/ui/drop pass or have another reason.
 4. **Coroutines**: state 2, flags. `asyncfuzz --unwind`.
