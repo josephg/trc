@@ -32,6 +32,9 @@ print(f"{'':10}{'before the features':>20}{'base':>9}{'new':>9}{'to base':>9}{'s
 row = []
 for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:
     f = tmp + '/empty.rs' if name == 'empty' else f'target/bench/{name}.rs'
+    if name[:4] == 'n100':
+        gone = [b for b in exe[1:] if subprocess.run([b, f, '-o', out], capture_output=True).returncode]
+        if gone: print(f'{name:6} not compiled by the {"base" if gone[0] == exe[1] else "new one"}'); continue
     for j in [1, 8]:
         l = [{} for _ in exe]
         new = name[:4] == 'n100' # needs the features: only against the base, and in no row of the account
