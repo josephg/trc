@@ -6,6 +6,7 @@ If a name is missing that was blanked before, the reason is that of the first. L
 `--without TEXT`: leaves out the rules with TEXT in their names (several: with | between them; `.` for all).
 `--on`: where a run for core has left its library, for the others; `--flags`: more options of the compiler, such as `--extern`."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
+os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 a = sys.argv[1:]
 def opt(n, d=None):
     if n not in a: return d
@@ -102,16 +103,19 @@ impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
 """
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
-    ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/raw.rs') else whole(m, f)),
-    ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128)\s*;)', whole),
+    ('portable-simd', r'\bmod\s+(?:core_simd|simd)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/intrinsics/mod.rs') else whole(m, f)),
+    ('f16, f128: their modules', r'\bmod\s+(?=(?:f16|f128|avx512fp16|avxneconvert)\s*;)|\buse self::(?=(?:avx512fp16|avxneconvert)::)', whole),
     ('f16, f128: their modules', r'(?<=\n)    f(?:16|128) => (?=\{ (?:\w+::)*\w+\(x)', lambda m, f: (m.start(), f.pair[m.end()] + 1, '')),
-    ('code for processors, which needs `core::arch`: that is another repository', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
+    ('code for processors, which needs `core::arch`', r'\btarget_arch(?=\s*=\s*~|\s*=>)', lambda m, f: 'target_none' if f.path.endswith(('/hint.rs', '/slice/ascii.rs', '/str/pattern.rs')) else None),
     ('what drops a box and what is in it', r'\bunsafe impl<#\[may_dangle\] T: \?Sized, A: Allocator> Drop for Box<T, A>', lambda m, f: '#[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } ' + m[0]),
     ('names in backtraces: they need gimli and object, and these memchr with `core::arch`', r'\bany\(not\(backtrace_in_libstd\), feature = ~+\)', lambda m, f: 'not(backtrace_in_libstd)' if f.path.endswith('symbolize/mod.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'(?s)\A.*\Z', lambda m, f: ASYNC if f.path.endswith('/core/src/ops/async_function.rs') else None),
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'\bimpl<[^{;]*>\s+(?=AsyncFn(?:Once|Mut)?<\w+>\s+for\s+(?:Box|SyncView)<)', lambda m, f: (m.start(), f.pair[f.mask.index('{', m.end())] + 1, '')),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
+# On wasm `core::arch` is there without vectors and atomics, and `core::simd` is not.
+wasm = any('wasm' in x for x in more)
+RULES = [r for r in RULES if wasm or r[0] != 'portable-simd' and not r[0].startswith('code for processors')]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
@@ -129,6 +133,23 @@ os.makedirs(out); shutil.copytree(f'{rust}/library', src, ignore=shutil.ignore_p
 for d, _, l in [x for c in [crate] + ['backtrace'] * (crate == 'std') for x in os.walk(f'{src}/{c}/src')]:
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
+# `core::arch`, when a caller leaves the rule for it out: what has numbers of 16 or 128 bits goes at once.
+if crate == 'core':
+    RULES = [('f16, f128 in core_arch', r'\b(?!\w*(?:extract|insert|perm2|permute2|broadcast)f128)\w*(?:float16|f16|f128)\w*|\b(?:mod|use self::)\s*(?:avx512fp16|avxneconvert)\b', lambda m, f: whole(m, f) if f.item(m.start()) else None)]
+    if wasm:
+        there = lambda m, f: whole(m, f) if f.path.endswith('/wasm32/mod.rs') else None
+        RULES += [('vectors and atomics on wasm', r'\b(?:mod|use self::)\s*(?:simd128|relaxed_simd|atomic)\b', there),
+                  ('the memory of wasm', r'\bunsafe extern ~+ \{[^}]*\}', lambda m, f: 'unsafe extern "C" { #[link_name = "__memory_grow"] fn llvm_memory_grow(pages: usize) -> usize; #[link_name = "__memory_size"] fn llvm_memory_size() -> usize; }' if f.path.endswith('/wasm32/memory.rs') else None),
+                  ('the memory of wasm', r'(?<=llvm_memory_grow\()MEM, |(?<=llvm_memory_size\()MEM(?=\))', '')]
+    for d, _, l in os.walk(f'{src}/stdarch/crates/core_arch/src'):
+        for n in l:
+            if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
+# `core::simd` likewise: what names f16 there.
+if crate == 'core' and 'portable-simd' not in [r[0] for r in RULES]:
+    RULES = [('f16 in portable-simd', x, '') for x in (r'\bf16 = \{[^}]*\}', r'\bunsafe impl Simd(?:Element|Cast) for f16 \{[^}]*\}', r'\bf16 \{[^}]*\},', r'\bf16,(?= f32)', r'\bpub use super::\{f16x1[^;]*;', r'\bimpl<const N: usize> Neg for Simd<f16, N>', r'\bfrom_transmute! \{ unsafe f16\w* => \w+ \}', r'\btuple!\(f16[^;]*;')]
+    for d, _, l in os.walk(f'{src}/portable-simd/crates/core_simd/src'):
+        for n in l:
+            if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
 flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core', '--library', *more] if crate == 'core' else ['--library', '--image', f'{on or out}/libcore', *more]
@@ -151,8 +172,10 @@ while steps < most and time.time() - start < limit:
         f = file(path); i = min(f.lines[int(line) - 1] + int(col) - 1, len(f.text) - 1)
         if f.mask[i].isspace() and (path, line) in seen: continue
         it = f.item(i); w = re.compile(r'(?:[ui]128|f(?:16|32|64|128))\b').match(f.mask, i)
-        if w: # an element of a list for a macro: only that
-            if any(re.search(r'!\s*$', f.mask[max(0, k - 60):k]) for k in f.around(i)[:2]): it = i, w.end() + (f.mask[w.end()] == ','), ('type in a list', w[0])
+        if w: # an element of a list for a macro: only that and its comma, for the last one that before it
+            if any(re.search(r'!\s*$', f.mask[max(0, k - 60):k]) for k in f.around(i)[:2]):
+                b = len(f.mask[:i].rstrip()) - 1; more = f.mask[w.end()] == ','
+                it = b if not more and f.mask[b] == ',' else i, w.end() + more, ('type in a list', w[0])
         if not it: print('no item:', msg, path, line, col); continue
         p, q, (what, name) = it
         if what == 'use':
