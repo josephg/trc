@@ -561,7 +561,9 @@ impl Fx<'_> {
             };
             vals.push(v);
         }
-        let e = f(self, &vals);
+        let mut e = f(self, &vals);
+        // `true || x`: what follows the jump is dead, its target is not.
+        if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
         let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
@@ -660,6 +662,12 @@ impl Fx<'_> {
     /// All of the place at `r + off` counts as read although only a part is: an array that is indexed, an enum whose variant is tested.
     #[cold]
     pub(super) fn note_all(&mut self, r: Ref, off: u32, ty: Ty) { self.notes.uses.push((r, off, READ, ty)); }
+    /// How many notes and instructions there are.
+    #[cold]
+    pub(super) fn accesses(&self) -> (usize, u32) { (self.notes.uses.len(), self.pos()) }
+    /// `note_all`, as note number `i`.
+    #[cold]
+    pub(super) fn note_whole(&mut self, i: usize, r: Ref, off: u32, ty: Ty) { self.notes.uses.insert(i, (r, off, READ, ty)); }
     /// The same place by an access of its own, so that parts of a pattern can be captured one by one.
     #[cold]
     pub(super) fn leaf(&mut self, e: E) -> E {
@@ -785,13 +793,14 @@ impl Fx<'_> {
             of.fill(NONE);
         }
         for r in &notes.roots { if !vars.contains(&r.1) { vars.push(r.1); } }
+        let twins = if self.dr { self.twins(&b, &im, &lm) } else { vec![] };
         if vars.len() > 1 { uses.sort_by_key(|u| vars.iter().position(|v| *v == u.it.var)); }
         for us in uses.chunk_by(|x, y| x.it.var == y.it.var) {
             let v = us[0].it.var;
             let k0 = items.len();
-            for u in us { Self::merge_use(&mut items, k0, u.it, &nodes); }
-            for u in us { let k = items[k0..].iter().position(|i| Self::holds(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
-            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) {
+            for u in us { self.merge_use(&mut items, k0, u.it, &nodes); }
+            for u in us { let k = items[k0..].iter().position(|i| self.covers(&nodes, i.at, u.it.at) == 2).map_or(NONE, |x| (k0 + x) as u32); let o = &mut of[u.acc as usize]; if k == NONE || *o != NONE && *o != k { *o = NONE - 1; } else { *o = k; } }
+            if us.iter().any(|u| of[u.acc as usize] == NONE - 1) || items[k0..].iter().any(|i| i.val && i.at.ty == NONE) || twins.contains(&v) {
                 // An access that no single part serves: all of the variable.
                 items.truncate(k0);
                 let node = nodes.iter().position(|n| n.step == Step::Var(v)).unwrap() as u32;
@@ -879,10 +888,10 @@ impl Fx<'_> {
         let mode = if mode == MOVE_ && self.builtin(COPY, ty) != 0 { READ } else { mode };
         let kind = 3 - mode;
         let val = mv || mode == MOVE_;
-        // A slice is part of an array that is noted too, or all that a reference points to.
-        let mut at = if ty != NONE && self.unsized_(ty) { Place { node, off, size: 1, ty: NONE } } else { Place { node, off, size: self.size_of(ty), ty } };
+        // A slice is part of an array that is noted too, or all that a reference points to. That array may have no size.
+        let mut at = if ty != NONE && self.unsized_(ty) { Place { node, off, size: 0, ty: NONE } } else { Place { node, off, size: self.size_of(ty), ty } };
         // Arrays are captured whole, which a use of its own says.
-        if elem != NONE { let x = nodes[elem as usize]; at = Place { node: x.par, off: x.off, size: 1, ty: NONE }; }
+        if elem != NONE { let x = nodes[elem as usize]; at = Place { node: x.par, off: x.off, size: 0, ty: NONE }; }
         if val {
             if outer != NONE { let Node { par, off, step: Step::Deref(t, x) } = nodes[outer as usize] else { unreachable!() }; at = if x != NONE { Place { node: par, off, size: self.size_of(x), ty: x } } else { Place { node: par, off, size: self.g.pw as u64 * if self.is_fat(t) { 2 } else { 1 }, ty: t } }; }
         } else if inner != NONE {
@@ -913,18 +922,49 @@ impl Fx<'_> {
         0
     }
     /// Adds what a use captures to the captures of its variable, which start at `i`: places that hold each other become one.
-    fn merge_use(l: &mut Vec<Item>, mut i: usize, mut u: Item, nodes: &[Node]) {
+    fn merge_use(&self, l: &mut Vec<Item>, mut i: usize, mut u: Item, nodes: &[Node]) {
         while i < l.len() {
             let e = l[i];
-            let (d, r) = (Self::holds(nodes, e.at, u.at), Self::holds(nodes, u.at, e.at));
+            let (d, r) = (self.covers(nodes, e.at, u.at), self.covers(nodes, u.at, e.at));
             if d != 2 && r != 2 { i += 1; continue; }
             let mut at = if d == 2 { e.at } else { u.at };
             // Of a value and its only part, the value counts.
-            if d == r && (at.ty == NONE || u.at.ty != NONE && u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM) { at.ty = u.at.ty; }
+            if d == r && (at.ty == NONE || u.at.ty != NONE && (u.at.ty >= t::NPRIM && e.at.ty < t::NPRIM || u.at.size == 0 && self.has_part(u.at.ty, e.at.ty))) { at.ty = u.at.ty; }
             u = Item { at, val: e.val | u.val, mode: e.mode.max(u.mode), ..u };
             l.remove(i);
         }
         l.push(u);
+    }
+    /// `holds`, which places cannot tell of a part without a size and its neighbour, that share an address.
+    fn covers(&self, nodes: &[Node], a: Place, b: Place) -> u8 {
+        let r = Self::holds(nodes, a, b);
+        if r != 0 && a.size.min(b.size) == 0 && a.ty != NONE && b.ty != NONE && a.node == b.node && a.ty != b.ty && !self.has_part(a.ty, b.ty) && !(a.size == b.size && self.has_part(b.ty, a.ty)) { return 0; }
+        r
+    }
+    /// May a value of type `t` have a part of type `x`?
+    #[cold]
+    fn has_part(&self, t: Ty, x: Ty) -> bool {
+        let t = self.norm(t, true);
+        if t == x || !self.conc(t) { return true; }
+        mods(t) == 0 && t >= t::NPRIM && match self.g.tys[t as usize] { Tk::Array(e, n) => matches!(self.lk(self.norm(x, true)), Lt::Array(f, m) if e == f && m <= n) || self.has_part(e, x), _ => self.g.all_fields(t).iter().any(|f| self.has_part(f.2, x)) }
+    }
+    /// Variables of which two parts without a size, but with a `drop`, are moved from one address: no use tells which it means, so all of them is captured.
+    #[inline(never)]
+    fn twins(&self, b: &Body, im: &[Addr], lm: &[Addr]) -> Vec<u32> {
+        let mut l: Vec<(u32, (u32, u32))> = vec![];
+        let mut r = vec![];
+        for i in &b.insts {
+            if i.op != op::MOVEP || l.iter().any(|x| x.0 == i.a) || self.size_of(self.b.paths[i.a as usize].ty) != 0 { continue; }
+            let (_, x, (p, o)) = self.path_places().nth(i.a as usize).unwrap();
+            // An array is captured whole anyway.
+            if x.par == NONE || matches!(self.lk(self.sh(self.b.paths[x.par as usize].ty)), Lt::Array(..)) { continue; }
+            let m = match rk(p) { TMP => im[ri(p)], LOC => lm[ri(p)], _ => continue };
+            let at = (m.0, m.1.wrapping_add(o));
+            let up = |mut q: u32, to: u32| { while q != NONE && q != to { q = self.b.paths[q as usize].par; } q == to };
+            if l.iter().any(|y| y.1 == at && !up(y.0, i.a) && !up(i.a, y.0)) { let mut q = i.a; while self.b.paths[q as usize].par != NONE { q = self.b.paths[q as usize].par; } r.extend(self.d.roots.iter().find(|x| x.1 == q).map(|x| x.0)); }
+            l.push((i.a, at));
+        }
+        r
     }
     /// Stores capture `k` of a closure being built at `ds`, and returns its type.
     fn capture(&mut self, clo: Ty, ds: Dst, k: u32, it: &Item, nodes: &[Node], chain: &[(u32, Ty)]) -> (Ty, Ty) {
@@ -986,6 +1026,18 @@ impl Fx<'_> {
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
             let ok = is_int(t) || is_float(t) || !fl && (t == t::BOOL || t == t::CHAR || ptr || en);
             if !ok { fail(tk, format!("no such operation on type `{}`", self.tn(t))); }
+        }
+    }
+    /// Types of one size, also in code that is never compiled. What is not known yet waits until it is.
+    #[cold]
+    pub(super) fn check_trans(&mut self) {
+        let g = self.g;
+        for (a, b, tk) in std::mem::take(&mut self.trans) {
+            let (a, b) = (self.norm(a, true), self.norm(b, true));
+            if a == b || (a | b) & LOCAL != 0 { continue; }
+            let param = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM;
+            let known = |t: Ty| self.conc(t) && !g.hasj(t) && !g.no_size(t);
+            if param(a) || param(b) || known(a) && known(b) && g.layout(a).size != g.layout(b).size { fail(tk, g.unlike(a, b)); }
         }
     }
     /// Publishes the closures of the fn, now that all types are known.

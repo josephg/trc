@@ -55,26 +55,27 @@ impl Fx<'_> {
         } else { self.apb.extend(l); }
         me
     }
-    /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`.
+    /// The result of an `async fn` that says it gives `out`: `impl Future<Output = out>`. In a trait an associated type, and if there is a body, whose result is `own`, that is what such a type stands for.
     #[cold]
-    pub(super) fn future_of(&mut self, out: Ty, tk: u32) -> Ty {
+    pub(super) fn future_of(&mut self, out: Ty, tk: u32, tr: bool, own: Ty) -> Ty {
         let g = self.g;
-        let tr = self.lang(La::FUTURE);
-        if tr == 0 { fail(tk, "unsupported: async without the traits of core"); }
+        let ft = self.lang(La::FUTURE);
+        if ft == 0 { fail(tk, "unsupported: async without the traits of core"); }
+        let fill = |it: u32, me: Ty, out: Ty| { let x = g.atys.at(it as usize); (x.b0, x.nb) = (g.bounds.extend(&[Bound { tr: ft, args: me }, Bound { tr: BIND | g.traits[ft as usize].t0, args: g.intern_tuple(&[me, out]) }]), 2); };
+        let of = tr.then(|| self.ret_ty(tk));
+        if let Some((it, me)) = of { fill(it, me, out); if own == NONE { return me; } }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let it = g.atys.extend(&[AType { name: self.chain.1, tr: OPAQUE | self.chain.0, tok: tk, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }]);
         self.chain.1 = it + 1;
         let me = g.intern(Tk::Proj(it, g.intern_tuple(&l)));
-        let x = g.atys.at(it as usize);
-        (x.b0, x.nb) = (g.bounds.extend(&[Bound { tr, args: me }, Bound { tr: BIND | g.traits[tr as usize].t0, args: g.intern_tuple(&[me, out]) }]), 2);
+        fill(it, me, own);
+        if let Some((t, me)) = of { g.atys.at(t as usize).hid = it + 1; return me; }
         me
     }
     /// The associated type that the `impl` at `start`, in the result of a fn of trait `t`, stands for.
     fn rets(&self, t: u32, start: u32) -> u32 { let g = self.g; let t = &g.traits[t as usize]; (t.t0..t.t0 + t.nt).find(|i| { let x = &g.atys[*i as usize]; x.name == s::IMPL && x.tok == start }).unwrap() }
-    /// `impl A + B` at `start`, in the result of a trait's fn: an associated type of the trait, with the parameters of the fn as its own. `collect` has made
-    /// it. What an impl says it is comes from the result of its fn, see `opaque_rets`.
-    #[cold]
-    fn opaque_ret(&mut self, start: u32) -> Ty {
+    /// The associated type for what is at `start` in the result of the fn whose signature is read, and it with the parameters in scope.
+    fn ret_ty(&mut self, start: u32) -> (u32, Ty) {
         let g = self.g;
         let f = g.fns[self.chain.0 as usize];
         let t = f.of_trait().unwrap();
@@ -83,7 +84,14 @@ impl Fx<'_> {
         let mut args = self.identity(t);
         if !own.is_empty() { let own = g.intern_tuple(&own); args = g.intern_tuple(&[args, own]); }
         g.atys.at(it as usize).np = own.len() as u32;
-        let me = g.intern(Tk::Proj(it, args));
+        (it, g.intern(Tk::Proj(it, args)))
+    }
+    /// `impl A + B` at `start`, in the result of a trait's fn: an associated type of the trait, with the parameters of the fn as its own. `collect` has made
+    /// it. What an impl says it is comes from the result of its fn, see `opaque_rets`.
+    #[cold]
+    fn opaque_ret(&mut self, start: u32) -> Ty {
+        let g = self.g;
+        let (it, me) = self.ret_ty(start);
         let binds = std::mem::take(&mut self.binds);
         (self.p, self.impls) = (start + 1, TRET | NEST);
         let mut l = vec![];
