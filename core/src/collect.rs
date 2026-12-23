@@ -1688,5 +1688,6 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             if let Some(x) = l.get(1 - old as usize) { let q = g.srcpos(x.2); worst = worst.min((g.order(q), format!("`{}` is defined multiple times", g.name(sym)), q)); }
         }
     }
+    if worst.1.is_empty() { for &(o, sym) in bad { eprintln!("TWICE {o:x} {} {sym:x} {:?} {:?}", g.name(sym), all.iter().filter(|x| x.0.0 == o).count(), all.iter().filter(|x| x.0.1 == sym).map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>()); } }
     fail(worst.2, worst.1)
 }
