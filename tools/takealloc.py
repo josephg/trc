@@ -48,6 +48,7 @@ def dbg(s):  # Debug and Display have no methods yet
         out+=s[:m.start()]+(body+' {}\n' if m[1]=='Debug' else ''); s=t
 nodef='#[stable(feature = "allocator_api", since = "1.100.0")] '
 FMT = 'fmt' in sys.argv
+COLL = True # maps, sets, queues, heaps and lists too
 def fin(s): return comments((lambda s: s if FMT else dbg(s))(re.sub(r'#\[stable\([^\]]*\)\] ?','',s)))
 # --- raw_vec
 r=rd('raw_vec/mod.rs'); r=re.sub(r'#\[cfg\(test\)\]\nmod tests;\n','',r); r=nouse(r)
@@ -94,7 +95,8 @@ macro_rules! zeroed { ($($t:ty)*) => { $(impl SpecFromElem for $t {
 zeroed! { i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize }
 '''
     if f=='into_iter':
-        t=sub(t,'-> VecDeque<T, A>','-> crate::vec_deque::VecDeque<T, A>'); t=sub(t,' VecDeque::from',' crate::vec_deque::VecDeque::from'); t=sub(t,'this.ptr.offset_from_unsigned(this.buf)','(this.ptr.as_ptr() as *const T).offset_from_unsigned(this.buf.as_ptr())')
+        if not COLL: t=item(t,'    #[inline]\n    pub(crate) fn into_vecdeque')
+        else: t=sub(t,'-> VecDeque<T, A>','-> crate::vec_deque::VecDeque<T, A>'); t=sub(t,' VecDeque::from',' crate::vec_deque::VecDeque::from'); t=sub(t,'this.ptr.offset_from_unsigned(this.buf)','(this.ptr.as_ptr() as *const T).offset_from_unsigned(this.buf.as_ptr())')
         i=t.index('macro non_null'); j=t.index('pub struct IntoIter'); t=t[:i]+t[j:]
         t=re.sub(r'non_null!\((\w+(?:\.\w+)*), T\)',r'\1',t)
         t=t.replace('impl<T: UnwindSafe, A: Allocator + UnwindSafe> UnwindSafe for IntoIter<T, A> {}\n','')
@@ -131,11 +133,12 @@ pub fn from_array<T, const N: usize>(a: [T; N]) -> Vec<T> { let mut v = Vec::wit
 c=rd('collections/mod.rs'); c=c[c.index('#[derive(Clone, PartialEq, Eq, Debug)]'):c.index('trait SpecExtend<I')]; c=re.sub(r'#\[cfg\(test\)\]\npub use .*\n','',c); c=c.replace('#[cfg(not(test))]\n','')
 c=re.sub(r'^impl Display for','impl fmt::Display for',c,flags=re.M); c=fin(c)
 rt=nouse(rd('collections/retain.rs'))
-c='''use crate::{alloc::{Layout, LayoutError}, fmt};
-pub use crate::{binary_heap, linked_list, vec_deque, binary_heap::BinaryHeap, btree::{map::BTreeMap, set::BTreeSet}, linked_list::LinkedList, vec_deque::VecDeque};
+COLLS='''pub use crate::{binary_heap, linked_list, vec_deque, binary_heap::BinaryHeap, btree::{map::BTreeMap, set::BTreeSet}, linked_list::LinkedList, vec_deque::VecDeque};
 pub mod btree_map { pub use crate::btree::map::*; }
 pub mod btree_set { pub use crate::btree::set::*; }
-'''+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
+'''
+c='''use crate::{alloc::{Layout, LayoutError}, fmt};
+'''+(COLLS if COLL else '')+c+'pub(crate) mod retain {\n'+ind('use crate::{cmp, hint, mem, ptr};\n'+rt)+'}\n'
 # --- borrow
 b=nouse(rd('borrow.rs')); b=fin(b); b=re.sub(r'unsafe impl[^\n]*DerefPure for[^\n]*\{\}\n','',b)
 b='''use crate::{borrow::{Borrow, BorrowMut}, cmp::Ordering, fmt, hash::{Hash, Hasher}, ops::{Add, AddAssign, Deref}, string::String};
@@ -201,7 +204,7 @@ LACK=('try_map','advance_by','advance_back_by','next_chunk','next_chunk_back','_
 # Rust 1.100 drops what is in a map in the order of the keys, later ones node by node.
 CH={'map': [('item:unsafe impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A>','impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A> {\n    fn drop(&mut self) {\n        drop(unsafe { ptr::read(self) }.into_iter())\n    }\n}\n')], 'arc': [('{self, Atomic}','{self, AtomicUsize}'), ('Atomic<usize>','AtomicUsize'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n',''), ('use crate::cell::CloneFromCell;\n','')], 'rc': [('{Cell, CloneFromCell}','Cell'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n','')], 'spec_extend': [('self.spec_extend(iterator.copied())','<Self as SpecExtend<T, Copied<I>>>::spec_extend(self, iterator.copied())')], 'linked_list': [('source_iter.is_empty()','(source_iter.len() == 0)'), ('use super::SpecExtend;\n','trait SpecExtend<I: IntoIterator> { fn spec_extend(&mut self, iter: I); }\n')], 'binary_heap': [('use crate::vec::AsVecIntoIter;\n',''), ('InPlaceIterable, SourceIter, TrustedFused, ','')], 'vec_deque': [('ByRefSized, ',''),('ByRefSized(&mut iter)','iter.by_ref()')], **{n: [(', TrustedRandomAccess, TrustedRandomAccessNoCoerce','')] for n in ('iter','iter_mut')}}
 coll='// `BTreeMap`, `VecDeque` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0), by tools/takealloc.py.\n'
-coll+=fix(comments(''.join(tree('collections/'+m,m,'pub ' if m!='btree' else 'pub(crate) ',CH) for m in ('btree','vec_deque','binary_heap','linked_list'))))
+if COLL: coll+=fix(comments(''.join(tree('collections/'+m,m,'pub ' if m!='btree' else 'pub(crate) ',CH) for m in ('btree','vec_deque','binary_heap','linked_list'))))
 coll+=fix(comments(tree('rcs/rc','rc','pub ',CH)+tree('rcs/arc','arc','pub(crate) ',CH)))
 open(os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/coll.rs', 'w').write(coll)
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)

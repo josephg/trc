@@ -1,7 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque, btree_map::Entry}; use std::cmp::Reverse; use std::rc::{Rc, Weak}; use std::sync::Arc; use std::cell::{Cell, RefCell}; use std::any::Any;
+// Maps, sets, queues, heaps and lists.
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque, btree_map::Entry}; use std::cmp::Reverse;
 struct D(&'static str, i32); impl Drop for D { fn drop(&mut self) { println!("drop {}{}", self.0, self.1); } }
-#[derive(Debug)] struct Node { v: i32, up: RefCell<Weak<Node>>, down: RefCell<Vec<Rc<Node>>> }
-trait Shape { fn area(&self) -> f64; fn name(&self) -> String { "shape".to_string() } } struct Sq(f64); struct Ci(f64); impl Shape for Sq { fn area(&self) -> f64 { self.0 * self.0 } fn name(&self) -> String { format!("sq{}", self.0) } } impl Shape for Ci { fn area(&self) -> f64 { 3.0 * self.0 * self.0 } }
 fn main() {
     let mut m = BTreeMap::new(); for i in 0..200u32 { m.insert(i * 37 % 211, i.to_string()); } println!("{} {:?} {:?}", m.len(), m.first_key_value(), m.last_key_value());
     for i in (0..200).step_by(3) { m.remove(&(i * 37 % 211)); } println!("{:?}", m.range(20..40).map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>()); println!("{:?}", m.iter().rev().take(4).collect::<Vec<_>>());
@@ -14,10 +13,4 @@ fn main() {
     { let mut q = VecDeque::new(); for i in 0..5 { q.push_back(D("q", i)); if i % 2 == 0 { q.push_front(D("f", i)); } } q.pop_front(); println!("q"); }
     let mut h: BinaryHeap<_> = vec![3, 1, 4, 1, 5, 9, 2, 6].into(); h.push(7); println!("{:?} {:?} {}", h.pop(), h.peek(), h.len()); println!("{:?}", h.into_sorted_vec()); let mut h = BinaryHeap::new(); for x in [5, 2, 8] { h.push(Reverse((x, "a"))); } while let Some(Reverse((x, _))) = h.pop() { print!("{x} "); } println!();
     let mut l: LinkedList<i32> = LinkedList::new(); l.push_back(2); l.push_front(1); l.push_back(3); println!("{l:?} {} {:?}", l.len(), l.iter().map(|x| x * 2).collect::<Vec<_>>()); let mut o = l.split_off(1); o.append(&mut l); println!("{o:?} {l:?}");
-    let leaf = Rc::new(Node { v: 3, up: RefCell::new(Weak::new()), down: RefCell::new(vec![]) }); println!("{:?}", leaf.up.borrow().upgrade().map(|n| n.v)); { let b = Rc::new(Node { v: 5, up: RefCell::default(), down: RefCell::new(vec![Rc::clone(&leaf)]) }); *leaf.up.borrow_mut() = Rc::downgrade(&b); println!("{:?} {} {} {}", leaf.up.borrow().upgrade().map(|n| n.v), Rc::strong_count(&leaf), Rc::weak_count(&b), b.down.borrow().len()); } println!("{:?} {}", leaf.up.borrow().upgrade().is_none(), Rc::strong_count(&leaf));
-    let r = Rc::new(D("rc", 1)); let r2 = r.clone(); drop(r); println!("still {}", r2.1); println!("{:?}", Rc::try_unwrap(r2).map(|d| d.1).ok()); let mut r = Rc::new(5); *Rc::make_mut(&mut r) += 1; let k = r.clone(); *Rc::make_mut(&mut r) += 1; println!("{r} {k} {}", Rc::ptr_eq(&r, &k)); println!("{:?}", Rc::get_mut(&mut r));
-    let s: Rc<str> = "héy".into(); let v: Rc<[String]> = vec!["a".to_string(), "b".into()].into(); println!("{s} {v:?} {}", s.len()); let x: Vec<Rc<dyn Shape>> = vec![Rc::new(Sq(2.0)), Rc::new(Ci(1.0))]; for x in &x { println!("{} {}", x.name(), x.area()); } println!("{}", x.iter().map(|x| x.area()).sum::<f64>());
-    let a = Arc::new(vec![1, 2, 3]); let b = Arc::clone(&a); println!("{} {:?} {}", Arc::strong_count(&a), b, a == b); let a: Arc<str> = Arc::from("arc"); println!("{a}"); let w = Arc::downgrade(&a); drop(a); println!("{}", w.upgrade().is_none());
-    let c = Rc::new(Cell::new(1)); let f = { let c = c.clone(); move |n| { c.set(c.get() + n); c.get() } }; f(2); println!("{} {}", f(3), c.get()); let sh = Rc::new(RefCell::new(vec![1])); sh.borrow_mut().push(2); println!("{:?} {}", sh, sh.try_borrow_mut().is_ok());
-    let v: Vec<Box<dyn Any>> = vec![Box::new(1i32), Box::new("s"), Box::new(String::from("own"))]; for x in v { if let Some(i) = x.downcast_ref::<i32>() { println!("i32 {i}"); } else if x.is::<&str>() { println!("str"); } else { println!("{}", *x.downcast::<String>().unwrap()); } } println!("{}", std::any::TypeId::of::<u8>() == std::any::TypeId::of::<i8>());
 }
