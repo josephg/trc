@@ -172,7 +172,7 @@ t+='''pub fn format(args: fmt::Arguments<'_>) -> String {
 e=nouse(rd('str.rs')); e='use crate::{borrow::{Borrow, BorrowMut, ToOwned}, boxed::Box, iter::FusedIterator, mem::{self, MaybeUninit}, ptr, slice::SliceIndex, slice_alloc::{Concat, Join}, str::{self, *, pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher, Utf8Pattern}}, string::String, unicode::conversions, vec::Vec};\n'+e; e=fin(e)
 e=sub(e,'.try_fold(n, usize::checked_add)','.fold(Some(n), |n, x| n?.checked_add(x))'); e=sub(e,'match iter.skip_while(|&c| c.is_case_ignorable()).next() {','let mut iter = iter;\n        match iter.find(|c| !c.is_case_ignorable()) {')
 # --- boxed
-h=nouse(rd('boxed/convert.rs')); h=h[:h.index("impl<T: ?Sized + 'static, A: Allocator> Box<T, A>")]
+h=nouse(rd('boxed/convert.rs')); de=h[h.index("impl<'a, E: Error + 'a> From<E> for Box<dyn Error + 'a>"):]; h=h[:h.index("impl<T: ?Sized + 'static, A: Allocator> Box<T, A>")]
 h='use crate::{alloc::{Allocator, StaticAllocator}, borrow::Cow, boxed::Box, pin::Pin, vec::Vec};\n'+fin(h)
 n=nouse(rd('boxed/iter.rs')); n=re.sub(r'(unsafe )?impl<[^\n]*(!Iterator|TrustedLen|AsyncIterator|AsVecIntoIter|UseCloned|Share|CloneFromCell|Error) for[^\n]*\{\}\n','',n); n=item(n,'impl<S: ?Sized + AsyncIterator'); n=re.sub(r'    fn (advance_by|advance_back_by|next_chunk|next_chunk_back)\b.*?\n    \}\n','',n,flags=re.S); n=re.sub(r'(    fn is_empty\(&self\)[^}]*\}\n)','',n)
 n='use crate::{alloc::{Allocator, Global}, borrow::Cow, boxed::Box, fmt, iter::FusedIterator, slice, string::String, vec::{self, Vec}};\n'+fin(n)
@@ -203,8 +203,13 @@ def tree(d,name,vis,more={}):  # the module in directory or file `d`, with its s
 LACK=('try_map','advance_by','advance_back_by','next_chunk','next_chunk_back','__iterator_get_unchecked','try_rfold','rfold')
 # Rust 1.100 drops what is in a map in the order of the keys, later ones node by node.
 CH={'map': [('item:unsafe impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A>','impl<K, V, A: AllocatorClone> Drop for BTreeMap<K, V, A> {\n    fn drop(&mut self) {\n        drop(unsafe { ptr::read(self) }.into_iter())\n    }\n}\n')], 'arc': [('{self, Atomic}','{self, AtomicUsize}'), ('Atomic<usize>','AtomicUsize'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n',''), ('use crate::cell::CloneFromCell;\n','')], 'rc': [('{Cell, CloneFromCell}','Cell'), ('{CloneToUninit, Share, UseCloned}','CloneToUninit'), ('DerefMut, DerefPure, ','DerefMut, '), ('use crate::panic::{RefUnwindSafe, UnwindSafe};\n',''), ('use crate::ops::{Residual, Try};\n','')], 'spec_extend': [('self.spec_extend(iterator.copied())','<Self as SpecExtend<T, Copied<I>>>::spec_extend(self, iterator.copied())')], 'linked_list': [('source_iter.is_empty()','(source_iter.len() == 0)'), ('use super::SpecExtend;\n','trait SpecExtend<I: IntoIterator> { fn spec_extend(&mut self, iter: I); }\n')], 'binary_heap': [('use crate::vec::AsVecIntoIter;\n',''), ('InPlaceIterable, SourceIter, TrustedFused, ','')], 'vec_deque': [('ByRefSized, ',''),('ByRefSized(&mut iter)','iter.by_ref()')], **{n: [(', TrustedRandomAccess, TrustedRandomAccessNoCoerce','')] for n in ('iter','iter_mut')}}
+# --- dyn Error
+de+=''.join(re.search(p+r'.*?^}\n',nouse(rd(f)),re.M|re.S)[0] for f,p in (('boxed.rs',r'^impl<E: Error, A: Allocator> Error for Box'),('rcs/arc.rs',r'^impl<T: crate::error::Error \+ \?Sized> crate::error::Error for Arc')))
+de+='impl Error for crate::string::FromUtf8Error {}\nimpl Error for crate::string::FromUtf16Error {}\nimpl Error for crate::collections::TryReserveError {}\n'
+de='use crate::{alloc::Allocator, borrow::Cow, boxed::Box, error::{self, Error}, fmt, string::String, sync::Arc};\n'+fix(de)
 coll='// `BTreeMap`, `VecDeque` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0), by tools/takealloc.py.\n'
 if COLL: coll+=fix(comments(''.join(tree('collections/'+m,m,'pub ' if m!='btree' else 'pub(crate) ',CH) for m in ('btree','vec_deque','binary_heap','linked_list'))))
+coll+=mod('box_error',comments(de))
 coll+=fix(comments(tree('rcs/rc','rc','pub ',CH)+tree('rcs/arc','arc','pub(crate) ',CH)))
 open(os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/coll.rs', 'w').write(coll)
 open(sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.abspath(__file__)) + '/../core/src/lib/vec.rs', 'w').write(out)
