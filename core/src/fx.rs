@@ -3275,8 +3275,7 @@ impl<'g> Fx<'g> {
                 if !self.uns && self.der(ty).0 > MUTREF && self.rawp != tk0 { self.risky("dereference of raw pointer", tk0); }
                 let raw = self.ub && self.der(ty).0 > MUTREF;
                 let e = self.deref(e);
-                if raw { self.note_raw(e, tk0); }
-                e
+                if raw { self.note_raw(e, tk0) } else { e }
             }
             k::AND | k::ANDAND => {
                 self.p += 1;

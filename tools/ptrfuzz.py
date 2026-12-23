@@ -44,6 +44,10 @@ class Gen:
         if k < .32 and t in FIELDS: f, ft = r.choice(FIELDS[t]); return f'({u(f"{at}.{f}")}).h()' if t == 'K' or r.random() < .5 else f'{{ let q = {u(f"&{at}.{f}")}; (*q).h() }}'
         if k < .4 and t != 'K': return f'{{ let q = {u(f"&{at}")}; q.h() }}'
         if k < .46: q = s.name('i'); return f'{{ let {q} = {u(f"&raw const {at}")}; rd({q}) ^ {s.expr(d - 1)} }}'
+        if k < .52 and kind in ('val', 'ref', 'ptr', 'mut'):
+            # A place that is only named may be anywhere, and be of any type; bytes may be read.
+            q, w = s.name('i'), {'val': f'&raw const {n}', 'ref': f'({n} as *const {t})'}.get(kind, n); b = r.choice(['u16', 'u64', 'u128', 'A32'])
+            return f'{{ let {q} = unsafe {{ &raw const *({w} as *const {b}) }}; ({s.expr(d - 1)}) ^ ({q} as usize == 0) as u64{" ^ " + '(' + u(at) + ').h()' if t != "K" else f" ^ ({u(at)}).h()"} }}'
         if k < .54 and kind == 'ptr': return r.choice([f'rd({n})', f'via(&{n})', f'far({n}, &{s.val(t)})', f'later({n}, 5)({s.expr(d - 1)})'])
         if k < .6 and kind == 'mut': return f'{{ unsafe {{ *{n} = {s.val(t)}; }} {s.expr(d - 1)} }}'
         if k < .75: return f'({s.clo(d - 1)})({s.expr(d - 1)})'
@@ -93,7 +97,7 @@ OPTS = [['-O'], ['-O', '-C', 'debug-assertions=on']] if a.O else [[]]
 CHECKED = [checked(o) for o in OPTS]
 def one(seed):
     f = f'{D}/p{seed}'; k = seed % len(OPTS); opt = OPTS[k]; src = Gen(seed).program(CHECKED[k]); open(f + '.rs', 'w').write(src)
-    p = run('rustc', '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', f + '.rs', '-o', f + '.r')
+    p = run('rustc', '--edition', '2021', '-A', 'warnings', '-A', 'invalid_reference_casting', '-C', 'debug-assertions=on', f + '.rs', '-o', f + '.r')
     if p[0]: return 'rejected', f'{seed}: {p[2][:300]}'
     x = run(f + '.r'); fine = x[0] == 0
     q = run(*a.cc.split(), *opt, *(['--target', a.t] if a.t else []), '--edition', '2021', f + '.rs', '-o', f + '.d')

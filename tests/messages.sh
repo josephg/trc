@@ -1,12 +1,12 @@
 #!/bin/bash
 # tests/messages.sh COMPILER [TARGET RUNNER]: stdout, stderr and exit code of each case of tests/messages.rs are those with rustc, whose number of the thread and place
-# within its library are left out. A case that rustc aborts needs no more than to be killed or to end with 134.
+# within its library are left out, and so are real addresses. A case that rustc aborts needs no more than to be killed or to end with 134.
 # FLAGS: more options of the compiler, such as `--image` of the real std.
 cd "$(dirname "$0")"; ulimit -t 20 -c 0; cc=$1 target=$2 run=$3; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0; export RUST_BACKTRACE=0
 . ./oracle.sh; rustc --edition 2021 -A warnings $(checks $cc $FLAGS) --cfg oracle messages.rs -o $d/r || exit 1
 # rustc's program is one of the host: there -1 has 64 bits.
 export wrap=; case $target in wasm32*) wrap='; s/18446744073709551615/4294967295/';; esac
-norm() { sed -E "s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|<core>).*:\$/panicked at LIBRARY:/$wrap; /^[a-z]*: line [0-9]+: .*Abort trap|^[a-z]*: line [0-9]+: .*Aborted/d; /^Error: failed to run main module/,/^exit/{/^exit/!d;}"; }
+norm() { sed -E "s/but is 0x[0-9a-f]{5,}$/but is ADDRESS/; s/^thread 'main' \([0-9]+\)/thread 'main'/; s/panicked at (\/|<core>).*:\$/panicked at LIBRARY:/$wrap; /^[a-z]*: line [0-9]+: .*Abort trap|^[a-z]*: line [0-9]+: .*Aborted/d; /^Error: failed to run main module/,/^exit/{/^exit/!d;}"; }
 # Without the checks these crash, or do whatever the machine does: they say nothing.
 none=; case "$(checks $cc $FLAGS)" in *debug-assertions=off*) none=" 99 100 103 105 106 107 108 109 114 ";; esac
 all=$(sed -n 's/^        \([0-9]*\) => .*/\1/p' messages.rs)

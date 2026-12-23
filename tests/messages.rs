@@ -137,6 +137,8 @@ fn main() {
         112 => { let e: Option<bool> = unsafe { std::mem::transmute(id(3u8)) }; println!("one"); }
         113 => { let e: std::cmp::Ordering = unsafe { std::mem::transmute(id(2i8)) }; println!("one"); }
         114 => { let r = std::panic::catch_unwind(|| unsafe { *(id(0usize) as *const u32) }); println!("never {}", r.is_err()); }
+        115 => { let w = id(&Wb { a: 1, b: [2; 23] }); let k = 1 - (&raw const w.b as usize & 1); unsafe { println!("{:x}", *(&raw const w.b[k] as *const u16)); } }
+        116 => { let mut a = [0u32; 4]; let p = id((&raw mut a as usize + 1) as *mut u32); unsafe { *p = { *(p as *const u8) as u32 }; } println!("{}", a[0]); }
         _ => {}
     }
 }
@@ -144,6 +146,7 @@ fn main() {
 #[inline(never)] fn raw<T: Copy>(p: *const T) -> T { unsafe { *p } }
 #[repr(u8)] #[derive(Debug, Clone, Copy)] enum En { A = 1, B = 2, C = 5 }
 #[repr(C)] struct En2(u32, u64);
+#[repr(C)] struct Wb { a: u8, b: [u8; 23] }
 const fn said(x: Result<u8, &'static str>) -> u8 { match x { Ok(v) => v, Err(e) => panic!("{}", e) } }
 #[track_caller] fn ptrd(x: bool) { println!("{:?}", place()); let g: fn() -> (u32, u32) = place; println!("{:?} {:?}", g(), place()); assert!(!x, "called through a pointer"); }
 #[track_caller]
