@@ -5383,15 +5383,16 @@ impl<'g> Fx<'g> {
         (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));
         // What is left out in the result needs a look at the parameters, but mostly `&self` says what it is.
         self.lf &= 1;
+        let mut own = t::UNIT;
         fun.ret = if self.eat(k::ARROW) {
             let at = self.p;
             if tr { self.impls = opaque::TRET; }
             let t = if fun.body == 0 { self.ty_unsized() } else { self.ty() };
             // The body defines an opaque type as that of any fn does.
-            if tr && fun.body != 0 && self.impls & opaque::MET != 0 { (self.p, self.impls) = (at, opaque::RET); self.ty(); }
+            if tr && fun.body != 0 && self.impls & opaque::MET != 0 { (self.p, self.impls) = (at, opaque::RET); own = self.ty(); } else { own = t; }
             t
         } else { t::UNIT };
-        if fun.asyn { if tr || fun.tr & IMPLF != 0 && g.timpls[(fun.tr & !IMPLF) as usize].tr != NONE { fail(fun.sig, "unsupported: `async fn` in a trait"); } fun.ret = self.future_of(fun.ret, fun.sig); }
+        if fun.asyn { fun.ret = self.future_of(fun.ret, fun.sig, tr, if fun.body == 0 { NONE } else { own }); }
         (self.impls, fun.opaques) = (0, self.chain.1);
         if fun.opaques != 0 && fun.cabi { fail(fun.sig, "unsupported: `impl Trait` in the signature of an extern fn"); }
         fun.nparams = n as u32;
