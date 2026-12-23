@@ -1888,7 +1888,7 @@ impl G {
         if let Some(x) = self.old_spot(q) { return x; }
         let Some(c) = self.cut(q) else { return (0, 1) };
         let (of, t, p, l) = LAST.get();
-        let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 64 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
+        let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 16 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
             else { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); (q - c.base - n, s, self.line_in(c, s)) };
         let p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
         LAST.set((self.toks as usize, q, p, l));

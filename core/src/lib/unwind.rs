@@ -153,7 +153,7 @@ pub mod unwind_ {
         }
         /// Somebody else has caught a panic of ours and drops it.
         unsafe extern "C" fn deleted(_: i32, e: *mut Exception) { unsafe { drop(Box::from_raw(e)); } fatal("Rust panics must be rethrown") }
-        pub unsafe fn payload(e: *mut u8) -> Box<dyn Any + Send> {
+        pub(super) unsafe fn payload(e: *mut u8) -> Box<dyn Any + Send> {
             unsafe {
                 let e = e as *mut Exception;
                 if (*e).class != CLASS { _Unwind_DeleteException(e); fatal("Rust cannot catch foreign exceptions"); }
@@ -182,9 +182,9 @@ pub mod unwind_ {
     }
     #[cfg(not(panic = "unwind"))] mod imp {
         use super::*;
-        pub fn resume(_: Box<dyn Any + Send>) -> ! { panic!() }
+        pub(super) fn resume(_: Box<dyn Any + Send>) -> ! { panic!() }
         #[track_caller] pub fn any<M: Any + Send>(m: M, _: &'static Location<'static>) -> ! { panic!("{}", as_str(&m).unwrap_or("Box<dyn Any>")) }
         pub fn panicking() -> bool { false }
-        pub unsafe fn payload(_: *mut u8) -> Box<dyn Any + Send> { panic!() }
+        pub(super) unsafe fn payload(_: *mut u8) -> Box<dyn Any + Send> { panic!() }
     }
 }

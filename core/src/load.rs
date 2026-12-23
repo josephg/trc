@@ -284,7 +284,7 @@ fn lex_all(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, file:
             let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) })?;
             text(g, s, e)?;
             // Who needs a place later should not have to wait for others.
-            let lines = if one || !g.loud { OnceLock::new() } else { ends(&g.src[s..e]).into() };
+            let lines = if one || !g.loud { OnceLock::new() } else { crate::lex::ends(g.src, s, e).into() };
             if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
             Ok(((n, lines), open))
         };
@@ -341,8 +341,6 @@ fn lex_all(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, file:
 }
 
 fn newlines(s: &[u8]) -> u32 { s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as u32).sum() }
-/// `Cut::lines` of `s`.
-fn ends(s: &[u8]) -> Vec<u32> { let mut n = 0; s.chunks(LINES).chain([&[][..]]).map(|s| { let m = n; n += newlines(s); m }).collect() }
 impl Cut {
     pub fn new(s: usize, e: usize, base: u32, n: u32, file: &'static File) -> Cut { Cut { s, e, base, n, file, offs: OnceLock::new(), lines: OnceLock::new(), line: OnceLock::new() } }
 }
@@ -575,15 +573,15 @@ impl G {
     pub fn order(&self, q: u32) -> (u32, &'static str, u32) { match self.cut(q) { None => (if q == NONE { NONE } else { 0 }, "", q), Some(c) => { let r = c.file.rank.load(Relaxed); (r, if r == u32::MAX { &c.file.path } else { "" }, q - if r == u32::MAX { c.base } else { 0 }) } } }
     /// Line of offset `o` in `c`, and where that begins.
     pub fn line_in(&self, c: &'static Cut, o: usize) -> (u32, usize) {
-        let lines = |c: &'static Cut| c.lines.get_or_init(|| ends(&self.src[c.s..c.e]));
+        let lines = |c: &'static Cut| c.lines.get_or_init(|| crate::lex::ends(self.src, c.s, c.e));
         let first = *c.line.get_or_init(|| {
             let i = self.files.cuts.partition_point(|x| x.base < c.base);
             // The cuts of a file are next to each other.
             match self.files.cuts[..i].last() { Some(b) if std::ptr::eq(b.file, c.file) && b.e == c.s => self.line_in(b, b.s).0 + lines(b).last().unwrap(), _ => 1 + newlines(&self.src[c.file.s..c.s]) }
         });
         let i = (o - c.s) / LINES;
-        let b = self.src[c.file.s..o].iter().rposition(|c| *c == b'\n').map_or(c.file.s, |a| c.file.s + a + 1);
-        (first + lines(c)[i] + newlines(&self.src[c.s + i * LINES..o]), b)
+        let (b, n) = crate::lex::line_at(self.src, c.file.s, c.s + i * LINES, o);
+        (first + lines(c)[i] + n, b)
     }
     /// Line and column at offset `o` of `file`.
     pub fn line(&self, file: &File, o: usize) -> (usize, usize) {
