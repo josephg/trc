@@ -909,8 +909,8 @@ impl Vm<'_> {
                         while let Some((q, t, p)) = open.pop() {
                             let kids: Vec<usize> = (q + 1..st.len()).filter(|&k| b.paths[st[k].0 as usize].par == st[q].0).collect();
                             if kids.is_empty() || g.is_box(t) { if on(st[q].1) { todo.push((t, p)); } continue; }
-                            if g.adt(t).is_some_and(|a| a.kind == 3) { if on(st[q].1) || kids.iter().any(|&k| on(st[k].1)) { todo.push((t, p)); } continue; }
-                            for (_, f, ft) in g.open_fields(t, |i| kids.iter().any(|&k| b.paths[st[k].0 as usize].fld == i)) { let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
+                            let is = if g.adt(t).is_some_and(|a| a.kind == 3) { self.variant(p, t) } else { NONE };
+                            for (v, f, ft) in g.open_fields(t, |i| kids.iter().any(|&k| b.paths[st[k].0 as usize].fld == i)) { if v != NONE && v != is { continue; } let mut p = p; p.v += g.field_off(t, f) as i64; match kids.iter().find(|&&k| b.paths[st[k].0 as usize].fld == f) { Some(&k) => open.push((k, ft, p)), None => if on(st[q].1) { todo.push((ft, p)); } } }
                         }
                     } else if i.x & DF_FLAG == 0 || on(i.b) { todo.push((ty, p)); }
                     while let Some((t, p)) = todo.pop() {
