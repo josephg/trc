@@ -227,6 +227,30 @@ impl Fx<'_> {
         let e = self.call_end(f as usize, base, ND, gv, NONE);
         self.ret_(e);
     }
+    /// The same with the real alloc: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
+    pub(super) fn galloc_real(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
+        let g = self.g;
+        let e = self.const_place(g.galloc.load(std::sync::atomic::Ordering::Relaxed) as usize);
+        let Some((_, f)) = g.galloc_fn(k) else { self.err("the library has no `GlobalAlloc`") };
+        self.uns = true;
+        let l: Vec<E> = ptys.iter().zip(pls).map(|(t, v)| E::new(*t, *v)).collect();
+        let (ptr, l) = if k == 0 || k == 3 { (None, &l[..]) } else { (Some(l[0]), &l[1..]) };
+        // A `NonNull<u8>` is the pointer in it.
+        let ptr = ptr.map(|p| { let ty = self.ptr_to(t::U8, MPTR); self.rv(E::new(ty, p.v())) });
+        let layout = g.tylist.slice(g.fns[f as usize].params as usize, g.fns[f as usize].nparams as usize)[if ptr.is_some() { 2 } else { 1 }];
+        let base = self.args.len();
+        self.push_val(l[0]); self.push_val(l[1]);
+        let layout = self.core_fn(layout, "from_size_alignment_unchecked", base, ND);
+        let (base, gv) = (self.args.len(), self.ltl.len() as u32);
+        self.ltl.push(e.ty());
+        let (v, ty) = (self.addr_of(e), self.ptr_to(e.ty(), REF));
+        self.push_arg(E::new(ty, v));
+        if let Some(p) = ptr { self.push_val(p); }
+        self.push_val(layout);
+        if k == 2 { self.push_val(l[2]); }
+        let e = self.call_end(f as usize, base, ND, gv, NONE);
+        self.ret_(e);
+    }
     /// Is a value of this type a fn item, or a closure that captures nothing?
     pub(super) fn is_code(&self, t: Ty) -> bool {
         let t = self.sh(t);

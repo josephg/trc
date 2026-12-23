@@ -31,12 +31,12 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
 const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
-/// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `splat`: only the calls that need it are rejected.
+/// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `scalable_vector`: such a type is a struct like others, and its instructions are not known. `splat`: only the calls that need it are rejected.
 const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",
     "comptime", "confusables", "const_stable_indirect", "conversion_suggestion", "default_body_unstable", "deny_explicit_impl", "deprecated_safe_2024", "diagnostic_item", "diagnostic_opaque", "do_not_const_check", "doc_primitive", "dummy",
-    "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "lint_query_instability", "never_returns_null_ptr",
+    "dyn_incompatible_trait", "has_incoherent_inherent_impls", "inherit_overflow_checks", "insignificant_dtor", "intrinsic_const_stable_indirect", "lint_opt_deny_field_access", "lint_opt_ty", "legacy_const_generics", "lint_query_instability", "never_returns_null_ptr",
     "no_implicit_autorefs", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
-    "splat", "trivial_field_reads"];
+    "scalable_vector", "simd_monomorphize_lane_limit", "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
 const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
@@ -249,9 +249,20 @@ pub fn macro_use(g: &G, p: u32, end: u32) {
     if g.tok(p + 1) & 63 != k::LP || (p + 2..end - 1).any(|q| g.tok(q) & 63 != if (q - p) % 2 == 0 { k::IDENT } else { k::COMMA }) { malformed(g, p, end); }
 }
 /// The string in `name = ".."` at `p`: symbol of the literal.
+/// The literals in the group at `q`, as one.
+#[cold]
+fn joined(g: &G, q: u32) -> Option<u32> {
+    let (o, mut b) = (crate::collect::call_group(g, q - 1), vec![]);
+    for q in o + 1..o + (g.tok(o) >> 6) {
+        let t = g.tok(q);
+        match t & 63 { k::STR => b.extend_from_slice(&str_bytes(g.lit(t >> 6), 0)), k::INT => b.extend((t >> 6).to_string().into_bytes()), k::NTO | k::NTC | k::COMMA => {} _ => return None }
+    }
+    Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
+}
 fn value(g: &G, p: u32, end: u32) -> u32 {
     let mut q = p + 2;
     while g.tok(q) & 63 == k::NTO { q += 1; }
+    if g.tok(p + 1) == k::EQ && q + 1 < end && g.tok(q) & 63 == k::MACID && g.name(g.tok(q) >> 6) == "concat" { if let Some(v) = joined(g, q + 1) { return v; } }
     if g.tok(p + 1) != k::EQ || g.tok(q) & 63 != k::STR || q >= end { fail(p, format!("malformed `{}` attribute input", g.name(g.tok(p) >> 6))); }
     g.tok(q) >> 6
 }
@@ -312,6 +323,8 @@ pub const UNION: u32 = 128;
 pub const COERCE: u32 = 256;
 /// One of `LegacyReceiver`.
 pub const RECV: u32 = 512;
+/// `repr(simd)`: a vector of the array in it.
+pub const SIMD: u32 = 1024;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
@@ -350,7 +363,8 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                 },
                 _ if arg.is_some() => fail(at, "unrecognized representation hint"),
                 "C" => r |= C, "Rust" => rust = true, "transparent" => r |= TRANSPARENT,
-                "simd" | "u128" | "i128" => fail(at, format!("unsupported: `repr({n})`")),
+                "simd" => { if a.kind == 3 { fail(at, "attribute should be applied to a struct"); } g.needs(at, crate::mac::SIMDR); r |= SIMD; }
+                "u128" | "i128" => fail(at, format!("unsupported: `repr({n})`")),
                 _ => {
                     let x = match n { "u8" => t::U8, "u16" => t::U8 + 1, "u32" => t::U8 + 2, "u64" => t::U8 + 3, "usize" => t::USIZE, "i8" => t::I8, "i16" => t::I8 + 1, "i32" => t::I32, "i64" => t::I8 + 3, "isize" => t::ISIZE, _ => fail(at, "unrecognized representation hint") };
                     if !en { fail(at, "attribute should be applied to an enum"); }
@@ -363,15 +377,31 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     });
     if r & PACKED != 0 && r & ALIGNED != 0 { fail(p, "type has conflicting packed and align representation hints"); }
     if r & TRANSPARENT != 0 && r != TRANSPARENT { fail(p, "transparent type cannot have other repr hints"); }
+    if !en && r & SIMD != 0 && r & !(SIMD | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
     if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
     if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
     if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
     if r & PACKED != 0 { g.packed.store(true, Relaxed); }
     r
 }
+/// The fns that an `extern` block calls `llvm.*` are the compiler's own: nothing for the linker, and an error or a trap where one is called that we do not know.
+pub fn llvm(g: &G, l: &[(u32, u32)], b: u32) {
+    for &(f, n) in l {
+        if f & OWN != 0 || n >= HANDLER || !str_bytes(g.lit(n), 0).starts_with(b"llvm.") { continue; }
+        let x = g.fns.at((f + b) as usize);
+        if x.body != 0 { continue; }
+        g.needs(x.sig, crate::mac::LLVMI);
+        (x.intr, x.cabi, x.import) = (intr::OTHER, false, OWN | LINK | n);
+    }
+}
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
+    if a.repr & SIMD != 0 && a.kind != 3 {
+        if a.nf != 1 { fail(a.tok, if a.nf == 0 { "SIMD vector cannot be empty" } else { "SIMD vector cannot have multiple fields" }); }
+        if !matches!(g.tys[(g.fields[a.f0 as usize].ty & BASE) as usize], Tk::Array(..)) { fail(a.tok, "SIMD vector's only field must be an array"); }
+        return;
+    }
     if g.fields.slice(a.f0 as usize, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 { fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial"); }
 }
 impl G {
@@ -415,6 +445,8 @@ impl G {
     /// What the linker calls a fn from outside.
     pub fn link_name(&self, f: &Func) -> &str { if f.import & (LINK | OWN) != LINK { self.name(f.name) } else { self.linked(f.name, f.import & !LINK) } }
     pub fn link_name_of(&self, c: &Konst) -> &str { if c.import & (LINK | OWN) != LINK { self.name(c.name) } else { self.linked(c.name, c.import & !LINK) } }
+    /// LLVM's name of a fn that `llvm` found.
+    pub fn llvm_name(&self, f: &Func) -> Option<&str> { (f.intr == intr::OTHER && f.import & (LINK | OWN) == LINK | OWN).then(|| self.linked(f.name, f.import & !(LINK | OWN))) }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE { return self.name(name); }
         if lit == HANDLER { return "panic_impl"; }
@@ -459,6 +491,8 @@ impl G {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let n = self.link_name(x);
+            // The real alloc declares these. With a global allocator they are calls of it.
+            if self.galloc.load(Relaxed) != 0 { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
             // What rustc puts between alloc and std.
             let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc" => "__rdl_alloc", "__rust_dealloc" => "__rdl_dealloc", "__rust_realloc" => "__rdl_realloc", "__rust_alloc_zeroed" => "__rdl_alloc_zeroed", "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }

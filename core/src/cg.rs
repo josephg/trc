@@ -124,6 +124,8 @@ pub trait Emit: Sized {
     fn call_to(&mut self, g: &G, target: u32);
     fn call_reg(&mut self, r: u32);
     fn result(&mut self, b: &Ir, i: usize);
+    /// Emits the call at `i`, one with `SIMDC`, as instructions, if there are some for it.
+    fn simd(&mut self, _: &G, _: &Ir, _: usize) -> bool { false }
     fn tail(&mut self, target: u32);
     /// Jumps, to where the result gets patched to, if flag `off` in the frame is not set.
     fn unless_flag(&mut self, off: i32) -> usize;
@@ -186,6 +188,7 @@ pub struct Cg<I> {
     pub live_lazy: Vec<u32>,
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
+    pub rows: crate::neon::Rows,
     pub icache: Vec<(u32, u32, u32)>, // direct-mapped (fn, args tuple) -> instance + 1
     pub busy: u64, // registers that hold a local at some time
     pub depth: u32, // instantiation depth of the function being compiled
@@ -196,7 +199,7 @@ pub struct Cg<I> {
 }
 impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
-        Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
+        Cg { rows: Default::default(), aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), unw: Default::default(), stubs: false, nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
     fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
     fn code(&self) -> &Code { &self.code }
@@ -682,6 +685,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
+        if b.extra[x] & SIMDC != 0 && self.simd(g, b, i) { return; }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
@@ -922,6 +926,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 if wide { self.movi(Self::A, v >> 63); self.mem(true, 11, Self::A, n, off + ins.x as i32 + o as i32 + 8); }
             }
             _ => {
+                if !g.is_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 let e = g.enc(t);
                 if g.no_enum(t) { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, 0); return self.fin(b, i, d); }
                 if e.one != NONE { self.drop1(b, ins.a); let d = self.dst(b, i); self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); return self.fin(b, i, d); }

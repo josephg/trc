@@ -110,8 +110,17 @@ impl Fx<'_> {
         self.cargs = true;
         if let Some((ty, _, end)) = self.bare(self.p) { self.p = end; return ty; }
         if self.nolazy { self.deferred = true; self.p += self.eat(k::MINUS) as u32; self.p += if matches!(self.t() & 63, k::LC | k::NTO) { self.t() >> 6 } else { 0 } + 1; while self.eat(k::PATH) { self.p += 1; } return t::UNIT; }
+        self.carg1(of, i, true)
+    }
+    /// The same for an expression, as an argument of a call.
+    pub(super) fn carg_expr(&mut self, of: Def, i: usize) -> Ty {
+        self.cargs = true;
+        if let Some((ty, _, end)) = self.bare(self.p) { if matches!(self.g.tok(end) & 63, k::COMMA | k::RP) { self.p = end; return ty; } }
+        self.carg1(of, i, false)
+    }
+    fn carg1(&mut self, of: Def, i: usize, one: bool) -> Ty {
         let (p, want) = (self.p, self.carg_ty(of, i));
-        let (ty, v) = self.const_num(want, true);
+        let (ty, v) = self.const_num(want, one);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
         if !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }

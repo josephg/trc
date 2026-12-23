@@ -678,9 +678,9 @@ impl Vm<'_> {
             return c;
         }
         if f < NBF {
-            // The size or alignment of a type that ends in one without.
+            // The size or alignment of a type that ends in one without; the call of a fn with a tuple.
             let mut fx = evaluator(g);
-            fx.with_meta(f, g.tuple_of(args)[0]);
+            if f == FSPREAD { fx.spread(g.tuple_of(args)); } else { fx.with_meta(f, g.tuple_of(args)[0]); }
             let c = std::rc::Rc::new((Code::new(g, unsafe { *fx.b.keep(g) }), Box::default()));
             POOL.with(|p| p.borrow_mut().push(fx));
             self.codes.insert((f, args), c.clone());
@@ -790,7 +790,7 @@ impl Vm<'_> {
                 op::ISVAR => { let v = self.variant(val!(i.a), ty); tmp[pc] = Cv { v: (v == i.b) as i64, obj: 0, un: 0 }; }
                 op::DISC => { let v = if g.no_enum(ty) { 0 } else { let v = self.variant(val!(i.a), ty); g.disc(v as usize) }; tmp[pc] = Cv { v, obj: 0, un: 0 }; }
                 op::SETVAR => if let Some((o, k, v, wide)) = g.says(ty, i.b) { let (p, o) = (val!(i.a), i.x as usize + o as usize); self.put(p, o, 1 << (k & 3), Cv { v, obj: 0, un: 0 }); if wide { self.put(p, o + 8, 8, Cv { v: v >> 63, obj: 0, un: 0 }); } },
-                op::SIZEOF => tmp[pc] = Cv { v: g.about(i.a, ty), obj: 0, un: 0 },
+                op::SIZEOF => tmp[pc] = Cv { v: if i.a == intr::CONSTS as u32 { 1 } else { g.about(i.a, ty) }, obj: 0, un: 0 },
                 op::ACONST => { let v = inst(g, i.a, rt(i.b)); tmp[pc] = Cv { v: g.kinsts[v as usize].val, obj: 0, un: 0 }; }
                 op::PICK => { let k = b.insts[ri(i.a)]; tmp[pc] = if g.kinsts[inst(g, k.a, rt(k.b)) as usize].holds == 0 { val!(i.a) } else { val!(i.b) }; }
                 op::ACADDR => { let k = inst(g, i.a, rt(i.b)); if g.kinsts[k as usize].over { self.bad(OVER); } tmp[pc] = Cv { v: 0, obj: GLOB + obj(g, k), un: 0 }; }
@@ -875,7 +875,7 @@ impl Vm<'_> {
                             _ => {}
                         }
                     }
-                    if f < NBF && !matches!(f, FSIZE | FALIGN) || f & CLOF == 0 && f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
+                    if f < NBF && !matches!(f, FSIZE | FALIGN | FSPREAD) || f & CLOF == 0 && f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
                     if f & CLOF == 0 && g.fns[f as usize].intr == intr::PANICF { self.bad("evaluation panicked"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);

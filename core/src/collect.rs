@@ -1381,7 +1381,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     g.mac.xitems.store(g.mac.xnext.0.load(Relaxed) as u32, Relaxed);
 }
 /// `#[rustc_intrinsic] fn name(..);`: such a name means the intrinsic of core that has a body or, in core itself, the fn of that name in
-/// `crate::intrinsics_`. What then still has none can be called only where the compiler makes instructions of the call.
+/// `crate::intrinsics_`, for the real core lib/intrins.rs. What then still has none can be called only where the compiler makes instructions of the call.
 /// Those of a program must be known and look like the real ones: `intrinsics.txt` has their safety and numbers of types, constants, parameters and results.
 fn intrinsics(g: &G) {
     let l = std::mem::take(&mut *g.bare.lock().unwrap());
@@ -1413,10 +1413,12 @@ fn intrinsics(g: &G) {
         }
         // Nothing for the linker.
         (x.import, x.cabi) = (attr::OWN, false);
-        if x.intr == 0 { x.intr = intr::OTHER; }
+        if x.intr == 0 { x.intr = match g.name(x.name) { "in_const" => intr::CONSTS, "number_of" => intr::NUMBER, "lanes_of" => intr::LANES, _ => intr::OTHER }; }
         let m = if !g.in_core(x.module) { *g.intrm } else { match g.syms.find("intrinsics_").map(|s| g.names.get(*g.root, s).ty) { Some(d) if dk(d) == d::MOD => di(d) as u32, _ => NONE } };
         if m == NONE { continue; }
-        let t = g.names.get(m, x.name).val;
+        let mut t = g.names.get(m, x.name).val;
+        // The other module of ours, lib/simd.rs.
+        if t == 0 && g.name(x.name).starts_with("simd_") { if let Some(m) = g.syms.find("simd_").map(|s| g.names.get(*g.root, s).ty).filter(|m| dk(*m) == d::MOD) { t = g.names.get(di(m) as u32, x.name).val; } }
         if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
     }
 }
@@ -1424,7 +1426,7 @@ fn intrinsics(g: &G) {
 fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g.tok(o)) && (o..o + (g.tok(o) >> 6)).any(|q| g.item_kw(q) || named(g, q)) }
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.items.get((t >> 6) as usize) == Some(&true) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
-fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
+pub fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {
@@ -1666,7 +1668,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
     if p.fns.iter().any(|x| x.tr & (INTRF | CDEF) == INTRF && x.body == 0) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| p.fns[i].tr & (INTRF | CDEF) == INTRF && p.fns[i].body == 0).map(|i| b.fns + i as u32)); }
-    if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
+    if !p.exports.is_empty() { attr::llvm(g, &p.exports, b.fns); g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
         g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: 0, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });

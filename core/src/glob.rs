@@ -194,6 +194,8 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const TRANSMUTE: u8 = 11; pub const ADD: u8 = 12; pub const SUB: u8 = 13; pub const MUL: u8 = 14; pub const ROL: u8 = 15; pub const ROR: u8 = 16; pub const CTPOP: u8 = 17;
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 248;
+    /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant; what the lanes of a vector are.
+    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; pub const LANES: u8 = 237;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
     pub const OLOAD: u8 = 240; pub const OSTORE: u8 = 241; pub const OCAS: u8 = 242; pub const OUPDATE: u8 = 243; pub const OFENCE: u8 = 244; pub const OTHER: u8 = 254;
     pub const PER: u8 = 250; pub const FIXED: u8 = 251; /* only in `SIZEOF`: the size of a value is `PER` times the length, plus `FIXED` */
@@ -857,6 +859,9 @@ impl G {
             b"Rust" if !un => return (p + 1, false),
             // The arguments behind `self` are one tuple, passed like any other.
             b"rust-call" if !un => { self.needs(p, crate::mac::UNBOXED); return (p + 1, false); }
+            // Of fns with a `link_name` that begins with `llvm.`, see `attr::llvm`.
+            b"llvm-intrinsic" if !un => self.needs(p, crate::mac::LLVMI),
+            b"unadjusted" if !un => self.needs(p, crate::mac::UNADJ),
             _ => fail(p, "invalid or unsupported ABI"),
         }
         (p + 1, true)
@@ -897,6 +902,20 @@ impl G {
     pub fn rust_call(&self, mut q: u32) -> bool {
         while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; }
         q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0) == b"rust-call"[..] }
+    }
+    /// `#[rustc_legacy_const_generics(..)]` of the fn with signature `q`: which arguments of a call are its constants.
+    #[cold]
+    #[inline(never)]
+    pub fn legacy(&self, mut q: u32) -> Option<Vec<usize>> {
+        while !matches!(self.tok(q) & 63, k::RC | k::SEMI) && q > 0 {
+            if self.tok(q) & 63 == k::IDENT && self.name(self.tok(q) >> 6) == "rustc_legacy_const_generics" {
+                let mut l = vec![];
+                for q in q + 2..q + 1 + (self.tok(q + 1) >> 6) { if self.tok(q) != k::COMMA { l.push((self.tok(q) >> 6) as usize); } }
+                return Some(l);
+            }
+            q -= 1;
+        }
+        None
     }
     /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
@@ -988,11 +1007,29 @@ impl G {
             intr::ULEN => { let l = self.tuple_of(t); if let (Tk::Array(_, n), true) = { let (t, u) = self.unsized_end(l[0], l[1]); (if mods(t) == 0 { self.tys[t as usize] } else { Tk::Prim }, !self.is_dyn(u)) } { n as i64 } else { -1 } }
             intr::UPCAST => { let l = self.tuple_of(t); self.up_slot(l[0], l[1]) as i64 * self.pw as i64 }
             intr::NAME => self.name_obj(t).1 as i64,
+            intr::CONSTS => 0,
+            intr::LANES => self.lanes(t),
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }
             _ => if mods(t) == 0 && matches!(self.tys[t as usize], Tk::Array(..)) { self.big_size(t) as i64 } else { self.layout(t).size as i64 },
         }
+    }
+    /// The element of a vector, a type with `repr(simd)`, and how many it has.
+    #[cold]
+    pub fn vector(&self, t: Ty) -> Option<(Ty, u32)> {
+        let a = self.adt(t).filter(|a| a.repr & attr::SIMD != 0 && a.kind != 3)?;
+        let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
+        let f = self.subst(self.fields[a.f0 as usize].ty, l);
+        if let Tk::Array(e, n) = self.tys[(f & BASE) as usize] { Some((e, self.count(n) as u32)) } else { None }
+    }
+    /// What `lanes_of` in lib/simd.rs says of `t`.
+    #[cold]
+    fn lanes(&self, t: Ty) -> i64 {
+        let (e, n) = self.vector(t).unwrap_or((t, 1));
+        let k = self.layout(e).kind;
+        let to = if mods(e) != 0 { self.layout(self.deref(e).1).size } else { 0 };
+        ((k & 7) | if k & FL != 0 { 8 } else { 0 }) as i64 | (n as i64) << 8 | (to as i64) << 32
     }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
@@ -1742,6 +1779,8 @@ impl G {
     }
     fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: (self.pk & 3) as u32, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
     #[inline]
+    pub fn is_enum(&self, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.kind == 3) }
+    #[inline]
     pub fn enc(&self, t: Ty) -> &Enc {
         static NO: Enc = NOENC;
         let mut i = self.lxi.read(t);
@@ -1887,6 +1926,16 @@ impl G {
         }
     }
     fn lay_ok(&self, size: u64, align: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, if size >= 1 << 61 { "values of this type are too big for the target architecture" } else { "unsupported: a type of 2 GiB or more" }); } return Layout { size: TOO_LARGE as u32, align, kind: 0 }; } Layout { size: size as u32, align, kind: 0 } }
+    /// May `ty`, with one field of that size, be a vector?
+    #[cold]
+    fn lay_vector(&self, ad: &Adt, ty: Ty, size: u64) {
+        let name = || self.tyname(ty);
+        let Some((e, n)) = self.vector(ty) else { fail(ad.tok, format!("SIMD vector's only field must be an array: `{}`", name())) };
+        if n == 0 { fail(ad.tok, format!("the SIMD type `{}` has zero elements", name())); }
+        if n > 1 << 15 { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit 32768", name())); }
+        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
+        if size > 128 && !crate::inside() { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
+    }
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>, ty: Ty) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];
@@ -1894,6 +1943,7 @@ impl G {
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
+            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { self.lay_vector(ad, ty, p[0].size); l.size = p[0].size.next_power_of_two(); l.align = l.size.min(128) as u8; }
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
             let mut x = Lx { pad: [0; 7], niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
@@ -2195,6 +2245,15 @@ impl G {
     pub fn ask_unwind(&self) {
         if self.uws[2].load(Relaxed) != NONE { return; }
         for i in 0..3 { let f = self.lang[La::UNWSTART as usize + i]; self.uws[i].store(self.instance(f, t::UNIT, 0), Relaxed); }
+    }
+    /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
+    #[cold]
+    pub fn galloc_fn(&self, k: u32) -> Option<(u32, u32)> {
+        let m = self.lookup(self.core.0, self.syms.find("alloc")?, 0);
+        let t = if dk(m) == d::MOD { self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0) } else { 0 };
+        if dk(t) != d::TRAIT { return None; }
+        let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[di(t)]);
+        Some((di(t) as u32, (tr.f0..tr.f0 + tr.nf).find(|&f| self.fns[f as usize].name == n)?))
     }
     /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
     #[cold]

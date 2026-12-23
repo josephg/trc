@@ -5,9 +5,9 @@ pub struct Arm64;
 const ZR: u32 = 31;
 const SP: u32 = 31;
 const FP: u32 = 29;
-const X8: u32 = 8; // address scratch; also the sret register at calls
-const A: u32 = 16; // operand scratch
-const B: u32 = 17;
+pub const X8: u32 = 8; // address scratch; also the sret register at calls
+pub const A: u32 = 16; // operand scratch
+pub const B: u32 = 17;
 
 #[inline]
 fn rrr(op: u32, d: u32, n: u32, m: u32) -> u32 { op | d | n << 5 | m << 16 }
@@ -489,6 +489,7 @@ impl Emit for Cg<Arm64> {
             self.owner[j] = u32::MAX;
         }
     }
+    fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         if ins.x & CROSS != 0 { let h = self.home[cross(b, i)]; if h < 0 { self.mem(true, KPTR, 0, SP, !h); } else if h != i32::MAX { self.mov(h as u32, 0); } }
