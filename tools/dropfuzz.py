@@ -639,10 +639,11 @@ def same(a, x, y):
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
-UNWIND = False
+UNWIND = False; EVENT = None
 def unwinding(p, ends):
     """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
     in any case, so that no code comes behind it."""
+    if EVENT: return EVENT(p)
     if ends: assert p.endswith('    ch(10);\n}\n'); p = p[:-2] + '    let _last = (mk(1), 0); let _p = std::panic::resume_unwind(Box::new(0));\n}\n'
     a = 'fn ch(c: i32) { unsafe { putchar(c); } }'
     assert p.count(a) == 1 and p.count('fn main() {') == 1

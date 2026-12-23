@@ -580,7 +580,7 @@ Each has a name and can be switched alone.
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. On by default, **also with `-O`** (unlike rustc). As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
-| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: arm64 macOS only: `catch_unwind` works and what is due is dropped on the way up, but not in `async` bodies yet; elsewhere an error |
+| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: `catch_unwind` works and what is due is dropped on the way up, on arm64 macOS and x86-64 Linux and FreeBSD (docs/design/unwind.md); an error on wasm |
 
 | Name | Without `-O` | What it does |
 |---|---|---|
@@ -836,7 +836,7 @@ Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `as
   but if `e` moves something out, all goes into the future, and the closure is `FnOnce`. A closure whose future refers to it, or has a `&mut` of its, is `AsyncFn` or `AsyncFnMut`, but of the others only `FnOnce`: called by value, it lives on in the future, and is dropped after the body.
   `AsyncFn(A) -> R`, `AsyncFnMut`, `AsyncFnOnce` hold for anything callable whose result is a `Future<Output = R>`. No `dyn` of them, no impls by hand. Accepted here and not by rustc: `F: AsyncFn()` used as `F: Fn()`, and a `Box<dyn Fn() -> Future>` as `AsyncFn`.
 - **Size.** Not guaranteed by Rust, and ours is not always rustc's. What only one `.await` needs shares its room with what only others need. A captured argument *is* the variable, where rustc makes a second one: `async fn f(x: [u8; 100])` that uses `x`
-  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds; we have no unwinding. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
+  after an `.await` has about 100 bytes here and 200 there. rustc also keeps drop flags that only matter when a call unwinds, more of them than we do with `-C panic=unwind`. So the asserts in upstream's async-fn-size-moved-locals (1026, 6157; ours 1025, 6151) and
   -uninit-locals (3, 3078; ours 2, 3074) fail; `tools/upstream.py` counts both as relevant and not passed, with the status `known-size`.
 
 ## 12. Left out, and why

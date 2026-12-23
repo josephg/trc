@@ -23,7 +23,7 @@ pub enum Do {
     Drop(u32),
     /// The same for elements this many bytes apart, of which that place in a register says how many there are with the first one, where it came out | how many are not yet made from there on, of so many.
     Rest(Seat, u32, u32), Made(Seat, u32, u32, u32),
-    /// Copies so many bytes there.
+    /// Copies so many bytes there; none: the state of a coroutine at `at` becomes 2, `PANICKED`.
     Store(Seat, u32),
 }
 pub type Only = Vec<(Seat, u8, i64, u32, bool)>;

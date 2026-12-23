@@ -1,6 +1,6 @@
 # Unwinding: design
 
-Built: steps 1 to 3 on arm64 macOS and x86-64 Linux, behind `-C panic=unwind` (below, "As built"): what is due is dropped on the way up, except in coroutines (step 4). Marks: [M] measured or tried on the Mac, 2026-12-23; [R] read in rustc's source; [I] inferred, to be checked in the step named.
+Built: steps 1 to 4 on arm64 macOS and x86-64 Linux, behind `-C panic=unwind` (below, "As built"): what is due is dropped on the way up. Marks: [M] measured or tried on the Mac, 2026-12-23; [R] read in rustc's source; [I] inferred, to be checked in the step named.
 
 ## Goal
 `panic=unwind` is the default, as in rustc: a panic drops what is alive on its way up, `catch_unwind` and `JoinHandle::join` get the payload, `resume_unwind` goes on with one.
@@ -152,8 +152,11 @@ Our programs are not static: they name libSystem, `libc.so.6` or FreeBSD's `libc
 - **wasm**: none. The exceptions of wasm would do it, but rustc's targets do not use them by default either.
 
 ## Coroutines
-A saved value is at `*self + offset`: the same places with another base, `states` rewrites them with the rest. Dropping half way (`poll(self, null)`) is an ordinary body, thus covered. New: every way out by a panic stores state 2, "panicked", as the outermost node of each
-such body, and `poll` in state 2 panics with "resumed after panicking"; dropping it then does nothing. Flags that only a panic reads must be saved across an `.await` if a call behind it has them: futures grow to rustc's size (upstream's `async-fn-size-moved-locals` wants 1026 where we have 1025).
+A saved value is in a field of `*self`: `states` rewrites the nodes with the rest of the body. `N_ENV`: the place is in field `x >> 16` of what local 0 points to, whose offset only an instance knows; `N_VIA`: the field holds the address.
+The last node of each such body is `N_STATE`: it stores state 2, `PANICKED`, and `poll` in that state panics with "resumed after panicking"; dropping it then does nothing. In the rows that is a copy of no bytes. Dropping half way (`poll(self, null)`)
+is an ordinary body, thus covered. What a panic reads (flags, places) counts as read at each instruction that may panic, so it is saved across an `.await` if a call behind it has it.
+What the future holds is due as a whole, below the parameters of an `async fn`, which are parts of it: `elab` takes from a lower node what a higher one drops, and `states` splits the whole into its fields, as it does for `DROP`.
+The upstream asserts of `async-fn-size-moved-locals` want 1026 where we have 1025, also with unwinding. An async closure that lives on in its future is not dropped if the body panics (`FEND` has no node).
 
 ## With `-O`
 A call with a node *reads* the places of that chain. A pass that removes stores or keeps a field in a register has to know that; one that moves an instruction that can panic must not move it over a change of the chain. Best as one fn, `reads(call, place)`, that all passes ask.
@@ -182,7 +185,7 @@ Checks and calls proven not to panic lose their rows. The other way round nothin
 - The order while something is dropped is the subtle part. `Drops::low`: while the temporaries of a `let` go, its variables are due *below* them. `more`: the new value of an assignment goes to its place even if dropping the old one panics
   (`N_TO`, `N_FROM`); the rest of a slice (`N_REST`); a closure called by value (`DF_ONCE`). `Cg::apart`: the other pieces of a value that is partly moved out.
 - The personality runs the steps in the second phase, through `__unwind_drop`: a panic that leaves it ends with "panic in a destructor during cleanup".
-- Not done: coroutines drop nothing when a panic goes through `poll` (step 4). If the own `drop` of a struct with an unsized last field panics, that field is not dropped, the sized ones are. The memory of a `Box` leaks if dropping
+- Not done: if the own `drop` of a struct with an unsized last field panics, that field is not dropped, the sized ones are. The memory of a `Box` leaks if dropping
   what is in it panics; only an allocator of one's own can tell. An rlib made with `-C panic=abort` can be used with unwinding, which rustc refuses; it unwinds, since it is compiled with the program.
 
 - If a drop panics during cleanup the program ends, but what is printed before that may be more than with rustc. rustc has one cleanup block per variable for all panics in its scope. If a field is moved out anywhere, that block drops the
@@ -214,8 +217,8 @@ Each can be merged by itself; until 3 is done behind `-C panic=unwind`.
    Done on arm64 macOS and x86-64.
 3. **Aborts and std's side**: `extern "C"`, panic in cleanup, hook, payloads, count. Default on. *Done when* the 21 files with `needs-unwind` in tests/ui/panics and the 11 in tests/ui/drop pass or have another reason.
    Built; not the default yet. tools/upstream.py gives `-C panic=unwind` to tests with `needs-unwind`: on macOS 55 of 219 pass, 67 are not for us, 75 want something else that is missing, mostly threads. Not passed because of unwinding:
-   `drop/dynamic-drop-async` (step 4); `panics/panic-main` with abort, where we end with 101 by decision. `drop/array-partial-move-drop-order` asks for the order of a rustc newer than 1.100.1, which fails it as we do.
-4. **Coroutines**: state 2, flags. `asyncfuzz --unwind`.
+   `panics/panic-main` with abort, where we end with 101 by decision. `drop/array-partial-move-drop-order` asks for the order of a rustc newer than 1.100.1, which fails it as we do.
+4. **Coroutines**: state 2, flags. `asyncfuzz --unwind`. Built.
 5. **Real std** over it: threads and `join`. 245 files of tests/ui use `catch_unwind`, `resume_unwind`, `spawn` or the like; 161 have `needs-unwind`.
 6. **`-O`**: `reads` in the passes there are by then.
 

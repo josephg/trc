@@ -623,6 +623,8 @@ impl Fx<'_> {
                     ns.retain_mut(|n| {
                         if n.x != 0 || n.b == NONE || inner[n.b as usize] { n.b = NONE; return true; }
                         let l = left!(n.b, cur);
+                        // Parameters of an `async fn` are parts of what the future holds, which is due below them.
+                        if self.coro.out != NONE { let (a, u) = cur.split_at_mut(w); below(n.b, &mut |q| { set(a, q, false); set(u, q, true); }); }
                         n.b = NONE;
                         if l.len() == 1 && l[0].1 != ST_LIVE { (n.x, n.b) = (DF_FLAG as u32, l[0].1); }
                         else if l.len() > 1 { let at = match sets.iter().find(|s| s.0 == l) { Some(s) => s.1, None => { let at = b.extra.len() as u32; b.extra.push(l.len() as u32); for x in &l { b.extra.extend([x.0, x.1]); } sets.push((l.clone(), at)); at } }; (n.x, n.b) = (DF_OPEN as u32, at); }

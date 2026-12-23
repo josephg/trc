@@ -3,8 +3,9 @@
 //! See docs/design/async.md.
 use super::*;
 
-/// States: not begun, done, and from here on at the `.await`s.
-const BEGUN: u32 = 2;
+/// States: not begun, 1: done, a panic went through it, and from here on at the `.await`s.
+pub const PANICKED: u32 = 2;
+const BEGUN: u32 = 3;
 /// Calls `f` with each operand of instruction `x` that is a `Ref`, also those in `extra`.
 fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
     match x.op {
@@ -36,9 +37,13 @@ fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> (u32, u32) {
     if m.len() > 1 { let o = extra.len() as u32; extra.push(m.len() as u32); for s in m { extra.extend([s.0, s.1]); } return (DF_OPEN as u32, o); }
     match m.first().unwrap_or(&l[0]).1 { ST_DEAD => (NONE, 0), ST_LIVE => (0, NONE), f => (DF_FLAG as u32, f) }
 }
+/// May a panic come out of it? As `Fx::may_unwind`.
+fn panics(o: u8) -> bool { o <= op::SHR || o >= op::CHKIDX && o <= op::CHKNE || matches!(o, op::CALL | op::CALLG | op::DROP | op::NEG | op::TRAP) }
 type Bits = Vec<u64>;
 fn has(b: &[u64], i: usize) -> bool { b[i / 64] >> (i % 64) & 1 != 0 }
 fn put(b: &mut [u64], i: usize) { b[i / 64] |= 1 << (i % 64); }
+/// New nodes for `l`, of which the first is done first, then `up`; the number of the first.
+fn chain(nodes: &mut Vec<Node>, l: &[Node], mut up: u32) -> u32 { for x in l.iter().rev() { nodes.push(Node { up, ..*x }); up = nodes.len() as u32 - 1; } up }
 fn cut(b: &mut [u64], i: usize) { b[i / 64] &= !(1 << (i % 64)); }
 
 impl Fx<'_> {
@@ -208,6 +213,7 @@ impl Fx<'_> {
         let mut at = vec![NONE; b.labels.len()];
         for (i, x) in b.insts.iter().enumerate() { if x.op == op::LABEL { at[x.a as usize] = i as u32; } }
         let label = |b: &Body, mut l: u32| { while b.labels[l as usize].alias != 0 { l = b.labels[l as usize].alias; } l };
+        let ins = |op: u8, uses: u8, x: u16, ty: Ty, a: u32, b: u32| Inst { op, uses, x, ty, a, b };
         // These are there again each time.
         let mut own = vec![false; nl];
         own[0] = true;
@@ -229,10 +235,29 @@ impl Fx<'_> {
             dead |= matches!(x.op, op::JMP | op::RET | op::RETG | op::TRAP);
         }
         let yields: Vec<usize> = (0..len).filter(|i| b.insts[*i].op == op::YIELD && !gone[*i]).collect();
+        // ---- what a panic reads: per instruction which of `asks`, the flags and places of all that is due
+        let mut extra = std::mem::take(&mut b.extra);
+        let mut asks: Vec<Vec<Ref>> = vec![vec![]];
+        let mut ask = vec![0u32; if b.nodes.is_empty() { 0 } else { len }];
+        if !b.nodes.is_empty() {
+            let mut known = vec![NONE; b.nodes.len()];
+            let (mut nd, mut top) = (0, NONE);
+            for i in 0..len {
+                while b.due.get(nd).is_some_and(|d| d.0 as usize <= i) { top = b.due[nd].1; nd += 1; }
+                if top == NONE || gone[i] || !panics(b.insts[i].op) { continue; }
+                if known[top as usize] == NONE {
+                    let (mut l, mut n) = (vec![], top);
+                    while n != NONE { let x = b.nodes[n as usize]; l.push(x.p); if x.x & N_TO == 0 { l.extend(flags(ins(op::DROP, 0, x.x as u16 & (DF_FLAG | DF_OPEN), 0, 0, x.b), &extra).into_iter().map(|f| mk(LOC, f))); } n = x.up; }
+                    l.sort_unstable(); l.dedup();
+                    known[top as usize] = asks.len() as u32; asks.push(l);
+                }
+                ask[i] = known[top as usize];
+            }
+        }
+        let asked = |i: usize| ask.get(i).map_or(&[][..], |k| &asks[*k as usize][..]);
         // ---- what is live, backwards until nothing changes. `inn`: at each label.
         let mut inn: Vec<Bits> = vec![vec![]; b.labels.len()];
         for (l, a) in at.iter().enumerate() { if *a != NONE { inn[l] = vec![0; words]; } }
-        let mut extra = std::mem::take(&mut b.extra);
         let mut more = !yields.is_empty();
         while more {
             more = false;
@@ -252,6 +277,7 @@ impl Fx<'_> {
                 }
                 if let Some(l) = cross(&b, i) { cut(&mut live, l); }
                 if x.op == op::DROP { for l in flags(x, &extra) { put(&mut live, l as usize); } }
+                for r in asked(i) { if rk(*r) == TMP { if let Some(l) = cross(&b, ri(*r)) { if !own[l] { put(&mut live, l); } } } else if let Some(l) = reg(&b, *r) { put(&mut live, l); } }
                 operands(&mut x, &mut extra, &mut |r| match rk(*r) { TMP => if let Some(l) = cross(&b, ri(*r)) { if !own[l] { put(&mut live, l); } }, _ => if let Some(l) = reg(&b, *r) { put(&mut live, l); } });
             }
         }
@@ -303,6 +329,7 @@ impl Fx<'_> {
                 let made = x.op != op::DROP;
                 if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
                 operands(&mut x, &mut extra, &mut |r| if matches!(rk(*r), ADDR | LOC) { let l = ri(*r); let l = l - second(&b, l) as usize; if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); } });
+                for r in asked(i) { if matches!(rk(*r), ADDR | LOC) { put(&mut live, ri(*r) - second(&b, ri(*r)) as usize); } }
             }
         }
         let held = std::mem::take(&mut self.coro.held);
@@ -354,6 +381,7 @@ impl Fx<'_> {
                     if first[l] == i && made { cut(&mut live, l); } else { put(&mut live, l); }
                 });
                 if x.op == op::SET && first[x.a as usize] == i { cut(&mut live, x.a as usize); }
+                for r in asked(i) { if matches!(rk(*r), ADDR | LOC) { let l = ri(*r) - second(&b, ri(*r)) as usize; if which[l] != usize::MAX { put(&mut now, which[l]); } put(&mut live, l); } }
                 if now != last { for k in 0..some.len() { if has(&now, k) { for (a, b) in meet[k].iter_mut().zip(&now) { *a |= b; } } } last = now; }
             }
         }
@@ -378,7 +406,6 @@ impl Fx<'_> {
         let env = mk(LOC, 0);
         let old = std::mem::take(&mut b.insts);
         let mut out: Vec<Inst> = Vec::with_capacity(len + len / 4 + 16 * yields.len() + 16);
-        let ins = |op: u8, uses: u8, x: u16, ty: Ty, a: u32, b: u32| Inst { op, uses, x, ty, a, b };
         let label_new = |b: &mut Body| { b.labels.push(Lab { refs: 1, alias: 0 }); b.labels.len() as u32 - 1 };
         let place = |out: &mut Vec<Inst>, f: u32| { out.push(ins(op::FIELD, 1, 0, clo, env, f)); out.len() as u32 - 1 };
         let pw = self.g.pw;
@@ -403,11 +430,18 @@ impl Fx<'_> {
             out.push(ins(op::BRT, 0, 0, 0, c, l));
         }
         b.locals[sl as usize].end = out.len() as u32;
+        for panicked in [true, false] {
+        if panicked && !self.g.unwinds { continue; }
+        let other = label_new(&mut b);
+        if panicked { out.push(ins(op::EQ, 1, FUSED, t::U8, mk(LOC, sl), num(PANICKED))); let c = out.len() as u32 - 1; out.push(ins(op::BRF, 0, 0, 0, c, other)); b.locals[sl as usize].end = out.len() as u32; }
         if self.g.loud {
-            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false });
-            b.at.insert(b.at.partition_point(|a| a.i < head), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
+            let text = self.g.obj(Obj { unset: vec![], bytes: if panicked { b"`async fn` resumed after panicking".to_vec() } else { b"`async fn` resumed after completion".to_vec() }, relocs: vec![], align: 1, cst: false, own: NONE, var: false });
+            b.at.insert(b.at.partition_point(|a| a.i < head || a.i & NEW != 0), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
             out.push(ins(op::TRAP, 0, 0, 0, text, 0));
         } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }
+        if panicked { out.push(ins(op::LABEL, 0, 0, 0, other, 0)); } else { b.labels[other as usize].refs = 0; }
+        }
+        let first_state = out.len() as u32;
         for (k, &y) in yields.iter().enumerate() {
             out.push(ins(op::LABEL, 0, 0, 0, stubs[k], 0));
             let to = label(&b, old[y].a);
@@ -423,6 +457,8 @@ impl Fx<'_> {
         }
         out.push(ins(op::LABEL, 0, 0, 0, start, 0));
         let mut k = BEGUN;
+        // What it holds that is due from a new instruction on, which was made for that old one.
+        let mut cuts: Vec<(u32, usize, Vec<Node>)> = vec![];
         // Of what `YIELD` begins, the result is `Pending`.
         let mut stops = false;
         for i in head as usize..len {
@@ -445,16 +481,14 @@ impl Fx<'_> {
             if x.op == op::DROP && x.ty == clo && x.a == env {
                 (b.ncalls, b.ndrops) = (b.ncalls - 1, b.ndrops - 1);
                 map[i] = begin[i];
-                for (k, &t) in caps.iter().enumerate() {
-                    let q = b.paths.iter().position(|p| p.par == 0 && p.fld == k as u32);
-                    if t == NONE { continue; }
-                    let t = q.map_or(t, |q| b.paths[q].ty);
-                    if !self.nd(t) { continue; }
-                    let (how, arg) = match q { Some(q) => part(&b, x, &mut extra, q as u32), None => (0, NONE) };
-                    if how == NONE { continue; }
-                    let p = place(&mut out, k as u32);
-                    out.push(ins(op::DROP, 0, how as u16, t, p, arg));
+                let mut l = self.kept_parts(&b, caps, x, &mut extra);
+                while !l.is_empty() {
+                    let n = l.remove(0);
+                    let p = place(&mut out, n.x >> 16);
+                    if !b.nodes.is_empty() { cuts.push((out.len() as u32, i, l.clone())); }
+                    out.push(ins(op::DROP, 0, n.x as u16 & 255, n.ty, p, n.b));
                     (b.ncalls, b.ndrops) = (b.ncalls + 1, b.ndrops + 1);
+                    if l.is_empty() && !b.nodes.is_empty() { cuts.push((out.len() as u32, i, vec![])); }
                 }
                 continue;
             }
@@ -507,8 +541,43 @@ impl Fx<'_> {
             if l.end != 0 && l.end != u32::MAX { l.end = to(l.end); }
         }
         for l in b.loops.iter_mut().skip(1) { (l.start, l.end) = (to(l.start), to(l.end)); }
-        // Not yet: what is due when a panic goes through `poll` (docs/design/unwind.md, step 4).
-        (b.due, b.nodes) = (vec![], vec![]);
+        if self.g.unwinds {
+            // What is due: the same in other places, what it holds one by one, and last of all the state.
+            let (old_due, mut due) = (std::mem::take(&mut b.due), vec![]);
+            let end = b.nodes.len() as u32;
+            b.nodes.push(Node { ty: clo, p: env, off: 0, x: N_STATE | N_ENV | n << 16, b: NONE, up: NONE });
+            for i in 0..end as usize {
+                let mut x = b.nodes[i];
+                if x.up == NONE { x.up = end; }
+                if x.ty == clo && x.p == env {
+                    let mut l = self.kept_parts(&b, caps, ins(op::DROP, 0, x.x as u16, clo, env, x.b), &mut extra);
+                    let up = x.up;
+                    // The first of them goes here, in place of the whole.
+                    x = if l.is_empty() { Node { ty: t::UNIT, p: env, off: 0, x: 0, b: NONE, up } } else { let f = l.remove(0); Node { up: chain(&mut b.nodes, &l, up), ..f } };
+                } else {
+                    let l = ri(x.p);
+                    match rk(x.p) {
+                        TMP => x.p = map[l],
+                        ADDR | LOC if l < nl && field[l] != NONE && !inreg(&b, l) => {
+                            x.x |= N_ENV | field[l] << 16;
+                            if rk(x.p) == LOC { x.x |= N_VIA; if second(&b, l) { fail(0, "internal: a panic does not find what to drop"); } } else if second(&b, l) { x.off += pw; }
+                            x.p = env;
+                        }
+                        _ => {}
+                    }
+                }
+                b.nodes[i] = x;
+            }
+            let top = |x: u32| if x == NONE { end } else { x };
+            due.push((first_state, end));
+            let mut c = cuts.into_iter().peekable();
+            for &(i, x) in &old_due {
+                while let Some((at, i, l)) = c.next_if(|c| c.1 < i as usize) { let up = top(old_due[..old_due.partition_point(|d| d.0 as usize <= i)].last().map_or(NONE, |d| d.1)); due.push((at, chain(&mut b.nodes, &l, up))); }
+                if !gone[i as usize] { due.push((map[i as usize], top(x))); }
+            }
+            for (at, i, l) in c { let up = top(old_due[..old_due.partition_point(|d| d.0 as usize <= i)].last().map_or(NONE, |d| d.1)); due.push((at, chain(&mut b.nodes, &l, up))); }
+            b.due = due;
+        }
         b.at.retain_mut(|a| { let i = a.i as usize; if a.i & NEW != 0 { a.i &= !NEW; return true; } a.i = map[i]; !gone[i] });
         for c in &mut b.bigcross { c.0 = map[c.0 as usize]; }
         for h in &mut b.hops { *h = (to(h.0), to(h.1)); }
@@ -518,6 +587,19 @@ impl Fx<'_> {
         (b.insts, b.extra) = (out, extra);
         self.b = b;
         (tys, there, only)
+    }
+    /// What is left of what this body holds, as `DROP` instruction `x` of the whole says, in the order it is dropped in.
+    fn kept_parts(&self, b: &Body, caps: &[Ty], x: Inst, extra: &mut Vec<u32>) -> Vec<Node> {
+        let mut l = vec![];
+        for (k, &t) in caps.iter().enumerate() {
+            let q = b.paths.iter().position(|p| p.par == 0 && p.fld == k as u32);
+            if t == NONE { continue; }
+            let t = q.map_or(t, |q| b.paths[q].ty);
+            if !self.nd(t) { continue; }
+            let (how, arg) = match q { Some(q) => part(b, x, extra, q as u32), None => (0, NONE) };
+            if how != NONE { l.push(Node { ty: t, p: mk(LOC, 0), off: 0, x: how | N_ENV | (k as u32) << 16, b: arg, up: NONE }); }
+        }
+        l
     }
     /// The body of `FCORO`: what drops the future of type `t` at an address.
     #[cold]
@@ -537,11 +619,15 @@ impl Fx<'_> {
         let (begun, end) = (self.label(), self.label());
         let z = self.imm(0); let c = self.e2(op::EQ, t::U8, mk(LOC, r), z);
         self.br(false, c, begun);
-        for (_, i, ty) in g.drop_fields(t) { if i < n { let f = self.e1(op::FIELD, t, p, i); self.drop_now(ty, f); } }
+        // If the drop of one panics, the others go too.
+        let m = self.due();
+        let l: Vec<(Ty, Ref)> = g.drop_fields(t).into_iter().filter(|f| f.1 < n).map(|(_, i, ty)| (ty, self.e1(op::FIELD, t, p, i))).collect();
+        for &(ty, f) in l.iter().rev() { self.owe(ty, f); }
+        self.leave(m);
         self.lent_end(t, p);
         self.jmp(end);
         self.bind(begun);
-        let one = self.imm(1); let c = self.e2(op::EQ, t::U8, mk(LOC, r), one);
+        let last = self.imm(PANICKED as i64); let c = self.e2(op::LE, t::U8, mk(LOC, r), last);
         self.br(true, c, end);
         let pin = g.adts[self.lang(La::PIN) as usize];
         let to = self.ptr_to(t, MUTREF);
