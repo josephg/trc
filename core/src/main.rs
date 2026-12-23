@@ -54,7 +54,7 @@ fn run(mut j: Job) -> i32 {
 pub static DROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// What `compile` returns if bodies needed files that were not read before, or `DROPS`.
 const AGAIN: i32 = -1;
-fn once(j: Job) -> i32 { let r = once1(j); pm::end(); r }
+fn once(j: Job) -> i32 { show(false); let r = once1(j); pm::end(); r }
 fn once1(j: Job) -> i32 { match j.o.target.arch { target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j), target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j), target::Arch::Wasm32 => compile::<wasm::Wasm>(j) } }
 /// Where to keep an image that can be made again: at `dir`, or where one may always write, if nobody else has put something there.
 fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
@@ -196,7 +196,7 @@ fn derives(g: &'static G) {
                 let r = ty | REF << 24;
                 let lt = |l: La| g.adts[g.lang[l as usize] as usize].ty;
                 let (ps, ret) = match lang { La::DEFAULT => (vec![], ty), La::HASH => (vec![r, (t::PARAM0 + a.np) | MUTREF << 24], t::UNIT), La::DEBUG => (vec![r, lt(La::FORMATTER) | MUTREF << 24], g.intern_app(g.lang[La::RESULT as usize], &[t::UNIT, lt(La::FMT_ERROR)])), _ => (vec![r, r], if lang == La::EQ { t::BOOL } else { let o = g.adts[g.lang[La::ORDERING as usize] as usize].ty; if lang == La::ORD { o } else { g.intern_app(g.lang[La::OPTION as usize], &[o]) } }) };
-                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, vari: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, intr: 0, vis: 0 };
+                let f = Func { name: g.fns[x.f0 as usize].name, module: a.module, self_ty: ty, sig: a.tok, body: a.tok, params: g.tylist.extend(&ps), nparams: ps.len() as u32, ret, import: 1, igt: a.gt, gt: 0, tr: IMPLF | id, b0, nb: b.len() as u16, nig: a.np as u16, np: (a.np + hash as u32) as u16, has_self: !ps.is_empty(), sized: false, cabi: false, vari: false, unsaf: false, inner: false, konst: dconst, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 };
                 items[0] = mkdef(d::FN, g.fns.push(f));
             }
             let head = HEAD | g.head(ty);
@@ -394,7 +394,7 @@ fn builtin(g: &G) {
     g.traits.push(Trait { name: lex::s::TDROP, f0: FDROP, nf: 1, ns: 0, nb: 0, ..own });
     let x = mkdef(d::ATYPE, g.atys.push(AType { name: lex::s::OUTPUT, tr: FNONCE, tok: 0, b0: 0, nb: 0, hid: 0, gt: 0, np: 0, w0: 0, nw: 0, rlx: false, sized: false }));
     g.names.set(TROWN | FNONCE, lex::s::OUTPUT, 0, x);
-    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, vari: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, intr: 0, vis: 0 }));
+    let x = mkdef(d::FN, g.fns.push(Func { name: lex::s::FCLONE, module: 0, self_ty: t::PARAM0, sig: 0, body: 0, params: g.tylist.push(t::PARAM0 | REF << 24), nparams: 1, ret: t::PARAM0, import: 0, igt: 0, gt: 0, tr: CLONE + 1, b0: 0, nb: 0, nig: 1, np: 1, has_self: true, sized: true, cabi: false, vari: false, unsaf: false, inner: false, konst: false, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 }));
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP { g.fns.push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] }); }
     g.fns.push(Func { name: lex::s::FDROP, tr: DROP + 1, params: g.tylist.push(t::PARAM0 | MUTREF << 24), ret: t::UNIT, ..g.fns[FCLONE as usize] });
@@ -913,7 +913,7 @@ fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     for b in g.bounds.slice(im.b0 as usize, im.nb as usize) { let t = g.subst(b.args, &to); let t = fx.nz(t); fx.demand(b.tr, t, im.tok); }
 }
 /// Marks the names of core through which one gets at types that need drop: of these, and of fns and constants that have such a type somewhere in their
-/// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `DROPM`, and count when one is called, see `Fx::leads`.
+/// own. Methods of these types and of traits for them are not among them, as one must have a value or the name first. Others that give one, as `to_vec`, are often names of other methods too: these get `gives`, and count when one is called, see `Fx::leads`.
 /// A type with only a private pointer to one, as `Context` to a `Waker`, is not one: what its methods return is what counts.
 fn names_that_drop(g: &'static G) {
     fn within(g: &G, own: &[bool], items: &[bool], t: Ty) -> bool {
@@ -986,7 +986,13 @@ fn names_that_drop(g: &'static G) {
     for i in 0..g.fns.len() {
         let f = &g.fns[i];
         if f.tr & IMPLF != 0 || within(g, &own, &items, f.self_ty) || g.modules[f.module as usize].block { continue; }
-        if g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| within(g, &own, &items, *t)) { let of = f.tr != 0 || f.self_ty != NONE; mark(f.name, if of { "method" } else { "fn" }, if of { glob::DROPM } else { glob::DROPS }); }
+        let of = f.tr != 0 || f.self_ty != NONE;
+        // One that takes such a value may be how the type of `x.into()` is known.
+        if within(g, &own, &items, f.ret) || g.tylist.slice(f.params as usize, f.nparams as usize).iter().any(|t| keeps(g, &own, &carry, &items, *t)) {
+            if show && of { eprintln!("method {}", g.name(f.name)); }
+            g.fns.at(i).gives = true;
+            if !of { mark(f.name, "fn", glob::DROPS); }
+        }
     }
     // The macros that make one, what drops any type, also `dyn`, and the trait whose associated type may be one without a call of its methods.
     for n in ["vec", "format", "drop_in_place", "ToOwned"] { if let Some(n) = g.syms.find(n) { mark(n, "", glob::DROPS); } }
