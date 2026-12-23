@@ -1031,11 +1031,13 @@ impl Inl {
             macro_rules! val { ($r:expr) => {{ let r = $r; match rk(r) {
                 TMP => match tv[..nt].iter_mut().find(|x| x.0 == ri(r)) { Some(x) => { x.2 += 1; x.1 } None => { let v = self.s.vals[ri(r)]; if v == NOREF || ri(r) >= self.s.now as usize || rk(v) == LOC { NOREF } else { v } } },
                 LOC => self.held(ri(r) as u32, sets), _ => r } }} }
+            // What is only moved need not be known: then it is the local.
+            macro_rules! any { ($r:expr) => {{ let r = $r; let v = val!(r); if v == NOREF && r != NOREF && rk(r) == LOC { r } else { v } }} }
             let v = match i.op {
                 op::LABEL | op::NOP if i.op == op::LABEL || i.a == 0 => continue,
-                op::LOAD => { let q = self.hit((i.a, i.b))?; let v = self.held(q.loc, sets); if v != NOREF && kind(g, q.ty) != kind(g, i.ty) { match self.cval(v) { Some(c) if (kind(g, q.ty) | kind(g, i.ty)) & FL == 0 => { let c = wrap(c, kind(g, i.ty)); self.imm(c) } _ => NOREF } } else { v } }
-                op::STORE => { let v = val!(i.b); let q = self.hit((i.a, i.x as u32))?; if v == NOREF || kind(g, q.ty) != kind(g, i.ty) || sets.len() > 5 { return None; } sets.push((q.loc, v, q.sets == 1)); continue; }
-                op::SET => { let v = val!(i.b); if v == NOREF || sets.len() > 5 { return None; } sets.push((i.a, v, false)); continue; }
+                op::LOAD => { let q = self.hit((i.a, i.b))?; let v = self.held(q.loc, sets); if v != NOREF && kind(g, q.ty) != kind(g, i.ty) { match self.cval(v) { Some(c) if (kind(g, q.ty) | kind(g, i.ty)) & FL == 0 => { let c = wrap(c, kind(g, i.ty)); self.imm(c) } _ => NOREF } } else if v == NOREF && kind(g, q.ty) == kind(g, i.ty) { mk(LOC, q.loc) } else { v } }
+                op::STORE => { let v = any!(i.b); let q = self.hit((i.a, i.x as u32))?; if v == NOREF || kind(g, q.ty) != kind(g, i.ty) || sets.len() > 5 { return None; } sets.push((q.loc, v, q.sets == 1)); continue; }
+                op::SET => { let v = any!(i.b); if v == NOREF || sets.len() > 5 { return None; } sets.push((i.a, v, false)); continue; }
                 op::JMP => { let p = self.s.pos[i.a as usize] as usize; if p <= k || self.head(p) { return None; } k = p; continue; }
                 op::BRT | op::BRF => {
                     let c = val!(i.a); if c == NOREF { return None; }
