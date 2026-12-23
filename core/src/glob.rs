@@ -803,8 +803,8 @@ impl G {
             b"efiapi" if self.target.arch == crate::target::Arch::Arm64 => {}
             b"sysv64" if x64 => {}
             b"win64" | b"vectorcall" | b"efiapi" if x64 => fail(p, "unsupported: this ABI"),
-            // The arguments are a tuple. Only core has such fns.
-            b"rust-call" if !un => return (p + 1, false),
+            // The arguments are a tuple.
+            b"rust-call" if !un && (self.core.1 == u32::MAX || std::ptr::eq(self.crate_at(p), &self.crates[0]) || self.syms.find("unboxed_closures").is_some()) => return (p + 1, false),
             b"Rust" if !un => return (p + 1, false),
             _ => fail(p, "invalid or unsupported ABI"),
         }
