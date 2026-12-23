@@ -395,6 +395,7 @@ impl Emit for Cg<X64> {
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
+    fn halt(&mut self) { self.e(0x0b0f, 2); } // ud2
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     // Bits 0 to 5: rbx, rbp, r12 to r15 are saved, in this order from the return address down; 6: rbp points to the last of them; then the room below in units of 8 bytes. The code around does not matter: a panic only starts at calls.
     fn word(&self) -> u32 { let s = self.saved as u32; s >> 3 & 1 | s >> 4 & 2 | s >> 10 & 0x3c | (self.over() as u32) << 6 | self.adj().min((1 << 27) - 8) / 8 << 7 }

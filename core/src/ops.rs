@@ -203,7 +203,9 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_ref(l); self.push_ref(r);
         let (tr, k) = match o { op::EQ => (La::EQ, 0), op::NE => (La::EQ, 1), op::LT => (La::PARTIAL_ORD, 1), op::LE => (La::PARTIAL_ORD, 2), op::GT => (La::PARTIAL_ORD, 3), _ => (La::PARTIAL_ORD, 4) };
-        self.call_tr(self.lang(tr), k, &[a, b], base, ND, NONE)
+        let tr = self.lang(tr);
+        if self.kctx { self.const_cmp(tr, a, b); }
+        self.call_tr(tr, k, &[a, b], base, ND, NONE)
     }
     /// Raw pointers with something besides the address: that counts where the address is the same.
     #[cold]

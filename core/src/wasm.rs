@@ -103,7 +103,7 @@ impl Gen for Wasm {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
         let r0 = self.relocs.len();
-        self.says = g.loud && g.target.name == "wasm32-wasip1";
+        self.says = g.loud && (g.target.name == "wasm32-wasip1" || crate::inside() || g.crates.iter().any(|c| c.name == "std"));
         self.uses.clear(); self.uses.extend(b.insts.iter().map(|i| i.uses));
         if self.tmp.len() < b.insts.len() { self.tmp.resize(b.insts.len() * 2, Tmp { k: Tk_::Dead, ty: 0, own: false, n: 0, off: 0 }); }
         let rt = res(g, b.ltres, b.ret);
@@ -146,7 +146,7 @@ impl Gen for Wasm {
                     self.br(BR_IF, l);
                     self.loops(p); self.open(&mut next, 2 * p as u32 + 2);
                 }
-                op::TRAP => { if self.says { self.fail(g, b, false, None); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
+                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.op(0); } else if self.says { self.fail(g, b, false, None); } else { self.br(BR, NONE - 1); } p = self.skip(b, p, &mut next); continue; }
                 op::RET | op::RETG => {
                     if ins.op == op::RETG {
                         let r = result(g, rt);
@@ -428,7 +428,7 @@ impl Wasm {
                 op::BRT | op::BRF => { jump(self, ins.b, p, bb); bb = 2 * p as u32 + 2; }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
                     if ins.op == op::JMP && !self.falls(b, p, root(b, ins.a)) { jump(self, ins.a, p, bb); }
-                    if ins.op == op::TRAP { self.cold = !self.says; }
+                    if ins.op == op::TRAP && (ins.a, ins.b) != (0, 1) { self.cold = !self.says; }
                     p = self.after(b, p);
                     continue;
                 }
@@ -488,7 +488,7 @@ impl Wasm {
         j
     }
     /// The kind of what an instruction makes.
-    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE | op::ISVAR => 8, op::DISC => 15, _ => g.pk } }
+    fn made(&self, g: &G, b: &Ir, i: usize) -> u8 { let ins = b.insts[i]; match ins.op { op::SIZEOF if ins.a == intr::LANES as u32 => 3, op::MUL..=op::WSUB | op::NEG | op::NOT | op::WNEG | op::CAST | op::FCONST | op::UN | op::ROR | op::BITS | op::LOAD | op::ACONST => self.k(g, b, ins.ty), op::CALL | op::CALLG => { let t = res(g, b.ltres, ins.ty); if mods(t) != 0 { g.pk } else { self.kt(g, t) } } op::EQ..=op::GE | op::ISVAR => 8, op::DISC => 15, _ => g.pk } }
     fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
         let n = b.locals.len();
         self.leaf = b.ncalls == 0;
@@ -719,6 +719,8 @@ impl Wasm {
             }
             op::ISVAR => { self.on_variant(g, b, ins); return self.out(b, i, I32, 0); }
             op::DISC => { self.disc(g, b, ins); return self.out(b, i, I64, 0); }
+            // The only one of them that is a `u64`.
+            op::SIZEOF if ins.a == intr::LANES as u32 => { let v = g.about(ins.a, res(g, b.ltres, ins.ty)); self.cons(I64, v as i64); return self.out(b, i, I64, 0); }
             op::SIZEOF => { self.i32(g.about(ins.a, res(g, b.ltres, ins.ty)) as i32); return self.out(b, i, I32, 0); }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, x, res(g, b.ltres, y));

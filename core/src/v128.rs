@@ -132,6 +132,8 @@ impl Wasm {
             self.v(code);
             if let Some(l) = mask { for b in l { self.op(b); } }
             if let Some(l) = lane { self.op(l as u8); }
+            // `i64.extend_i32_u`: a mask of bits may go into a `u64`.
+            if k != 0 && wt(k) == 1 { self.op(0xad); }
         }
         if k == 0 {
             if g.is_unit(ret) { return Some(()); }

@@ -3921,11 +3921,24 @@ impl<'g> Fx<'g> {
         let np = g.traits[tr as usize].np;
         let l = self.ltl[gv as usize..(gv + np) as usize].to_vec();
         let args = if np == 1 { l[0] } else { self.tuple(&l) };
+        if self.plain_impl(tr, args) { self.non_const(fun); }
+    }
+    /// Is the impl of `tr` for `args` not `const`?
+    fn plain_impl(&mut self, tr: u32, args: Ty) -> bool {
         let (old, n) = (std::mem::replace(&mut self.spec, true), (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len()));
         self.fuel = FUEL;
         let p = self.select(tr, args, 0);
         self.spec = old; self.ltl.truncate(n.0); self.lt.truncate(n.1); self.env.truncate(n.2); self.seenp.truncate(n.3);
-        if let Pick::Impl(i, _) = p { if !g.timpls[i as usize].konst { self.non_const(fun); } }
+        matches!(p, Pick::Impl(i, _) if !self.g.timpls[i as usize].konst)
+    }
+    /// The comparison of an `a` with a `b` in a constant of a crate with const traits: do the impls allow that? Those of our own core do not say.
+    #[cold]
+    pub(super) fn const_cmp(&mut self, tr: u32, a: Ty, b: Ty) {
+        let g = self.g;
+        let std = g.names.get(0, s::STD).ty;
+        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && di(std) as u32 == g.core.0 { return; }
+        let args = self.tuple(&[a, b]);
+        if self.plain_impl(tr, args) { let (t, n) = (self.tn(a), g.name(g.traits[tr as usize].name)); self.err(format!("the trait bound `{t}: const {n}` is not satisfied")); }
     }
     #[cold]
     fn non_const(&self, f: &Func) -> ! { fail(self.p - 1, format!("cannot call non-const {} `{}` in constants and `const fn`s", if f.tr != 0 { "method" } else { "function" }, self.g.name(f.name))) }
@@ -4192,7 +4205,7 @@ impl<'g> Fx<'g> {
         self.adt_of(x).is_none() && !self.is_var(x) && (self.has_inherent(x, name, 0) || self.has_inherent(x, name, REF))
     }
     #[inline]
-    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && self.g.own(self.p) && !self.g.in_lib(self.module) && crate::collect::is_unstable(self.g, f as u32) }
+    fn unstable(&self, f: usize) -> bool { f < self.g.base.fns as usize && !(self.g.own(self.p) && self.g.in_lib(self.module)) && crate::collect::is_unstable(self.g, f as u32, self.p) }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
         if let (0, Some(a)) = (mods(x), self.adt_of(x)) {

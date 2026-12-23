@@ -132,8 +132,8 @@ pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
     for &(at, n) in _l {
         use std::os::fd::AsRawFd;
         extern "C" { fn fcntl(f: i32, cmd: i32, ...) -> i32; }
-        // F_PUNCHHOLE: flags, nothing, start, length.
-        unsafe { fcntl(_f.as_raw_fd(), 99, &(0u64, at as i64, n as i64) as *const (u64, i64, i64)); }
+        // F_PUNCHHOLE: two words of 32 bits that are zero, start, length.
+        unsafe { fcntl(_f.as_raw_fd(), 99, &[0, at as i64, n as i64] as *const [i64; 3]); }
     }
 }
 /// Puts them at `p`, over a reservation. What is written there does not get into the file.

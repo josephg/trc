@@ -194,10 +194,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
     put(le, &fx.0);
     // Code: copy and relocate per batch.
-    let next = AtomicUsize::new(0);
-    par(threads, |_| loop {
-        let i = next.fetch_add(1, Relaxed);
-        if i >= batches.len() { break; }
+    each(threads, bases, |i| {
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
         let o = site.copy(cgs, b, i, bases[i]);

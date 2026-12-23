@@ -677,6 +677,8 @@ def one(a, seed):
             x, y = end(a.ref + [b + '.ref']), end((a.ref if UNWIND else a.run) + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
             # `SLOW`: rustc's alone ran out of time, which says nothing.
+            # Killed for its CPU time (-9) is the same as out of time. What was in a buffer is lost then: on wasm ours writes only when that is full.
+            x, y = ((None if r[0] == -9 else r[0], *r[1:]) for r in (x, y))
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
             else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'SLOW' if x[0] is None else 'DIFF', '')
             if res[0] in ('DIFF', 'HANG', 'SLOW'):   # both are kept, as not every run may differ

@@ -42,7 +42,7 @@ ops! {
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
-  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`
+  TRAP      // a = data object with the text | a, b = tokens of the condition | 0, 0. Which: `At::kind`. 0, 1: `intrinsics::abort`
   NOP
   FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
   UMULH     // the high half of the product of two u64
