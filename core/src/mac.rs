@@ -1693,6 +1693,8 @@ pub fn lex_prelude(src: *const u8, end: usize, out: *mut u32, syms: &Syms) -> us
 /// Room for the tokens of `PRELUDE`.
 pub const PTOKS: usize = 4096;
 
+// The word where `G::around` was last.
+thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
@@ -1747,13 +1749,10 @@ impl G {
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
         // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
-        thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        thread_local! { static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) }; }
         let Some(c) = self.cut(q) else { return 0 };
         if let Some(v) = c.offs.get() { return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize); }
-        let mut near = NEAR.get();
-        let (n, s, m, e) = self.around(c, q - c.base, &mut near);
-        NEAR.set(near);
-        if c.n >> 26 == 0 { if let Some(p) = crate::lex::nth(self.src, s, q - c.base - n) { return p; } }
+        let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
         LAST.with_borrow_mut(|(of, first, l)| {
             if *of != self.toks as usize || q < *first || q - *first >= l.len() as u32 {
                 (*of, *first) = (self.toks as usize, c.base + n); l.clear();
@@ -1770,11 +1769,12 @@ impl G {
         for c in self.files.all() {
             let mut l = vec![];
             self.positions(c.file, c.s, c.e, &mut l);
-            for i in 0..c.n { assert_eq!(self.offset(c.base + i), l[i as usize] as usize, "place of token {i} of {}: {:?}", c.file.path, self.around(c, i, &mut 0)); }
+            for i in (0..c.n).step_by(7).chain(0..c.n) { assert_eq!(self.place(c.base + i), self.line(c.file, l[i as usize] as usize), "line of token {i} of {}", c.file.path); }
+            for i in 0..c.n { assert_eq!(self.offset(c.base + i), l[i as usize] as usize, "place of token {i} of {}: {:?}", c.file.path, self.around(c, i, &Default::default())); }
         }
     }
     /// A small stretch of `c` with its token number `k`: how many are before it and its end, and its bounds, see `lex1`. `near`: the word that was the right one last time.
-    fn around(&self, c: &crate::load::Cut, k: u32, near: &mut usize) -> (u32, usize, u32, usize) {
+    fn around(&self, c: &crate::load::Cut, k: u32, near: &std::cell::Cell<usize>) -> (u32, usize, u32, usize) {
         let (lo, hi) = (c.s >> 6, (c.e.max(c.s + 1) - 1) >> 6);
         if c.n >> 26 != 0 { return (0, c.s, c.n, c.e); }
         // The block of word `i`, whose place within it is that of the block at `c.s`.
@@ -1784,7 +1784,8 @@ impl G {
         let (mut a, mut b) = (lo, hi + 1);
         // From one place to the next it is mostly not far.
         let mut step = 0;
-        if *near > lo && *near < b { let x = at(*near); if x.0 != 0 && x.1 <= k { (a, step) = (*near, 1); } }
+        let m = near.get();
+        if m > lo && m < b { let x = at(m); if x.0 != 0 && x.1 <= k { (a, step) = (m, 1); } }
         let mut end = (c.n, c.e);
         while b - a > 1 {
             let m = if step != 0 && a + step < b { a + step } else { (a + b) / 2 };
@@ -1792,7 +1793,7 @@ impl G {
             let Some((i, n, p)) = (a + 1..=m).rev().map(|i| (i, at(i))).find(|x| x.1.0 != 0 && !bad(x.1.2)).map(|x| (x.0, x.1.1, x.1.2)) else { a = m; continue };
             if n <= k { a = m; } else { (b, step) = (i, 0); end = (n, p); }
         }
-        *near = a;
+        near.set(a);
         (lo + 1..=a).rev().map(at).find(|x| x.0 != 0 && !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
     }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
@@ -1808,7 +1809,17 @@ impl G {
         }
     }
     /// Line and column of the token at `q`.
-    pub fn place(&self, q: u32) -> (usize, usize) { self.cut(q).map_or((0, 1), |c| self.line(c.file, self.offset(q))) }
+    pub fn place(&self, q: u32) -> (usize, usize) {
+        // The last one asked for: whose, the token, where it is, its line and where that begins. The next is often not far behind it.
+        thread_local! { static LAST: std::cell::Cell<(usize, u32, usize, (u32, usize))> = const { std::cell::Cell::new((0, 0, 0, (0, 0))) }; }
+        let Some(c) = self.cut(q) else { return (0, 1) };
+        let (of, t, p, l) = LAST.get();
+        let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 64 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
+            else { let (n, s, ..) = NEAR.with(|near| self.around(c, q - c.base, near)); (q - c.base - n, s, self.line_in(c, s)) };
+        let p = crate::lex::nth(self.src, s, n, &mut l).unwrap_or_else(|| { let p = self.offset(q); l = self.line_in(c, p); p });
+        LAST.set((self.toks as usize, q, p, l));
+        (l.0 as usize, 1 + self.src[l.1..p].iter().filter(|c| **c as i8 >= -64).count())
+    }
     /// The text of a literal, and what follows it.
     pub fn lit(&self, sym: u32) -> &[u8] { let o = self.syms.names.raw_get(sym) as usize; &self.src[o..] }
     /// A symbol for the text of a new literal.
@@ -1931,7 +1942,8 @@ impl G {
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
                 if r & CTX == 0 && (r >= X0 || self.tok(r) == t) && (matches!(t & 63, k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX || t & 63 == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")) { let a = self.offset(r); o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)])); } else { o.push_str(&self.tok_text(t)); }
-                joint = !self.spaced(q);
+                // What stands behind it may be from elsewhere: `$a == $b`.
+                joint = !self.spaced(q) && (q < X0 || q + 1 == e || self.sidew(q).wrapping_add(1) == self.sidew(q + 1));
             }
             q = last + 1;
             if q >= e { break; }

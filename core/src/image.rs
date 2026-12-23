@@ -439,7 +439,7 @@ impl Image {
             ctors.extend(i.ctors.iter().copied());
             g.crates.get_mut().push(i.krate.clone());
             let files: Vec<&'static File> = i.files.iter().map(|f| &*Box::leak(Box::new(File::old(f.0.clone(), f.1 as usize, f.2 as usize, f.3)))).collect();
-            g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut { s: c[0] as usize, e: c[1] as usize, base: c[2] as u32, n: c[3] as u32, file: files[c[4] as usize], offs: Default::default() }))));
+            g.files.cuts.get_mut().extend(i.cuts.iter().map(|c| &*Box::leak(Box::new(Cut::new(c[0] as usize, c[1] as usize, c[2] as u32, c[3] as u32, files[c[4] as usize])))));
         }
         // By position: expansions are behind all text.
         g.mac.log.get_mut().sort_by_key(|x| x.0);

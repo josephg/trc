@@ -4,7 +4,7 @@
 // or the MIT license <https://opensource.org/licenses/MIT>, at your option.
 // The tables in `unicode_data` are made from the Unicode Character Database, (c) Unicode, Inc., Unicode License v3 <https://www.unicode.org/license.txt>.
 macro_rules! keep { ($($t:tt)*) => { $($t)* }; }
-macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
+macro_rules! const_panic { ($a:literal, $b:literal $(, $n:ident: $t:ty $(= $v:expr)?)* $(,)?) => { { $($(let $n: $t = $v;)?)* panic!($b) } }; }
 macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
 macro_rules! const_eval_select { (@capture { $n:ident: $t:ty = $v:expr } -> $r:ty: if const $x:block else $($e:tt)*) => { { let $n: $t = $v; $x } }; (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
 pub mod unicode {
@@ -2614,7 +2614,7 @@ fn slice_error_fail_rt(s: &str, begin: usize, end: usize) -> ! {
         let range = floor..ceil;
         let ch = s[floor..ceil].chars().next().unwrap();
         panic!(
-            "start byte index {begin} is not a char boundary"
+            "start byte index {begin} is not a char boundary; it is inside {ch:?} (bytes {range:?} of string)"
         )
     }
     if !s.is_char_boundary(end) {
@@ -2623,7 +2623,7 @@ fn slice_error_fail_rt(s: &str, begin: usize, end: usize) -> ! {
         let range = floor..ceil;
         let ch = s[floor..ceil].chars().next().unwrap();
         panic!(
-            "end byte index {end} is not a char boundary"
+            "end byte index {end} is not a char boundary; it is inside {ch:?} (bytes {range:?} of string)"
         )
     }
     debug_assert_eq!(end, len);

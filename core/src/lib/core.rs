@@ -59,8 +59,8 @@ pub mod ops {
         impl $T for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self) -> $t { $o *self } } )*)* } }
     unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
-    #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
-    #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
+    #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; #[track_caller] fn index(&self, index: Idx) -> &Self::Output; }
+    #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { #[track_caller] fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
     #[lang = "coerce_unsized"] pub trait CoerceUnsized<T: ?Sized> {}
     #[lang = "dispatch_from_dyn"] pub trait DispatchFromDyn<T> {}
     impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a mut U> for &'a mut T {} impl<'a, 'b: 'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a U> for &'b mut T {}

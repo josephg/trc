@@ -112,8 +112,8 @@ impl Fx<'_> {
                 let (mut s, mut e) = (tk, end);
                 while g.tok(s) & 63 == k::NTO && s + (g.tok(s) >> 6) + 1 == e { s += 1; e -= 1; }
                 let from = |q: u32| if q < X0 { q } else { g.sidew(q) };
-                (a, b, kind) = (from(s), from(e - 1).wrapping_add(1), pn::COND);
-                if a >= X0 || b > X0 || b.wrapping_sub(a) != e - s {
+                (a, b, kind) = (from(s), from(s).wrapping_add(e - s), pn::COND);
+                if a >= X0 || b > X0 || (s..e).any(|q| from(q) != a + (q - s)) {
                     let mut t = "assertion failed: ".to_string(); g.write_text(s, e, &mut t);
                     (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }), 0, pn::TEXT);
                 }

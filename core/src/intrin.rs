@@ -37,7 +37,7 @@ impl Fx<'_> {
             // In a fn that tells the place of its caller its body finds out.
             intr::CALLER if self.cmode || !self.g.loud || !self.b.track => { let o = self.here(); return Some(E::new(ret, S(mk(OBJ, o)))); }
             intr::STOP => { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
-            intr::CALLER | intr::LOCATE => return None,
+            intr::CALLER | intr::LOCATE | intr::PANICF => return None,
             _ => {}
         }
         if fun.intr >= intr::OLOAD && fun.intr != intr::OTHER { self.ord_lint(fun.intr); return None; }

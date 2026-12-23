@@ -823,6 +823,7 @@ impl Vm<'_> {
                     let (f, targs) = if i.a & GENF == 0 { (i.a, NONE) } else { let (f, s, n) = b.gcalls[(i.a & !GENF) as usize]; (f, if n == TUPLE { rt(s) } else { let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| rt(*t)).collect(); g.intern_tuple(&l) }) };
                     let (f, targs) = if f < g.fns.len() as u32 && g.fns[f as usize].of_trait().is_some() { if g.fn_virt(f, targs) { self.bad("methods of trait objects cannot be called in constants"); } g.resolved(f, targs) } else { (f, targs) };
                     if f < NBF || f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
+                    if g.fns[f as usize].intr == intr::PANICF { self.bad("evaluation panicked"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
                     for j in 0..n {

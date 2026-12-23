@@ -27,7 +27,7 @@ mod __derust_c {
     fn __cxa_atexit(f: fn(*mut u8), p: *mut u8, d: *mut u8) -> i32 { unsafe { AT_EXIT = f; } 0 }
     fn __end() { unsafe { AT_EXIT(0 as *mut u8); } __flush(); }
     fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
-    fn __panic() -> ! { __flush(); unsafe { proc_exit(101) } }
+    fn __panic() -> ! { exit(101) }
     // What a panic says, on standard error, in one go if it is short.
     struct At { file: *const u8, n: usize, line: u32, col: u32, text: *const u8, len: usize, ty: u32 }
     static mut SAY: [u8; 1024] = [0; 1024];
@@ -57,7 +57,7 @@ mod __derust_c {
             i += 1;
         }
         __tell("\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n");
-        __out(2, &SAY[0], SAID); proc_exit(101)
+        __out(2, &SAY[0], SAID); exit(101)
     } }
     fn __fail(what: *const At) -> ! { __report(what, what, 0, 0) }
     fn abs(n: i32) -> i32 { if n < 0 { 0i32.wrapping_sub(n) } else { n } }

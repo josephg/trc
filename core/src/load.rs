@@ -29,7 +29,8 @@ pub static WANTED: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// A source file. Text `s..e`, without a BOM; `dir`, `rel`: where the files of its modules are, see `inner_dir`.
 pub struct File { pub path: String, pub s: usize, pub e: usize, dir: String, rel: u32, up: Option<&'static File>, deep: u32, /* place in the order of the source */ pub rank: AtomicU32, lines: OnceLock<Vec<u32>>, /* `include!`d into this module, or `NONE` */ inc: u32 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
-pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>> }
+pub struct Cut { pub s: usize, pub e: usize, pub base: u32, pub n: u32, pub file: &'static File, /** Where its tokens are, if that had to be found out in one go. */ pub offs: OnceLock<Vec<u32>>, /** How many lines end before each `LINES` bytes of it, and in all of it. */ lines: OnceLock<Vec<u32>>, /** The number of its first line. */ line: OnceLock<u32> }
+const LINES: usize = 512;
 /// Where the files of a module are, if not simply in a directory below that of the module around it: that of a file, or `#[path]` on `mod x {..}`.
 #[derive(Clone, Copy)]
 enum Dir { File(&'static File), Path(u32) }
@@ -162,7 +163,7 @@ fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'
     let base = room.t;
     let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).and_then(|n| text(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
     room.t += n + 1;
-    Ok(Box::leak(Box::new(Cut { s: p, e: file.e, base: base as u32, n: n as u32, file, offs: OnceLock::new() })))
+    Ok(Box::leak(Box::new(Cut::new(p, file.e, base as u32, n as u32, file))))
 }
 /// Text must be UTF-8, and a CR must be before a LF. The lexer sees that only outside of comments and literals, the CR also not in documentation.
 fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
@@ -269,12 +270,14 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
             if !one { soon_used(out as *mut u8, (e - s) / 2); }
             let n = lex::lex(&g.src[..file.e + PAD], s, e, out, &g.syms, None, if one { None } else { Some(&mut open) })?;
             text(g, s, e)?;
+            // Who needs a place later should not have to wait for others.
+            let lines = if one || !g.loud { OnceLock::new() } else { ends(&g.src[s..e]).into() };
             if open.open.iter().any(|o| *o < 2 || g.tok((base + *o as usize - 2) as u32) != kw(s::MOD)) { return Err(LexErr(0, "")); }
-            Ok((n, open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }))))
+            Ok(((n, lines), open, guard(|| collect::walk(g, base as u32, (base + n) as u32, if i == 0 { start } else { collect::MIDDLE }))))
         });
         let (mut loose, mut walks, mut bad, mut done) = (vec![], vec![], None, vec![]);
         for (i, r) in res.into_iter().enumerate() {
-            let mut add = |n: usize| done.push(Cut { s: l[i].0, e: l[i].1, base: at(i) as u32, n: n as u32, file, offs: OnceLock::new() });
+            let mut add = |(n, lines): (usize, OnceLock<Vec<u32>>)| done.push(Cut { s: l[i].0, e: l[i].1, base: at(i) as u32, n: n as u32, file, offs: OnceLock::new(), lines, line: OnceLock::new() });
             match r {
                 Ok((n, x, Ok(w))) => { add(n); loose.push(x); walks.push(w); }
                 Ok((n, _, Err(e))) => { add(n); bad = Some(e); break; }
@@ -294,6 +297,12 @@ fn lex_all(g: &G, file: &'static File, p: usize, base: usize, threads: usize, st
     }
 }
 
+fn newlines(s: &[u8]) -> u32 { s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as u32).sum() }
+/// `Cut::lines` of `s`.
+fn ends(s: &[u8]) -> Vec<u32> { let mut n = 0; s.chunks(LINES).chain([&[][..]]).map(|s| { let m = n; n += newlines(s); m }).collect() }
+impl Cut {
+    pub fn new(s: usize, e: usize, base: u32, n: u32, file: &'static File) -> Cut { Cut { s, e, base, n, file, offs: OnceLock::new(), lines: OnceLock::new(), line: OnceLock::new() } }
+}
 impl File { /// One of an image.
     pub fn old(path: String, s: usize, e: usize, rank: u32) -> File { File { path, s, e, dir: String::new(), rel: 0, up: None, deep: 0, rank: rank.into(), lines: OnceLock::new(), inc: NONE } } }
 impl Files {
@@ -463,7 +472,7 @@ impl G {
         let c = if toks { lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))) } else {
             if room.te - room.t < 2 { room.toks(self, PIECE); }
             room.t += 2;
-            &*Box::leak(Box::new(Cut { s, e, base: room.t as u32 - 2, n: 0, file, offs: OnceLock::new() }))
+            &*Box::leak(Box::new(Cut::new(s, e, room.t as u32 - 2, 0, file)))
         };
         self.files.late.lock().unwrap().push(c);
         Ok(c)
@@ -516,10 +525,22 @@ impl G {
     }
     /// For sorting by place in the source: the order in which files were read, and so of tokens in different ones, is not always the same.
     pub fn order(&self, q: u32) -> (u32, &'static str, u32) { match self.cut(q) { None => (if q == NONE { NONE } else { 0 }, "", q), Some(c) => { let r = c.file.rank.load(Relaxed); (r, if r == u32::MAX { &c.file.path } else { "" }, q - if r == u32::MAX { c.base } else { 0 }) } } }
+    /// Line of offset `o` in `c`, and where that begins.
+    pub fn line_in(&self, c: &'static Cut, o: usize) -> (u32, usize) {
+        let lines = |c: &'static Cut| c.lines.get_or_init(|| ends(&self.src[c.s..c.e]));
+        let first = *c.line.get_or_init(|| {
+            let i = self.files.cuts.partition_point(|x| x.base < c.base);
+            // The cuts of a file are next to each other.
+            match self.files.cuts[..i].last() { Some(b) if std::ptr::eq(b.file, c.file) && b.e == c.s => self.line_in(b, b.s).0 + lines(b).last().unwrap(), _ => 1 + newlines(&self.src[c.file.s..c.s]) }
+        });
+        let i = (o - c.s) / LINES;
+        let b = self.src[c.file.s..o].iter().rposition(|c| *c == b'\n').map_or(c.file.s, |a| c.file.s + a + 1);
+        (first + lines(c)[i] + newlines(&self.src[c.s + i * LINES..o]), b)
+    }
     /// Line and column at offset `o` of `file`.
     pub fn line(&self, file: &File, o: usize) -> (usize, usize) {
         // The number of newlines before each block.
-        const B: usize = 512;
+        const B: usize = 4096;
         let count = |s: &[u8]| s.chunks(128).map(|s| s.iter().map(|c| (*c == b'\n') as u8).sum::<u8>() as usize).sum::<usize>();
         let t = &self.src[file.s..file.e];
         let o = (o - file.s).min(t.len());
