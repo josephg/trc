@@ -489,10 +489,11 @@ fn lex1<const POS: bool>(src: &[u8], begin: usize, end: usize, out: *mut u32, sy
                 let id = syms.intern(key, st as u32);
                 push!(id << 6 | (k::IDENT + (id < NKW) as u32), st);
             } else {
+                // In a macro, `$x.0.$f()` is of the fields `0` and `$f`: the `0.` is no number.
                 let mut v = 0u64;
                 let mut p = st;
                 while at!(p).is_ascii_digit() { v = v.wrapping_mul(10).wrapping_add((at!(p) - b'0') as u64); p += 1; }
-                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1))) { push!(tok(k::INT, v as u32), st); continue; }
+                if p == e && len < 8 && (c != b'0' || len == 1) && !(at!(e) == b'.' && fraction(at!(e + 1)) && !(at!(e + 1) == b'$' && st > 1 && at!(st - 1) == b'.' && at!(st - 2) != b'.')) { push!(tok(k::INT, v as u32), st); continue; }
                 let (f, kind) = number(src, st)?;
                 push!(tok(kind, syms.intern(key_of(src, st, f - st), st as u32)), st);
                 // `e` can be within the number.

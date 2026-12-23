@@ -2200,9 +2200,12 @@ impl<'g> Fx<'g> {
         let old = self.mrlx.replace(u64::MAX);
         self.mat(st, ty, gv as u32);
         self.mrlx = old;
-        let l: Vec<Bound> = g.bounds.slice(b0 as usize, nb as usize).iter().filter(|b| b.tr & BIND == 0).map(|b| Bound { tr: b.tr, args: self.inst(b.args, gv as u32) }).collect();
-        self.ltl.truncate(gv);
-        l.iter().all(|b| b.args & LOCAL != 0 || g.follows(b.tr, b.args, &self.env, 0))
+        let (lv, known) = (self.lt.len(), (self.env.len(), self.seenp.len()));
+        for i in gv..self.ltl.len() { if self.ltl[i] == NONE { let v = self.newvar(false); self.ltl[i] = v; } }
+        self.fuel = FUEL;
+        let ok = g.bounds.slice(b0 as usize, nb as usize).iter().filter(|b| b.tr & BIND == 0).all(|b| { let a = self.inst(b.args, gv as u32); if a & LOCAL != 0 { self.may(b.tr, a, 0) } else { g.follows(b.tr, a, &self.env, 0) } });
+        self.ltl.truncate(gv); self.lt.truncate(lv); self.env.truncate(known.0); self.seenp.truncate(known.1);
+        ok
     }
     /// The one candidate in list `x` that is defined for type `ty` (`NONE`: not known).
     #[cold]
@@ -2861,6 +2864,7 @@ impl<'g> Fx<'g> {
         let ((kw_, iw), (kf, i_f)) = (self.der(w), self.der(f));
         if kw_ != kf && !matches!((kf, kw_), (MUTREF, REF) | (REF, CPTR) | (MUTREF, MPTR) | (MUTREF, CPTR) | (MPTR, CPTR)) { return None; }
         let (iw, i_f) = (self.sh(iw), self.sh(i_f));
+        let i_f = if self.dynamic(iw) && self.diverges(i_f) { t::NEVER } else { i_f };
         if self.dynamic(iw) && iw != i_f && !self.is_var(i_f) { return self.to_dyn(e, w, iw, i_f); }
         if mods(iw) == 0 && mods(i_f) == 0 { if let (Lt::Slice(el), Lt::Array(fe, n)) = (self.lk(iw), self.lk(i_f)) { if !self.unify(el, fe) { return None; } let p = self.s(e); return Some(E::new(w, F(p, self.len_val(n)))); }
             if let (Lt::App(x, ..), Lt::App(y, ..)) = (self.lk(iw), self.lk(i_f)) { if x == y && self.g.adts[x as usize].tail != t::UNIT && self.shrinks(iw, i_f) { let v = self.unsize_app(e, iw, i_f)?; return Some(E::new(w, v)); } } }
@@ -2870,6 +2874,9 @@ impl<'g> Fx<'g> {
     }
     /// The argument of the struct `t` that is its last field, or `NONE`.
     fn end_arg(&mut self, t: Ty) -> Ty { let Lt::App(d, s, _) = self.lk(t) else { return NONE }; let x = self.g.adts[d as usize].tail; if x.wrapping_sub(t::PARAM0) >= t::NPARAM { return NONE; } let t = self.telem(t, s, x - t::PARAM0); self.sh(t) }
+    /// Is the open type `f` that of a value that is never there, as in `Box::new(todo!())`? Then it is `!` from now on.
+    #[cold]
+    pub(super) fn diverges(&mut self, f: Ty) -> bool { self.is_var(f) && self.divs.iter().any(|d| self.sh(*d) == f) && self.unify(f, t::NEVER) }
     /// Does the struct `f` end in an array where `w`, the same struct, ends in a slice, or in anything where that ends in an object?
     #[cold]
     fn shrinks(&mut self, mut w: Ty, mut f: Ty) -> bool {
@@ -2877,6 +2884,7 @@ impl<'g> Fx<'g> {
             (w, f) = (self.end_arg(w), self.end_arg(f));
             if w == NONE || f == NONE || mods(w) != 0 { return false; }
             if mods(f) != 0 { return self.dynamic(w); }
+            if self.dynamic(w) && self.diverges(f) { return true; }
             match (self.lk(w), self.lk(f)) { (Lt::Slice(_), Lt::Array(..)) => return true, (Lt::Dyn(x, _), Lt::Dyn(y, _)) => return x != y, (Lt::Dyn(..), Lt::Var) => return false, (Lt::Dyn(..), _) => return true, (Lt::App(x, ..), Lt::App(y, ..)) if x == y => {} _ => return false }
         }
     }
@@ -3032,6 +3040,8 @@ impl<'g> Fx<'g> {
         let (fp, tp) = (mods(from) != 0, mods(to) != 0);
         let ok = if fp && tp {
             let (kf, i_f) = self.der(from); let (kt, it) = self.der(to);
+            // `null() as *const u8`: that of `null` is the same if nothing else says what it is.
+            if kf >= CPTR && kt >= CPTR && i_f & LOCAL != 0 && self.is_var(i_f) && !self.is_var(it) { self.anys.push((from, to, self.p - 1)); }
             if self.is_open_ptr(from) && !self.is_open_ptr(to) && self.cls(to) == Cls::Scalar && kf >= CPTR && kt >= CPTR { let F(a, _) = self.unpack(e).v() else { unreachable!() }; return E::new(to, S(a)); }
             if self.cls(from) == Cls::Fat && kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && self.is_var(it) && self.unify(it, i_f) { return e.typed(to); }
             if kf >= CPTR && kt >= CPTR && it & LOCAL != 0 && self.is_var(it) && !self.is_var(i_f) { if let Some(e) = self.cast_any(e, from, to) { return e; } }
@@ -3070,6 +3080,7 @@ impl<'g> Fx<'g> {
             let ((kf, i), (kt, t)) = (self.der(from), self.der(to));
             let (i, t) = (self.sh(i), self.sh(t));
             if self.is_var(t) { self.unify(t, i); continue; }
+            if self.is_var(i) { self.unify(i, t); continue; }
             if mods(i) != 0 || mods(t) != 0 { continue; }
             if let (Lt::Array(x, _), Lt::Slice(y)) = (self.lk(i), self.lk(t)) { if kf == CPTR && kt == MPTR || !self.unify(x, y) { fail(tk, format!("invalid cast from `{}` to `{}`", self.tn(from), self.tn(to))); } }
         }
@@ -5218,7 +5229,8 @@ impl<'g> Fx<'g> {
         let (mut el, mut code) = (NONE, false);
         if want != NONE { let w = self.sh(want); if mods(w) == 0 { match self.lk(w) { Lt::Array(e, _) | Lt::Slice(e) => el = e, _ => {} } } }
         let open = el == NONE || self.is_var(el);
-        if el == NONE { el = self.newvar(false); code = true; }
+        // One of its own, also where it is known what variable it will be: the elements may have to be made again, as another type than the first one had.
+        if open { code = el == NONE; el = self.newvar(false); }
         let l0 = self.b.locals.len() as u32;
         let (ds, v) = self.aggdst(NONE, dst);
         let mut n = 0u32;
