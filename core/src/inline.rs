@@ -809,7 +809,7 @@ impl Inl {
         if f == t { return v; }
         if let Some(c) = self.cval(v) { let c = if t & FL != 0 && t & 3 == 2 { c as u32 as i64 } else { wrap(c, t & 7 | 8) }; return self.imm(c); }
         self.u(v);
-        if (f ^ t) & FL != 0 { self.put(op::BITS, 0, to, v, 0) } else { self.put(op::CAST, 0, to, v, from) }
+        if (f ^ t) & FL != 0 { self.put(op::BITS, 0, to, v, 0) } else { self.put(op::CAST, 0, to, v, plain(from)) }
     }
     fn note(&mut self, l: u32, v: Ref) { let o = std::mem::replace(&mut self.s.kn[l as usize], v); let t = self.s.tick; self.s.log.push((l, o, t)); }
     /// What is known of `l`, and of others because of it, ends: it changes.
