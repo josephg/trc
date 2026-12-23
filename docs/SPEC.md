@@ -512,6 +512,8 @@ Messages of panics are the short ones, those for constants.
 - `main` may return what implements `Termination`: `()`, `!`, `ExitCode`, `Result<T, E>` with `E: Debug`, whose error is printed as `Error: {e:?}`, exit code 1.
 - **Panics print nothing** by default. `--panic-messages` prints them as std does, with the place. Not complete: checks that the compiler makes (overflow, index, division) and panics of core say less than std's, `#[track_caller]` is ignored, so `unwrap` reports a place in core, and
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
+- **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
+- **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
 - Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output; `SIGPIPE` is ignored only from the first `print!` on.
 
 ## 8. Evaluation
