@@ -70,6 +70,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         refuse(g, end, p, format!("cannot find `{n}`, of which an attribute is used here")); return;
     }
     form(g, p, end, n);
+    // Bodies of other crates were checked when they were compiled.
+    let lib = crate::inside() || !g.own(p);
     match n {
         "test" | "ignore" | "should_panic" if *g.testing => g.tests.lock().unwrap().push((p, match n { "test" => 0, "ignore" => 1, _ => 2 })),
         // Without `--test` these fns do not exist.
@@ -96,20 +98,21 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         "feature" => {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
-            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
+            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
         "no_std" | "no_core" => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // The one named `prelude`, see `prelude_of`.
-        "prelude_import" if crate::inside() || g.core.1 == u32::MAX => {}
+        "prelude_import" if lib || g.core.1 == u32::MAX => {}
         "register_tool" => g.needs(p, crate::mac::TOOL),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
-        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
+        "rustc_macro_transparency" => { g.needs(p, crate::mac::RUSTC); match &str_bytes(g.lit(value(g, p, end)), 0)[..] { b"semiopaque" | b"semitransparent" | b"transparent" => *r |= crate::mac::SEMI, b"opaque" => {} _ => fail(p, "unsupported attribute `rustc_macro_transparency` with this value") } }
         _ if IGNORED.contains(&n) => if let Some(x) = GATED.iter().find(|x| x.0 == n) { g.needs(p, x.1); }
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
-        "panic_handler" | "rustc_std_internal_symbol" if crate::inside() => *r |= SYMBOL,
-        "define_opaque" if crate::inside() => g.definers.lock().unwrap().push(p + 2),
-        "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" if crate::inside() => {}
+        "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
+        "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
+        _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
         _ if *g.mac.procs => if !g.mac.helpers.iter().any(|h| h == n) || g.mac.attrs.iter().any(|a| a == n) { *r |= PROC; },
@@ -433,6 +436,8 @@ impl G {
     pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }
     /// The name of exported fn `f`.
     pub fn export_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(self.fns[f as usize].name, n) }
+    /// The fn called `n` for the linker.
+    pub fn symbol_fn(&self, n: &str) -> Option<u32> { self.exports.lock().unwrap().iter().find(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && self.linked(self.fns[x.0 as usize].name, x.1) == n).map(|x| x.0) }
     /// What the linker calls something in `G::exports`.
     pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
@@ -455,14 +460,16 @@ impl G {
             let n = self.linked(x.name, lit);
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
         }
+        // The crates of the library find each other's symbols only in a program.
+        if crate::inside() { return true; }
         for i in 0..self.fns.len() {
             let x = &self.fns[i];
             if x.body != 0 || x.tr != 0 { continue; }
             let n = self.link_name(x);
-            // The real alloc declares these. With a global allocator they are calls of it.
-            if self.galloc.load(Relaxed) != 0 { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
+            // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
+            if self.galloc.load(Relaxed) != 0 || names.contains_key("__rdl_alloc") { if let Some(k) = ["__rust_alloc", "__rust_dealloc", "__rust_realloc", "__rust_alloc_zeroed"].iter().position(|x| *x == n) { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 6 + k as u32); continue; } }
             // What rustc puts between alloc and std.
-            let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc" => "__rdl_alloc", "__rust_dealloc" => "__rdl_dealloc", "__rust_realloc" => "__rdl_realloc", "__rust_alloc_zeroed" => "__rdl_alloc_zeroed", "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
+            let f = names.get(n).or_else(|| names.get(match n { "__rust_alloc_error_handler" => "__rdl_alloc_error_handler", _ => return None }));
             if f.is_none() && n == "__rust_no_alloc_shim_is_unstable_v2" { let x = self.fns.at(i); (x.body, x.import) = (x.sig, 5); continue; }
             let Some(&f) = f else { continue };
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }

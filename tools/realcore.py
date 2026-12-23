@@ -101,23 +101,11 @@ def whole(m, f):
     p, q, (what, name) = f.item(m.start()); n = re.match(r'\w+', name)
     if n and what not in ('impl', 'use') and not re.match('[A-Z]', n.group()): dropped.setdefault(n.group(), (RULE[0], n.group()))
     return f.docs(p), q, ''
-# Those that derust reads over stay. The others get the name of one of these: macros that take attributes must still match.
-OVER = re.findall(r'"(\w+)"', re.search(r'RUSTC_IGNORED[^=]*=(.*?);', open(SRC + 'attr.rs').read(), re.S).group(1))
-IGN = r"rustc_(?!(?:intrinsic|builtin_macro|specialization_trait|unsafe_specialization_marker|allow_incoherent_impl|has_incoherent_inherent_impls|allow_lifetime_dependent_specialization|macro_transparency|const_stable|const_unstable|" + '|'.join(OVER) + r")\b)\w+|link_section"
-FEATS = set(re.findall(r'\("(\w+)", [A-Z]', re.search(r'pub const FEATS.*?\];', open(SRC + 'mac.rs').read(), re.S).group()))
-def features(m, f):
-    """Only those that derust knows."""
-    l = [x for x in re.findall(r'\w+', m.group())[1:] if x in FEATS or x.startswith('arbitrary_self')]
-    return f'#![feature({", ".join(l)})]' if l else ''
 def sizes(m, f):
     """Not for `Self` of a trait, which needs no size unless it says so, nor for associated types."""
     b = f.mask[max(0, m.start() - 300):m.start()]; b = b[max(b.rfind(c) for c in ';{}') + 1:]; d = b.count('<') - b.count('->') - (b.count('>') - b.count('->'))
     return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 RULES = [
-    ('attributes that change nothing for a right program', r'(?:(?<=\[)|(?<=\[unsafe\())(?P<x>' + IGN + r')(?=[\s(\]=])', 'stable'),
-    ('attributes that change nothing for a right program', r'#\[\s*unsafe\(\s*rustc_(?!allow_lifetime_dependent_specialization)\w+\s*\)\s*\]', ''),
-    ('crate attributes', r'#!\[\s*(?:no_core|stable|needs_allocator|needs_panic_runtime|unstable_removed|default_lib_allocator)\b' + A + r'\]', ''),
-    ('crate attributes', r'#!\[\s*feature\b' + A + r'\]', features),
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', whole),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),

@@ -230,7 +230,16 @@ impl Fx<'_> {
     /// The same with the real alloc: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`, which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
     pub(super) fn galloc_real(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
         let g = self.g;
-        let e = self.const_place(g.galloc.load(std::sync::atomic::Ordering::Relaxed) as usize);
+        let own = g.galloc.load(std::sync::atomic::Ordering::Relaxed);
+        if own == 0 {
+            let f = g.symbol_fn(["__rdl_alloc", "__rdl_dealloc", "__rdl_realloc", "__rdl_alloc_zeroed"][k as usize]).unwrap();
+            let (base, x) = (self.args.len(), g.fns[f as usize]);
+            for (i, (_, v)) in ptys.iter().zip(pls).enumerate() { let ty = g.tylist[x.params as usize + i]; let v = self.rv(E::new(ty, *v)); self.push_val(v); }
+            self.uns = true;
+            let e = self.call_end(f as usize, base, ND, self.ltl.len() as u32, NONE);
+            return self.ret_(e);
+        }
+        let e = self.const_place(own as usize);
         let Some((_, f)) = g.galloc_fn(k) else { self.err("the library has no `GlobalAlloc`") };
         self.uns = true;
         let l: Vec<E> = ptys.iter().zip(pls).map(|(t, v)| E::new(*t, *v)).collect();
