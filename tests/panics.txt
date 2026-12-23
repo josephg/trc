@@ -3,6 +3,7 @@ tests/run/27_supervisor_targets.rs
 tests/run_bugs/constant_index_out.rs
 tests/run_c/01_forms.rs
 tests/run_closures/15_forms.rs
+tests/run_freebsd/01_system.rs
 tests/run_macros/q3_0.rs
 tests/run_macros/q3_1.rs
 tests/run_macros/q3_10.rs
