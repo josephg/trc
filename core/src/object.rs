@@ -877,6 +877,8 @@ impl Fx<'_> {
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        // What `const_eval_select` calls tells of the caller of that.
+        self.b.track = g.loud && g.fns[g.tracked(t) as usize].track;
         let me = if once { t } else { g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF }) };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
         self.unsz = once && g.no_size(t);
@@ -894,6 +896,7 @@ impl Fx<'_> {
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1 + once as u32)); self.b.gargs.push(t); if once { self.b.gargs.push(t::UNIT); }
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if self.b.track { let i = self.last_call; self.tell_at(i, pn::CALL); }
         if once { if let L(p, _) | M(p, _) = at.v() { self.drop_callee(t, p); } }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
@@ -1016,6 +1019,8 @@ impl Fx<'_> {
     fn drop_body(&mut self, t: Ty, p: Ref, m: Ref) {
         let g = self.g;
         let whole = |s: &mut Self, t: Ty, p: Ref| if s.nd(t) { s.b.ncalls += 1; s.b.ndrops += 1; s.u(p); let r = s.raw(op::DROP, 0, t, p, NONE); s.last_call = r; s.last_side = s.pos(); };
+        // A slice of a type that needs none may be longer than one can count to.
+        if !g.is_dyn(t) && !g.needs_drop(t) { return; }
         if !g.no_size(t) { return whole(self, t, p); }
         if g.is_dyn(t) {
             let (f, end) = (self.load(t::USIZE, m, 0), self.label());

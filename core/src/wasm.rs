@@ -934,7 +934,7 @@ impl Wasm {
     /// `Cg::called`.
     fn called(&mut self, g: &G, b: &Ir, target: u32) {
         let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else { return };
-        let f = if target == NONE { None } else if target & RINST != 0 { Some(g.insts[(target & (RINST - 1)) as usize].f) } else { Some(target) };
+        let f = if target == NONE { None } else if target & RINST != 0 { Some(g.told_of(target & (RINST - 1))) } else { Some(target) };
         match b.at[a].kind { pn::MAY => if f.is_some_and(|f| f & CLOF == 0 && f < RPANIC && g.fns[f as usize].track) { self.tell(g, b, false); }, pn::CALL => self.tell(g, b, false), _ => if self.says { self.tell(g, b, true); } }
     }
     /// Puts the arguments behind the parameters of a variadic fn into memory, at the last operand, which is what the fn gets.

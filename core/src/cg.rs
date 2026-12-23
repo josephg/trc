@@ -606,14 +606,17 @@ impl<I> Cg<I> where Cg<I>: Emit {
         while self.nat < b.at.len() && b.at[self.nat].i < i { self.nat += 1; }
         let Some(a) = b.at.get(self.nat) else { return };
         if a.i != i { return; }
-        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.insts[(target & (RINST - 1)) as usize].f } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
+        if a.kind == pn::MAY { if target >= RPANIC { return; } let f = if target & RINST != 0 { g.told_of(target & (RINST - 1)) } else { target }; if f & CLOF != 0 || !g.fns[f as usize].track { return; } }
         self.site(Site { at: 0, i, x: Opnd::No, y: Opnd::No });
     }
     /// The jump at `at` goes to the panic routine.
     #[inline]
     pub fn cold_at(&mut self, at: u32) { self.cold.push(Site { at, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     fn track(&mut self, g: &G, b: &Ir) {
-        if g.loud && g.report.load(Relaxed) == NONE { g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed); }
+        if g.loud && g.report.load(Relaxed) == NONE {
+            if let Some(f) = g.core_fn_at("intrinsics_", "panicked") { g.hook.store(g.instance(f, g.intern_tuple(&[t::UNIT]), 0), Relaxed); }
+            g.report.store(g.instance(FRT + crate::routines::REPORT, g.intern_tuple(&[t::UNIT]), 0), Relaxed);
+        }
         let (start, up) = (self.start, self.up()); self.sites.end(g, b, start, up);
     }
     /// Skips unreachable instructions after a jump; returns the next index to process.

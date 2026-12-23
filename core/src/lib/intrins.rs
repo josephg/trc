@@ -13,7 +13,7 @@ fn stop() -> ! { loop {} }
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
 #[rustc_intrinsic] const fn number_of<T>(v: *const T) -> u64;
-#[rustc_intrinsic] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET> { if in_const() { called_in_const.call_once(arg) } else { called_at_rt.call_once(arg) } }
+#[rustc_intrinsic] #[track_caller] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET> { if in_const() { called_in_const.call_once(arg) } else { called_at_rt.call_once(arg) } }
 
 // Memory.
 #[repr(C)] union Same<A, B> { a: MD<A>, b: MD<B> }
@@ -128,6 +128,28 @@ unsafe fn locate(out: *mut Place) {}
     stop()
 }
 
+/// A panic that the compiler wrote: of an index, of arithmetic, or whose message is a text. `rt_report` calls this in place of `write`: with `what` 0 first, then 2 and
+/// parts of the message, then 1 and the place. More than `TEXT` holds is cut off.
+pub extern "C" fn panicked<T>(what: i32, p: *const u8, n: u64) -> i64 {
+    static BUSY: AtomicU32 = AtomicU32::new(0);
+    static mut TEXT: [u8; 4096] = [0; 4096];
+    static mut LEN: usize = 0;
+    unsafe extern "Rust" { fn panic_impl(pi: &crate::panic::PanicInfo<'_>) -> !; }
+    unsafe {
+        let text = &raw mut TEXT as *mut u8;
+        if what == 0 { while BUSY.compare_exchange(0, 1, Acquire, Relaxed).is_err() {} LEN = 0; return 0; }
+        if what == 2 { let n = if n as usize > 4096 - LEN { 4096 - LEN } else { n as usize }; ahead(p, text.wrapping_add(LEN), n); LEN += n; return 0; }
+        let mut own = [0u8; 4096];
+        let mut n = LEN;
+        ahead(text, &raw mut own as *mut u8, n);
+        BUSY.store(0, Release);
+        // A character that was cut.
+        if n == 4096 { while n > 0 && own[n - 1] >> 6 == 2 { n -= 1; } if n > 0 && own[n - 1] > 127 { n -= 1; } }
+        let text = conv::<Fat<*const u8, usize>, &'static str>(Fat { d: &raw const own as *const u8, m: n });
+        panic_impl(&crate::panic::PanicInfo::new(&crate::fmt::Arguments::from_str(text), &*(p as *const Location<'static>), true, false))
+    }
+}
+
 // Integers: which one it is only a trait can say that all types have, and of which only that for integers is worth anything.
 macro_rules! ops { ($($n:ident($($a:ident)*) $r:ty;)*) => {
     trait Num: Copy { $( fn $n($($a: Self),*) -> $r; )* fn shl(x: Self, n: u32) -> Self; fn shr(x: Self, n: u32) -> Self; fn int(x: Self) -> u32; }
@@ -158,6 +180,8 @@ macro_rules! wide { ($t:ident $x:ident $y:ident $r:ident $add:expr, $sub:expr, $
     fn osub($x: $t, $y: $t) -> ($t, bool) { let $r = wrapping_sub($x, $y); ($r, $sub) }
     fn omul($x: $t, $y: $t) -> ($t, bool) { let $r = wrapping_mul($x, $y); ($r, $mul) }
 } } }
+impl Num for char { #[inline] fn cmp(x: char, y: char) -> Order { Num::cmp(x as u32, y as u32) } }
+impl Num for bool { #[inline] fn cmp(x: bool, y: bool) -> Order { Num::cmp(x as u8, y as u8) } }
 wide! { u128 x y r r < x, x < y, (x | y) >> 64 != 0 && x != 0 && r / x != y }
 wide! { i128 x y r (x ^ r) & (y ^ r) < 0, (x ^ y) & (x ^ r) < 0, if x == -1 { y == i128::MIN } else { x != 0 && r / x != y } }
 #[rustc_intrinsic] #[inline] pub const fn ctpop<T: Copy>(x: T) -> u32 { Num::ctpop(x) }

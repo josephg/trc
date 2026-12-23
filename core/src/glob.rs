@@ -132,7 +132,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   ADD_A "add_assign" SUB_A "sub_assign" MUL_A "mul_assign" DIV_A "div_assign" REM_A "rem_assign" BITAND_A "bitand_assign" BITOR_A "bitor_assign" BITXOR_A "bitxor_assign" SHL_A "shl_assign" SHR_A "shr_assign"
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
-  ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
+  ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
   POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
@@ -431,6 +431,8 @@ pub struct G {
     pub objs: VArr<*const Obj>,
     pub objlock: Mutex<()>,
     pub strs: Mutex<HashMap<(u32, bool), u32, Bh>>,
+    /// Of the values of constants, by hash: see `same_obj`.
+    pub sames: Mutex<HashMap<u64, u32, Bh>>,
     pub main: Phase<u32>,
     /// Room for the fn that calls `main` if that has a result, or `NONE`.
     pub start: Phase<u32>,
@@ -445,11 +447,11 @@ pub struct G {
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
     pub root: Phase<u32>,
     /// What was there before this crate.
-    pub base: Phase<crate::image::Base>,
+    pub base: Phase<crate::image::Base>, /** See `Fx::lax`. */ pub lax: std::sync::OnceLock<bool>,
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
-    pub loud: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<usize, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, /** That of `panicked` in lib/intrins.rs, which it tells: with the real core. */ pub hook: AtomicU32, pub paths: Mutex<HashMap<usize, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -1493,7 +1495,7 @@ impl G {
         if depth > 128 { fail(0, format!("overflow evaluating the requirement `{}`", self.brname(tr, args))); }
         let h = self.head(self.trargs(tr, &args)[0]);
         let mut r = Sel { tr, args, im: 0, iargs: 0 };
-        if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) { r.im = VIRT; return r; }
+        if self.virt(tr, args) && self.dyn_types(tr, args, depth) || self.traits[tr as usize].lang == La::UNSIZE as u8 + 1 && self.unsizes(args) || self.traits[tr as usize].lang == La::TRANSMUTE as u8 + 1 && self.transmutes(args) || self.traits[tr as usize].lang == La::STRUCTEQ as u8 + 1 && mods(args) == 0 && self.adt(args).is_some_and(|a| a.der & 1 != 0) { r.im = VIRT; return r; }
         for h in [h, ANY] {
             let mut c = self.names.get(TROWN | tr, HEAD | h).val;
             while c != 0 {
@@ -1545,7 +1547,7 @@ impl G {
         if tr == CLONE && !self.by_hand(CLONE, ta) { return if f == t.f0 { (FCLONE, ta) } else { (f, args) }; }
         if t.auto && self.fn_ptr_trait(tr) && self.holds(tr, ta, 0) { let f0 = &self.fns[f as usize]; return if f0.body != 0 { (f, args) } else { (FADDR, f0.ret) }; }
         if tr.wrapping_sub(FNONCE) <= FN - FNONCE && self.callable(l[0]).is_some() { return (FSPREAD, self.intern_tuple(&[l[0], l[1], FKIND[(tr - FNONCE) as usize]])); }
-        let Some(s) = self.select(tr, ta, 0) else { if self.virt(tr, ta) { return (f, args); } fail(0, self.unmet(tr, ta)) };
+        let Some(s) = self.select(tr, ta, 0) else { if self.virt(tr, ta) || t.lang == La::TRANSMUTE as u8 + 1 { return (f, args); } fail(0, self.unmet(tr, ta)) };
         let (m, iargs) = self.slot(&s, f - t.f0);
         if m == 0 {
             return (f, args);
@@ -1713,6 +1715,16 @@ impl G {
         match self.lxi.read(t) { 0 => PLAIN, i => self.lxs[i as usize - 1] }
     }
     fn nonnull(&self, off: u32) -> Option<Niche> { Some(Niche { off, lg: (self.pk & 3) as u32, lo: 1, hi: u64::MAX >> (64 - 8 * self.pw) }) }
+    /// The fn of fn item type `t`, or else `FSPREAD`, which has no caller to tell of.
+    pub fn tracked(&self, t: Ty) -> u32 { match self.tys[(t & BASE) as usize] { Tk::FnDef(h, _) if mods(t) == 0 => h, _ => FSPREAD } }
+    /// The fn that instance `i` is of, or calls with a tuple.
+    pub fn told_of(&self, i: u32) -> u32 { let x = &self.insts[i as usize]; if x.f == FSPREAD { self.tracked(self.tuple_of(x.args)[0]) } else { x.f } }
+    /// The fn `core::m::name`.
+    pub fn core_fn_at(&self, m: &str, name: &str) -> Option<u32> {
+        let m = self.names.get(self.core.0, self.syms.find(m)?).ty;
+        let f = if dk(m) == d::MOD { self.names.get(di(m) as u32, self.syms.find(name)?).val } else { 0 };
+        (dk(f) == d::FN).then(|| di(f) as u32)
+    }
     #[inline]
     pub fn is_enum(&self, t: Ty) -> bool { self.adt(t).is_some_and(|a| a.kind == 3) }
     #[inline]
@@ -1898,6 +1910,7 @@ impl G {
             Tk::Tuple(a, n) => format!("({})", self.tylist.slice(a as usize, n as usize).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")),
             Tk::Array(e, n) => format!("[{}; {}]", self.tyname(e), if n < LEN { n.to_string() } else { self.tyname(n & !LEN) }),
             Tk::Val(ty, a, b) if is_wide(ty) => { let v = self.num(a) as u64 as u128 | (self.num(b) as u64 as u128) << 64; if ty == t::I128 { (v as i128).to_string() } else { v.to_string() } }
+            Tk::Val(ty, ..) if mods(ty) != 0 || ty == t::UNIT || ty >= t::NPRIM && !self.is_cenum(ty) => format!("{{const {}}}", self.tyname(ty)),
             Tk::Val(ty, lo, hi) => { let v = lo as i64 | (hi as i64) << 32; if ty == t::BOOL { (v != 0).to_string() } else if ty == t::CHAR { char::from_u32(lo).map_or("?".into(), |c| format!("{c:?}")) } else if ty >= t::U8 { (v as u64).to_string() } else { v.to_string() } }
             Tk::Slice(e) => format!("[{}]", self.tyname(e)), Tk::Ptr(i) => self.tyname(i), Tk::Param(i) => format!("T{i}"), Tk::Proj(it, _) if self.opaque(it) => "impl Trait".into(), Tk::Proj(it, a) => { let x = &self.atys[it as usize]; let (a, o) = self.own_split(it, a); let own = if o == t::UNIT { String::new() } else { format!("<{}>", self.tuple_of(o).iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", ")) }; format!("<{} as {}>::{}{own}", self.tyname(self.trargs(x.tr, &a)[0]), self.name(self.traits[x.tr as usize].name), self.name(x.name)) }
             Tk::FnPtr(l) => { let (p, r, m) = self.ptr_sig(l); format!("{}{}fn({}{}){}", if m & 2 != 0 { "unsafe " } else { "" }, if m & 1 != 0 { "extern \"C\" " } else { "" }, p.iter().map(|x| self.tyname(*x)).collect::<Vec<_>>().join(", "), if m & 4 == 0 { "" } else if p.is_empty() { "..." } else { ", ..." }, if r == t::UNIT { String::new() } else { format!(" -> {}", self.tyname(r)) }) }
@@ -2187,6 +2200,16 @@ impl G {
         *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
     }
     pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
+    /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
+    pub fn same_obj(&self, o: Obj) -> u32 {
+        use std::hash::BuildHasher;
+        let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
+        let mut m = self.sames.lock().unwrap();
+        if let Some(&i) = m.get(&h) { let x = unsafe { &*self.objs[i as usize] }; if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
+        let i = self.obj(o);
+        m.insert(h, i);
+        i
+    }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
         let o = *m.entry((sym, true)).or_insert_with(|| { let mut b = str_bytes(self.lit(sym), 0); if is_cstr(self.lit(sym)) { b.push(0); } self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
