@@ -32,3 +32,21 @@ pub fn all() {
     cancel(async { let _z = D(0); two(D(1), wait(&D(2)).await) }); println!("| block"); cancel((async || two(D(1), wait(&D(2)).await))()); println!("| closure");
 }
 fn main() { all() }
+//@ expected
+2 1 0 | call
+3 2 1 0 91 92 | tuple
+2 1 0 91 92 | fields
+4 3 2 1 0 91 92 93 | array
+2 1 0 | nested
+2 1 0 | paren
+6 5 4 2 1 0 | block
+2 1 0 | cond
+2 1 0 | method
+1 0 9 | operator
+8 0 77 1 | broken
+2 1 0 | a_call
+2 3 1 0 | a_deep
+4 3 2 1 0 | a_tuple
+1 2 0 | a_stmt
+2 1 0 | block
+2 1 | closure
