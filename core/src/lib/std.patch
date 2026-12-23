@@ -1,5 +1,5 @@
-rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 847008351357e911
-? aarch64-apple-darwin x86_64-unknown-linux-gnu
+rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 55a8e82ee489d910
+? aarch64-apple-darwin wasm32-unknown-unknown wasm32-wasip1 x86_64-unknown-linux-gnu
 = alloc/src/boxed.rs
 2058 0 0 #[lang = "box_drop"] trait BoxDrop { fn whole(&mut self); } impl<T: ?Sized, A: Allocator> BoxDrop for Box<T, A> { fn whole(&mut self) { unsafe { ptr::drop_in_place(self.0.as_ptr()); Drop::drop(self); ptr::drop_in_place(&mut self.1); } } } 
 2414-2416
@@ -23,7 +23,10 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 847008351357e911
 = core/src/convert/num.rs
 81-81
 84-84
-109-112
+109-109
+110 28 19      f32, f64      
+111 28 19      f32, f64      
+112-112
 222-223
 226-226
 229-229
@@ -1718,9 +1721,79 @@ rust 1.100.1 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf 847008351357e911
 316-322
 = stdarch/crates/core_arch/src/x86_64/mod.rs
 114-116
-? x86_64-unknown-linux-gnu
+? wasm32-unknown-unknown wasm32-wasip1 x86_64-unknown-linux-gnu
 = core/src/ffi/va_list.rs
 461-463
+? wasm32-unknown-unknown wasm32-wasip1
+= core/src/hint.rs
+281 15 4 none
+285 15 4 none
+289 15 4 none
+290 15 4 none
+291 19 29 none = "aarch64", target_none
+296 19 4 none
+309 15 4 none
+310 15 4 none
+= core/src/lib.rs
+380-390
+392-394
+396-398
+= core/src/slice/ascii.rs
+6 21 4 none
+72 23 4 none
+73 23 4 none
+121 19 4 none
+122 19 4 none
+599 15 4 none
+600 15 4 none
+601 15 4 none
+701 17 4 none
+704 17 4 none
+735 17 4 none
+740 17 4 none
+743 17 4 none
+788 15 4 none
+789 15 4 none
+797 21 4 none
+799 21 4 none
+819 29 4 none
+821 29 4 none
+831 17 4 none
+= core/src/slice/mod.rs
+17-17
+4625-4681
+4683-4686
+4688-4716
+4718-4721
+= core/src/str/pattern.rs
+1001 31 4 none
+1002 31 4 none
+1003 31 4 none
+1889 15 4 none
+1890 15 4 none
+1891 15 4 none
+2023 15 4 none
+2024 15 4 none
+2025 15 4 none
+= portable-simd/crates/std_float/src/lib.rs
+10-11
+15-15
+170-175
+177-182
+= std/src/lib.rs
+665-667
+669-670
+672-674
+= stdarch/crates/core_arch/src/wasm32/memory.rs
+4 15 17 C" { #[link_name = "__memory_grow"] fn llvm_memory_grow(pages: usize) -> usize; #[link_name = "__memory_size"] fn llvm_memory_size() -> usize; }
+5-11
+32 30 3
+58 25 5
+= stdarch/crates/core_arch/src/wasm32/mod.rs
+6-8
+10-12
+14-16
+? x86_64-unknown-linux-gnu
 = std/src/sys/args/unix.rs
 117-135
 = stdarch/crates/core_arch/src/x86/avx512f.rs

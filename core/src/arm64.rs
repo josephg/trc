@@ -236,6 +236,7 @@ impl Emit for Cg<Arm64> {
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
+    fn halt(&mut self) { self.w(0xd4200020); } // brk #1
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
     fn up(&self) -> Option<u32> { Some(0) }
     fn word(&self) -> u32 { if self.save() == 0 && !self.stubs { return NONE; } let p = self.pairs(); 0x0400_0000 | (0..5).map(|i| (p >> (2 * i) & 1) << i).sum::<u32>() | (0..4).map(|i| (p >> (10 + 2 * i) & 1) << (8 + i)).sum::<u32>() }

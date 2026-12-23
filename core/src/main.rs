@@ -164,7 +164,7 @@ fn lang_items(g: &G) {
             ("non_null" | "unique", n) => match n { "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD, /* that of `NonNull<[T]>` has two words */ "as_non_null_ptr" if g.name(g.modules[f.module as usize].name) == "unique" => intr::WORD, "as_ref" | "as_mut" => intr::WORDAT, "add" | "offset" => intr::WORDADD, "eq" => intr::WORDEQ, _ => 0 },
             ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
             ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("panic", "caller") => intr::CALLER, ("panic", "locate") => intr::LOCATE, ("panic", "stop") => intr::STOP, ("unwind_", "attempt") => intr::TRY, ("unwind_", "begin") => intr::BEGIN, ("imp", "unwinds") => intr::ENDS, ("intrinsics_", "attempt") => intr::TRY, ("panic" | "panicking", "panic_fmt") => intr::PANICF,
-            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop") => intr::STOP, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, ("simd_", n) if f.self_ty == NONE && n.starts_with("simd_") => intr::OTHER, _ => 0,
+            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop") => intr::HALT, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, ("simd_", n) if f.self_ty == NONE && n.starts_with("simd_") => intr::OTHER, _ => 0,
         };
     }
     let l = g.lang.get_mut();
@@ -546,7 +546,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         let mut cfgs = o.cfgs.clone();
         if !o.lib && g.unwind { if let Some(c) = g.crates.iter().find(|c| c.cfgs.iter().any(|x| x == "panic=\"abort\"")) { fail(0, format!("the crate `{}` requires panic strategy `abort` which is incompatible with this crate's strategy of `unwind`", c.name)); } }
         if !trusted { cfgs.splice(0..0, target.cfgs(o.asserts && !making, g.unwind, &o.features)); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, limit: 0 });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0, named: vec![], limit: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
         for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
@@ -555,7 +555,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if base.is_some() { g.mac.log.get_mut().extend([(g.base.tok, 0), (g.base.xtok, 0)]); }
     });
     mark!("setup");
-    let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() && !trusted { (concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n"), collect::MIDDLE) } else if o.lib { ("", collect::EXTRA) } else { (wasmlink::runtime(target), collect::EXTRA) }, &mut threads, more && !one));
+    let r = guard(|| load::load(g, rest, at, len, if base.is_none() && inside() && !trusted { (concat!(include_str!("lib/intrins.rs"), include_str!("lib/simd.rs"), "#[cfg(not(target_family = \"wasm\"))] mod pers_ { use crate::{intrinsics_::imp::*, prelude::v1::*};\n", include_str!("lib/pers.rs"), "}\n"), collect::MIDDLE) } else if o.lib { ("", collect::EXTRA) } else { (wasmlink::runtime(target, base.as_ref().is_some_and(|b| b.row().iter().any(|m| m.krate().name == "std"))), collect::EXTRA) }, &mut threads, more && !one));
     mark!("lex");
     let r = r.and_then(|r| r).and_then(|chunks| guard(|| {
         subt("-");
@@ -742,6 +742,11 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if failed(&errs) { return 1; }
         cgs.push(l.into_inner().unwrap().pop().unwrap().1);
     };
+    if o.map {
+        let (mut at, mut ats) = (0x1_0000_0400u64, vec![]);
+        for b in &order.all { ats.push(at); at += (b.end - b.start) as u64; }
+        for (i, k) in order.ipos.iter().enumerate() { if *k != u32::MAX { let x = &g.insts[i]; let n = if x.f & CLOF != 0 { "{closure}" } else { g.name(g.fns[x.f as usize].name) }; println!("{:x} {n}<{}>", ats[*k as usize], g.tyname(x.args)); } }
+    }
     let (p, n) = match guard(|| C::link(g, &cgs, done.slice(0, batches.len()), &fnpos, order, threads)) { Ok(x) => x, Err(e) => { report(g, &e); return 1; } };
     mark!("link");
     if o.map {
@@ -1784,7 +1789,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
             // An opaque type is looked at in the call.
             if tr == NONE || mf.opaques == 0 && !g.holds(tr, mf.ret, 0) { fail(mf.sig, format!("`main` has invalid return type `{}`", g.tyname(mf.ret))); }
             let f = g.fns.at(*g.start as usize);
-            let l = if real.is_some() { vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
+            let l = if real.is_some() && g.target.os != "wasi" { vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
             (f.body, f.params, f.nparams, f.ret) = (mf.sig, g.tylist.extend(&l), l.len() as u32, if real.is_some() { t::ISIZE } else { t::UNIT }); *g.main.get_mut() = *g.start;
         } }
     *g.nstr0.get_mut() = g.objs.len() as u32;

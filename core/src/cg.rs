@@ -112,6 +112,8 @@ pub trait Emit: Sized {
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst);
     fn jump_end(&mut self);
     fn jump_cold(&mut self);
+    /// The end of the program, as `intrinsics::abort` wants it.
+    fn halt(&mut self);
     /// Calls the panic routine; in a leaf that tracks its caller the return address is pushed before. Where this code is.
     fn trap(&mut self) -> u32;
     /// How far above the stack pointer the return address is; `None` in a leaf where it is in a register.
@@ -603,7 +605,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             match ins.op {
                 op::LABEL => { self.lazy = 0; let l = Self::label(b, ins.a); self.labpos[l as usize] = self.code.n as u32; }
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
-                op::TRAP => { self.jump_cold(); i = self.skip(b, i); continue; }
+                op::TRAP => { if (ins.a, ins.b) == (0, 1) { self.halt(); } else { self.jump_cold(); } i = self.skip(b, i); continue; }
                 op::RETG => {
                     let t = g.inner(res(g, b.ltres, ins.ty));
                     let l = g.layout(t);

@@ -8,20 +8,24 @@ use std::{collections::HashMap, path::{Component, Path, PathBuf}, sync::OnceLock
 const PATCH: &str = include_str!("lib/std.patch");
 fn head() -> (&'static str, &'static str, &'static str) { let mut l = PATCH.lines().next().unwrap().split(' ').skip(1); (l.next().unwrap(), l.next().unwrap(), l.next().unwrap()) }
 
-/// The crates that std is made of: (name, edition, where, options). All before one are known to it, but core and alloc only by `--image`.
-const CRATES: &[(&str, &str, &str, &str)] = &[
-    ("core", "2024", "core", "--no-core"),
-    ("alloc", "2024", "alloc", ""),
-    ("cfg_if", "2018", "vendor/cfg-if-", ""),
-    ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\""),
-    ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\""),
-    ("rustc_demangle", "2018", "vendor/rustc-demangle-", ""),
-    ("unwind", "2024", "unwind", ""),
-    ("std_detect", "2024", "std_detect", ""),
-    ("panic_abort", "2024", "panic_abort", ""),
+/// The crates that std is made of: (name, edition, where, options, the target if only one has it). All before one are known to it, but core and alloc only by `--image`.
+const CRATES: &[(&str, &str, &str, &str, &str)] = &[
+    ("core", "2024", "core", "--no-core", ""),
+    ("alloc", "2024", "alloc", "", ""),
+    // What it would do in assembler it also has in Rust. f16 and f128 are missing.
+    ("compiler_builtins", "2024", "compiler-builtins/compiler-builtins", "feature=\"compiler-builtins\" feature=\"unmangled-names\" intrinsics_enabled optimizations_enabled mem_unaligned", ""),
+    ("cfg_if", "2018", "vendor/cfg-if-", "", ""),
+    ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\"", ""),
+    ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\"", ""),
+    ("rustc_demangle", "2018", "vendor/rustc-demangle-", "", ""),
+    ("unwind", "2024", "unwind", "", ""),
+    ("std_detect", "2024", "std_detect", "", ""),
+    ("wasip1", "2021", "vendor/wasip1-", "feature=\"rustc-dep-of-std\"", "wasm32-wasip1"),
+    ("dlmalloc", "2021", "vendor/dlmalloc-", "feature=\"rustc-dep-of-std\"", "wasm32-unknown-unknown"),
+    ("panic_abort", "2024", "panic_abort", "", ""),
     // Which of the two a program gets is told by its `-C panic`.
-    ("panic_unwind", "2024", "panic_unwind", ""),
-    ("std", "2024", "std", "backtrace_in_libstd feature=\"backtrace\""),
+    ("panic_unwind", "2024", "panic_unwind", "", ""),
+    ("std", "2024", "std", "backtrace_in_libstd feature=\"backtrace\"", ""),
 ];
 const CORE_CFGS: &str = "target_c_char=\"i8\" target_c_short=\"i16\" target_c_int=\"i32\" target_c_long=\"i64\" target_c_longlong=\"i64\" target_c_float=\"f32\" target_c_double=\"f64\" target_has_atomic target_has_atomic_load_store";
 
@@ -74,7 +78,7 @@ pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
     let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| Some(root(&lib, c.2)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
-    dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src"].map(|d| lib.join(d)));
+    dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src", "compiler-builtins/libm/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
     let mut b = vec![];
@@ -133,7 +137,8 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
     let (version, commit, _) = head();
     eprintln!("derust: making the images of core, alloc and std {version} for {}{} from `{}`: once for this compiler, some seconds. `--std real` is experimental.", target.name, if bare { " and `-O` (without checks for overflow)" } else { "" }, src.display());
     let (lib, file) = (src.join("library"), |n: &str| d.join(format!("lib{n}")));
-    for (i, &(name, edition, at, cfgs)) in CRATES.iter().enumerate() {
+    let l: Vec<_> = CRATES.iter().filter(|c| c.4.is_empty() || c.4 == target.name).collect();
+    for (i, &&(name, edition, at, cfgs, _)) in l.iter().enumerate() {
         let mut c = std::process::Command::new(exe);
         // As rustc has it; `panic=unwind` also for programs with `-C panic=abort`.
         c.args(["--library", "--crate-type", "lib", "--crate-name", name, "--edition", edition, "--target", target.name, "-C", "debug-assertions=off"]).arg("--rust-src").arg(src);
@@ -141,9 +146,11 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
         if bare { c.arg("--no-checks"); }
         c.arg("--remap-path-prefix").arg(format!("{}=/rustc/{commit}/library", lib.display()));
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.args(["--cfg", x]); }
+        // It then has `sin`, `pow` and so on, which our libc for WASI does not.
+        if name == "compiler_builtins" && target.name == "wasm32-wasip1" { c.args(["--cfg", "target_os=\"unknown\""]); }
         // With metadata of their own: a program may use another cfg_if or libc.
         match i { 0 => { c.arg("--no-core"); } 1 => { c.arg("--image").arg(file("core")); } _ => {
-            c.arg("--image").arg(file(CRATES[i - 1].0));
+            c.arg("--image").arg(file(l[i - 1].0));
             if name != "std" { c.args(["-C", "metadata=std"]); }
         } }
         let r = root(&lib, at).ok_or_else(|| format!("no `{at}` in `{}`", lib.display()))?;
@@ -152,7 +159,7 @@ fn make(exe: &Path, target: &'static Target, src: &Path, d: &Path, bare: bool) -
         if !o.status.success() { return Err(format!("the real {name} does not compile\n{}", String::from_utf8_lossy(&o.stderr).lines().take(8).collect::<Vec<_>>().join("\n"))); }
     }
     // That of std has the tables of all; of the others the code goes into the same file.
-    let l: Vec<String> = CRATES.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
+    let l: Vec<String> = l.iter().map(|c| file(if c.0 == "std" { LONE } else { c.0 }).to_string_lossy().into_owned()).collect();
     crate::image::bundle(&l, target, &file("std").to_string_lossy())?;
     for p in l { let _ = std::fs::remove_file(p); }
     Ok(())

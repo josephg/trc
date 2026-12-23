@@ -429,6 +429,8 @@ impl Fx<'_> {
             let e = self.reify(E::new(ty, V::Unit));
             self.push_arg(e);
             for a in args { let a = self.pre(*a); self.push_arg(a); }
+            // With WASI the arguments do not come this way.
+            if args.is_empty() { let z = self.imm(0); self.push_arg(E::new(t::ISIZE, S(z))); let z = self.imm(0); self.push_arg(E::new(g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR), S(z))); }
             let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
             let gv = self.fresh_on(g.fns[f].ret, 1);
             let e = self.call_end(di(l), base, ND, gv, NONE);

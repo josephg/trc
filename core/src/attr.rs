@@ -183,14 +183,19 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
         "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        // Of assembler, for stack probes. Nothing in Rust names these fns.
+        "naked" if lib => *r |= crate::collect::OFF,
         "naked" => {
             if g.tok(p - 1) & 63 != k::LP || g.tok(p - 2) != kw(s::UNSAFE) { fail(p, "unsafe attribute used without unsafe"); }
             naked(g, end, p);
         }
+        "compiler_builtins" if lib => {}
         "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
         "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
+        // There is one thread.
+        "thread_local" if lib && g.target.arch == crate::target::Arch::Wasm32 => {}
         _ if lib && n.starts_with("rustc_") => {}
         _ if KNOWN.contains(&n) || n.starts_with("rustc_") => refuse(g, end, p, format!("unsupported attribute `{n}`")),
         // Of a derive, or a macro.
@@ -574,7 +579,10 @@ impl G {
     pub fn roots(&self) -> Vec<u32> { let mut l = self.exported(); if *self.main != u32::MAX { l.push(*self.main); } l }
     pub fn exported(&self) -> Vec<u32> {
         if self.target.arch != crate::target::Arch::Wasm32 && !*self.has_static { return vec![]; }
-        let rt = |f: u32| f < self.base.fns && self.in_core(self.fns[f as usize].module) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
+        // Not what the crates of the library call each other by.
+        let std = self.names.get(0, crate::lex::s::STD).ty;
+        let std = if dk(std) == d::MOD { di(std) as u32 } else { 0 };
+        let rt = |f: u32| f < self.base.fns && (self.in_core(self.fns[f as usize].module) || self.crate_of(self.fns[f as usize].module) <= std) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
         self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
     }
     /// Fns and statics of other crates with a name for the linker.
@@ -611,8 +619,13 @@ impl G {
         let mut lits: std::collections::HashMap<u32, u32> = if known { ds[1..].iter().copied().collect() } else { Default::default() };
         if self.short != 0 { for x in l.iter() { if x.0 & OWN == 0 { let f = &self.fns[x.0 as usize]; if f.inl & crate::inline::OUT == 0 { self.fns.at(x.0 as usize).inl |= crate::inline::OUT; } } } }
         let mut names = std::collections::HashMap::new();
-        let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || crate::inside(), "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
-        for &(f, lit) in l.iter() {
+        // While the library is made, that is the one that most programs get. The later one of them is made on the other.
+        let first = crate::inside() && (self.target.arch != crate::target::Arch::Wasm32 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
+        let others: Vec<u32> = self.crates.iter().filter(|c| match c.name.as_str() { "panic_abort" => self.unwind || first, "panic_unwind" => !self.unwind, _ => false }).map(|c| c.root).collect();
+        // Its symbols are weak: any other of the same name counts.
+        let weak = self.crates.iter().find(|c| c.name == "compiler_builtins").map(|c| c.root);
+        for pass in [false, true] { if pass && weak.is_none() { break; } for &(f, lit) in l.iter() {
+            if weak.is_some() && pass != (f & OWN == 0 && f < self.base.fns && weak == Some(self.crate_of(self.fns[f as usize].module))) { continue; }
             if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } self.old.mask.fetch_or(crate::pre::GALLOC, Relaxed); continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
@@ -626,15 +639,16 @@ impl G {
             // The real std has two crates for that, with the same names.
             if f < self.base.fns && others.contains(&self.crate_of(x.module)) { continue; }
             let n = self.linked(x.name, lit);
+            if pass { names.entry(n).or_insert(f); continue; }
             if n == "main" || names.insert(n, f).is_some() { fail(x.sig, format!("symbol `{n}` is already defined")); }
-        }
+        } }
         // The crates of the library find each other's symbols only in a program.
         // But its last one has the code of those below, whose signatures are known by now.
         let (nf, nc) = if !crate::inside() { (self.fns.len(), self.consts.len()) } else if self.old.making { (self.base.fns as usize, self.base.consts as usize) } else { return true };
         if making { *self.old.found.lock().unwrap() = self.declared(&names, &lits); }
         for i in if known { &ds[1..] } else { &[] }.iter().map(|x| x.0 as usize).chain(if known { lib.0 as usize } else { 0 }..nf) {
             let x = &self.fns[i];
-            if x.body != 0 || x.tr != 0 || x.intr == intr::OTHER { continue; }
+            if x.body != 0 || x.tr != 0 || x.intr == intr::OTHER || x.gt & !GC != 0 { continue; }
             let import = *lits.get(&(i as u32)).unwrap_or(&x.import);
             let n = self.link_name(&Func { import, ..*x });
             // The real alloc declares these. They are calls of the global allocator, or of std's fns with the C ABI.
