@@ -185,7 +185,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
             // mov rdi, rsp; mov rsi, [rsp+136]; lea rdx, [rsp+144]; mov rbx, rsp; and rsp, -16
             w.extend([0x48, 0x89, 0xe7, 0x48, 0x8b, 0xb4, 0x24, 136, 0, 0, 0, 0x48, 0x8d, 0x94, 0x24, 144, 0, 0, 0, 0x48, 0x89, 0xe3, 0x48, 0x83, 0xe4, 0xf0]);
             let far = |w: &mut Vec<u8>, op: &[u8], to: usize| { w.extend(op); let d = to as i32 - (at + w.len() + 4) as i32; w.extend(d.to_le_bytes()); };
-            far(&mut w, &[0x48, 0x8d, 0x0d], table); far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks);
+            far(&mut w, &[0x48, 0x8d, 0x0d], table); if q.hook != NONE { far(&mut w, &[0x4c, 0x8d, 0x05], code(q.hook)); } else { far(&mut w, &[0x4c, 0x8b, 0x05], got + q.write * 8); } far(&mut w, &[0x4c, 0x8d, 0x0d], got + state + asks + 2 * (q.hook != NONE) as usize);
             far(&mut w, &[0xe8], code(q.report));
             // test eax, eax; jne: abort
             w.extend([0x85, 0xc0, 0x75, if asks == 0 { 11 } else { 16 }]);
