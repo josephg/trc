@@ -274,6 +274,11 @@ impl G {
     }
     /// Has fn `f` of a trait a slot?
     pub fn has_slot(&self, f: u32) -> bool { let x = &self.fns[f as usize]; x.has_self && x.np == x.nig && !self.wants_sized(x) }
+    /// Has fn `f` of trait `tr` a bound that is wrong for these arguments, so that nobody can call it?
+    fn no_slot(&self, f: u32, tr: u32, args: Ty) -> bool {
+        let x = &self.fns[f as usize];
+        self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| b.tr != tr && b.tr & BIND == 0 && { let a = self.subst(b.args, self.tuple_of(args)); !self.holds(b.tr, a, 0) })
+    }
     /// Is a fn of a trait only there for `Self: Sized`?
     fn wants_sized(&self, x: &Func) -> bool { x.sized || self.asks_size(t::PARAM0, self.bounds.slice(x.b0 as usize, x.nb as usize)) }
     /// What the vtable of trait `b` holds behind the first three words. That of the first supertrait is the beginning.
@@ -395,7 +400,7 @@ impl G {
         if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) } }), 0)); }
         for (i, s) in l.iter().enumerate() {
             let o = match *s {
-                Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }
+                Slot::Fn(f, args) => { let tr = self.fns[f as usize].tr - 1; let a = own(&Bound { tr, args }); let l = if self.traits[tr as usize].np == 1 { self.intern_tuple(&[a]) } else { a }; if self.no_slot(f, tr, l) { continue; } self.fn_obj(match self.resolve(f, l, depth + 1) { Ok(f) => self.plain_fn(f), Err(i) => RINST | i }) }
                 Slot::Up(b) => self.vtable_for(t, Some(b), depth + 1),
                 Slot::Call(tr, args) => self.fn_obj(self.shared(t, tr, args, depth + 1)),
             };
