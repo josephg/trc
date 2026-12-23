@@ -312,6 +312,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         if l.k == Lk::Addr { self.addi(r, l.r as u32, l.off as i64); }
         let s = self.slot();
         self.mem(true, KPTR, r, Self::SP, s);
+        // The instruction being made may have asked for this register and the offset already.
+        if l.k == Lk::Addr && l.off != 0 { self.addi(r, l.r as u32, -(l.off as i64)); }
         self.stats.spills += 1;
         self.loc[t as usize] = Loc { k: Lk::Slot, own: false, r: 0, off: s };
         self.owner[r as usize] = id;
@@ -593,10 +595,15 @@ impl<I> Cg<I> where Cg<I>: Emit {
     pub fn drop1(&mut self, b: &Ir, r: Ref) { if rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && self.uses[ri(r)] > 0 { self.done(ri(r)); } }
     #[inline]
     pub fn clob(&mut self, i: usize, h: u32) { if self.lazy >> h & 1 != 0 { self.unlazy(i, h); } }
-    /// Local register `h` is about to change: compute addresses that still refer to it.
+    /// Local register `h` is about to change: compute addresses that still refer to it. Into the frame, since a register that is free may
+    /// hold an operand that the instruction being made has yet to read.
     #[cold]
     pub fn unlazy(&mut self, upto: usize, h: u32) {
-        for t in 0..upto { let l = self.loc[t]; if l.k == Lk::Addr && !l.own && l.r as u32 == h && self.live_lazy.contains(&(t as u32)) { let r = self.alloc(t as u32); self.addi(r, h, l.off as i64); self.loc[t] = Loc { k: Lk::Reg, own: true, r: r as u8, off: 0 }; } }
+        for t in 0..upto { let l = self.loc[t]; if l.k == Lk::Addr && !l.own && l.r as u32 == h && self.live_lazy.contains(&(t as u32)) {
+            let s = self.slot();
+            self.addi(h, h, l.off as i64); self.mem(true, KPTR, h, Self::SP, s); self.addi(h, h, -(l.off as i64));
+            self.loc[t] = Loc { k: Lk::Slot, own: false, r: 0, off: s };
+        } }
         self.live_lazy.clear();
         self.lazy &= !(1 << h);
     }
