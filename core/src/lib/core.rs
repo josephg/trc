@@ -1,6 +1,7 @@
 // Our own small core: a stand-in for Rust's until that can be compiled (docs/design/core.md). Names, signatures and `lang` names are those of the
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
 pub mod ops {
+    pub use crate::range_::*;
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
         #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
         #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
@@ -39,12 +40,6 @@ pub mod ops {
 
     #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; fn index(&self, index: Idx) -> &Self::Output; }
     #[lang = "index_mut"] pub const trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
-    // The compiler knows `a[i]` and `a[i..j]`. These are for ranges that are values.
-    macro_rules! index { ($($t:ty, $r:ident => $i:expr;)*) => { $(
-        impl<T> Index<$t> for [T] { type Output = [T]; #[inline] fn index(&self, $r: $t) -> &[T] { &self[$i] } }
-        impl<T> IndexMut<$t> for [T] { #[inline] fn index_mut(&mut self, $r: $t) -> &mut [T] { &mut self[$i] } }
-    )* } }
-    index! { Range<usize>, r => r.start..r.end; RangeTo<usize>, r => ..r.end; RangeFrom<usize>, r => r.start..; RangeInclusive<usize>, r => r.start + r.exhausted as usize..=r.end; RangeToInclusive<usize>, r => ..=r.end; RangeFull, _r => ..; }
     #[lang = "coerce_unsized"] pub trait CoerceUnsized<T: ?Sized> {}
     #[lang = "dispatch_from_dyn"] pub trait DispatchFromDyn<T> {}
     impl<'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a mut U> for &'a mut T {} impl<'a, 'b: 'a, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<&'a U> for &'b mut T {}
@@ -71,21 +66,21 @@ pub mod ops {
         pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x < self.end }
         pub fn is_empty(&self) -> bool { !(self.start < self.end) }
     }
-    impl<Idx> RangeInclusive<Idx> { pub fn new(start: Idx, end: Idx) -> Self { RangeInclusive { start, end, exhausted: false } } pub fn start(&self) -> &Idx { &self.start } pub fn end(&self) -> &Idx { &self.end } }
+    impl<Idx> RangeInclusive<Idx> { pub const fn new(start: Idx, end: Idx) -> Self { RangeInclusive { start, end, exhausted: false } } pub const fn start(&self) -> &Idx { &self.start } pub const fn end(&self) -> &Idx { &self.end } }
     impl<Idx: PartialOrd> RangeInclusive<Idx> { pub fn contains(&self, x: &Idx) -> bool { self.start <= *x && *x <= self.end } }
 }
 pub mod cmp {
     use self::Ordering::*;
     #[lang = "partial_eq"] pub const trait PartialEq<Rhs: ?Sized = Self> { fn eq(&self, other: &Rhs) -> bool; #[inline] fn ne(&self, other: &Rhs) -> bool { !self.eq(other) } }
     #[lang = "eq"] pub const trait Eq: PartialEq {}
-    #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+    #[lang = "Ordering"] #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i8)] pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
     impl Ordering {
-        #[inline] pub fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
-        #[inline] pub fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
+        #[inline] pub const fn reverse(self) -> Ordering { match self { Less => Greater, Equal => Equal, Greater => Less } }
+        #[inline] pub const fn then(self, o: Ordering) -> Ordering { match self { Equal => o, _ => self } }
         #[inline] pub fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering { match self { Equal => f(), _ => self } }
-        #[inline] pub fn is_eq(self) -> bool { self as i8 == 0 } #[inline] pub fn is_ne(self) -> bool { self as i8 != 0 }
-        #[inline] pub fn is_lt(self) -> bool { (self as i8) < 0 } #[inline] pub fn is_gt(self) -> bool { self as i8 > 0 }
-        #[inline] pub fn is_le(self) -> bool { self as i8 <= 0 } #[inline] pub fn is_ge(self) -> bool { self as i8 >= 0 }
+        #[inline] pub const fn is_eq(self) -> bool { self as i8 == 0 } #[inline] pub const fn is_ne(self) -> bool { self as i8 != 0 }
+        #[inline] pub const fn is_lt(self) -> bool { (self as i8) < 0 } #[inline] pub const fn is_gt(self) -> bool { self as i8 > 0 }
+        #[inline] pub const fn is_le(self) -> bool { self as i8 <= 0 } #[inline] pub const fn is_ge(self) -> bool { self as i8 >= 0 }
     }
     use super::ops::FnPtr;
     impl<F: FnPtr> PartialEq for F { #[inline] fn eq(&self, other: &F) -> bool { self.addr() == other.addr() } }
@@ -101,8 +96,9 @@ pub mod cmp {
     }
     #[lang = "Ord"] pub const trait Ord: Eq + PartialOrd {
         fn cmp(&self, other: &Self) -> Ordering;
-        #[inline] fn max(self, other: Self) -> Self where Self: Sized { match self.cmp(&other) { Greater => self, _ => other } }
-        #[inline] fn min(self, other: Self) -> Self where Self: Sized { match self.cmp(&other) { Greater => other, _ => self } }
+        #[inline] fn max(self, other: Self) -> Self where Self: Sized { if other < self { self } else { other } }
+        #[inline] fn min(self, other: Self) -> Self where Self: Sized { if other < self { other } else { self } }
+        #[inline] fn clamp(self, min: Self, max: Self) -> Self where Self: Sized { assert!(min <= max); if self < min { min } else if self > max { max } else { self } }
     }
     #[inline] pub fn max<T: Ord>(a: T, b: T) -> T { a.max(b) }
     #[inline] pub fn min<T: Ord>(a: T, b: T) -> T { a.min(b) }
@@ -171,7 +167,6 @@ pub mod convert {
     impl<T> AsMut<[T]> for [T] { #[inline(always)] fn as_mut(&mut self) -> &mut [T] { self } }
     impl AsRef<str> for str { #[inline(always)] fn as_ref(&self) -> &str { self } }
     impl AsMut<str> for str { #[inline(always)] fn as_mut(&mut self) -> &mut str { self } }
-    impl AsRef<[u8]> for str { #[inline] fn as_ref(&self) -> &[u8] { self.as_bytes() } }
     impl<T, const N: usize> AsRef<[T]> for [T; N] { #[inline] fn as_ref(&self) -> &[T] { self } }
     impl<T, const N: usize> AsMut<[T]> for [T; N] { #[inline] fn as_mut(&mut self) -> &mut [T] { self } }
     impl<T> From<T> for T { #[inline] fn from(t: T) -> T { t } }
@@ -188,7 +183,7 @@ pub mod convert {
     impl super::hash::Hash for Infallible { fn hash<H: super::hash::Hasher>(&self, _: &mut H) { match *self {} } }
     #[inline] pub const fn identity<T>(x: T) -> T { x }
     macro_rules! widen { ($($a:ty => $($b:ty)*;)*) => { $($( impl From<$a> for $b { #[inline] fn from(x: $a) -> $b { x as $b } } )*)* } }
-    widen! { bool => u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize; u8 => char u16 u32 u64 u128 usize i16 i32 i64 i128 isize f32 f64; u16 => u32 u64 u128 usize i32 i64 i128 f32 f64; u32 => u64 u128 i64 i128 f64; u64 => u128 i128; i8 => i16 i32 i64 i128 isize f32 f64; i16 => i32 i64 i128 isize f32 f64; i32 => i64 i128 f64; i64 => i128; char => u32 u64 u128; f32 => f64; }
+    widen! { bool => u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize; u8 => u16 u32 u64 u128 usize i16 i32 i64 i128 isize f32 f64; u16 => u32 u64 u128 usize i32 i64 i128 f32 f64; u32 => u64 u128 i64 i128 f64; u64 => u128 i128; i8 => i16 i32 i64 i128 isize f32 f64; i16 => i32 i64 i128 isize f32 f64; i32 => i64 i128 f64; i64 => i128; f32 => f64; }
     macro_rules! bools { ($($t:ty)*) => { $( impl From<bool> for $t { #[inline] fn from(x: bool) -> $t { x as u8 as $t } } )* } }
     bools! { f32 f64 }
 }
@@ -207,14 +202,6 @@ pub mod default {
     impl Default for bool { #[inline] fn default() -> bool { false } }
     impl Default for char { #[inline] fn default() -> char { '\0' } }
     impl Default for () { #[inline] fn default() {} }
-    impl Default for &str { #[inline] fn default() -> Self { "" } }
-}
-pub mod char {
-    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct CharTryFromError(());
-    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromCharError(());
-    impl TryFrom<u32> for char { type Error = CharTryFromError; #[inline] fn try_from(i: u32) -> Result<char, CharTryFromError> { if (i ^ 0xD800).wrapping_sub(0x800) >= 0x110000 - 0x800 { Err(CharTryFromError(())) } else { Ok(unsafe { super::mem::transmute(i) }) } } }
-    macro_rules! narrow { ($($t:ident)*) => { $( impl TryFrom<char> for $t { type Error = TryFromCharError; #[inline] fn try_from(c: char) -> Result<$t, TryFromCharError> { match $t::try_from(c as u32) { Ok(x) => Ok(x), Err(_) => Err(TryFromCharError(())) } } } )* } }
-    narrow! { u8 u16 }
 }
 pub mod hash {
     use super::{mem, slice};
@@ -332,6 +319,13 @@ pub mod intrinsics {
     #[inline] pub const unsafe fn unchecked_mul<T: Bits>(x: T, y: T) -> T { x.wmul(y) }
     #[inline] pub const unsafe fn unchecked_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
     #[inline] pub const unsafe fn unchecked_rem<T: Bits>(x: T, y: T) -> T { x.rem(y) }
+    #[inline] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { super::mem::transmute_copy(&super::mem::MaybeUninit::new(src)) }
+    #[inline] pub const unsafe fn unreachable() -> ! { super::hint::unreachable_unchecked() }
+    #[inline] pub const fn overflow_checks() -> bool { true }
+    use crate::intrinsics_::{CarryingMulAdd, FunnelShift};
+    #[inline] pub const fn carrying_mul_add<T: CarryingMulAdd<Unsigned = U>, U>(a: T, b: T, c: T, carry: T) -> (U, T) { a.carrying_mul_add(b, c, carry) }
+    #[inline] pub const unsafe fn unchecked_funnel_shl<T: FunnelShift>(a: T, b: T, shift: u32) -> T { a.unchecked_funnel_shl(b, shift) }
+    #[inline] pub const unsafe fn unchecked_funnel_shr<T: FunnelShift>(a: T, b: T, shift: u32) -> T { a.unchecked_funnel_shr(b, shift) }
     #[inline] pub const unsafe fn exact_div<T: Bits>(x: T, y: T) -> T { x.div(y) }
     #[inline] pub const unsafe fn disjoint_bitor<T: Bits>(x: T, y: T) -> T { x.or(y) }
     #[inline] pub const unsafe fn unchecked_shl<T: Bits, U: Bits>(x: T, y: U) -> T { x.shl(y.u32()) }
@@ -459,6 +453,10 @@ pub mod marker {
     /// In rustc a derive macro; the trait it is for is `ConstParamTy_`. What it asks of a type is not checked.
     pub trait ConstParamTy {}
     pub trait ConstParamTy_: Eq {}
+    /// Of types with a `PartialEq` by hand whose constants may be patterns all the same: they are compared by their fields.
+    #[lang = "structural_peq"] pub(crate) trait StructuralPartialEq {}
+    macro_rules! by_fields { ($($t:ty)*) => { $(impl StructuralPartialEq for $t {})* } }
+    by_fields! { u8 u16 u32 u64 usize i8 i16 i32 i64 isize }
     #[lang = "sized"] pub trait Sized {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "unsize"] pub trait Unsize<T: ?Sized> {}
@@ -488,9 +486,12 @@ pub mod hint {
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
     #[inline] pub const unsafe fn assert_unchecked(cond: bool) { if !cond { panic!("unreachable code was reached") } }
     #[inline] pub fn spin_loop() {}
+    #[inline] pub const fn cold_path() {}
+    #[inline] pub fn select_unpredictable<T>(condition: bool, true_val: T, false_val: T) -> T { if condition { true_val } else { false_val } }
     #[inline] pub const fn must_use<T>(value: T) -> T { value }
 }
 pub mod mem {
+    pub use crate::mem_::SizedTypeProperties;
     use super::intrinsics;
     pub use super::__offset_of as offset_of;
     #[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
@@ -558,8 +559,8 @@ pub mod ptr {
     #[inline] pub const fn dangling_mut<T>() -> *mut T { super::mem::align_of::<T>() as *mut T }
     #[inline] pub const fn without_provenance<T>(addr: usize) -> *const T { addr as *const T }
     #[inline] pub const fn without_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
-    #[inline] pub fn with_exposed_provenance<T>(addr: usize) -> *const T { addr as *const T }
-    #[inline] pub fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
+    #[inline] pub const fn with_exposed_provenance<T>(addr: usize) -> *const T { addr as *const T }
+    #[inline] pub const fn with_exposed_provenance_mut<T>(addr: usize) -> *mut T { addr as *mut T }
     #[inline] pub const fn from_ref<T: ?Sized>(r: &T) -> *const T { r }
     #[inline] pub const fn from_mut<T: ?Sized>(r: &mut T) -> *mut T { r }
     #[rustc_intrinsic] pub const fn slice_from_raw_parts<T>(data: *const T, len: usize) -> *const [T] { slice_from_raw_parts(data, len) }
@@ -609,11 +610,28 @@ pub mod ptr {
         #[inline] pub fn align_offset(self, align: usize) -> usize { let (a, s) = (self as usize, super::mem::size_of::<T>()); let mut n = 0; while n < align { if a.wrapping_add(n.wrapping_mul(s)) % align == 0 { return n; } n += 1; } usize::MAX }
         $($m)*
     } }; (@ c $U:ty) => { *const $U }; (@ m $U:ty) => { *mut $U } }
-    pointer! { *const T, c, [#[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T }] }
+    pointer! { *const T, c, [#[inline] pub const fn cast_mut(self) -> *mut T { self as *mut T }]
+        #[inline] pub(crate) const fn cast_slice(self, len: usize) -> *const [T] { slice_from_raw_parts(self, len) }
+        #[inline] pub const fn cast_array<const N: usize>(self) -> *const [T; N] { self as *const [T; N] } }
+    impl<T> *const [T] {
+        #[inline] pub const fn len(self) -> usize { unsafe { (*self).len() } }
+        #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 }
+        #[inline] pub(crate) const fn as_ptr(self) -> *const T { self as *const T }
+    }
+    impl<T> *mut [T] {
+        #[inline] pub const fn len(self) -> usize { unsafe { (*self).len() } }
+        #[inline] pub const fn is_empty(self) -> bool { self.len() == 0 }
+        #[inline] pub(crate) const fn as_mut_ptr(self) -> *mut T { self as *mut T }
+        #[inline] pub(crate) unsafe fn split_at_mut_unchecked(self, mid: usize) -> (*mut [T], *mut [T]) { let p = self as *mut T; (slice_from_raw_parts_mut(p, mid), slice_from_raw_parts_mut(p.add(mid), self.len() - mid)) }
+        #[inline] pub(crate) unsafe fn split_at_mut(self, mid: usize) -> (*mut [T], *mut [T]) { assert!(mid <= self.len()); self.split_at_mut_unchecked(mid) }
+        #[inline] pub(crate) unsafe fn get_unchecked_mut<I: super::slice::SliceIndex<[T]>>(self, index: I) -> *mut I::Output { index.get_unchecked_mut(self) }
+    }
     pointer! { *mut T, m, [
         #[inline] pub const fn cast_const(self) -> *const T { self as *const T }
         #[inline] pub const unsafe fn as_mut<'a>(self) -> Option<&'a mut T> { if self.is_null() { None } else { Some(&mut *self) } }
         #[inline] pub unsafe fn drop_in_place(self) { drop_in_place(self) }]
+        #[inline] pub(crate) const fn cast_slice(self, len: usize) -> *mut [T] { slice_from_raw_parts_mut(self, len) }
+        #[inline] pub const fn cast_array<const N: usize>(self) -> *mut [T; N] { self as *mut [T; N] }
         #[inline] pub const unsafe fn write_unaligned(self, val: T) { self.write(val) }
         #[inline] pub unsafe fn write_volatile(self, val: T) { self.write(val) }
         #[inline] pub const unsafe fn write_bytes(self, val: u8, count: usize) { write_bytes(self, val, count) }
@@ -622,6 +640,7 @@ pub mod ptr {
         #[inline] pub const unsafe fn replace(self, src: T) -> T { replace(self, src) }
         #[inline] pub const unsafe fn swap(self, with: *mut T) { swap(self, with) }
     }
+    impl<T> Default for *const T { #[inline] fn default() -> Self { null() } } impl<T> Default for *mut T { #[inline] fn default() -> Self { null_mut() } }
     macro_rules! raw { ($($P:ty;)*) => { $(
         impl<T: ?Sized> PartialEq for $P { #[inline] fn eq(&self, o: &$P) -> bool { *self == *o } } impl<T: ?Sized> Eq for $P {}
         impl<T> PartialOrd for $P { #[inline] fn partial_cmp(&self, o: &$P) -> Option<Ordering> { Some(self.cmp(o)) } }
@@ -639,6 +658,7 @@ pub mod ptr {
     impl<T> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
     impl<T> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> {}
+    impl<T> NonNull<[T]> { #[inline] pub const fn len(self) -> usize { self.as_ptr().len() } #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { self.cast() } #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.as_ptr() as *mut T } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
@@ -777,9 +797,10 @@ pub mod option {
         #[inline] pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => false, Some(x) => f(x) } }
         #[inline] pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { None => true, Some(x) => f(x) } }
         #[inline] pub const fn as_ref(&self) -> Option<&T> { match *self { Some(ref x) => Some(x), None => None } }
-        #[inline] pub fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
-        #[inline] pub fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
-        #[inline] pub fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
+        #[inline] pub const fn as_mut(&mut self) -> Option<&mut T> { match *self { Some(ref mut x) => Some(x), None => None } }
+        #[inline] pub const fn expect(self, msg: &str) -> T { match self { Some(x) => x, None => panic!("{}", msg) } }
+        #[inline] pub const unsafe fn unwrap_unchecked(self) -> T { match self { Some(x) => x, None => super::hint::unreachable_unchecked() } }
+        #[inline] pub const fn unwrap(self) -> T { match self { Some(x) => x, None => panic!("called `Option::unwrap()` on a `None` value") } }
         #[inline] pub fn unwrap_or(self, default: T) -> T { match self { Some(x) => x, None => default } }
         #[inline] pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(x) => x, None => f() } }
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Some(x) => x, None => T::default() } }
@@ -793,13 +814,13 @@ pub mod option {
         #[inline] pub fn filter<P: FnOnce(&T) -> bool>(self, p: P) -> Self { if let Some(x) = self { if p(&x) { return Some(x); } } None }
         #[inline] pub fn or(self, b: Option<T>) -> Option<T> { match self { None => b, x => x } }
         #[inline] pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> { match self { None => f(), x => x } }
-        #[inline] pub fn take(&mut self) -> Option<T> { super::mem::replace(self, None) }
-        #[inline] pub fn replace(&mut self, value: T) -> Option<T> { super::mem::replace(self, Some(value)) }
+        #[inline] pub const fn take(&mut self) -> Option<T> { super::mem::replace(self, None) }
+        #[inline] pub const fn replace(&mut self, value: T) -> Option<T> { super::mem::replace(self, Some(value)) }
         #[inline] pub fn insert(&mut self, value: T) -> &mut T { *self = Some(value); match *self { Some(ref mut x) => x, None => panic!() } }
         #[inline] pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T { if self.is_none() { *self = Some(f()); } match *self { Some(ref mut x) => x, None => panic!() } }
         #[inline] pub fn iter(&self) -> Item<&T> { Item(self.as_ref()) }
     }
-    impl<T: Copy> Option<&T> { #[inline] pub fn copied(self) -> Option<T> { match self { Some(x) => Some(*x), None => None } } }
+    impl<T: Copy> Option<&T> { #[inline] pub const fn copied(self) -> Option<T> { match self { Some(x) => Some(*x), None => None } } }
     impl<T: Clone> Option<&T> { #[inline] pub fn cloned(self) -> Option<T> { match self { Some(x) => Some(x.clone()), None => None } } }
     impl<T> Default for Option<T> { #[inline] fn default() -> Option<T> { None } }
     impl<T> From<T> for Option<T> { #[inline] fn from(x: T) -> Option<T> { Some(x) } }
@@ -817,7 +838,7 @@ pub mod result {
         #[inline] pub fn ok(self) -> Option<T> { match self { Ok(x) => Some(x), Err(_) => None } }
         #[inline] pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(x) => Some(x) } }
         #[inline] pub const fn as_ref(&self) -> Result<&T, &E> { match *self { Ok(ref x) => Ok(x), Err(ref x) => Err(x) } }
-        #[inline] pub fn as_mut(&mut self) -> Result<&mut T, &mut E> { match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x) } }
+        #[inline] pub const fn as_mut(&mut self) -> Result<&mut T, &mut E> { match *self { Ok(ref mut x) => Ok(x), Err(ref mut x) => Err(x) } }
         #[inline] pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
         #[inline] pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Ok(x) => f(x), Err(_) => default } }
         #[inline] pub fn map_err<G, O: FnOnce(E) -> G>(self, f: O) -> Result<T, G> { match self { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
@@ -828,22 +849,21 @@ pub mod result {
         #[inline] pub fn unwrap_or_default(self) -> T where T: Default { match self { Ok(x) => x, Err(_) => T::default() } }
         #[inline] pub fn unwrap(self) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
         #[inline] pub fn expect(self, msg: &str) -> T where E: Debug { match self { Ok(x) => x, Err(_) => panic!("{}", msg) } }
+        #[inline] pub unsafe fn unwrap_unchecked(self) -> T { match self { Ok(x) => x, Err(_) => super::hint::unreachable_unchecked() } }
         #[inline] pub fn unwrap_err(self) -> E where T: Debug { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
     }
 }
-pub mod slice {
+mod slice_ {
     impl<T> [T] {
         #[inline] pub const fn is_empty(&self) -> bool { self.len() == 0 }
         #[inline] pub const fn as_ptr(&self) -> *const T { self as *const [T] as *const T }
         #[inline] pub const fn as_mut_ptr(&mut self) -> *mut T { self as *mut [T] as *mut T }
         #[inline] pub fn iter(&self) -> Iter<'_, T> { Iter { p: if self.len() == 0 { 0 as *const T } else { &self[0] as *const T }, n: self.len() } }
         #[inline] pub fn iter_mut(&mut self) -> IterMut<'_, T> { let n = self.len(); IterMut { p: if n == 0 { 0 as *mut T } else { &mut self[0] as *mut T }, n } }
-        #[inline] pub fn first(&self) -> Option<&T> { if self.len() == 0 { None } else { Some(&self[0]) } }
-        #[inline] pub fn last(&self) -> Option<&T> { let n = self.len(); if n == 0 { None } else { Some(&self[n - 1]) } }
-        #[inline] pub fn get(&self, i: usize) -> Option<&T> { if i < self.len() { Some(&self[i]) } else { None } }
-        #[inline] pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { if i < self.len() { Some(&mut self[i]) } else { None } }
-        pub fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
-        pub fn reverse(&mut self) { let n = self.len(); let mut i = 0; while i < n / 2 { self.swap(i, n - 1 - i); i += 1; } }
+        #[inline] pub const fn first(&self) -> Option<&T> { if self.len() == 0 { None } else { Some(&self[0]) } }
+        #[inline] pub const fn last(&self) -> Option<&T> { let n = self.len(); if n == 0 { None } else { Some(&self[n - 1]) } }
+        pub const fn swap(&mut self, a: usize, b: usize) { unsafe { let p = &mut self[a] as *mut T; let q = &mut self[b] as *mut T; let x = p.read(); p.write(q.read()); q.write(x); } }
+        pub const fn reverse(&mut self) { let n = self.len(); let mut i = 0; while i < n / 2 { self.swap(i, n - 1 - i); i += 1; } }
         pub fn contains(&self, x: &T) -> bool where T: PartialEq { for i in 0..self.len() { if self[i] == *x { return true; } } false }
         pub fn fill(&mut self, v: T) where T: Clone { for i in 0..self.len() { self[i] = v.clone(); } }
     }
@@ -851,8 +871,17 @@ pub mod slice {
     #[inline] pub const unsafe fn from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T] { &mut *super::ptr::slice_from_raw_parts_mut(data, len) }
     #[inline] pub const fn from_ref<T>(s: &T) -> &[T] { unsafe { from_raw_parts(s, 1) } }
     #[inline] pub const fn from_mut<T>(s: &mut T) -> &mut [T] { unsafe { from_raw_parts_mut(s, 1) } }
+    // The intrinsic of the real core.
+    pub(crate) trait Pick { type Out; unsafe fn pick(self, i: usize) -> Self::Out; }
+    impl<'a, T> Pick for &'a [T] { type Out = &'a T; #[inline] unsafe fn pick(self, i: usize) -> &'a T { &*self.as_ptr().add(i) } }
+    impl<'a, T> Pick for &'a mut [T] { type Out = &'a mut T; #[inline] unsafe fn pick(self, i: usize) -> &'a mut T { &mut *self.as_mut_ptr().add(i) } }
+    impl<T> Pick for *const [T] { type Out = *const T; #[inline] unsafe fn pick(self, i: usize) -> *const T { (self as *const T).add(i) } }
+    impl<T> Pick for *mut [T] { type Out = *mut T; #[inline] unsafe fn pick(self, i: usize) -> *mut T { (self as *mut T).add(i) } }
+    #[inline] pub(crate) unsafe fn slice_get_unchecked<P: Pick>(p: P, i: usize) -> P::Out { p.pick(i) }
     pub struct Iter<'a, T> { p: *const T, n: usize }
     pub struct IterMut<'a, T> { p: *mut T, n: usize }
+    impl<'a, T> Iter<'a, T> { pub const fn as_slice(&self) -> &'a [T] { if self.n == 0 { &[] } else { unsafe { from_raw_parts(self.p, self.n) } } } }
+    impl<'a, T> IterMut<'a, T> { pub fn into_slice(self) -> &'a mut [T] { if self.n == 0 { &mut [] } else { unsafe { from_raw_parts_mut(self.p, self.n) } } } }
     impl<'a, T> Clone for Iter<'a, T> { #[inline] fn clone(&self) -> Self { Iter { p: self.p, n: self.n } } }
     impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T;
         #[inline] fn next(&mut self) -> Option<&'a T> { if self.n == 0 { None } else { unsafe { let p = self.p; self.p = p.add(1); self.n -= 1; Some(&*p) } } }
@@ -867,6 +896,8 @@ pub mod slice {
     impl<'a, T> IntoIterator for &'a mut [T] { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; #[inline] fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() } }
 }
 pub mod iter {
+    /// Those that go on giving `None`.
+    pub trait FusedIterator: Iterator {}
     #[lang = "iterator"] pub const trait Iterator {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
@@ -877,10 +908,10 @@ pub mod iter {
         #[inline] fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F> where Self: Sized { Map { iter: self, f } }
         #[inline] fn filter<P: FnMut(&Self::Item) -> bool>(self, predicate: P) -> Filter<Self, P> where Self: Sized { Filter { iter: self, predicate } }
         #[inline] fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> FilterMap<Self, F> where Self: Sized { FilterMap { iter: self, f } }
-        #[inline] fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> FlatMap<Self, U, F> where Self: Sized { FlatMap { iter: self, f, front: None } }
+        #[inline] fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> FlatMap<Self, U, F> where Self: Sized { FlatMap { iter: self, f, front: None, back: None } }
         #[inline] fn enumerate(self) -> Enumerate<Self> where Self: Sized { Enumerate { iter: self, count: 0 } }
         #[inline] fn zip<U: IntoIterator>(self, other: U) -> Zip<Self, U::IntoIter> where Self: Sized { Zip { a: self, b: other.into_iter() } }
-        #[inline] fn chain<U: IntoIterator<Item = Self::Item>>(self, other: U) -> Chain<Self, U::IntoIter> where Self: Sized { Chain { a: Some(self), b: other.into_iter() } }
+        #[inline] fn chain<U: IntoIterator<Item = Self::Item>>(self, other: U) -> Chain<Self, U::IntoIter> where Self: Sized { Chain { a: Some(self), b: Some(other.into_iter()) } }
         #[inline] fn rev(self) -> Rev<Self> where Self: Sized + DoubleEndedIterator { Rev { iter: self } }
         #[inline] fn take(self, n: usize) -> Take<Self> where Self: Sized { Take { iter: self, n } }
         #[inline] fn skip(self, n: usize) -> Skip<Self> where Self: Sized { Skip { iter: self, n } }
@@ -893,6 +924,10 @@ pub mod iter {
         #[inline] fn all<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool where Self: Sized { let mut f = f; while let Some(x) = self.next() { if !f(x) { return false; } } true }
         #[inline] fn any<F: FnMut(Self::Item) -> bool>(&mut self, f: F) -> bool where Self: Sized { let mut f = f; while let Some(x) = self.next() { if f(x) { return true; } } false }
         #[inline] fn find<P: FnMut(&Self::Item) -> bool>(&mut self, p: P) -> Option<Self::Item> where Self: Sized { let mut p = p; while let Some(x) = self.next() { if p(&x) { return Some(x); } } None }
+        fn is_sorted(self) -> bool where Self: Sized, Self::Item: PartialOrd { self.is_sorted_by(|a, b| a <= b) }
+        fn is_sorted_by<F: FnMut(&Self::Item, &Self::Item) -> bool>(self, compare: F) -> bool where Self: Sized { let mut compare = compare; let mut it = self; let mut last = match it.next() { Some(x) => x, None => return true }; while let Some(x) = it.next() { if !compare(&last, &x) { return false; } last = x; } true }
+        #[inline] fn is_sorted_by_key<F: FnMut(Self::Item) -> K, K: PartialOrd>(self, f: F) -> bool where Self: Sized { self.map(f).is_sorted() }
+        #[inline] fn rposition<P: FnMut(Self::Item) -> bool>(&mut self, predicate: P) -> Option<usize> where Self: Sized + ExactSizeIterator + DoubleEndedIterator { let mut p = predicate; let mut i = self.len(); while let Some(x) = self.next_back() { i -= 1; if p(x) { return Some(i); } } None }
         #[inline] fn position<P: FnMut(Self::Item) -> bool>(&mut self, p: P) -> Option<usize> where Self: Sized { let mut p = p; let mut i = 0; while let Some(x) = self.next() { if p(x) { return Some(i); } i += 1; } None }
         fn max(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.max(x); } Some(r) }
         fn min(self) -> Option<Self::Item> where Self: Sized, Self::Item: Ord { let mut it = self; let mut r = match it.next() { Some(x) => x, None => return None }; while let Some(x) = it.next() { r = r.min(x); } Some(r) }
@@ -902,8 +937,13 @@ pub mod iter {
     #[lang = "into_iterator"] pub const trait IntoIterator { type Item; type IntoIter: Iterator<Item = Self::Item>; #[lang = "into_iter"] fn into_iter(self) -> Self::IntoIter; }
     impl<I: Iterator> IntoIterator for I { type Item = I::Item; type IntoIter = I; #[inline] fn into_iter(self) -> I { self } }
     impl<I: Iterator + ?Sized> Iterator for &mut I { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { (**self).next() } }
-    pub const trait DoubleEndedIterator: Iterator { fn next_back(&mut self) -> Option<Self::Item>; }
-    pub trait ExactSizeIterator: Iterator { fn len(&self) -> usize; }
+    pub const trait DoubleEndedIterator: Iterator {
+        fn next_back(&mut self) -> Option<Self::Item>;
+        fn nth_back(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next_back().is_none() { return None; } i += 1; } self.next_back() }
+        #[inline] fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B where Self: Sized { let mut f = f; let mut it = self; let mut acc = init; while let Some(x) = it.next_back() { acc = f(acc, x); } acc }
+        #[inline] fn rfind<P: FnMut(&Self::Item) -> bool>(&mut self, predicate: P) -> Option<Self::Item> where Self: Sized { let mut p = predicate; while let Some(x) = self.next_back() { if p(&x) { return Some(x); } } None }
+    }
+    pub trait ExactSizeIterator: Iterator { #[inline] fn len(&self) -> usize { self.size_hint().0 } }
     pub trait FromIterator<A> { fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self; }
     /// Hands on what is in `Ok` or `Some`; at the first that is not, it stops and keeps that.
     struct Shunt<'a, I, R> { iter: I, residual: &'a mut Option<R> }
@@ -911,9 +951,16 @@ pub mod iter {
     impl<'a, T, I: Iterator<Item = Option<T>>> Iterator for Shunt<'a, I, Option<T>> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.iter.next() { Some(Some(x)) => Some(x), Some(None) => { *self.residual = Some(None); None } None => None } } }
     impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E> { fn from_iter<I: IntoIterator<Item = Result<A, E>>>(iter: I) -> Result<V, E> { let mut r: Option<Result<A, E>> = None; let v = V::from_iter(Shunt { iter: iter.into_iter(), residual: &mut r }); match r { Some(Err(e)) => Err(e), _ => Ok(v) } } }
     impl<A, V: FromIterator<A>> FromIterator<Option<A>> for Option<V> { fn from_iter<I: IntoIterator<Item = Option<A>>>(iter: I) -> Option<V> { let mut r: Option<Option<A>> = None; let v = V::from_iter(Shunt { iter: iter.into_iter(), residual: &mut r }); match r { Some(_) => None, None => Some(v) } } }
-    pub struct FlatMap<I, U: IntoIterator, F> { iter: I, f: F, front: Option<U::IntoIter> }
-    impl<I: Clone, U: IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { iter: self.iter.clone(), f: self.f.clone(), front: self.front.clone() } } }
-    impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, U, F> { type Item = U::Item; #[inline] fn next(&mut self) -> Option<U::Item> { loop { if let Some(ref mut a) = self.front { if let Some(x) = a.next() { return Some(x); } } match self.iter.next() { Some(x) => self.front = Some((self.f)(x).into_iter()), None => return None } } } }
+    pub struct FlatMap<I, U: IntoIterator, F> { iter: I, f: F, front: Option<U::IntoIter>, back: Option<U::IntoIter> }
+    impl<I: Clone, U: IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { iter: self.iter.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
+    impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, U, F> { type Item = U::Item;
+        #[inline] fn next(&mut self) -> Option<U::Item> { loop { if let Some(ref mut a) = self.front { if let Some(x) = a.next() { return Some(x); } } match self.iter.next() { Some(x) => self.front = Some((self.f)(x).into_iter()), None => return match self.back { Some(ref mut b) => b.next(), None => None } } } }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let (a, x) = match self.front { Some(ref f) => f.size_hint(), None => (0, Some(0)) }; let (b, y) = match self.back { Some(ref f) => f.size_hint(), None => (0, Some(0)) };
+            (a.saturating_add(b), match (self.iter.size_hint(), x, y) { ((0, Some(0)), Some(x), Some(y)) => x.checked_add(y), _ => None })
+        } }
+    impl<I: DoubleEndedIterator, U: IntoIterator, F: FnMut(I::Item) -> U> DoubleEndedIterator for FlatMap<I, U, F> where U::IntoIter: DoubleEndedIterator {
+        fn next_back(&mut self) -> Option<U::Item> { loop { if let Some(ref mut a) = self.back { if let Some(x) = a.next_back() { return Some(x); } } match self.iter.next_back() { Some(x) => self.back = Some((self.f)(x).into_iter()), None => return match self.front { Some(ref mut b) => b.next_back(), None => None } } } } }
     pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); }
     pub trait Sum<A = Self> { fn sum<I: Iterator<Item = A>>(iter: I) -> Self; }
     macro_rules! ints { ($($t:ty)*) => { $(
@@ -933,34 +980,56 @@ pub mod iter {
     impl<A: Step> Iterator for super::ops::RangeFrom<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { let x = self.start; self.start = x.up(); Some(x) } }
     impl<A: Step> Iterator for super::ops::RangeInclusive<A> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.start; if x < self.end { self.start = x.up(); Some(x) } else { self.exhausted = true; if x == self.end { Some(x) } else { None } } } }
     impl<A: Step> DoubleEndedIterator for super::ops::RangeInclusive<A> { #[inline] fn next_back(&mut self) -> Option<A> { if self.exhausted { return None; } let x = self.end; if self.start < x { self.end = x.down(); Some(x) } else { self.exhausted = true; if x == self.start { Some(x) } else { None } } } }
-    #[derive(Clone)] pub struct Map<I, F> { iter: I, f: F }
-    impl<B, I: Iterator, F: FnMut(I::Item) -> B> Iterator for Map<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { match self.iter.next() { Some(x) => Some((self.f)(x)), None => None } } }
+    #[derive(Clone)] pub struct Map<I, F> { pub(crate) iter: I, f: F }
+    impl<B, I: Iterator, F: FnMut(I::Item) -> B> Iterator for Map<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { match self.iter.next() { Some(x) => Some((self.f)(x)), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
+    impl<B, I: ExactSizeIterator, F: FnMut(I::Item) -> B> ExactSizeIterator for Map<I, F> { #[inline] fn len(&self) -> usize { self.iter.len() } }
     impl<B, I: DoubleEndedIterator, F: FnMut(I::Item) -> B> DoubleEndedIterator for Map<I, F> { #[inline] fn next_back(&mut self) -> Option<B> { match self.iter.next_back() { Some(x) => Some((self.f)(x)), None => None } } }
-    #[derive(Clone)] pub struct Filter<I, P> { iter: I, predicate: P }
-    impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for Filter<I, P> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while let Some(x) = self.iter.next() { if (self.predicate)(&x) { return Some(x); } } None } }
+    #[derive(Clone)] pub struct Filter<I, P> { pub(crate) iter: I, predicate: P }
+    impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for Filter<I, P> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while let Some(x) = self.iter.next() { if (self.predicate)(&x) { return Some(x); } } None } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, self.iter.size_hint().1) } }
+    impl<I: DoubleEndedIterator, P: FnMut(&I::Item) -> bool> DoubleEndedIterator for Filter<I, P> { #[inline] fn next_back(&mut self) -> Option<I::Item> { while let Some(x) = self.iter.next_back() { if (self.predicate)(&x) { return Some(x); } } None } }
     #[derive(Clone)] pub struct FilterMap<I, F> { iter: I, f: F }
-    impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for FilterMap<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { while let Some(x) = self.iter.next() { if let Some(y) = (self.f)(x) { return Some(y); } } None } }
+    impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for FilterMap<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { while let Some(x) = self.iter.next() { if let Some(y) = (self.f)(x) { return Some(y); } } None } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, self.iter.size_hint().1) } }
+    impl<B, I: DoubleEndedIterator, F: FnMut(I::Item) -> Option<B>> DoubleEndedIterator for FilterMap<I, F> { #[inline] fn next_back(&mut self) -> Option<B> { while let Some(x) = self.iter.next_back() { if let Some(y) = (self.f)(x) { return Some(y); } } None } }
     #[derive(Clone)] pub struct Enumerate<I> { iter: I, count: usize }
-    impl<I: Iterator> Iterator for Enumerate<I> { type Item = (usize, I::Item); #[inline] fn next(&mut self) -> Option<(usize, I::Item)> { match self.iter.next() { Some(x) => { let i = self.count; self.count += 1; Some((i, x)) } None => None } } }
+    impl<I: Iterator> Iterator for Enumerate<I> { type Item = (usize, I::Item); #[inline] fn next(&mut self) -> Option<(usize, I::Item)> { match self.iter.next() { Some(x) => { let i = self.count; self.count += 1; Some((i, x)) } None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
+    impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Enumerate<I> { #[inline] fn next_back(&mut self) -> Option<(usize, I::Item)> { match self.iter.next_back() { Some(x) => Some((self.count + self.iter.len(), x)), None => None } } }
+    impl<I: ExactSizeIterator> ExactSizeIterator for Enumerate<I> { #[inline] fn len(&self) -> usize { self.iter.len() } }
     #[derive(Clone)] pub struct Zip<A, B> { a: A, b: B }
-    impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> { type Item = (A::Item, B::Item); #[inline] fn next(&mut self) -> Option<(A::Item, B::Item)> { let x = match self.a.next() { Some(x) => x, None => return None }; match self.b.next() { Some(y) => Some((x, y)), None => None } } }
-    #[derive(Clone)] pub struct Chain<A, B> { a: Option<A>, b: B }
-    impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> { type Item = A::Item; #[inline] fn next(&mut self) -> Option<A::Item> { if let Some(ref mut a) = self.a { if let Some(x) = a.next() { return Some(x); } } self.a = None; self.b.next() } }
+    impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> { type Item = (A::Item, B::Item); #[inline] fn next(&mut self) -> Option<(A::Item, B::Item)> { let x = match self.a.next() { Some(x) => x, None => return None }; match self.b.next() { Some(y) => Some((x, y)), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let ((a, x), (b, y)) = (self.a.size_hint(), self.b.size_hint()); (if a < b { a } else { b }, match (x, y) { (Some(x), Some(y)) => Some(if x < y { x } else { y }), (x, None) => x, (None, y) => y }) } }
+    impl<A: ExactSizeIterator + DoubleEndedIterator, B: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Zip<A, B> { fn next_back(&mut self) -> Option<(A::Item, B::Item)> {
+        let (a, b) = (self.a.len(), self.b.len()); if a > b { self.a.nth_back(a - b - 1); } else if b > a { self.b.nth_back(b - a - 1); }
+        match (self.a.next_back(), self.b.next_back()) { (Some(x), Some(y)) => Some((x, y)), _ => None } } }
+    impl<A: ExactSizeIterator, B: ExactSizeIterator> ExactSizeIterator for Zip<A, B> {}
+    #[derive(Clone)] pub struct Chain<A, B> { a: Option<A>, b: Option<B> }
+    impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> { type Item = A::Item; #[inline] fn next(&mut self) -> Option<A::Item> { if let Some(ref mut a) = self.a { if let Some(x) = a.next() { return Some(x); } } self.a = None; match self.b { Some(ref mut b) => b.next(), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { match (&self.a, &self.b) { (Some(a), Some(b)) => { let ((a, x), (b, y)) = (a.size_hint(), b.size_hint()); (a.saturating_add(b), match (x, y) { (Some(x), Some(y)) => x.checked_add(y), _ => None }) } (Some(a), None) => a.size_hint(), (None, Some(b)) => b.size_hint(), _ => (0, Some(0)) } } }
+    impl<A: DoubleEndedIterator, B: DoubleEndedIterator<Item = A::Item>> DoubleEndedIterator for Chain<A, B> { #[inline] fn next_back(&mut self) -> Option<A::Item> { if let Some(ref mut b) = self.b { if let Some(x) = b.next_back() { return Some(x); } } self.b = None; match self.a { Some(ref mut a) => a.next_back(), None => None } } }
     #[derive(Clone)] pub struct Rev<I> { iter: I }
-    impl<I: DoubleEndedIterator> Iterator for Rev<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { self.iter.next_back() } }
+    impl<I: DoubleEndedIterator> Iterator for Rev<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { self.iter.next_back() } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
+    impl<I: DoubleEndedIterator> DoubleEndedIterator for Rev<I> { #[inline] fn next_back(&mut self) -> Option<I::Item> { self.iter.next() } }
+    impl<I: ExactSizeIterator + DoubleEndedIterator> ExactSizeIterator for Rev<I> { #[inline] fn len(&self) -> usize { self.iter.len() } }
     #[derive(Clone)] pub struct Take<I> { iter: I, n: usize }
-    impl<I: Iterator> Iterator for Take<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.n != 0 { self.n -= 1; self.iter.next() } else { None } } }
+    impl<I: Iterator> Iterator for Take<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.n != 0 { self.n -= 1; self.iter.next() } else { None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { if self.n == 0 { return (0, Some(0)); } let (a, x) = self.iter.size_hint(); (if a < self.n { a } else { self.n }, match x { Some(x) if x < self.n => Some(x), _ => Some(self.n) }) } }
+    impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Take<I> { fn next_back(&mut self) -> Option<I::Item> { if self.n == 0 { return None; } let n = self.n; self.n -= 1; self.iter.nth_back(self.iter.len().saturating_sub(n)) } }
+    impl<I: ExactSizeIterator> ExactSizeIterator for Take<I> {}
     #[derive(Clone)] pub struct Skip<I> { iter: I, n: usize }
-    impl<I: Iterator> Iterator for Skip<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while self.n > 0 { self.n -= 1; if self.iter.next().is_none() { return None; } } self.iter.next() } }
+    impl<I: Iterator> Iterator for Skip<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { while self.n > 0 { self.n -= 1; if self.iter.next().is_none() { return None; } } self.iter.next() } fn nth(&mut self, n: usize) -> Option<I::Item> { let k = super::mem::replace(&mut self.n, 0); if k == 0 { return self.iter.nth(n); } match k.checked_add(n) { Some(n) => self.iter.nth(n), None => { self.iter.nth(k - 1)?; self.iter.nth(n) } } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let (a, x) = self.iter.size_hint(); (a.saturating_sub(self.n), match x { Some(x) => Some(x.saturating_sub(self.n)), None => None }) } }
+    impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Skip<I> { #[inline] fn next_back(&mut self) -> Option<I::Item> { if self.len() > 0 { self.iter.next_back() } else { None } } }
+    impl<I: ExactSizeIterator> ExactSizeIterator for Skip<I> {}
     #[derive(Clone)] pub struct TakeWhile<I, P> { iter: I, done: bool, predicate: P }
-    impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for TakeWhile<I, P> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.done { return None; } match self.iter.next() { Some(x) => if (self.predicate)(&x) { Some(x) } else { self.done = true; None }, None => None } } }
+    impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for TakeWhile<I, P> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { if self.done { return None; } match self.iter.next() { Some(x) => if (self.predicate)(&x) { Some(x) } else { self.done = true; None }, None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, if self.done { Some(0) } else { self.iter.size_hint().1 }) } }
     #[derive(Clone)] pub struct Peekable<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }
     impl<I: Iterator> Peekable<I> { #[inline] pub fn peek(&mut self) -> Option<&I::Item> { if self.peeked.is_none() { self.peeked = Some(self.iter.next()); } match self.peeked { Some(ref x) => x.as_ref(), None => None } } }
-    impl<I: Iterator> Iterator for Peekable<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { match self.peeked.take() { Some(x) => x, None => self.iter.next() } } }
-    #[derive(Clone)] pub struct Copied<I> { it: I }
-    impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(*x), None => None } } }
+    impl<I: Iterator> Iterator for Peekable<I> { type Item = I::Item; #[inline] fn next(&mut self) -> Option<I::Item> { match self.peeked.take() { Some(x) => x, None => self.iter.next() } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = match self.peeked { Some(None) => return (0, Some(0)), Some(Some(_)) => 1, None => 0 }; let (a, x) = self.iter.size_hint(); (a.saturating_add(n), match x { Some(x) => x.checked_add(n), None => None }) } }
+    impl<I: DoubleEndedIterator> DoubleEndedIterator for Peekable<I> { fn next_back(&mut self) -> Option<I::Item> { match self.peeked { Some(None) => None, Some(Some(_)) => match self.iter.next_back() { None => match self.peeked.take() { Some(x) => x, None => None }, x => x }, None => self.iter.next_back() } } }
+    impl<I: ExactSizeIterator> ExactSizeIterator for Peekable<I> {}
+    #[derive(Clone, Debug)] pub struct Copied<I> { it: I }
+    impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(*x), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.it.size_hint() } }
+    impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Copy> DoubleEndedIterator for Copied<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.it.next_back() { Some(x) => Some(*x), None => None } } }
+    impl<'a, I: ExactSizeIterator<Item = &'a T>, T: Copy> ExactSizeIterator for Copied<I> { #[inline] fn len(&self) -> usize { self.it.len() } }
     #[derive(Clone)] pub struct Cloned<I> { it: I }
-    impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(x.clone()), None => None } } }
+    impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { match self.it.next() { Some(x) => Some(x.clone()), None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.it.size_hint() } }
+    impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Clone> DoubleEndedIterator for Cloned<I> { #[inline] fn next_back(&mut self) -> Option<T> { match self.it.next_back() { Some(x) => Some(x.clone()), None => None } } }
+    impl<'a, I: ExactSizeIterator<Item = &'a T>, T: Clone> ExactSizeIterator for Cloned<I> { #[inline] fn len(&self) -> usize { self.it.len() } }
 }
 pub mod array {
     use super::{cmp::Ordering::{self, *}, fmt::Debug, hash::{Hash, Hasher}, mem::ManuallyDrop, slice::{Iter, IterMut}};
@@ -1036,18 +1105,18 @@ floats! {
 /// Functions on floats that the target has in its libm, or that are in here where it has none.
 #[cfg(not(target_arch = "wasm32"))]
 mod cmath {
-    #[cfg(target_vendor = "apple")] extern "C" { pub fn cbrt(x: f64) -> f64; pub fn cbrtf(x: f32) -> f32; }
+    #[cfg(target_vendor = "apple")] unsafe extern "C" { pub fn cbrt(x: f64) -> f64; pub fn cbrtf(x: f32) -> f32; }
     #[cfg(not(target_vendor = "apple"))] pub(crate) use crate::libm::{cbrt, cbrtf};
-    extern "C" {
+    unsafe extern "C" {
     pub fn acos(x: f64) -> f64; pub fn acosh(x: f64) -> f64; pub fn asin(x: f64) -> f64; pub fn asinh(x: f64) -> f64; pub fn atan(x: f64) -> f64; pub fn cosh(x: f64) -> f64; pub fn expm1(x: f64) -> f64; pub fn log1p(x: f64) -> f64; pub fn sinh(x: f64) -> f64; pub fn tan(x: f64) -> f64; pub fn tanh(x: f64) -> f64; pub fn sin(x: f64) -> f64; pub fn cos(x: f64) -> f64; pub fn exp(x: f64) -> f64; pub fn exp2(x: f64) -> f64; pub fn log(x: f64) -> f64; pub fn log2(x: f64) -> f64; pub fn log10(x: f64) -> f64; pub fn atan2(x: f64, y: f64) -> f64; pub fn hypot(x: f64, y: f64) -> f64; pub fn pow(x: f64, y: f64) -> f64;
     pub fn acosf(x: f32) -> f32; pub fn acoshf(x: f32) -> f32; pub fn asinf(x: f32) -> f32; pub fn asinhf(x: f32) -> f32; pub fn atanf(x: f32) -> f32; pub fn coshf(x: f32) -> f32; pub fn expm1f(x: f32) -> f32; pub fn log1pf(x: f32) -> f32; pub fn sinhf(x: f32) -> f32; pub fn tanf(x: f32) -> f32; pub fn tanhf(x: f32) -> f32; pub fn sinf(x: f32) -> f32; pub fn cosf(x: f32) -> f32; pub fn expf(x: f32) -> f32; pub fn exp2f(x: f32) -> f32; pub fn logf(x: f32) -> f32; pub fn log2f(x: f32) -> f32; pub fn log10f(x: f32) -> f32; pub fn atan2f(x: f32, y: f32) -> f32; pub fn hypotf(x: f32, y: f32) -> f32; pub fn powf(x: f32, y: f32) -> f32;
 } }
 #[cfg(target_arch = "wasm32")]
 mod cmath { pub use crate::libm::*; }
 pub mod num {
+    pub use crate::nonzero::*;
     use super::{cmp::Ordering, intrinsics, mem::transmute};
-    #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)] #[non_exhaustive] pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero, NotAPowerOfTwo }
-    #[derive(Debug, Copy, Clone, PartialEq, Eq)] pub struct TryFromIntError(pub(crate) IntErrorKind);
+    pub use crate::num_::{IntErrorKind, ParseIntError, TryFromIntError};
     impl From<super::convert::Infallible> for TryFromIntError { fn from(x: super::convert::Infallible) -> TryFromIntError { match x {} } }
     macro_rules! tries { ($($k:ident: $s:ident => $($d:ident)*;)*) => { $($( impl TryFrom<$s> for $d { type Error = TryFromIntError; #[inline] fn try_from(u: $s) -> Result<$d, TryFromIntError> { tries!(@ $k u $s $d) } } )*)* };
         (@ all $u:ident $s:ident $d:ident) => { Ok($u as $d) };
@@ -1387,4 +1456,5 @@ pub mod ffi {
     #[cfg(target_pointer_width = "64")] pub type c_long = i64; #[cfg(target_pointer_width = "64")] pub type c_ulong = u64;
     #[cfg(target_pointer_width = "32")] pub type c_long = i32; #[cfg(target_pointer_width = "32")] pub type c_ulong = u32;
     pub type c_longlong = i64; pub type c_ulonglong = u64; pub type c_float = f32; pub type c_double = f64;
+    pub use crate::c_str_ as c_str; pub use self::c_str::CStr;
 }

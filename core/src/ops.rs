@@ -144,6 +144,7 @@ impl<'g> Fx<'g> {
     fn has_lang(&mut self, l: La, t: Ty) -> bool {
         let tr = self.lang(l);
         if tr == 0 || mods(t) != 0 { return false; }
+        if t == t::STR && l as u32 == La::INDEX as u32 { return true; }
         if let Some(a) = self.adt_of(t) { return self.g.names.get(TROWN | tr, HEAD | self.g.adts[a as usize].ty).val != 0; }
         if matches!(self.lk_any(t), Lt::Opq(..)) { self.know(t); }
         self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), t) == 2)
@@ -240,15 +241,15 @@ impl<'g> Fx<'g> {
         while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
-        let S(p) = self.addr_of(e) else { self.err("unsized value") };
+        let v = self.addr_of(e);
         let t0 = self.pos();
         let ns = std::mem::replace(&mut self.nostruct, false);
         let i = self.expr(NONE, ND);
         self.nostruct = ns;
         if self.p != end { self.err("expected `]`"); }
         self.p += 1;
-        self.hz(p, t0);
-        self.index_by(E::new(e.ty(), L(p, 0)), i)
+        self.hzv(v, t0);
+        self.index_by(E::new(e.ty(), if let S(p) = v { L(p, 0) } else { v }), i)
     }
     /// `e[i]` by `Index`.
     pub(super) fn index_by(&mut self, e: E, i: E) -> E {
