@@ -892,7 +892,7 @@ fn fraction(c: u8) -> bool { c != b'.' && CLASS[c as usize] & 2 == 0 }
 fn number(src: &[u8], st: usize) -> Result<(usize, u32), LexErr> {
     let run = |mut p: usize, m: u8| { while CLASS[src[p] as usize] & m != 0 || src[p] == b'_' { p += 1; } p };
     let dot = |p: usize| src[p] == b'.' && fraction(src[p + 1]);
-    if src[st] == b'0' && matches!(src[st + 1], b'x' | b'o' | b'b') { let e = run(st, 1); digits(src, st, e)?; return if dot(e) { Err(LexErr(st, "only decimal float literals are supported")) } else { Ok((e, k::INTBIG)) }; }
+    if src[st] == b'0' && matches!(src[st + 1], b'x' | b'o' | b'b') { let (e, hex) = (run(st, 1), src[st + 1] == b'x'); digits(src, st, e)?; let bare = src[st + 2..e].iter().all(|c| *c == b'_' || if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() }); return if bare && dot(e) { Err(LexErr(st, "only decimal float literals are supported")) } else { Ok((e, k::INTBIG)) }; }
     let mut p = run(st, 4);
     let mut kind = k::INTBIG;
     if dot(p) { kind = k::FLOAT; p += 1; if CLASS[src[p] as usize] & 4 == 0 { return Ok((p, kind)); } p = run(p, 4); }
