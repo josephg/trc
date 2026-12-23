@@ -135,6 +135,8 @@ impl<'g> Fx<'g> {
         for _ in 0..refs { r = self.ptr_to(r, REF); }
         r
     }
+    /// `e`, of type `ty`, as a place whose address is known. What has no size in some instances stays a pair, which is an address already.
+    pub(super) fn at_place(&mut self, e: E, ty: Ty) -> E { if let F(..) = e.v() { return e.typed(ty); } match self.addr_of(e) { S(p) => E::new(ty, L(p, 0)), v => E::new(ty, v) } }
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
@@ -145,7 +147,7 @@ impl<'g> Fx<'g> {
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
-        let mut l = if tag { self.glance(l) } else if mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let mut l = if tag { self.glance(l) } else if mods(lt) != 0 { self.rv(l) } else { self.at_place(l, lt) };
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let w = if tag { lt } else { let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.other(tr, lt) };

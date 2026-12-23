@@ -1468,11 +1468,14 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let me = self.trself(tr, args);
         if self.is_var(me) { return Pick::Maybe; }
-        if self.opqs && matches!(self.lk_any(me), Lt::Opq(..)) { self.know(me); }
+        let opq = self.opqs && matches!(self.lk_any(me), Lt::Opq(..));
+        if opq { self.know(me); }
         if self.dynamic(me) { self.know_dyn(me); }
         let (mut n, mut hit) = (0, Pick::No);
         for i in 0..self.env.len() {
             if self.env[i].tr == tr { match self.same(self.env[i].args, args) { 0 => {} 2 => return Pick::Env(i),
+                // What is known of an opaque type is not known of the same fn's with other arguments.
+                1 if opq && self.same(self.trself(tr, self.env[i].args), me) != 2 => {}
                 // The same opaque type may be there twice, once with a variable that was solved since.
                 _ => if !matches!(hit, Pick::Env(j) if self.same(self.env[j].args, self.env[i].args) == 2) { n += 1; hit = Pick::Env(i); }
             } }
@@ -1530,6 +1533,8 @@ impl<'g> Fx<'g> {
                     for i in gv..gv + im.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
                     let old = std::mem::replace(&mut self.spec, true);
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
+                    // `mat` takes `<T as Tr>::A` in the header for anything.
+                    if ok && g.hasj(im.args) { let a = self.inst(im.args, gv); ok = self.same(a, args) != 0; }
                     self.spec = old;
                 }
                 if ok && n != 0 {
@@ -2868,7 +2873,7 @@ impl<'g> Fx<'g> {
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
                     if late { l = self.reread(place, l, t0); }
-                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { match self.addr_of(r) { S(p) => E::new(y, L(p, 0)), v => E::new(y, v) } }; if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
+                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) }; if late { self.oblige(self.lang(La::DEBUG), r.ty(), self.p - 1); } self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     let r = if self.sh(r.ty()) == t::NEVER || l.ty() >= t::NPRIM && { let t = self.sh(l.ty()); if mods(t) != 0 { self.der(t).0 >= CPTR } else { matches!(self.lk_any(t), Lt::FnPtr(_)) } } { self.coerce(r, l.ty()) } else { r };
                     if l.ty() & LOCAL != 0 && self.is_var(l.ty()) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty(), r.ty());
@@ -4497,7 +4502,7 @@ impl<'g> Fx<'g> {
             guess = i + 1;
             cnt += 1;
             self.d.ext = ext;
-            if self.peek(1) == k::COLON { self.p += 2; self.finit(ty, ds, fields + i); } else { self.see_field(&self.g.fields[(fields + i) as usize], self.p); let P::Var(x) = self.path() else { self.err("cannot find value for field shorthand") }; let x = if self.fast == 0 { self.slow_var(x) } else { let x = self.vars[x as usize]; x }; let gv = self.app_args(ty); let fty = self.g.fields[(fields + i) as usize].ty; let fty = self.inst(fty, gv); let e = self.coerce(x, fty); let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i); self.put(Dst { p, off }, e); if self.dr { self.part(fty, p, off); } }
+            if self.peek(1) == k::COLON { self.p += 2; self.finit(ty, ds, fields + i); } else { self.see_field(&self.g.fields[(fields + i) as usize], self.p); let at = self.p; let P::Var(x) = self.path() else { self.p = at; self.finit(ty, ds, fields + i); if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `}`"); } continue }; let x = if self.fast == 0 { self.slow_var(x) } else { let x = self.vars[x as usize]; x }; let gv = self.app_args(ty); let fty = self.g.fields[(fields + i) as usize].ty; let fty = self.inst(fty, gv); let e = self.coerce(x, fty); let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i); self.put(Dst { p, off }, e); if self.dr { self.part(fty, p, off); } }
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `}`"); }
         }
         if self.p != end { self.err("expected `}`"); }
@@ -4600,6 +4605,9 @@ impl<'g> Fx<'g> {
     fn made_anew(&self, mut p: u32, mut end: u32) -> bool {
         loop { let t = self.g.tok(p); match t & 63 { k::NTO => p += 1, k::LP if p + (t >> 6) + 1 == end => { p += 1; end -= 1; } _ => return self.kpath == (p, end) || t == kw(s::CONST) } }
     }
+    /// Is it a constant with an `as`? In `[K as Box<dyn T>; 0]` it is not even made (`check_constness` of rustc).
+    #[cold]
+    fn cast_const(&self, p: u32, end: u32) -> bool { let ((a, mut b), mut p) = (self.kpath, p); while self.g.tok(p) & 63 == k::LP { p += 1; b += 1; } a == p && b < end && self.g.tok(b) == kw(s::AS) && self.g.skip_ty(b + 1) == end }
     fn array(&mut self, want: Ty, dst: Dst) -> E { self.array_(want, dst, 0) }
     /// `free`: that many elements are not told what they will become.
     fn array_(&mut self, want: Ty, dst: Dst, free: u32) -> E {
@@ -4644,6 +4652,7 @@ impl<'g> Fx<'g> {
             } else { self.coerce(e, el) };
             if n == 0 && self.eat(k::SEMI) {
                 let anew = self.made_anew(e0, self.p - 1);
+                let shut = self.p - 1;
                 let e = self.rv(e);
                 let holes = std::mem::replace(&mut self.holes, true);
                 let cnt = self.const_usize();
@@ -4652,7 +4661,7 @@ impl<'g> Fx<'g> {
                 if !anew && cnt > 1 && self.sh(el) >= t::NPRIM { if Self::ln_open(cnt) || self.norm(el, false) & LOCAL != 0 { self.reps.push((cnt, el, e0)); } else { self.oblige(COPY, el, e0); } }
                 let val = match e.v() { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v() != Unit && !self.uninit(t0) { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
-                if self.dr && cnt == 0 && !anew { self.drop_unused(e.typed(el)); }
+                if self.dr && cnt == 0 && !anew && !self.cast_const(e0, shut) { self.drop_unused(e.typed(el)); }
                 n = cnt;
                 break;
             }
@@ -5602,6 +5611,7 @@ impl<'g> Fx<'g> {
         let ty = self.alias_ty(a);
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
         if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
+        if l.len() < np as usize && !(open && l.is_empty()) { let x = self.g.aliases.at(a); self.defaults(x.gt, x.module, None, &mut l); }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }
         let (gt, m) = { let x = &self.g.aliases[a]; (x.gt, x.module) };
