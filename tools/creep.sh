@@ -27,7 +27,7 @@ def run(b, f, j):
     i = re.search(r'^(\d+),,instructions', r.stderr, re.M)
     if i: d['instr'] = float(i[1])
     return d
-pc = lambda a, b: f'{100 * a / b - 100:+.1f}%'
+pc = lambda a, b: f'{100 * a / b - 100:+.1f}%' if b == b else '-'
 print(f"{'':10}{'before the features':>20}{'base':>9}{'new':>9}{'to base':>9}{'since':>9}   phases that grew against base, ms")
 row = []
 for name in ['empty', 'r100', 'k100', 'r1m', 'm1', 'n100', 'n100l']:

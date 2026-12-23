@@ -224,7 +224,7 @@ impl Fx<'_> {
                 if self.eat(kw(s::REF)) { m = if self.eat(kw(s::MUT)) { MUTREF } else { REF }; } else { self.p += 1; m = 0; }
                 let q = self.p; let n = self.ident(); self.no_shadow(q, n); let n = self.bsym(q, n); self.at_pat(n, e, m, mode, fl);
             }
-            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) & 1 == 0 || !matches!(dk(self.scoped(self.module, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } if self.g.patsym.raw_get(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT { self.like_variant(e.ty(), t >> 6); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
+            k::IDENT if { let n = self.peek(1); n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2 } && (self.g.patsym.raw_get(t >> 6) & 1 == 0 || !matches!(dk(self.scoped(if self.p >= self.sited { self.g.near(self.p, if self.home == NONE { self.module } else { self.home }, t >> 6) } else { self.module }, t >> 6, 1)), d::CONST | d::CTOR | d::VARIANT)) => { if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() { self.err("const parameters cannot be referenced in patterns"); } if self.g.patsym.raw_get(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT { self.like_variant(e.ty(), t >> 6); } let n = self.bsym(self.p, t >> 6); self.p += 1; self.at_pat(n, e, mode, mode, fl); }
             k::AND | k::ANDAND => {
                 self.p += 1; let m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                 let q = self.p;
@@ -402,7 +402,7 @@ impl Fx<'_> {
     }
     /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0.
     #[inline]
-    fn rest_at(&self, q: u32) -> u32 {
+    pub(super) fn rest_at(&self, q: u32) -> u32 {
         match self.g.tok(q) & 63 {
             k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
             k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => 3,
@@ -653,7 +653,7 @@ impl Fx<'_> {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
                 // A `==` by hand may do anything.
-                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
+                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) && (ai == 0 || ai != g.lang[La::PATTERN as usize]) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
                     let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if g.ob(q as usize).relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();
