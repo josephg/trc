@@ -5657,13 +5657,19 @@ from_str_int_impl! { signed isize i8 i16 i32 i64 i128 }
 from_str_int_impl! { unsigned usize u8 u16 u32 u64 u128 }
 }
 mod mem_ {
-use crate::intrinsics;
+use crate::{alloc::Layout, intrinsics, mem::Alignment};
 pub trait SizedTypeProperties: Sized {
     #[lang = "mem_size_const"]
     const SIZE: usize = intrinsics::size_of::<Self>();
     #[lang = "mem_align_const"]
     const ALIGN: usize = intrinsics::align_of::<Self>();
+    const ALIGNMENT: Alignment = {
+        Alignment::new(Self::ALIGN).unwrap()
+    };
     const IS_ZST: bool = Self::SIZE == 0;
+    const LAYOUT: Layout = {
+        unsafe { Layout::from_size_align_unchecked(Self::SIZE, Self::ALIGN) }
+    };
     const MAX_SLICE_LEN: usize = match Self::SIZE {
         0 => usize::MAX,
         n => (isize::MAX as usize) / n,

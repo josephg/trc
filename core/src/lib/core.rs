@@ -504,14 +504,6 @@ pub mod mem {
     #[inline] pub const unsafe fn size_of_val_raw<T: ?Sized>(val: *const T) -> usize { size_of_val(&*val) }
     #[inline] pub const unsafe fn align_of_val_raw<T: ?Sized>(val: *const T) -> usize { align_of_val(&*val) }
     pub use crate::alignment::Alignment;
-    pub trait SizedTypeProperties: Sized {
-        const SIZE: usize = size_of::<Self>(); const ALIGN: usize = align_of::<Self>();
-        const ALIGNMENT: Alignment = unsafe { Alignment::new_unchecked(align_of::<Self>()) };
-        const IS_ZST: bool = size_of::<Self>() == 0;
-        const LAYOUT: crate::alloc::Layout = unsafe { crate::alloc::Layout::from_size_align_unchecked(size_of::<Self>(), align_of::<Self>()) };
-        const MAX_SLICE_LEN: usize = match size_of::<Self>() { 0 => usize::MAX, n => (isize::MAX as usize) / n };
-    }
-    impl<T> SizedTypeProperties for T {}
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
@@ -658,7 +650,6 @@ pub mod ptr {
     impl<T> Ord for NonNull<T> { #[inline] fn cmp(&self, o: &Self) -> Ordering { self.pointer.cmp(&o.pointer) } }
     impl<T> super::hash::Hash for NonNull<T> { #[inline] fn hash<H: super::hash::Hasher>(&self, state: &mut H) { self.pointer.hash(state) } }
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> {}
-    impl<T> NonNull<[T]> { #[inline] pub const fn len(self) -> usize { self.as_ptr().len() } #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { self.cast() } #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.as_ptr() as *mut T } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }

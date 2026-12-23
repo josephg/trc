@@ -97,7 +97,7 @@ PLAN = [
         is_ascii to_ascii_uppercase to_ascii_lowercase ascii_change_case_unchecked eq_ignore_ascii_case make_ascii_uppercase make_ascii_lowercase
         is_ascii_alphabetic is_ascii_uppercase is_ascii_lowercase is_ascii_alphanumeric is_ascii_digit is_ascii_octdigit is_ascii_hexdigit is_ascii_punctuation is_ascii_graphic is_ascii_whitespace is_ascii_control
         is_utf8_char_boundary repeat_u8 repeat_u16 is_utf16_surrogate''', change=[(between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
-    ('mem_', ('', 'use crate::intrinsics;\n' + file('mem/mod.rs', only='SizedTypeProperties\nimpl<T> SizedTypeProperties for T', change=[(between('mem/mod.rs', '    const ALIGNMENT: Alignment', '    const IS_ZST'), '', 1), (between('mem/mod.rs', '    const LAYOUT: Layout', '    const MAX_SLICE_LEN'), '', 1)]) + 'impl<T> SizedTypeProperties for T {}\n')),
+    ('mem_', ('', 'use crate::{alloc::Layout, intrinsics, mem::Alignment};\n' + file('mem/mod.rs', only='SizedTypeProperties\nimpl<T> SizedTypeProperties for T') + 'impl<T> SizedTypeProperties for T {}\n')),
     ('range_', ('', 'use crate::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};\nuse self::Bound::*;\n' + file('ops/range.rs', FMT + '''
         RangeFull Range RangeFrom RangeTo RangeInclusive RangeToInclusive
         impl fmt::Debug for
