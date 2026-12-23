@@ -391,7 +391,7 @@ impl<'g> Collect<'g> {
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
             s::CONST => { let (n, c) = self.konst(0); if n != s::UNDERSCORE { self.define(n, 0, c, vis, at); } }
-            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } self.define(n, 0, c, vis, at); }
+            s::STATIC => { let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(1 + m as u8); if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, false); } if flags & attr::GALLOC != 0 { self.o.exports.push((di(c) as u32 | attr::OWN, attr::ALLOCATOR)); } self.define(n, 0, c, vis, at); }
             s::TYPE => { let n = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); self.to_eq(); if gt != 0 && matches!(self.t(), k::GE | k::SHREQ) { self.p += 1; } else { self.want(k::EQ, "`=`"); } self.o.aliases.push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np }); let a = self.o.aliases.len() as u32 - 1; self.define(n, mkdef(d::ALIAS, a), 0, vis, at);
                 let q = self.p; self.skip_to_semi(); if let Some(q) = (q..self.p).find(|q| g.tok(*q) == kw(s::WHERE)) { fail(q, "where clauses are not allowed after the type for type aliases"); } }
             _ => { self.p = start; if at_mac(g, start) { return self.mac(flags, true, &mut |c, e| c.items(e)); } fail(start, "expected item") }

@@ -723,7 +723,7 @@ impl Fx<'_> {
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
-        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let b = g.intern_app(g.lang[La::BOX as usize], &[i]); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
+        if eaten { let i = g.intern_app(g.lang[La::MANUALLY as usize], &[u]); let Tk::App(_, s, n) = g.tys[t as usize] else { unreachable!() }; let mut l = g.tylist.slice(s as usize, n as usize).to_vec(); l[0] = i; let b = g.intern_app(g.lang[La::BOX as usize], &l); self.drop_callee(b, me); } else if once { self.drop_callee(t, me); }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
         self.finish()

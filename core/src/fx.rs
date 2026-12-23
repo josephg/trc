@@ -1633,7 +1633,7 @@ impl<'g> Fx<'g> {
         self.fplace1(ty, p, off, fi)
     }
     #[inline]
-    fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
+    pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
         let f = self.g.fields[fi as usize];
         if ty & LOCAL == 0 && !matches!(self.g.tys[ty as usize], Tk::App(..)) { return (f.ty, p, off + f.off); }
         if ty & LOCAL == 0 && self.g.canon(ty) { let q = self.addr(p, off); return (self.nz(f.ty), self.e1(op::FIELD, ty, q, fi), 0); }
@@ -4977,7 +4977,7 @@ impl<'g> Fx<'g> {
         self.b.ret = fret; self.b.cabi = fun.cabi;
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
-        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
+        if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }
         for i in 0..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             let ty = ptys[i as usize];

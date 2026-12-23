@@ -779,7 +779,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             // What is left in it, then the memory.
             if own == ST_DEAD { return; }
             let n = self.at(at, Self::A);
-            self.mem(false, KPTR, Self::A, n, at.1);
+            self.mem(false, KPTR, Self::A, n, at.1 + g.box_ptr(t));
             let s = self.slot();
             self.mem(true, KPTR, Self::A, Self::SP, s);
             self.open(g, b, st, q + 1, g.boxed(t), (Some(s), 0), u8::MAX);

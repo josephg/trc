@@ -500,12 +500,24 @@ pub mod alloc {
     pub trait AllocatorNightly: Allocator {}
     impl<A: Allocator + ?Sized> AllocatorNightly for &A {}
     impl<A: Allocator + ?Sized> AllocatorNightly for &mut A {}
-    /// Called by the fns above: those of the `#[global_allocator]` take their place if there is one.
-    #[lang = "rust_alloc"] unsafe fn __rust_alloc(size: usize, align: usize) -> *mut u8 { GlobalAlloc::alloc(&System, Layout::from_size_align_unchecked(size, align)) }
-    #[lang = "rust_dealloc"] unsafe fn __rust_dealloc(ptr: *mut u8, size: usize, align: usize) { GlobalAlloc::dealloc(&System, ptr, Layout::from_size_align_unchecked(size, align)) }
-    #[lang = "rust_realloc"] unsafe fn __rust_realloc(ptr: *mut u8, size: usize, align: usize, new_size: usize) -> *mut u8 { GlobalAlloc::realloc(&System, ptr, Layout::from_size_align_unchecked(size, align), new_size) }
-    #[lang = "rust_alloc_zeroed"] unsafe fn __rust_alloc_zeroed(size: usize, align: usize) -> *mut u8 { GlobalAlloc::alloc_zeroed(&System, Layout::from_size_align_unchecked(size, align)) }
+    // With `#[global_allocator] static A: T`, the four below become calls of these with `&A`.
+    unsafe fn __global_alloc<T: GlobalAlloc>(a: &T, size: usize, align: usize) -> *mut u8 { a.alloc(Layout::from_size_align_unchecked(size, align)) }
+    unsafe fn __global_dealloc<T: GlobalAlloc>(a: &T, ptr: *mut u8, size: usize, align: usize) { a.dealloc(ptr, Layout::from_size_align_unchecked(size, align)) }
+    unsafe fn __global_realloc<T: GlobalAlloc>(a: &T, ptr: *mut u8, size: usize, align: usize, new_size: usize) -> *mut u8 { a.realloc(ptr, Layout::from_size_align_unchecked(size, align), new_size) }
+    unsafe fn __global_alloc_zeroed<T: GlobalAlloc>(a: &T, size: usize, align: usize) -> *mut u8 { a.alloc_zeroed(Layout::from_size_align_unchecked(size, align)) }
+    /// What `Global` calls: those of the `#[global_allocator]` take their place if there is one.
+    unsafe fn __rust_alloc(size: usize, align: usize) -> *mut u8 { imp::alloc(Layout::from_size_align_unchecked(size, align)) }
+    unsafe fn __rust_dealloc(ptr: *mut u8, size: usize, align: usize) { imp::dealloc(ptr, Layout::from_size_align_unchecked(size, align)) }
+    unsafe fn __rust_realloc(ptr: *mut u8, size: usize, align: usize, new_size: usize) -> *mut u8 { imp::realloc_(ptr, Layout::from_size_align_unchecked(size, align), new_size) }
+    unsafe fn __rust_alloc_zeroed(size: usize, align: usize) -> *mut u8 { imp::alloc_zeroed(Layout::from_size_align_unchecked(size, align)) }
     #[cold] pub fn handle_alloc_error(layout: Layout) -> ! { panic!("memory allocation failed") }
+    /// Memory for a value of that size and alignment: what `Box::new` calls.
+    pub(crate) unsafe fn exchange_malloc(size: usize, align: usize) -> *mut u8 {
+        if size == 0 { return align as *mut u8; }
+        let p = __rust_alloc(size, align);
+        if p.is_null() { handle_alloc_error(Layout::from_size_align_unchecked(size, align)) }
+        p
+    }
     #[derive(Copy, Clone, Debug, Default)]
     #[lang = "global_alloc_ty"]
     pub struct Global;
@@ -541,7 +553,7 @@ pub mod alloc {
     }
     impl Global {
         #[inline]
-        fn alloc_impl_runtime(layout: Layout, zeroed: bool) -> Result<NonNull<[u8]>, AllocError> {
+        fn alloc_impl(&self, layout: Layout, zeroed: bool) -> Result<NonNull<[u8]>, AllocError> {
             match layout.size() {
                 0 => Ok(layout.dangling_ptr().cast_slice(0)),
                 size => unsafe {
@@ -552,13 +564,7 @@ pub mod alloc {
             }
         }
         #[inline]
-        fn deallocate_impl_runtime(ptr: NonNull<u8>, layout: Layout) {
-            if layout.size() != 0 {
-                unsafe { dealloc_nonnull(ptr, layout) }
-            }
-        }
-        #[inline]
-        fn grow_impl_runtime(
+        unsafe fn grow_impl(
             &self,
             ptr: NonNull<u8>,
             old_layout: Layout,
@@ -590,12 +596,11 @@ pub mod alloc {
             }
         }
         #[inline]
-        fn shrink_impl_runtime(
+        unsafe fn shrink_impl(
             &self,
             ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-            _zeroed: bool,
         ) -> Result<NonNull<[u8]>, AllocError> {
             debug_assert!(
                 new_layout.size() <= old_layout.size(),
@@ -620,33 +625,6 @@ pub mod alloc {
                 },
             }
         }
-        #[inline]
-        fn alloc_impl(&self, layout: Layout, zeroed: bool) -> Result<NonNull<[u8]>, AllocError> {
-            Global::alloc_impl_runtime(layout, zeroed)
-        }
-        #[inline]
-        unsafe fn deallocate_impl(&self, ptr: NonNull<u8>, layout: Layout) {
-            Global::deallocate_impl_runtime(ptr, layout)
-        }
-        #[inline]
-        unsafe fn grow_impl(
-            &self,
-            ptr: NonNull<u8>,
-            old_layout: Layout,
-            new_layout: Layout,
-            zeroed: bool,
-        ) -> Result<NonNull<[u8]>, AllocError> {
-            Global::grow_impl_runtime(self, ptr, old_layout, new_layout, zeroed)
-        }
-        #[inline]
-        unsafe fn shrink_impl(
-            &self,
-            ptr: NonNull<u8>,
-            old_layout: Layout,
-            new_layout: Layout,
-        ) -> Result<NonNull<[u8]>, AllocError> {
-            Global::shrink_impl_runtime(self, ptr, old_layout, new_layout, false)
-        }
     }
     unsafe impl Allocator for Global {
         #[inline]
@@ -659,7 +637,7 @@ pub mod alloc {
         }
         #[inline]
         unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-            unsafe { self.deallocate_impl(ptr, layout) }
+            if layout.size() != 0 { unsafe { dealloc_nonnull(ptr, layout) } }
         }
         #[inline]
         unsafe fn grow(
