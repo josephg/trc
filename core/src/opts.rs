@@ -185,7 +185,7 @@ pub fn parse(args: &[String]) -> Opts {
     // Both are on also with `-O`; as in rustc, the checks for overflow go where the assertions go.
     let asserts = on("debug-assertions").unwrap_or(true);
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
-    match codegen("panic").as_str() { "" | "abort" | "immediate-abort" => {} "unwind" if target.arch == crate::target::Arch::Arm64 => {} "unwind" => bad("unsupported: `-C panic=unwind` for this target".into()), v => bad(format!("`-C panic={v}`: abort, unwind or immediate-abort")) }
+    match codegen("panic").as_str() { "" | "abort" | "immediate-abort" => {} "unwind" if target.unwinds() => {} "unwind" => bad("unsupported: `-C panic=unwind` for this target".into()), v => bad(format!("`-C panic={v}`: abort, unwind or immediate-abort")) }
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     let mut o = Opts {
         opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind: codegen("panic") == "unwind", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",

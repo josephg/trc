@@ -559,7 +559,7 @@ Casts and `wrapping_*` never panic. A program must also avoid undefined behaviou
 pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
-all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding; no destructors. A
+all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding, no destructors, unless with `-C panic=unwind`. A
 message on stderr is that of rustc (7.3). Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Where a check is and what it says is in a table, see docs/design/panics.md.
 
 ### 8.4 Foreign functions
@@ -579,7 +579,7 @@ Each has a name and can be switched alone.
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width, also in the bodies of the library. On by default, **also with `-O`** (unlike rustc). `/`, `%` and indices always panic. The value of a constant is always checked |
 | `-C debug-assertions=on\|off` | `off`: `cfg(debug_assertions)` is not set, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` check the types of their operands and do not run them, and the checks for overflow go too, unless `-C overflow-checks=on` keeps them. On by default, also with `-O` (unlike rustc). The library's own assertions are not concerned |
 | `--test` | the program runs the `#[test]` fns and prints what rustc's does (docs/design/cargo-test.md): `#[ignore]`, `#[should_panic]`, `expected`, the usual arguments of libtest. Each test runs in a process of its own, one after the other; on wasm all in one, where `#[should_panic]` tests are ignored and the first that fails ends it. Unsupported: `#[bench]`, doc tests, JSON |
-| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: arm64 macOS only; `catch_unwind` works, but nothing is dropped on the way up yet; elsewhere an error |
+| `-C panic=abort` | how it is anyhow. `-C panic=unwind`: arm64 macOS only: `catch_unwind` works and what is due is dropped on the way up, but not in `async` bodies yet; elsewhere an error |
 
 | Name | Without `-O` | What it does |
 |---|---|---|

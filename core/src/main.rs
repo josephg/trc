@@ -63,6 +63,7 @@ fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     [std::path::Path::new(dir).join(name), std::env::temp_dir().join(name)].into_iter().filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
 }
 /// The image of our core: the one in the compiler, or a file next to it, which is made the first time.
+/// Core for `target`. Its bodies say what a panic drops, whether programs want that or not.
 pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String> {
     if let Some(p) = image::own(target) { return image::open(&p, target); }
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default();
@@ -73,7 +74,7 @@ pub fn core_image(target: &'static target::Target) -> Result<Arc<Image>, String>
         let given = HashMap::from([("<core>".to_string(), concat!(include_str!("lib/core.rs"), include_str!("lib/alloc.rs"), include_str!("lib/boxed.rs"), include_str!("lib/coll.rs"), include_str!("lib/libm.rs"), include_str!("lib/real.rs"), include_str!("lib/test.rs"), include_str!("lib/unwind.rs"), include_str!("lib/vec.rs")).as_bytes())]);
         // A library works only with the image that it was made with. One thread always makes the same one; and if several compilers start at once, the first file stays.
         let new = format!("{p}.{}", std::process::id());
-        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(true, false), rlib: new.clone(), threads: 1, ..opts::Opts::none(target) };
+        let o = opts::Opts { input: "<core>".into(), name: "core".into(), edition: "2024".into(), cfgs: target.cfgs(true, target.unwinds()), unwind: target.unwinds(), rlib: new.clone(), threads: 1, ..opts::Opts::none(target) };
         if run(Job { o: &o, base: None, externs: vec![], procs: vec![], given: Some(given), assets: vec![], drops: false }) == 0 {
             if std::fs::hard_link(&new, &*p).is_err() && image::open(&p, target).is_err() { let _ = std::fs::rename(&new, &*p); }
             let _ = std::fs::remove_file(&new);
@@ -446,7 +447,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), inners: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), sigs: Phase::new(false), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
-        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, unwind: o.unwind, uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 3], rt: o.routines, report: NONE.into(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
+        cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, unwind: o.unwind, unwinds: o.target.unwinds(), uws: [const { std::sync::atomic::AtomicU32::new(NONE) }; 3], rt: o.routines, report: NONE.into(), paths: Default::default(), recs: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
     let g: &'static G = Box::leak(Box::new(g));
     let r = guard(|| {
