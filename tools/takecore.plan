@@ -19,7 +19,7 @@ char_tail = between('char/mod.rs', '        unsafe impl TrustedLen for $ITER_NAM
 MACROS = '''macro_rules! keep { ($($t:tt)*) => { $($t)* }; }
 macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
 macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
-macro_rules! const_eval_select { (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
+macro_rules! const_eval_select { (@capture { $n:ident: $t:ty = $v:expr } -> $r:ty: if const $x:block else $($e:tt)*) => { { let $n: $t = $v; $x } }; (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
 '''
 INTERNAL = '\nuse crate::panic::const_panic?\nuse crate::ub_checks?\nuse crate::intrinsics::const_eval_select?\n'
 # Of the real core these are types with impls of `Fn`, whose methods ours has not.
@@ -59,7 +59,6 @@ PLAN = [
     ('str', STRFNS +
         file('str/mod.rs', INTERNAL + '''
             use iter::{EscapeDebug
-            use lossy::
             use crate::char::
             slice_error_fail_ct lossy as_ascii as_ascii_unchecked escape_debug escape_default escape_unicode len as_bytes substr_range as_str copy_from_str eq_ignore_case_unnormalized
             impl_fn_for_zst!
@@ -67,6 +66,7 @@ PLAN = [
         + write('count', ('', file('str/count.rs')))
         + write('converts', ('', file('str/converts.rs', change=[('&*ptr::from_raw_parts(ptr, len)', 'from_utf8_unchecked(crate::slice::from_raw_parts(ptr, len))', 1), ('&mut *ptr::from_raw_parts_mut(ptr, len)', 'from_utf8_unchecked_mut(crate::slice::from_raw_parts_mut(ptr, len))', 1)])))
         + write('error', ('', file('str/error.rs', FMT)))
+        + write('lossy', ('', file('str/lossy.rs', change=[('super::char::', 'crate::char::', 1)])))
         + write('iter', ('', 'use crate::iter::{Copied, Filter, FusedIterator, Map};\nuse super::{BytesIsNotEmpty, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesMap, UnsafeBytesToStr, from_utf8_unchecked};\n' + file('str/iter.rs', FMT + INTERNAL + ITER + '''
             use crate::iter::
             use crate::num::
@@ -91,7 +91,7 @@ PLAN = [
         from_str_int_impl!
         is_ascii to_ascii_uppercase to_ascii_lowercase ascii_change_case_unchecked eq_ignore_ascii_case make_ascii_uppercase make_ascii_lowercase
         is_ascii_alphabetic is_ascii_uppercase is_ascii_lowercase is_ascii_alphanumeric is_ascii_digit is_ascii_octdigit is_ascii_hexdigit is_ascii_punctuation is_ascii_graphic is_ascii_whitespace is_ascii_control
-        is_utf8_char_boundary repeat_u8 repeat_u16 is_utf16_surrogate''', change=[(between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
+        is_utf8_char_boundary escape_ascii repeat_u8 repeat_u16 is_utf16_surrogate''', change=[('-> ascii::EscapeDefault', '-> crate::ascii::EscapeDefault', 1), ('        ascii::escape_default(self)', '        crate::ascii::escape_default(self)', 1), (between('num/mod.rs', '            pub fn from_ascii_bytes<T>', '            pub(super) const fn from_ascii_bytes_radix_impl'), '', 1)]))),
     ('mem_', ('', 'use crate::intrinsics;\n' + file('mem/mod.rs', only='SizedTypeProperties\nimpl<T> SizedTypeProperties for T', change=[(between('mem/mod.rs', '    const ALIGNMENT: Alignment', '    const IS_ZST'), '', 1), (between('mem/mod.rs', '    const LAYOUT: Layout', '    const MAX_SLICE_LEN'), '', 1)]) + 'impl<T> SizedTypeProperties for T {}\n')),
     ('range_', ('', 'use crate::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};\nuse self::Bound::*;\n' + file('ops/range.rs', FMT + '''
         RangeFull Range RangeFrom RangeTo RangeInclusive RangeToInclusive
@@ -168,7 +168,9 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             impl<T> CloneFromSpec
             impl [f32]
             impl [f64]
-            impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None)])
+            impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None),
+            # Unstable: the method of another trait goes first.
+('    #[inline]\n    pub const fn as_slice(&self) -> &[T] {\n        self\n    }\n', '', 1), ('    #[inline]\n    pub const fn as_mut_slice(&mut self) -> &mut [T] {\n        self\n    }\n', '', 1)])
         + 'use crate::{fmt, hint, ops as range, ptr, slice};\n'
         + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
@@ -191,4 +193,11 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             impl<T> Clone for Iter<
             impl<T> AsRef<[T]> for Iter
             iterator!''', change=[('&self.make_slice()', '&self.rest()', 1)])))),
+    # Up to now only for `Debug` of `CStr`.
+    ('byte_str', ('pub(crate) ', file('byte_str/mod.rs', 'impl fmt::Display for', only='ByteStr from_bytes fmt\nimpl fmt::Debug for ByteStr\nimpl ByteStr\nuse crate::fmt', change=[('for chunk in self.', 'for chunk in self.0.', 1), ('{self, Alignment}', '{self}', 1), ('write!(f, "{}", chunk.invalid().escape_ascii())?;', 'for c in chunk.invalid() { write!(f, "{}", c.escape_ascii())?; }', 1)]))),
+    ('c_str_', 'use crate::iter::Iterator;\n' + file('ffi/c_str.rs', FMT + INTERNAL + '''
+        use crate::num::niche_types
+        impl ops::Index<range::
+        as_c_str display Display*''', change=[('fmt, ops, range, slice', 'fmt, ops, slice', 1), ('UsizeNoHighBitMinusOne::new(len).unwrap()', 'len', 1), ('len.as_inner()', 'len', 1), ('.as_inner()', '', 1), ('-> UsizeNoHighBitMinusOne', '-> usize', 2),
+            ('c""', 'unsafe { CStr::from_bytes_with_nul_unchecked(b"\\0") }', 1)])),
 ]

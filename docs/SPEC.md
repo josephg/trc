@@ -38,7 +38,11 @@ derust must produce programs for all of these. A program accepted for one target
 
 A program is a tree of UTF-8 files (4.7); the one given to the compiler is the crate root module. It must contain `fn main()` with no parameters and no return type.
 Of the standard library there is a small core with its prelude (docs/design/core.md); macros are in §11.6. IO and allocation go through `extern "C"` libc functions.
-`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures, ABIs other than C's, and variadic fns are errors.
+`extern "C"` fns, declared or defined (only free fns can be defined so), follow the C ABI of the target, with aggregates of any size. Fat pointers in their signatures and ABIs other than C's are errors.
+
+Declared fns may be **variadic**, `fn printf(f: *const c_char, ...) -> c_int;`, and so may pointers to them, `unsafe extern "C" fn(*const c_char, ...) -> c_int`. Behind the parameters a call passes any number of integers of 32 or 64 bits, `char`s, `f64`s, enums like C's, thin pointers and references;
+`f32`, `bool`, integers of 8 and 16 bits and fn items are errors as in rustc (E0617), which wants casts, not promotions. Unsupported, though valid: other types there (128 bits, aggregates), and
+defining them (unstable in rustc).
 
 ```rust
 extern "C" {
@@ -167,7 +171,7 @@ Stmt      = ";"
           | "let" PatNoAlt ( ":" Type )? ( "=" Expr ( "else" Block )? )? ";"   (* `else`: the pattern may fail; the block has type `!` *)
           | BlockLike                           (* no ";" needed *)
           | Expr ";"
-BlockLike = Block | "unsafe" Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
+BlockLike = Block | "unsafe" Block | "try" ( "bikeshed" Type )? Block | If | Match | ( LIFETIME ":" )? ( While | Loop | For )
 ```
 
 **Block-like statement rule.** When a statement starts with a `BlockLike`:
@@ -355,7 +359,7 @@ One forward pass over the body in source order with unification suffices:
   arrays of these. Exactly one field in an expression or pattern, no `..`. Reading a field is unsafe, also by a pattern other than `_`, but not `u.a = x`, `u.a.b = x` or
   `&raw const u.a`. What is in a union is never dropped; it may implement `Drop` itself. Only `Copy`, `Clone` (if it is `Copy`) and `Eq` can be derived. For exhaustiveness
   every field counts on its own, and none is known to hold a valid value. A closure captures all of a union. By value in C fns: as clang does it.
-  Not checked: `u.a.b = x` through the `DerefMut` of a `ManuallyDrop` in `unsafe` (rustc wants it written out); reading what was not written in a constant.
+  Not checked: `u.a.b = x` through the `DerefMut` of a `ManuallyDrop` in `unsafe` (rustc wants it written out).
 - `'a: { .. }`: the type of its tail and of the values of `break 'a x`, which must name the label. A `break` or `continue` without a label whose nearest loop or labelled block is such a block is an error (E0695), even if there is a loop around it; `continue 'a` as well (E0696).
 - `return`, `break`, `continue`, calls to `-> !` fns: `!`, which coerces to any type. A block in which an expression of type
   `!` is always evaluated, and which has no tail expression, has type `!`. This goes by types, not by values: the right side
@@ -477,6 +481,9 @@ constant expression. `if`, blocks, `match`, calls, and struct update are exclude
 - A `const { }` in a branch that is not taken because its condition is known (`if false`) must have a value; one after a `return` need not. (rustc also wants that of fns that only such a branch calls: not done.)
 - A const, or a static but a `static mut`, contains no `&mut` or `*mut` to a temporary (E0764). Not checked in constants with type parameters. A const that refers to a `static mut`, or to itself, is no pattern.
 - A static of another crate whose address a constant takes gets its value when that is read, or when the evaluation under way is over (`ceval::outer`).
+- Undefined behaviour in constants is an error where a program could see it (E0080): computing with bytes that are not set, a condition that is neither `true` nor `false`, reading or writing outside of an object. Moving such values is fine.
+  The final value, and what it refers to, must be one of its type: numbers are set, `bool`, `char` and the variant of an enum exist, a reference is not null, aligned, and to as many bytes as it says, a fn pointer is to a fn, and no pointer is to a
+  variable of the initialiser. An object is checked by the type that its vtable is for. In unions and `MaybeUninit` anything goes, in `ManuallyDrop` references may dangle. Reading a part of an address is unsupported. Not checked: `add` and `offset` out of bounds, `match` on an enum without such a variant, writes through `&`, `NonZero` and `NonNull` of 0.
 - Not checked: `Sync` of statics.
 
 ### 7.1 Numbers and atomics in core
@@ -540,8 +547,7 @@ because rustc also materialises a location per site, and it keeps code size hone
 be merged.
 
 ### 8.4 Foreign functions
-C ABI, not variadic. Rustc handles variadics, but arm64 macOS passes variadic arguments on the stack, so `printf`
-declared non-variadic prints garbage; Mini excludes them. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
+C ABI. `printf` declared without `...` prints garbage on arm64 macOS, which passes variadic arguments on the stack. Parameter and return types are integers up to 128 bits, floats, `bool`, thin raw
 pointers, structs, `()` and `!`. On arm64 macOS the *caller* must sign- or zero-extend arguments narrower than 32 bits, and stack
 arguments are packed at natural alignment. The internal calling convention between Mini fns is free.
 
@@ -608,7 +614,7 @@ PathExpr    = … each segment may carry "::" GenericArgs; prefix "<" Type ( "as
 Trait       = "unsafe"? "trait" IDENT Generics? ( ":" Bounds )? Where? "{" TraitItem* "}"
 TraitItem   = "type" IDENT ( ":" Bounds )? ";" | "const" IDENT ":" Type ( "=" Expr )? ";"
             | fn signature followed by ";" or Block
-Impl        = "impl" Generics? ( TypePath "for" )? Type Where? "{" ImplItem* "}"   (* adds "type" IDENT "=" Type ";" *)
+Impl        = "impl" Generics? ( TypePath "for" )? Type Where? "{" ( "default"? ImplItem )* "}"   (* adds "type" IDENT "=" Type ";" *)
 Closure     = "move"? ( "||" | "|" ( PatNoAlt ( ":" Type )? ),* "|" ) ( Expr | "->" Type Block )
 MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
 ```
@@ -656,7 +662,13 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   implements all of it coerce to it, `dyn B` to `dyn A` if `A` is a supertrait, structs by their last field, and auto traits can be dropped. `dyn A` has the methods of `A` and its supertraits
   without `where Self: Sized`, inherent impls (`impl dyn A`), and can implement other traits. `dyn Fn(A) -> B` and the others can be called. Unsupported: receivers other than `self`, `&self` and
   `&mut self`, calls of `self` by value.
-- No higher-ranked bounds except in `dyn` and `Fn`, no specialisation.
+- No higher-ranked bounds except in `dyn` and `Fn`.
+- **`where` at an associated type**, with or without parameters: must hold of the impl, which may say it again but not ask for more, and wherever the type is named. An item `where Self: Sized`, type or fn,
+  is only there for types with a size: impls for others leave it out, and there nobody can name it.
+- **Well-formed items.** Outside of bodies too, a type that applies a struct or names `<X as Tr>::A` needs what these ask for, and a bound `T: Tr<U>` needs what `Tr` asks for besides its supertraits
+  and besides bounds on its own associated types (both follow from the bound). As in rustc, nothing is asked of a bound with `for<'a>`, written or implied by `Fn(&T)`. An impl must prove the supertraits
+  of its supertraits too, and an associated type's `where` clauses that do not name its own parameters. Bounds of type aliases are ignored. Not checked: anything about lifetimes (E0195, E0276 for `'a: 'b`,
+  "missing required bound" on associated types with lifetimes: they need the regions of the borrow checker), and the type in a bound `X: Sized`.
 - **Selection.** To prove `T: Tr<..>`: use matching where-clauses of the enclosing item (including supertraits of those
   bounds), else find the unique impl whose header unifies with it, then prove that impl's own bounds recursively. If
   inference variables leave more than one impl possible, defer and retry as types become known; error if still ambiguous
@@ -707,6 +719,12 @@ variant's fields for enums). References and raw pointers never drop.
   `let _ = value();` drops at once.
 - **Labelled blocks**: what the tail of `'a: { .. }` borrows for a `let` lives on as for any block, but not what `break 'a &x()` borrows. Before edition 2024 the other temporaries of the tail live as long as
   those of the statement around the block, also if a `break 'a` in the tail leaves it after they were made; one before that means that they never are.
+- **Specialization** (`#![feature(specialization)]` or `min_specialization`, which only allows `default` before fns). Two impls of a trait may overlap if one is for a part of the types of the other, by its header and its bounds
+  (`Copy` is part of `Clone`), and not the other way round. For types that both fit, the special one is taken, also while inference is not done, which may settle a variable. What an impl leaves out it has from the impl right above, and so on,
+  and last from the trait. It may only replace what the impl right above has itself and marks `default` (E0520). In generic code a `default` associated type or const is not known, as another impl may have another.
+  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported. Not checked: that an impl depends on lifetimes, and what else `min_specialization` forbids.
+- **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
+  is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
 - **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot

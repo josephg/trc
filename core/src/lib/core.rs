@@ -663,6 +663,7 @@ pub mod ptr {
     impl<T: ?Sized> super::fmt::Debug for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
     impl<T: ?Sized> super::fmt::Pointer for NonNull<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::Pointer::fmt(&self.as_ptr(), f) } }
     impl<T> NonNull<T> { #[inline] pub const fn cast_array<const N: usize>(self) -> NonNull<[T; N]> { self.cast() } }
+    impl<T> NonNull<[T]> { #[inline] pub const fn len(self) -> usize { self.as_ptr().len() } #[inline] pub const fn as_non_null_ptr(self) -> NonNull<T> { self.cast() } #[inline] pub const fn as_mut_ptr(self) -> *mut T { self.as_ptr() as *mut T } }
     impl<T: ?Sized> NonNull<T> {
         #[inline] pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> { NonNull { pointer: ptr as *const T } }
         #[inline] pub const fn new(ptr: *mut T) -> Option<NonNull<T>> { if ptr.is_null() { None } else { Some(NonNull { pointer: ptr as *const T }) } }
@@ -1503,4 +1504,13 @@ pub mod prelude {
     pub mod rust_2018 { pub use super::v1::*; }
     pub mod rust_2021 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
     pub mod rust_2024 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
+}
+/// The names of C's types; `char` is signed on all our targets.
+pub mod ffi {
+    #[repr(u8)] pub enum c_void { #[doc(hidden)] __variant1, #[doc(hidden)] __variant2 }
+    pub type c_char = i8; pub type c_schar = i8; pub type c_uchar = u8; pub type c_short = i16; pub type c_ushort = u16; pub type c_int = i32; pub type c_uint = u32;
+    #[cfg(target_pointer_width = "64")] pub type c_long = i64; #[cfg(target_pointer_width = "64")] pub type c_ulong = u64;
+    #[cfg(target_pointer_width = "32")] pub type c_long = i32; #[cfg(target_pointer_width = "32")] pub type c_ulong = u32;
+    pub type c_longlong = i64; pub type c_ulonglong = u64; pub type c_float = f32; pub type c_double = f64;
+    pub use crate::c_str_ as c_str; pub use self::c_str::CStr;
 }

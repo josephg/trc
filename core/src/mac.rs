@@ -125,9 +125,11 @@ pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
     ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"), ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"), ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
     ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`"),
-    ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`")];
+    ("specialization", SPECIAL | SPECALL, "specialization is experimental"), ("min_specialization", SPECIAL, "specialization is experimental"), ("try_blocks", TRYB, "`try` expression is experimental"), ("try_blocks_heterogeneous", TRYH, "`try bikeshed` expression is experimental"), ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`")];
+// Each feature has a bit of its own, also after a merge.
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
-pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17; pub const LANGI: u32 = 1 << 18; pub const EXPRA: u32 = 1 << 19; pub const FNSTATIC: u32 = 1 << 20; pub const ADTC: u32 = 1 << 21; pub const CPTT: u32 = 1 << 22;
+pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17; pub const LANGI: u32 = 1 << 18; pub const EXPRA: u32 = 1 << 19; pub const FNSTATIC: u32 = 1 << 20; pub const SPECIAL: u32 = 1 << 21; pub const TRYB: u32 = 1 << 22; pub const TRYH: u32 = 1 << 23; pub const SPECALL: u32 = 1 << 24; pub const ADTC: u32 = 1 << 25; pub const CPTT: u32 = 1 << 26; /* `default` before something else than a fn */
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -215,7 +217,7 @@ fn begins_type(t: u32) -> bool {
         k::KW => path_kw(t) || matches!(t >> 6, s::UNDERSCORE | s::FOR | s::IMPL | s::FN | s::UNSAFE | s::EXTERN | s::TYPEOF | s::DYN), _ => false }
 }
 /// Does an expression that starts like this end with its block, where a statement may start?
-fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR) }
+fn blocklike(t: u32) -> bool { matches!(t & 63, k::LC | k::LIFE) || t & 63 == k::KW && matches!(t >> 6, s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::TRY) }
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
@@ -288,6 +290,7 @@ impl Skim<'_> {
                 s::TRUE | s::FALSE | s::UNDERSCORE => q + 1,
                 s::SELF | s::SELFTY | s::SUPER | s::CRATE | s::NPRE.. => self.path_expr(q, ns),
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
+                s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
                 s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } self.body(q) }
                 s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && self.t(q) & 63 == k::LC) { self.expr(q, ns) } else { q } }
@@ -1573,7 +1576,7 @@ impl G {
         if self.core.1 == u32::MAX || !self.own(q) { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
-    fn has(&self, q: u32, f: u32) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 == f).unwrap().2); } }
+    fn has(&self, q: u32, f: u32) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// Does the crate have feature `f`?

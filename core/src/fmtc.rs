@@ -193,7 +193,7 @@ impl Fx<'_> {
         if code.is_empty() { return self.fmt_text(d, text); }
         flush(&mut code, &mut text);
         code.push(0);
-        let o = mk(OBJ, g.obj(Obj { bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
         self.store(t::USIZE, d.p, 0, o);
         let a = self.fmt_slots(&slots, &args);
         self.store(t::USIZE, d.p, g.pw, a);
@@ -202,7 +202,7 @@ impl Fx<'_> {
     /// `fmt::Arguments` at `d` of a text only.
     fn fmt_text(&mut self, d: Dst, text: Vec<u8>) -> E {
         let n = self.imm((text.len() << 1 | 1) as i64);
-        let o = mk(OBJ, self.g.obj(Obj { bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        let o = mk(OBJ, self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
         self.store(t::USIZE, d.p, 0, o);
         self.store(t::USIZE, d.p, self.g.pw, n);
         E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
@@ -212,14 +212,14 @@ impl Fx<'_> {
         let g = self.g;
         let q = g.srcpos(tk);
         let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
-            let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| g.obj(Obj { bytes: c.file.path.as_bytes().to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+            let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: c.file.path.as_bytes().to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
             let (l, n) = g.place(q); (o, l as u32, n as u32)
         });
         let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
         let mut b = vec![0; g.pw as usize];
         b.extend(&n.to_le_bytes()[..g.pw as usize]);
         b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
-        let at = mk(OBJ, g.obj(Obj { bytes: b, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }));
+        let at = mk(OBJ, g.obj(Obj { unset: vec![], bytes: b, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }));
         let ty = g.adts[self.lang(La::LOCATION) as usize].ty;
         let base = self.args.len();
         let e = self.rv(e);
@@ -290,7 +290,7 @@ impl Fx<'_> {
             let mut text = g.name(name).as_bytes().to_vec();
             if kind == 0 { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
             let len = self.imm(text.len() as i64);
-            let o = mk(OBJ, g.obj(Obj { bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+            let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
             if nf == 0 && plain { self.set(p, o); self.set(n, len); self.jmp(short); self.bind(next); continue; }
             let mut vals = vec![];
             for i in f0..f0 + nf {
