@@ -3833,7 +3833,7 @@ impl<'g> Fx<'g> {
         if (f as u32) < NBF || fun.tr == DROP + 1 && !(if self.g.in_core(self.module) { self.trown == DROP } else { self.of_lib() }) || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 && !self.has_simd(fun) { return self.no_body(fun, ret, base); } }
         let target = if fun.np == 0 { f as u32 } else { let a = self.b.gargs.len() as u32; for i in 0..fun.np as u32 { let v = self.ltl[(gv + i) as usize]; self.b.gargs.push(v); } self.b.gcalls.push((f as u32, a, fun.np as u32)); GENF | (self.b.gcalls.len() as u32 - 1) };
-        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER { SIMDC | self.level() } else { 0 };
+        let how = if fun.cabi { CCALL | self.c_open(fun) as u32 } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) { SIMDC | self.level() } else { 0 };
         // Which fn of a trait it is may only be known later.
         let track = self.g.loud && (fun.track || fun.tr != 0 && fun.tr & IMPLF == 0);
         let e = self.emit_call(target, ret, base, dst, how);
@@ -3842,7 +3842,7 @@ impl<'g> Fx<'g> {
     }
     /// Emits a call with the arguments queued from `base` on. `any`: in the form that leaves register classes open.
     #[inline(always)]
-    /// `how`: 1 if the types have to go along, `CCALL`.
+    /// `how`: 1 if the types have to go along, `CCALL`, `CHOICE`.
     fn emit_call(&mut self, target: u32, ret: Ty, base: usize, dst: Dst, how: u32) -> E {
         if self.due() != 0 { self.take_args(base); }
         let c = self.cls(ret);
@@ -3853,7 +3853,7 @@ impl<'g> Fx<'g> {
         else if c == Cls::Agg { if dst.p != NOREF { sret = self.addr(dst.p, dst.off); } else { let d = self.memlocal(ret); sret = d.p; res = M(d.p, 0); } self.u(sret); }
         let x = self.b.extra.len() as u32;
         let n = self.args.len() - base;
-        self.b.extra.extend([n as u32 | how & (CCALL | SIMDC | 15 << LEVEL) | if gret { GRET } else { 0 }, sret]);
+        self.b.extra.extend([n as u32 | how & (CCALL | CHOICE | SIMDC | 15 << LEVEL) | if gret { GRET } else { 0 }, sret]);
         for i in 0..n {
             let (a, t0) = self.args[base + i];
             if t0 < ARGT { self.hz(a, t0); }

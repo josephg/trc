@@ -1,5 +1,5 @@
 #!/bin/bash
-# tools/realtests.sh COMPILER [FILES..] : programs with the real std (`$FLAGS`, by default `--std real`), those of tests/realstd and tests/core if no others are given, print what those of rustc print. For the host.
+# tools/realtests.sh COMPILER [FILES..] : programs with the real std (`$FLAGS`, by default `--std real`), those of tests/realstd and tests/core if no others are given, print what those of rustc print, and have the same bytes with `--no-precompiled`. For the host.
 # Each line of tests/realstd/no_std.txt is a library with `#![no_std]`, which we take if rustc does.
 cd "$(dirname "$0")/.." || exit 2; [ $# -ge 1 ] || { sed -n 2p tools/realtests.sh; exit 2; }
 export D=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") T=$(mktemp -d) X=${FLAGS:---std real}; . tests/oracle.sh; export A=$(checks $X); shift; trap 'rm -rf "$T"' EXIT; ulimit -t 20 -c 0
@@ -14,6 +14,7 @@ one() {
     n=$T/$(echo "$1" | tr / _); p=; ! grep -q "catch_unwind\|spawn" "$1" || p="-C panic=unwind"
     RUSTC_BOOTSTRAP=1 rustc --edition 2021 -A warnings $A ${p:--C panic=abort} "$1" -o "$n.r" 2>/dev/null || { echo "rustc rejects $1"; return; }
     "$D" $X --edition 2021 ${p:--C panic=abort} "$1" -o "$n.d" 2> "$n.err" || { echo "FAIL $1: $(head -1 "$n.err")"; return; }
+    "$D" $X --edition 2021 --no-precompiled ${p:--C panic=abort} "$1" -o "$n.p" 2>/dev/null; cmp -s "$n.d" "$n.p" || echo "FAIL $1: other bytes without the code of the images"
     for k in r d; do "$n.$k" > "$n.$k.out" 2>/dev/null; echo "exit $?" >> "$n.$k.out"; done
     if cmp -s "$n.r.out" "$n.d.out"; then echo ok; else echo "FAIL $1: another output"; fi; rm -f "$n".*
 }

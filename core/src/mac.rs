@@ -1743,6 +1743,8 @@ impl G {
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
+        // A `use` may still mean the fn or type of that name.
+        if !self.sees(v, m) && [0, 1].iter().any(|n| { let (d, v) = self.lookup_vis(x, sym, *n, m); d != 0 && self.sees(v, m) }) { return (0, v); }
         if !self.sees(v, m) { fail(q, format!("macro import `{}` is private", self.name(sym))); }
         (r, v)
     }
