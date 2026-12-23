@@ -121,7 +121,7 @@ def main():
                 n = x.get('next', m[2])
                 with Json(a.dir + '/seeds.json') as d: s = d.get(m[0], 1000000); d[m[0]] = s + n; k = d.get('#' + m[0], 0); d['#' + m[0]] = k + 1
             opt = has_o and m[0] not in NO_O and (a.opt != '' or (k + MODES.index(m)) % 3 == 0 or '--unwind' in m[0] and 'all' not in x)
-            if opt: opt = 'or'[(k // (1 if a.opt or '--unwind' in m[0] else 3) + MODES.index(m)) % 2] if 'r' in FL and m[0].split()[0] != 'loopfuzz' and not re.match('dropfuzz.*--unwind', m[0]) else 'o' # its pointers are valid only behind the checks; and loops that a check would end run for ever, each a time limit
+            if opt: opt = 'or'[(k // (1 if a.opt or '--unwind' in m[0] else 3) + MODES.index(m)) % 2] if 'r' in FL and m[0].split()[0] != 'loopfuzz' else 'o' # its pointers are valid only behind the checks
             try: r, odd, t = one(m, n, s, opt)
             except Exception as e: r, odd, t = (0, 0, 0, {}), True, 1; print(f'{m[0]}: {e!r}', flush=True)
             with lock:
