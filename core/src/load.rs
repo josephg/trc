@@ -378,21 +378,22 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
+    // An image that all programs read: as few pieces as can be, since each is a mapping of its own. So one thread takes them all.
+    let lone = g.old.making || crate::inside();
     let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new(), inc: NONE }));
     let mut own = vec![]; // `first` adds those of other crates
-    let chunks = lex_all(g, first, root, p, at.toks + p - at.text, *threads, collect::CRATE, &mut own);
+    let chunks = lex_all(g, first, root, p, at.toks + p - at.text, if lone { 1 } else { *threads }, collect::CRATE, &mut own);
     let all = g.files.cuts.get_mut();
     all.extend(own); // also with an error, to find its line
     let mut chunks = chunks?;
     g.files.dirs.lock().unwrap().insert(*g.root, Dir::File(root));
     if chunks.iter().any(|c| c.kid.is_some()) {
-        let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if more || *threads > 1 { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
+        let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if !lone && (more || *threads > 1) { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
         w.kids(root, &chunks);
-        // An image that all programs read: as few pieces as can be, since each is a mapping of its own.
-        *g.files.large.get_mut() = if g.old.making { 0 } else { g.files.text.load(Relaxed) + *threads * BIG };
+        *g.files.large.get_mut() = if lone { 0 } else { g.files.text.load(Relaxed) + *threads * BIG };
         // A small crate is read before the others have woken up.
         loop {
-            w.run(|q| g.syms.crowded() || q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
+            w.run(|q| g.syms.crowded() || !lone && q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
             if g.syms.crowded() { g.syms.get_mut().grow(); } else { break; }
         }
         if !w.queue.lock().unwrap().is_empty() {
@@ -402,7 +403,7 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
         loop {
             while w.left.load(SeqCst) != 0 {
                 if g.syms.crowded() { g.syms.get_mut().grow(); }
-                par(*threads, |_| w.run(|_| g.syms.crowded()));
+                par(if lone { 1 } else { *threads }, |_| w.run(|_| g.syms.crowded()));
             }
             let l = std::mem::take(&mut *w.large.lock().unwrap());
             if l.is_empty() { break; }

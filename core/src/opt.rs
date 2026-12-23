@@ -22,7 +22,7 @@ pub const LOOPS: u32 = 256;
 pub const MODES: u32 = 512;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, WRAP]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, WRAP]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.

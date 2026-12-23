@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // What was computed, checked or loaded before is not done again, but only while it is still the same.
 use std::cell::Cell;
 struct S { a: u32, b: [u32; 4], p: *mut u32, c: Cell<u32> }

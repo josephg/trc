@@ -6,7 +6,7 @@ cat > $d/s.rs <<'X'
 struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { print!("[in]"); f.write_str("S")?; println!("[line]"); f.write_str("T\n") } }
 struct D; impl Drop for D { fn drop(&mut self) { println!("drop"); } }
 fn main() {
-    let _d = if cfg!(any(d, e)) { None } else { Some(D) }; // there is no unwinding here
+    let _d = if cfg!(d) { None } else { Some(D) };
     if cfg!(a) { print!("a"); eprint!("b"); println!("c"); eprintln!("d"); print!("e\nf"); eprint!("g"); }
     if cfg!(b) { print!("not ended"); std::process::exit(7) }
     if cfg!(c) { println!("line"); print!("lost"); std::process::abort() }
@@ -19,11 +19,10 @@ X
 export RUST_BACKTRACE=0
 for c in a b c d e f g; do
   rustc --edition 2021 -A warnings --cfg $c $d/s.rs -o $d/r && $cc --cfg $c $d/s.rs -o $d/m || { echo "stdio $c: not compiled"; bad=1; continue; }
-  # A panic ends with 101 here and prints nothing yet.
   for how in file out pipe closed full; do if [ $how = full ]; then
       [ -e /dev/full ] || continue
       # The drops of unwinding would print again.
-      rustc --edition 2021 -A warnings -C panic=abort --cfg $c $d/s.rs -o $d/r; fi
+      rustc --edition 2021 -A warnings -C panic=abort --cfg $c $d/s.rs -o $d/r; $cc -C panic=abort --cfg $c $d/s.rs -o $d/m; fi
     for x in r m; do
       case $how in file) $d/$x > $d/$x.o 2>&1;; out) $d/$x 2> $d/$x.o > $d/$x.p; r=$?; cat $d/$x.p >> $d/$x.o; (exit $r);; pipe) { $d/$x 2> $d/$x.e; echo $? > $d/$x.c; } | head -1 > $d/$x.o; (exit $(cat $d/$x.c));; closed) $d/$x > $d/$x.o 2>&1 >&-;; full) $d/$x 2> $d/$x.o > /dev/full;; esac 2>/dev/null
       r=$?; [ $r = 134 ] && [ $c$how != c${how#full} ] && r=101; [ $how = pipe ] && [ $c != d ] && r=0; echo "exit $r" >> $d/$x.o; grep -av "^thread 'main' \|^called \|^note: \|^failed printing\|^$" $d/$x.o | sed "s/thread 'main'.*//" > $d/$x.g; done

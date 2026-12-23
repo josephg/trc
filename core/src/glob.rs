@@ -141,7 +141,7 @@ langs! { SYNC "sync" MAYBE_UNINIT "maybe_uninit" UNSAFE_CELL "unsafe_cell" NON_N
   NEG "neg" NOT "not" INDEX "index" INDEX_MUT "index_mut" DEREF "deref" DEREF_MUT "deref_mut" EQ "partial_eq" PARTIAL_ORD "partial_ord" ITERATOR "iterator" INTO_ITER "into_iterator"
   FULL "RangeFull" RANGE "Range" FROM "RangeFrom" TO "RangeTo" INCL "RangeInclusive" TO_INCL "RangeToInclusive" ORDERING "Ordering" OPTION "Option" RESULT "Result" CFROM "From" TEQ "eq" ORD "Ord" HASH "Hash" DEFAULT "Default" DEBUG "Debug" MANUALLY "manually_drop"
   ASYNC_ONCE "async_fn_once" TCOPY "copy" TCLONE "clone" TDROP "drop" TFNONCE "fn_once" TFNMUT "fn_mut" TFN "fn" TSIZED "sized" FNPTR "fn_ptr_trait" UNSIZE "unsize" COERCE "coerce_unsized" DISPATCH "dispatch_from_dyn" LEGACY "legacy_receiver" TRANSMUTE "transmute_trait" STRUCTEQ "structural_peq" BOX "owned_box" BOXDROP "box_drop" PIN "pin" CSTR "CStr"
-  POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try"
+  POINTEE "pointee_trait" DISCR "discriminant_kind" TUPLE "tuple_trait" DESTRUCT "destruct" DYNMETA "dyn_metadata" TRY "Try" PSIZED "pointee_sized" MSIZED "meta_sized"
   DISPLAY "Display" LOWER_HEX "LowerHex" UPPER_HEX "UpperHex" OCTAL "Octal" BINARY "Binary" LOWER_EXP "LowerExp" UPPER_EXP "UpperExp" POINTER "Pointer" ARGUMENTS "format_arguments" ARGUMENT "format_argument" FORMATTER "Formatter" FMT_ERROR "format_error" LOCATION "Location" TERMINATION "termination" EXIT_CODE "ExitCode" TESTS "tests"
   UNPIN "unpin" FUTURE "future_trait" INTO_FUTURE "into_future" POLL "Poll" CONTEXT "Context" RALLOC "rust_alloc" RDEALLOC "rust_dealloc" RREALLOC "rust_realloc" RZEROED "rust_alloc_zeroed" UNWSTART "unwind_start" UNWMAIN "unwind_main" UNWPERS "unwind_personality" UNWBEGIN "unwind_begin" UNWSAID "unwind_said" UNWDROP "unwind_drop" GLOBAL "global_alloc_ty" GALLOC "global_alloc" GDEALLOC "global_dealloc" GREALLOC "global_realloc" GZEROED "global_alloc_zeroed" }
 /// Traits that the text of core declares and the compiler knows by number, see `collect::adopt`.
@@ -470,8 +470,8 @@ pub struct G {
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
     /// May a panic be caught? Then `ask_unwind` notes the instances of what the linker needs for that: `La::UNWSTART` and those behind it.
-    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, pub uws: [AtomicU32; 5],
-    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** `-C debug-assertions`, for `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub unwind: bool, /** Could it be, on this target? */ pub unwinds: bool, /** `Opts::aborts`. */ pub aborts: bool, pub uws: [AtomicU32; 5],
+    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** Are there debug assertions? For `ub_checks()`. */ pub ub: bool, /** The routines of the runtime are made, which may have no objects. */ pub rt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -537,6 +537,7 @@ impl<const P: usize> Ids<P> {
         for e in l { let mut i = (e >> 32) as usize; while v[1 + (i & m)] != 0 { i += 1; } v[1 + (i & m)] = e; }
         v
     }
+    pub fn below(&self, i: usize) -> impl Iterator<Item = *const u64> + '_ { self.old.iter().map(move |t| t[i] as *const u64) }
     pub fn stand_on(&self, l: impl Iterator<Item = [*const u64; P]>) { *self.old.get_mut() = l.map(|t| t.map(|t| t as *const AtomicU64)).collect(); }
     #[inline(never)]
     fn add(&self, h: u64, eq: impl Fn(u32) -> bool, new: impl FnOnce() -> u32) -> u32 {
@@ -1682,6 +1683,11 @@ impl G {
     /// Has a value of this (global) type no size of its own?
     #[inline]
     pub fn no_size(&self, t: Ty) -> bool { t >= t::STR && mods(t) == 0 && self.tail(t) >= LEN_TAIL }
+    /// Does a bound begin at `q` that takes `Sized` away: `?Sized`, or one of the traits above it in the hierarchy, which only core and programs with a feature name?
+    pub fn relaxing(&self, q: u32) -> bool {
+        let t = self.tok(q);
+        t == crate::lex::odd::QUEST || t & 63 == k::IDENT && matches!(t >> 6, crate::lex::s::POINTEE_SIZED | crate::lex::s::META_SIZED) && (crate::inside() || !self.own(q) || self.syms.find("sized_hierarchy").is_some())
+    }
     /// What is at the end of values of the (global) type `t`, no pointer: `SIZED`, `LEN_TAIL`, `DYN_TAIL`, or `OPEN_TAIL` if that depends on an argument.
     #[inline]
     pub fn tail(&self, t: Ty) -> u8 { let c = unsafe { AtomicU8::from_ptr(self.tails.raw().add(t as usize)).load(Relaxed) }; if c != 0 { c } else { self.find_tail(t) } }
@@ -2140,7 +2146,7 @@ impl G {
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
-                else if is_mod && !seen.contains(&t) { seen.push(t); }
+                else if is_mod && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
         }
         false
@@ -2184,6 +2190,8 @@ impl G {
                 }
                 else if tm != NONE {
                     if STRICT { open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0; }
+                    // Nothing arrives through a module without globs but its own names.
+                    if self.modules[tm as usize].globs == 0 { continue; }
                     if !VIS { if !seen.contains(&tm) { seen.push(tm); } }
                     else if !seen.iter().zip(area.iter()).any(|(s, a)| *s == tm && self.is_visible(*a, gv)) { seen.push(tm); area.push(gv); }
                 }
@@ -2223,6 +2231,9 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool { m.wrapping_sub(self.core.0) < self.core.1 }
+    /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the program is made.
+    #[inline]
+    pub fn in_lib(&self, m: u32) -> bool { m < self.old.modules || self.in_core(m) }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature `core::intrinsics` has only what was stable before it.
     #[cold]
     pub fn gated(&self, m: u32, sym: u32) -> bool { m == *self.intrm && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes")) && self.syms.find("core_intrinsics").is_none() }

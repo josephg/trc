@@ -242,6 +242,7 @@ impl Fx<'_> {
     /// wasm has no threads: there core says what they do, as also where a loop is needed.
     fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
         let arch = self.g.target.arch;
+        if !self.g.in_core(self.module) && self.conc(ty) && !(is_int(ty) || mods(ty) != 0 && matches!(self.g.deref(ty).0, CPTR | MPTR)) { let n = self.tn(ty); self.err(format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{n}`")); }
         if arch == Arch::Wasm32 || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what) || !self.conc(ty) || self.cls(ty) != Cls::Scalar { return None; }
         if self.due() != 0 { self.take_args(base); }
         let mut a = [NOREF; 3];

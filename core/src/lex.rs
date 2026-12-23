@@ -43,7 +43,7 @@ syms! { NPRE:
   // Macros that are not `macro_rules!` underneath, in the order of `mac::Native`
   STRINGIFY "stringify" CONCAT "concat" LINE "line" COLUMN "column" FILE "file" MODULE_PATH "module_path" CFG "cfg" COMPILE_ERROR "compile_error" CFG_SELECT "cfg_select"
   INCLUDE "include" INCLUDE_STR "include_str" INCLUDE_BYTES "include_bytes" ENV "env" OPTION_ENV "option_env"
-  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" }
+  CFG_ATTR "cfg_attr" ALL "all" ANY "any" NOT "not" LANG "lang" AUTO "auto" STD "std" ALLOC "alloc" POINTEE_SIZED "PointeeSized" META_SIZED "MetaSized" }
 /// `union`, which only the name after it makes the begin of an item.
 pub const UNI: u32 = tok(k::IDENT, s::UNION);
 /// What items begin with, as bits.
@@ -638,7 +638,9 @@ fn named(src: &[u8], p: usize) -> bool { let c = src[p]; if c < 128 { CLASS[c as
 /// The end of the suffix at `p` of a literal, if there is one.
 #[cold]
 fn suffix(src: &[u8], p: usize) -> Result<usize, LexErr> {
-    Ok(if named(src, p) { p + unicode::more(&src[p..]) } else { p })
+    let e = if named(src, p) { p + unicode::more(&src[p..]) } else { p };
+    if e == p + 1 && src[p] == b'_' { return Err(LexErr(p, "underscore literal suffix is not allowed")); }
+    Ok(e)
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Lit { Str, Byte, C }

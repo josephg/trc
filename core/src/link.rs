@@ -80,6 +80,8 @@ pub fn imports<'g>(g: &'g G, ext: &[u32]) -> (Vec<&'g str>, usize) {
     let exit = names.iter().position(|x| *x == "exit").unwrap_or_else(|| { names.push("exit"); names.len() - 1 });
     (names, exit)
 }
+/// The import that ends the program when nobody catches a panic; it gets 101.
+pub fn ending<'g>(g: &'g G, names: &mut Vec<&'g str>, exit: usize) -> usize { if !g.aborts { return exit; } names.iter().position(|x| *x == "abort").unwrap_or_else(|| { names.push("abort"); names.len() - 1 }) }
 /// Code that a program has if it can panic, and the table behind it. See `Table`.
 pub struct Panics { pub t: crate::places::Table, /** The numbers of `write` and `abort`. */ pub write: usize, pub abort: usize, pub report: u32 }
 impl Panics {
@@ -128,7 +130,9 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
     let mut left: HashSet<u32> = ext.iter().copied().chain(cells.keys().map(|c| 1 << 30 | c)).collect();
     // Nor for what need not be there (`name@`), nor for the unwinder's on a Mac, which are in the library that has all of `LIBC`.
     let sure = |n: &str| LIBC.contains(&n) || n.ends_with('@') || g.target.os == "macos" && n.starts_with("_Unwind_");
-    if cells.values().all(|&c| sure(g.link_name_of(&g.consts[c as usize]))) && ext.iter().all(|&f| sure(g.link_name(&g.fns[f as usize]))) { return; }
+    // What the real std declares is there wherever it runs.
+    let std = |m: u32| g.real_core() && g.in_lib(m);
+    if cells.values().map(|&c| &g.consts[c as usize]).all(|c| std(c.module) || sure(g.link_name_of(c))) && ext.iter().map(|&f| &g.fns[f as usize]).all(|f| std(f.module) || sure(g.link_name(f))) { return; }
     let code: crate::HashMap<u32, u32, Bh> = fnobjs.iter().copied().collect();
     let (mut fns, mut insts, mut objs) = (vec![false; g.fns.len()], vec![false; o.ipos.len()], vec![false; g.objs.len()]);
     let mut todo = g.roots();
@@ -230,6 +234,8 @@ impl Walk<'_> {
         if t & RINST != 0 {
             let id = (t & (RINST - 1)) as usize;
             let i = if id < g.base.insts as usize && g.unfit(id as u32) { match g.again_of(id as u32) { Some(i) => i as usize, None => { self.miss.push(id as u32); return; } } } else { id };
+            // Made during this walk, by `far`: the next one has room for it.
+            if i >= self.o.ipos.len() { self.miss.push(i as u32); return; }
             if self.o.ipos[i] == u32::MAX { self.o.ipos[i] = self.o.all.len() as u32; self.o.all.push(unsafe { *self.insts.add(i) }); }
             self.o.ipos[id] = self.o.ipos[i];
         } else {
@@ -285,7 +291,7 @@ impl Around {
             if kept == batches.len() || c.n - from <= from { return Around { img: Img(unsafe { c.p.sub(crate::macho::HDR) }), kept, by, from, aside: c.cut_tail(from) }; }
         }
         let img = reserve(total);
-        all_used(threads, &[(img, total)]);
+        if threads == 1 { will_fill(img, total); } else { all_used(threads, &[(img, total)]); }
         Around { img: Img(img), kept: 0, by: NONE, from: 0, aside: vec![] }
     }
     /// Copies the code of batch `i` to its place, offset `at`, if it is not there.

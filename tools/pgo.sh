@@ -107,6 +107,8 @@ done < <(programs)
 file() { case $1 in minigen/*) echo "$out/in/${1#*/}.rs";; *) echo "$R/tests/$1.rs";; esac; }
 
 lap programs; raws=() par=() i=0; : > "$out/rejects.new"
+# Compilers from before the optimisations do not know -O (creep.sh still builds one).
+echo 'fn main() {}' > "$out/in/none.rs"; LLVM_PROFILE_FILE=$out/exe/none.profraw limited "$out/instr/release/$name" "$out/in/none.rs" -o "$out/exe/none" -O > /dev/null 2>&1 || { echo "pgo.sh: no -O here: not trained with it" >&2; RUNS=$(printf '%s\n' $RUNS | grep -v -- -O | tr '\n' ' '); }
 for n in "${names[@]}"; do
   f=$(file "$n") i=$((i + 1)) k=0
   for j in $RUNS; do for T in ${tlist//,/ }; do

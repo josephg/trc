@@ -2,7 +2,7 @@
 # tools/fuzzall.sh [--quick] [--arm64] [-t MINUTES] [-j JOBS] [--only WORD,..] [COMMIT] : every fuzzer in every mode, always with new seeds, on the machine of tools/host.sh: 10 minutes on 5 cores if nothing else is said.
 # Prints what each mode compared, which are weak (most of their programs are invalid) and which did not run; exits with 1 if there were differences. Those are kept there in
 # ~/src/derust/target/fuzzall/found/MODE-SEED-RUN: the command, its output and the programs. The time is that of the fuzzers alone; they go in rounds of 2 minutes, so that timings get their turn.
-# --quick: 2 minutes on 8 cores, at least one portion of each mode: for every merge. A third of the programs is compiled with -O.
+# --quick: 2 minutes on 8 cores, at least one portion of each mode: for every merge. A third of the programs is compiled with -O, of --unwind the first portion.
 # Nearly all of it on x86-64, a tenth of each mode's time on wasm. --arm64: on this Mac instead, without wasm, 5 minutes on 4 cores, in target/fuzzall of the main checkout.
 set -e; cd "$(dirname "$0")/.."; . tools/host.sh
 min= jobs= only= c=HEAD arm=

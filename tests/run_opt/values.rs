@@ -1,4 +1,4 @@
-// flags: -O
+// flags: -O -C debug-assertions=on
 // Values known when compiling: floats have the same bits as at run time, tests that are decided, what is known behind a join and in a loop.
 extern "C" { fn putchar(c: i32) -> i32; }
 fn mix(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9E3779B97F4A7C15).rotate_left(23) }
