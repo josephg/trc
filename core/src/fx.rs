@@ -1308,6 +1308,9 @@ impl<'g> Fx<'g> {
         if let Some(tr) = f.of_trait() { let a = self.trref(tr, gv); self.oblige(tr, a, tk); }
         for b in g.bounds.slice(f.b0 as usize, f.nb as usize) { let i = b.args.wrapping_sub(t::PARAM0); let a = if i < t::NPARAM { self.ltl[(gv + i) as usize] } else { self.inst(b.args, gv) }; self.oblige(b.tr, a, tk); }
     }
+    /// The waiting bounds are to be tried again, whatever they wait for.
+    #[cold]
+    fn rewatch(&mut self) { for o in &mut self.pending { o.watch = NONE; } }
     /// Retries the waiting bounds whose variable was solved, or `all`, until nothing changes.
     fn poll(&mut self, all: bool) {
         let mut i = 0;
@@ -2798,20 +2801,24 @@ impl<'g> Fx<'g> {
         self.p += 1;
         // What the trait asks may tell the types of parameters, which arguments are then coerced to.
         let mut obliged = skip < fun.nparams && fun.tr != 0 && fun.of_trait().is_some_and(|t| (1..g.traits[t as usize].np).any(|i| self.is_var(self.ltl[(gv + i) as usize]))) && !(fun.nb != 0 && self.has_clo());
+        let own = self.pending.len();
         if obliged { self.oblige_call(f, gv); }
+        // They may wait for another variable than the one that an argument gives.
+        let early = obliged && self.pending.len() > own;
         for i in skip..fun.nparams {
             if self.t() == k::HASH { self.elem(); }
             if fun.nb != 0 && self.has_clo() { self.clo_args(f, i, gv); obliged = true; break; }
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
-            if obliged && !self.pending.is_empty() { self.poll(false); }
+            if early { self.rewatch(); self.poll(false); }
             self.arg(pt, if fun.np != 0 { (ret, want) } else { (NONE, NONE) });
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
         if self.t() == k::HASH { self.elem(); }
         if !self.eat(k::RP) { self.err(format!("this function takes {} arguments", fun.nparams)); }
         self.nostruct = ns;
+        if early { self.rewatch(); }
         self.call_fin(f, fun, ret, obliged, base, dst, gv, want)
     }
     /// Calls `f` with the arguments queued from `base` on.
