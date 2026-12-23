@@ -148,6 +148,8 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`, only to the linker.
         "panic_handler" | "rustc_std_internal_symbol" if lib => *r |= SYMBOL,
+        // Of assembler, for stack probes. Nothing in Rust names these fns.
+        "naked" if lib => *r |= crate::collect::OFF,
         "naked" => {
             if g.tok(p - 1) & 63 != k::LP || g.tok(p - 2) != kw(s::UNSAFE) { fail(p, "unsafe attribute used without unsafe"); }
             naked(g, end, p);

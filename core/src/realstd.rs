@@ -142,6 +142,8 @@ fn make(exe: &Path, target: &Target, src: &Path, d: &Path) -> Result<(), String>
         if target.unwinds() { c.args(["-C", "panic=unwind"]); }
         c.arg("--remap-path-prefix").arg(format!("{}=/rustc/{commit}/library", lib.display()));
         for x in if i == 0 { CORE_CFGS } else { cfgs }.split_whitespace() { c.args(["--cfg", x]); }
+        // It then has `sin`, `pow` and so on, which our libc for WASI does not.
+        if name == "compiler_builtins" && target.name == "wasm32-wasip1" { c.args(["--cfg", "target_os=\"unknown\""]); }
         // With metadata of their own: a program may use another cfg_if or libc.
         match i { 0 => { c.arg("--no-core"); } 1 => { c.arg("--image").arg(file("core")); } _ => {
             c.arg("--image").arg(file(l[i - 1].0));

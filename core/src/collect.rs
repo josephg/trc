@@ -1294,10 +1294,14 @@ fn no_std(g: &G) {
     let used = g.crates[k + 1..n].iter().any(|c| c.feats & crate::mac::NOSTD == 0);
     *g.unseen.get_mut() = Unseen { name: true, alloc: if g.alloc.load(std::sync::atomic::Ordering::Relaxed) || k + 1 < n { NONE } else { alloc }, std: if used { NONE } else { std } };
 }
-/// Is fn `f` of the library, with a method of that name in a trait, one that this program needs a feature for which it does not have?
+/// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library itself, all may be called.
 #[cold]
 #[inline(never)]
-pub fn is_unstable(g: &G, f: u32) -> bool {
+pub fn is_unstable(g: &G, f: u32, p: u32) -> bool {
+    let (own, a) = (g.own(p), crate::image::away());
+    // What a macro makes has numbers of this run.
+    let c = if a != 0 { g.crates.iter().find(|c| c.root == a).unwrap_or_else(|| g.crate_at(p)) } else { g.crate_at(p) };
+    if !own && c.feats & crate::mac::STAGED != 0 { return false; }
     let mut q = g.fns[f as usize].sig;
     if q == 0 { return false; }
     while g.tok(q) != kw(s::FN) { q -= 1; }
@@ -1309,7 +1313,7 @@ pub fn is_unstable(g: &G, f: u32) -> bool {
         if g.tok(q - 1) != k::HASH { return false; }
         if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == "unstable" {
             let n = (q + 3..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
-            return n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) });
+            return n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); if own { !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) } else { !c.named.iter().any(|f| f.as_bytes() == n) } });
         }
         q -= 1;
     }

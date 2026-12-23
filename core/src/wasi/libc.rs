@@ -6,16 +6,16 @@
 // - the texts of errors: src/errno/__strerror.h of musl (MIT, Copyright (c) 2005-2020 Rich Felker, et al.)
 #[allow(dead_code, non_upper_case_globals)]
 mod __derust_c {
-    struct Iov { p: *const u8, n: usize }
-    struct Time { sec: i64, nsec: i32 }
-    struct FdStat { kind: u8, flags: u16, rights: u64, inherit: u64 }
-    struct FileStat { dev: u64, ino: u64, kind: u8, links: u64, size: u64, atim: u64, mtim: u64, ctim: u64 }
-    struct Stat { dev: u64, ino: u64, links: u64, mode: u32, uid: u32, gid: u32, pad: u32, rdev: u64, size: u64, blksize: i32, blocks: i64, atim: Time, mtim: Time, ctim: Time, more: [u64; 3] }
-    struct Entry { next: u64, ino: u64, n: u32, kind: u8 }
+    #[repr(C)] struct Iov { p: *const u8, n: usize }
+    #[repr(C)] struct Time { sec: i64, nsec: i32 }
+    #[repr(C)] struct FdStat { kind: u8, flags: u16, rights: u64, inherit: u64 }
+    #[repr(C)] struct FileStat { dev: u64, ino: u64, kind: u8, links: u64, size: u64, atim: u64, mtim: u64, ctim: u64 }
+    #[repr(C)] struct Stat { dev: u64, ino: u64, links: u64, mode: u32, uid: u32, gid: u32, pad: u32, rdev: u64, size: u64, blksize: i32, blocks: i64, atim: Time, mtim: Time, ctim: Time, more: [u64; 3] }
+    #[repr(C)] struct Entry { next: u64, ino: u64, n: u32, kind: u8 }
     struct Given { fd: i32, name: *mut u8, n: usize, next: *mut Given }
     struct Dir { fd: i32, cookie: u64, at: usize, n: usize, last: bool, buf: [u64; 512], out: [u64; 40] }
     extern "C" {
-        fn __trap() -> !; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); fn strlen(p: *const u8) -> usize; fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8; fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
+        fn __stop() -> !; fn malloc(n: usize) -> *mut u8; fn free(p: *mut u8); fn strlen(p: *const u8) -> usize; fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8; fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
         fn proc_exit(c: i32) -> !; fn environ_sizes_get(n: *mut usize, len: *mut usize) -> i32; fn environ_get(e: *mut *mut u8, buf: *mut u8) -> i32;
         fn clock_time_get(id: i32, precision: i64, out: *mut u64) -> i32; fn clock_res_get(id: i32, out: *mut u64) -> i32; fn poll_oneoff(i: *const u64, o: *mut u64, n: i32, out: *mut usize) -> i32;
         fn fd_close(fd: i32) -> i32; fn fd_sync(fd: i32) -> i32; fn fd_datasync(fd: i32) -> i32; fn fd_renumber(fd: i32, to: i32) -> i32; fn fd_seek(fd: i32, at: i64, whence: i32, out: *mut i64) -> i32;
@@ -47,11 +47,18 @@ mod __derust_c {
     fn puts(p: *const u8) -> i32 { unsafe { let mut i = 0; while *p.add(i) != 0 { putchar(*p.add(i) as i32); i += 1; } putchar(10) } }
     fn exit(c: i32) -> ! { __end(); unsafe { proc_exit(c) } }
     fn _exit(c: i32) -> ! { unsafe { proc_exit(c) } }
-    fn abort() -> ! { unsafe { __trap() } }
+    fn abort() -> ! { unsafe { __stop() } }
 
     // There is one thread, and it does not end before the program does: no destructor of a key ever runs.
     static mut KEYS: [usize; 128] = [0; 128];
     static mut USED: [bool; 128] = [false; 128];
+    // 58: ENOTSUP, which std then reports.
+    fn pthread_create(t: usize, a: usize, f: usize, x: usize) -> i32 { 58 }
+    fn pthread_detach(t: usize) -> i32 { 0 }
+    fn pthread_join(t: usize, r: usize) -> i32 { 28 }
+    fn pthread_attr_init(a: usize) -> i32 { 0 }
+    fn pthread_attr_setstacksize(a: usize, n: usize) -> i32 { 0 }
+    fn pthread_attr_destroy(a: usize) -> i32 { 0 }
     fn pthread_key_create(k: *mut u32, f: usize) -> i32 { unsafe { let mut i = 0; while i < 128 { if !USED[i] { USED[i] = true; KEYS[i] = 0; *k = i as u32; return 0; } i += 1; } 6 } }
     fn pthread_key_delete(k: u32) -> i32 { unsafe { if k > 127 || !USED[k as usize] { return 28; } USED[k as usize] = false; 0 } }
     fn pthread_getspecific(k: u32) -> usize { unsafe { if k > 127 { 0 } else { KEYS[k as usize] } } }
@@ -65,9 +72,9 @@ mod __derust_c {
     fn __environ() -> *mut *mut u8 { unsafe {
         if ENV as usize != 0 { return ENV; }
         let (mut n, mut len) = (0, 0);
-        if environ_sizes_get(&mut n, &mut len) != 0 { __trap(); }
+        if environ_sizes_get(&mut n, &mut len) != 0 { __stop(); }
         let (l, b) = (malloc((n + 1) * 4) as *mut *mut u8, malloc(len + 1));
-        if l as usize == 0 || b as usize == 0 || environ_get(l, b) != 0 { __trap(); }
+        if l as usize == 0 || b as usize == 0 || environ_get(l, b) != 0 { __stop(); }
         *l.add(n) = __null();
         ENV = l; ENVS = n; ENV_ROOM = n + 1;
         l
@@ -182,7 +189,7 @@ mod __derust_c {
             if fd_prestat_get(fd, &mut s[0]) != 0 { return GIVEN; }
             if s[0] & 255 == 0 {
                 let (n, q, x) = (s[1] as usize, malloc(s[1] as usize + 1), malloc(16) as *mut Given);
-                if q as usize == 0 || x as usize == 0 || fd_prestat_dir_name(fd, q, n) != 0 { __trap(); }
+                if q as usize == 0 || x as usize == 0 || fd_prestat_dir_name(fd, q, n) != 0 { __stop(); }
                 *q.add(n) = 0;
                 let name = __strip(q) as *mut u8;
                 // The last one is the first that is looked at.
@@ -215,7 +222,6 @@ mod __derust_c {
         // `AT_FDCWD`
         if at != -2 && *path != 47 { return Place { fd: at, p: path, n: strlen(path), all: __null(), dir: path }; }
         let mut r = Place { fd: -1, p: path, n: 0, all: __null(), dir: path };
-        if *path == 0 { errno = 44; return r; }
         let all = __absolute(path);
         if all as usize == 0 { return r; }
         let mut p = all as *const u8;
@@ -230,7 +236,7 @@ mod __derust_c {
             }
             x = (*x).next;
         }
-        if r.fd == -1 { free(all); errno = 76; return r; }
+        if r.fd == -1 { free(all); errno = 44; return r; }
         r.all = all; r.p = p.add(best);
         while *r.p == 47 { r.p = r.p.add(1); }
         if *r.p == 0 { r.p = &DOT[0]; }

@@ -14,9 +14,9 @@ pub fn runtime(t: &crate::target::Target, real: bool) -> &'static str {
     static REAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     REAL.get_or_init(|| { let l: Vec<_> = RT.split("//---").collect(); if wasi { format!("{}//---{}//---{}{}", l[0], l[2], l[3], include_str!("wasi/libc.rs")) } else { format!("{}//---{}", l[0], l[3]) } })
 }
-const OWN: [&str; 8] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over"];
+const OWN: [&str; 9] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over", "__stop"];
 
-const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3, 0];
+const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3, 0, 0];
 
 fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
 /// A constant expression or operand: `i32.const v`.
@@ -140,7 +140,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
         let mut f = vec![0];
-        match i { 1 if real && !wasi => {} 1 if real => {
+        match i { 8 => f.push(0), 1 if real && !wasi => {} 1 if real => {
             // What `lang_start` returns is how the program ends.
             f = vec![1, 1, 0x7f]; call(&mut f, Some(*g.main as usize)); f.extend([0x21, 0]); call(&mut f, find("__end")); f.extend([0x20, 0, 0x04, 0x40, 0x20, 0]); call(&mut f, find("exit")); f.extend([0, 0xb]);
         } 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
