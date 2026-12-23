@@ -140,12 +140,12 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`"),
     ("specialization", SPECIAL | SPECALL, "specialization is experimental"), ("min_specialization", SPECIAL, "specialization is experimental"), ("try_blocks", TRYB, "`try` expression is experimental"), ("try_blocks_heterogeneous", TRYH, "`try bikeshed` expression is experimental"), ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC | UCP, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`"),
     ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
-    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, ""), ("marker_trait_attr", MARKER, "marker traits is an experimental feature")];
+    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental"), ("super_let", SUPERLET, "`super let` is experimental"), ("unsized_fn_params", UNSZ, ""), ("with_negative_coherence", NEGCO, ""), ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"), ("marker_trait_attr", MARKER, "marker traits is an experimental feature")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD, UNSZ, SUPERLET, NEGCO, MARKER, UCP, EYEPATCH]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
 pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
-pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39;
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34; pub const UNSZ: u64 = 1 << 35; pub const SUPERLET: u64 = 1 << 36; pub const NEGCO: u64 = 1 << 37; pub const MARKER: u64 = 1 << 38; pub const UCP: u64 = 1 << 39; pub const EYEPATCH: u64 = 1 << 40;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -155,7 +155,7 @@ pub struct Shared {
     /// End of the text of literals made by macros.
     pub text: Alone<AtomicUsize>,
     /// The features of the crate (`FEATS`), and what needs one: position, feature.
-    pub feats: std::sync::atomic::AtomicU64, pub needs: std::sync::Mutex<Vec<(u32, u64)>>,
+    pub feats: std::sync::atomic::AtomicU64, /** All of them. */ pub named: std::sync::Mutex<Vec<u32>>, pub needs: std::sync::Mutex<Vec<(u32, u64)>>,
     /// `#![recursion_limit]`
     pub limit: AtomicU32,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
@@ -189,7 +189,7 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
 }
 /// A macro as it is in an image.
@@ -431,7 +431,8 @@ impl Skim<'_> {
     /// `alt`: with alternatives.
     fn pat(&mut self, mut q: u32, alt: bool) -> u32 { if alt && self.t(q) == k::OR { q += 1; } loop { q = self.pat1(q); if !alt || self.t(q) != k::OR { return q; } q += 1; } }
     fn pat1(&mut self, mut q: u32) -> u32 {
-        let (t, q0) = (self.t(q), q);
+        let from = q;
+        let t = self.t(q);
         match t & 63 {
             k::KW if t == kw(s::UNDERSCORE) => return q + 1,
             k::AND | k::ANDAND => { q += 1; if self.is(q, s::MUT) { q += 1; } return self.pat1(q); }
@@ -447,7 +448,7 @@ impl Skim<'_> {
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
             _ => q = self.range_end(q),
         }
-        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) || t & 63 == k::NTO && self.nt(q0) == fr::PATH) { return self.group(q); }
+        if matches!(self.t(q) & 63, k::LP | k::LC) && !literal(self.g.tok(q - 1)) && (self.g.tok(q - 1) & 63 != k::NTC && !closes(self.g.tok(q - 1)) || self.t(from) & 63 == k::NTO && self.nt(from) == fr::PATH) { return self.group(q); }
         if matches!(self.t(q), k::DOT2 | k::DOT2EQ) { q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT) as u32; if self.bound_starts(q) { return self.range_end(q); } }
         q
     }
@@ -1094,7 +1095,7 @@ impl<'g> X<'g> {
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { return (core(), q, q + 2); } }
+            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { let own = || { let x = g.names.get(0, g.tok(a) >> 6).ty; x == 0 || x == mkdef(d::MOD, g.core.0) }; if a + 2 == q && (a != p && own() || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { let m = core(); if !m.is_null() { return (m, q, q + 2); } } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
@@ -1134,6 +1135,7 @@ impl<'g> X<'g> {
                 k::IDENT => {
                     let (name, end) = if g.tok(q + 1) == kw(s::AS) { (g.tok(q + 2) >> 6, q + 3) } else { (t >> 6, q + 1) };
                     if dk(x) == d::MOD { let (r, v) = g.lookup_vis(di(x) as u32, MACSYM | t >> 6, 0, m); if r != 0 && g.sees(v, m) { self.uses.push((m, name, r)); } }
+                    else if !any && name != t >> 6 && !g.bare(m) && g.lexical(m, MACSYM | t >> 6, 0) == 0 { let r = g.global_mac(m, t >> 6); if r != 0 { self.uses.push((m, name, r)); } }
                     return end;
                 }
                 _ => return q + if g.tok(q + 1) == kw(s::AS) { 3 } else { 1 },
@@ -1727,6 +1729,12 @@ pub fn in_prelude(q: u32) -> bool { (X0 - PTOKS as u32..X0).contains(&q) }
 // The word where `G::around` was last.
 thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl G {
+    /// The macro `sym` that module `m` has without a `use`: of the prelude or built in.
+    fn global_mac(&self, m: u32, sym: u32) -> Def {
+        let p = self.prel_in(m);
+        let x = if p != 0 && p != NONE { self.lookup(p, MACSYM | sym, 0) } else { 0 };
+        if x != 0 { x } else { self.names.get(CORE, MACSYM | sym).ty }
+    }
     /// The macro `sym` of module `x`, named in module `m` at `q`.
     fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
@@ -1877,6 +1885,7 @@ impl G {
     pub fn place(&self, q: u32) -> (usize, usize) {
         // The last one asked for: whose, the token, where it is, its line and where that begins. The next is often not far behind it.
         thread_local! { static LAST: std::cell::Cell<(usize, u32, usize, (u32, usize))> = const { std::cell::Cell::new((0, 0, 0, (0, 0))) }; }
+        if let Some(x) = self.old_spot(q) { return x; }
         let Some(c) = self.cut(q) else { return (0, 1) };
         let (of, t, p, l) = LAST.get();
         let (n, s, mut l) = if of == self.toks as usize && q >= t && q - t < 64 && t >= c.base { (q - t, p, l) } else if c.n >> 26 != 0 { return self.line(c.file, self.offset(q)); }
@@ -2075,7 +2084,8 @@ fn imports_of(g: &G, prel: bool) -> bool {
             let mut x; (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x != 0;
             if x == 0 { let mut h = macs.log.iter().filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok }).max_by_key(|l| l.0).map_or(0, |l| l.1); while h != 0 { let y = macs.scopes[h as usize - 1]; if y.0 == sym { x = mkdef(d::MACRO, y.1); break; } h = y.2; } }
-            if x == 0 && prel && g.root15(im.module).is_none() { let p = g.prel_in(im.module); if p != 0 && p != NONE { x = g.lookup(p, MACSYM | sym, 0); } if x == 0 { x = g.names.get(CORE, MACSYM | sym).ty; } new = x != 0; }
+            // One that every module has.
+            if x == 0 && prel && g.root15(im.module).is_none() && macs.paths.raw_get(sym) != 0 && !g.in_core(im.module) && !g.bare(im.module) && g.lexical(im.module, MACSYM | sym, 0) == 0 { x = g.global_mac(im.module, sym); if x != 0 { (v, new) = (0, true); } }
             x
         } else {
             let cur = crate::imports::path(g, im.module, im.up, false);

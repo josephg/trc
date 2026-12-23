@@ -115,7 +115,7 @@ impl Fx<'_> {
                 (a, b, kind) = (from(s), from(s).wrapping_add(e - s), pn::COND);
                 if a >= X0 || b > X0 || (s..e).any(|q| from(q) != a + (q - s)) {
                     let mut t = "assertion failed: ".to_string(); g.write_text(s, e, &mut t);
-                    (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }), 0, pn::TEXT);
+                    (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }), 0, pn::TEXT);
                 }
             }
         }
@@ -148,7 +148,7 @@ impl Fx<'_> {
                         self.core_fn(ty, "panic_fmt", base, ND);
                         self.kctx = old;
                     }
-                    Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }); kind = pn::TEXT; }
+                    Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); kind = pn::TEXT; }
                 }
             }
         }
@@ -283,7 +283,7 @@ impl Fx<'_> {
         let d = self.memlocal(ty);
         flush(&mut code, &mut text);
         code.push(0);
-        let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
         self.store(t::USIZE, d.p, 0, o);
         let a = self.fmt_slots(&slots, args);
         self.store(t::USIZE, d.p, g.pw, a);
@@ -292,7 +292,7 @@ impl Fx<'_> {
     /// `fmt::Arguments` at `d` of a text only.
     fn fmt_text(&mut self, d: Dst, text: Vec<u8>) -> E {
         let n = self.imm((text.len() << 1 | 1) as i64);
-        let o = mk(OBJ, self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        let o = mk(OBJ, self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
         self.store(t::USIZE, d.p, 0, o);
         self.store(t::USIZE, d.p, self.g.pw, n);
         E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
@@ -363,7 +363,7 @@ impl Fx<'_> {
             let mut text = g.name(name).as_bytes().to_vec();
             if kind == 0 && !real { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
             let len = self.imm(text.len() as i64);
-            let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+            let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
             if nf == 0 && plain { self.set(p, o); self.set(n, len); self.jmp(short); self.bind(next); continue; }
             let mut vals = vec![];
             for i in f0..f0 + nf {
@@ -382,7 +382,7 @@ impl Fx<'_> {
             let (dynt, arr) = if nf > 5 { let Tk::Slice(e) = g.tys[g.deref(dynd).1 as usize] else { unreachable!() }; (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, nf)))) } else { (g.deref(dynd).1, ND) };
             let named = kind == 0 && real;
             let mut names = vec![];
-            if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false })), n)); } }
+            if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false })), n)); } }
             if named && nf > 5 {
                 let st = t::STR | REF << 24;
                 let l = self.memlocal(g.intern(Tk::Array(st, nf)));
@@ -443,7 +443,7 @@ impl Fx<'_> {
         let l = g.test_fns();
         let base = self.args.len();
         for t in &l {
-            let text = |s: &mut Self, b: &[u8]| { let n = s.imm(b.len() as i64); let o = g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); s.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n))); };
+            let text = |s: &mut Self, b: &[u8]| { let n = s.imm(b.len() as i64); let o = g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); s.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n))); };
             text(self, t.name.as_bytes());
             let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
             text(self, &t.why); text(self, &t.expected); text(self, t.place.as_bytes());
@@ -486,7 +486,7 @@ impl Fx<'_> {
         let text = format!("unsupported: intrinsic `{}`", self.g.name(fun.name));
         if !crate::inside() || !self.g.in_core(self.module) { self.err(text); }
         self.args.truncate(base);
-        if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
+        if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
         E::new(ret, self.poison(ret))
     }
     pub(super) fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }

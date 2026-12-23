@@ -402,7 +402,7 @@ impl Fx<'_> {
     }
     /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0.
     #[inline]
-    fn rest_at(&self, q: u32) -> u32 {
+    pub(super) fn rest_at(&self, q: u32) -> u32 {
         match self.g.tok(q) & 63 {
             k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
             k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => 3,

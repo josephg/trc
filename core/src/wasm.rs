@@ -222,7 +222,7 @@ impl Gen for Wasm {
     fn moved(&mut self, g: &G, t: Ty) {
         let n0 = self.begin(); let r0 = self.relocs.len();
         let l = g.layout(t);
-        let z = up(l.size as u64, 16) as i32;
+        let z = up(l.size as u64, 4) as i32;
         (self.nloc, self.frame, self.cold) = (1, 0, false);
         let f = self.local(I32);
         self.op2(GGET, 0); self.i32(z); self.op(SUB); self.tee(f); self.op2(GSET, 0);
@@ -257,7 +257,7 @@ impl Gen for Wasm {
                 let target = s.callee(g, FCLONE, args);
                 let r = result(g, t);
                 if r != 0 { s.get(1); }
-                let z = if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i32 } else { 0 };
+                let z = if g.layout(t).lg > al { up(g.layout(t).size as u64, 4) as i32 } else { 0 };
                 if z != 0 { let f = s.local(I32); s.op2(GGET, 0); s.i32(z); s.op(SUB); s.tee(f); s.op2(GSET, 0); s.copy((f, 0), (0, o), g.layout(t).size); s.get(f); s.free(f, I32); } else { s.get(0); s.addi(o); }
                 if agg(g, t) { s.get(1); s.addi(o); }
                 s.bl(target);
@@ -522,8 +522,8 @@ impl Wasm {
             if *k == 0 { *k = g.pk; }
             if l.flags & DFLAG != 0 { *k = 8; if l.ty != NONE && !g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = i32::MAX; continue; } }
             else if l.flags & MEM != 0 || pair {
-                let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
-                let al = lay.align as u32;
+                let lay = if l.ty == NONE { Layout { size: g.pw, lg: g.pk & 3, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
+                let al = lay.align();
                 mem = (mem + al - 1) & !(al - 1);
                 if al > 16 { self.al = self.al.max(al); }
                 self.home[i] = !(mem as i32); mem += lay.size; framed = 1;
@@ -1048,7 +1048,7 @@ impl Wasm {
         let t = res(g, b.ltres, ins.ty);
         if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
         let at = self.at(b, ins.a);
-        let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
+        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();

@@ -37,7 +37,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
+    let strong = imp_names.len();
     let cells = cells(g, cgs, &o, &mut imp_names);
+    let weak = if cells.is_empty() { vec![] } else { weak(g, &cells, strong) };
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     // What the unwinder reads comes behind the code around, and has a frame more for each part of that and one for the end.
@@ -53,7 +55,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     // The stubs, then the panic routine; the pointers, then its state.
     let around = ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)).next_multiple_of(16);
     let (code_n, ptrs) = (around + uw.map_or(if tries || full { AROUND } else { 0 }, |n| (AROUND + n).next_multiple_of(16)), ni * 8 + pan.is_some() as usize * 8 + uw.is_some() as usize * 8);
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, most, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
+    // The loader moves a program by any number of pages.
+    if most > PAGE { fail(0, "unsupported: a static with an alignment of more than a page"); }
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
     (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
@@ -87,7 +91,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
     let (around, pers, starts_at) = (stubs + around, got + ni * 8 + pan.is_some() as usize * 8, |i: usize| code(RINST | g.uws[i].load(Relaxed)));
     if uw.is_some() { slots.push((pers, starts_at(2) as u64)); }
-    slots.sort_unstable();
+    slots.sort_unstable(); slots.dedup();
     let mut starts = vec![0xffffu16; npages];
     for i in 0..slots.len() { let p = (slots[i].0 - text) / PAGE; if starts[p] == 0xffff { starts[p] = (slots[i].0 % PAGE) as u16; } if i + 1 < slots.len() && (slots[i + 1].0 - text) / PAGE == p { slots[i].1 |= ((slots[i + 1].0 - slots[i].0) as u64 / 4) << 51; } }
     fx.u32(segsz as u32); fx.0.extend((PAGE as u16).to_le_bytes()); fx.0.extend(6u16.to_le_bytes()); fx.u64(text as u64); fx.u32(0); fx.0.extend((npages as u16).to_le_bytes());
@@ -95,7 +99,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     for s in &starts { fx.0.extend(s.to_le_bytes()); }
     fx.0.resize(imp_off, 0);
     // All are in libSystem; with others, whichever has the name.
-    for o in &noff { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | o << 9); }
+    for (i, o) in noff.iter().enumerate() { fx.u32(if natives.is_empty() { 1 } else { 0xFE } | (weak.contains(&i) as u32) << 8 | o << 9); }
     fx.0.extend(&names);
     let le = dend;
     let sig = a(le + fx.0.len(), 16);

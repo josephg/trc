@@ -94,6 +94,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     let ob = |i: usize| g.ob(i);
     let mut at = STACK;
     let mut zeros = vec![];
+    let same = crate::link::twins(g, (start..lit).chain(lits.iter().copied()));
+    for x in &same { oaddr[x.0] = 1; }
     for i in (start..lit).chain(lits.iter().copied()) {
         if oaddr[i] != 0 { continue; }
         let o = ob(i);
@@ -101,7 +103,8 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         at = a(at, o.align.max(1) as usize); oaddr[i] = at as u32; at += o.bytes.len();
     }
     let dend = at;
-    for &i in &zeros { at = a(at, 16); oaddr[i] = at as u32; at += ob(i).bytes.len(); }
+    for &i in &zeros { at = a(at, ob(i).align.max(16) as usize); oaddr[i] = at as u32; at += ob(i).bytes.len(); }
+    for &(i, j) in &same { oaddr[i] = oaddr[j]; }
     let heap = a(at, 16);
     if heap > 0x7fff_0000 { fail(0, "program too large"); }
     // Everything in front of the code.
