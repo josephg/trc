@@ -33,6 +33,7 @@ pub mod boxed {
         pub fn new_uninit_slice(len: usize) -> Box<[MaybeUninit<T>]> { Self::new_uninit_slice_in(len, Global) }
     }
     impl<T, A: Allocator> Box<[T], A> {
+        pub fn into_array<const N: usize>(self) -> Result<Box<[T; N], A>, Self> { if self.len() == N { let (p, a) = Box::into_non_null_with_allocator(self); Ok(Box(p.cast(), a, PhantomData)) } else { Err(self) } }
         pub fn new_uninit_slice_in(len: usize, alloc: A) -> Box<[MaybeUninit<T>], A> {
             let Ok(l) = Layout::array::<T>(len) else { panic!("capacity overflow") };
             if l.size() == 0 { return Box(l.dangling_ptr().cast().cast_slice(len), alloc, PhantomData); }

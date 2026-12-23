@@ -1,5 +1,6 @@
 // Our own small core: a stand-in for Rust's until that can be compiled (docs/design/core.md). Names, signatures and `lang` names are those of the
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
+#![feature(min_specialization)]
 pub mod ops {
     pub use crate::range_::*;
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
@@ -480,8 +481,11 @@ pub mod marker {
     impl<T: ?Sized> Default for PhantomData<T> { #[inline] fn default() -> Self { PhantomData } }
     impl<T: ?Sized> super::fmt::Debug for PhantomData<T> {}
 }
-pub mod clone { #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
+pub mod clone { /// Its `clone` copies the bytes: of all that is `Copy`, with us.
+    #[rustc_specialization_trait] pub trait TrivialClone: Clone {} impl<T: Copy> TrivialClone for T {}
+    #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
 pub mod hint {
+    pub(crate) use super::intrinsics::unlikely;
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline] pub const unsafe fn unreachable_unchecked() -> ! { panic!("unreachable code was reached") }
     #[inline] pub const unsafe fn assert_unchecked(cond: bool) { if !cond { panic!("unreachable code was reached") } }
@@ -952,7 +956,14 @@ pub mod iter {
         } }
     impl<I: DoubleEndedIterator, U: IntoIterator, F: FnMut(I::Item) -> U> DoubleEndedIterator for FlatMap<I, U, F> where U::IntoIter: DoubleEndedIterator {
         fn next_back(&mut self) -> Option<U::Item> { loop { if let Some(ref mut a) = self.back { if let Some(x) = a.next_back() { return Some(x); } } match self.iter.next_back() { Some(x) => self.back = Some((self.f)(x).into_iter()), None => return match self.front { Some(ref mut b) => b.next_back(), None => None } } } } }
-    pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); }
+    pub trait Extend<A> { fn extend<T: IntoIterator<Item = A>>(&mut self, iter: T); fn extend_one(&mut self, item: A) { self.extend(Some(item)); } fn extend_reserve(&mut self, additional: usize) { let _ = additional; } unsafe fn extend_one_unchecked(&mut self, item: A) where Self: Sized { self.extend_one(item); } }
+    pub struct RepeatWith<F> { repeater: F }
+    pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> { RepeatWith { repeater } }
+    impl<A, F: FnMut() -> A> Iterator for RepeatWith<F> { type Item = A; #[inline] fn next(&mut self) -> Option<A> { Some((self.repeater)()) } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, None) } }
+    pub fn zip<A: IntoIterator, B: IntoIterator>(a: A, b: B) -> Zip<A::IntoIter, B::IntoIter> { Zip { a: a.into_iter(), b: b.into_iter() } }
+    /// Its `size_hint` is exact, or there are more than `usize::MAX`.
+    #[rustc_specialization_trait] pub unsafe trait TrustedLen: Iterator {}
+    unsafe impl<I: TrustedLen + ?Sized> TrustedLen for &mut I {}
     pub trait Sum<A = Self> { fn sum<I: Iterator<Item = A>>(iter: I) -> Self; }
     macro_rules! ints { ($($t:ty)*) => { $(
         impl Sum for $t { #[inline] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += x; } n } }
