@@ -1203,7 +1203,8 @@ impl<'g> Fx<'g> {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
-        self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) })) && {
+        self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [false, true].iter().all(|auto| [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| self.g.is_auto(b.tr) != *auto || { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))) && {
+            // Auto traits came last: they look into types that the other bounds may rule out.
             let l = [(a, x), (b, y)].iter().flat_map(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().map(|b| (b.tr, b.args, *gv)).collect::<Vec<_>>()).map(|(tr, t, gv)| (tr, self.inst(t, gv))).collect();
             self.together(l)
         }
