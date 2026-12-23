@@ -1133,3 +1133,35 @@ about 3 ms are the parts of `fmt` that each program compiles once (floats above 
 What is left is flat: many small fns of core that are not inlined.
 
 **The image of core** differed from one time to the next, by padding in one kind of record (`Niche`, `Lx`) and by the order of threads. Now one thread makes it, in 40 to 50 ms once per installation, and the padding is a field. Two compilers that make it at the same time: the first file stays (`tests/first.sh`).
+## 42. What programs pay for features they do not use (branch `lean`)
+Between fdc9bf8 and 627880b0 compiling `r100`, `k100`, `r1m` and `m1` got 27 to 34% slower at `-j 1` and 22 to 52% at `-j 8` (simbox), though none of them uses what came in between. `tools/creep.sh` measures this from now on, docs/CREEP.md keeps the account.
+
+**Where it goes.** The counters of the 7950X on r100 at `-j 1`, old and new: operations retired 265 -> 341 M (+28%), cycles +32%. The shares hardly move: waiting for instructions 49 -> 52% of all slots, wrong guesses 15 -> 13%, waiting for data 9.5 -> 8.7%, useful 28 -> 27%. So the compiler does more, and does it as well as before. No single place stands out. In instructions, without the lexer (M, under valgrind): types +8, code generation +5.5, method calls +11 (half of it was waste, see below), layouts +5, items +5, expressions +4, the frame of a fn +3; the rest is a hundred fns with less than 2 each.
+The target does not matter: fdc9bf8 always made arm64 code, and the new compiler takes the same time for arm64 and x86-64.
+
+**What helped**
+| Step | Gain |
+|---|---|
+| All tables cut from one reservation instead of 70 `mmap` | 0.10 ms per run at `-j 1`, 0.16 at `-j 8` (7950X). On simbox, with the next step, the kernel's part of r100 at `-j 8` falls from 152 to 65 M cycles: the threads waited for each other's `mmap` |
+| At `-j` > 1 one thread lays out core's image while the others lex | r100 -3%, k100 -6.7% at `-j 8` (7950X) |
+| LLVM orders blocks by ext-tsp (a flag in `tools/pgo.sh`) | -2.5% on r100 and k100; fdc9bf8 gains it too |
+| UTF-8 is checked only where a file is not ASCII | -0.6% instructions |
+| Imports: no walks over all of them for names and globs that only core has | -1.3% at `-j 8` |
+| Methods: if the type's own method comes first by the rules, no search through the traits (`Fx::at_once`); `len` of arrays | -1.0 to -1.4% cycles; r100 looked up 3552 of its 26,000 methods twice, m1 14,387 calls of `len` in seven steps each |
+
+**What did not**
+| Idea | Result |
+|---|---|
+| `Fx` for several fns, then `cg` for them, 100 to 5000 instructions of IR at a time | misses of the instruction cache -9 to -25%, cycles at `-j 1` 0 to -1.4%, time the same; r100 at `-j 8` +11 to +28% |
+| A short path in front of `unary` and `binary_since` for variables, small numbers and plain types | -1.0 to -1.9% instructions, time -0.1 to +0.5% |
+| Hot and cold code in sections of their own, functions split, other limits for what counts as cold | no better than ext-tsp alone, some worse |
+| No tail duplication, partial inlining, functions aligned to 64, no unrolling, vectors of 128 bits | within 0.5% |
+| No vectorising | +3.4 to 4% |
+| `opt-level = "s"` | +21% |
+| No walk through all tokens for calls of item macros, if no macro of core that can be called has its name here | -0.3% instructions, no time |
+| A look for non-ASCII text inside the lexer's blocks of 64 | lexer 10% slower |
+
+**Lessons.** Count work, not cache misses. What paid was work done twice: `tools/prof.sh` does not show it, but the number of calls of each fn in callgrind, old against new, does.
+Calls of each fn are now close to what they were, so what is left is that each visit does a little more; no single change will bring it back.
+A short way has to do all that the long way did. `len` of an array gave the constant and forgot the array, so that `[D(1), D(2)].len()` dropped nothing: the outputs differed, the difference looked harmless in one place, and only running all tests showed it. Core compiled as a library by several threads, and the build with assertions, found two more faults, in the image that is loaded beside the lexer. So: `tools/check.sh` after each step, not after several.
+Timings of one machine do not hold for another: the `mmap`s cost 5% on the 7950X and 25% on simbox.
