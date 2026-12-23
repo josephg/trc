@@ -31,6 +31,8 @@ tests/run_macros/trap1.rs
 tests/run_macros/trap2.rs
 tests/run_macros/trap3.rs
 tests/run_macros/trap4.rs
+tests/run_opt/const_arrays.rs
+tests/run_opt/unchecked_div.rs
 tests/spec_closures/28_panic_overflow.rs
 tests/spec_closures/29_panic_index.rs
 tests/spec_closures/30_panic_pointer.rs
@@ -45,5 +47,3 @@ tests/spec_macros/45_panic_unreachable.rs
 tests/spec_macros/46_panic_todo.rs
 tests/spec_macros/47_panic_unimplemented.rs
 tests/spec_macros/48_panic_message.rs
-tests/run_opt/const_arrays.rs
-tests/run_opt/unchecked_div.rs
