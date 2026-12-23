@@ -1,0 +1,194 @@
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+/// Hides a value from constant propagation.
+#[inline(never)]
+pub fn hide(x: u64) -> u64 {
+    x
+}
+
+fn print_hex(x: u64) {
+    let digits = b"0123456789abcdef";
+    for shift in (0..16).rev() {
+        unsafe { putchar(digits[(x >> (shift * 4)) as usize & 15] as i32) };
+    }
+    unsafe { putchar(b'\n' as i32) };
+}
+
+macro_rules! trace {
+    ($out:expr, $text:literal $(, $x:expr)* $(,)?) => {{
+        $out.text($text);
+        $( $out.put(&$x); )*
+    }};
+}
+
+macro_rules! ensure {
+    ($cond:expr, $error:expr $(,)?) => {
+        if !$cond {
+            return Err($error.into());
+        }
+    };
+}
+
+pub mod digest {
+    use crate::alloc::{BTreeMap, Rc, String, Vec};
+
+    /// Where values are written to: all that a program does ends in one of these.
+    pub struct Out {
+        pub sum: u64,
+    }
+
+    /// What serializers and visitors are in real code: a fn that goes over all parts of a value.
+    pub trait Digest {
+        fn digest(&self, out: &mut Out);
+    }
+
+    impl Out {
+        #[inline]
+        pub fn word(&mut self, x: u64) {
+            let x = (self.sum ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            self.sum = x ^ (x >> 29);
+        }
+
+        pub fn text(&mut self, text: &str) -> &mut Self {
+            for b in text.bytes() {
+                self.word(b as u64);
+            }
+            self
+        }
+
+        pub fn put<T: Digest + ?Sized>(&mut self, value: &T) -> &mut Self {
+            value.digest(self);
+            self
+        }
+
+        pub fn field<T: Digest + ?Sized>(&mut self, name: &str, value: &T) -> &mut Self {
+            self.text(name).put(value)
+        }
+
+        pub fn finish(&mut self) {
+            self.word(1);
+        }
+    }
+
+    impl std::fmt::Write for Out {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.text(text);
+            Ok(())
+        }
+    }
+
+    macro_rules! integers {
+        ($($t:ty)*) => {
+            $(
+                impl Digest for $t {
+                    #[inline]
+                    fn digest(&self, out: &mut Out) {
+                        out.word(*self as u64);
+                    }
+                }
+            )*
+        };
+    }
+
+    integers! { u8 u16 u32 u64 usize i8 i16 i32 i64 u128 i128 bool char }
+
+    impl Digest for f64 {
+        fn digest(&self, out: &mut Out) {
+            out.word(if self.is_nan() { 7 } else { self.to_bits() });
+        }
+    }
+
+    impl Digest for f32 {
+        fn digest(&self, out: &mut Out) {
+            out.word(if self.is_nan() { 7 } else { self.to_bits() as u64 });
+        }
+    }
+
+    impl Digest for str {
+        fn digest(&self, out: &mut Out) {
+            out.text(self);
+        }
+    }
+
+    impl Digest for String {
+        fn digest(&self, out: &mut Out) {
+            out.text(self.as_str());
+        }
+    }
+
+    impl Digest for () {
+        fn digest(&self, _: &mut Out) {}
+    }
+
+    impl<T: Digest + ?Sized> Digest for &T {
+        fn digest(&self, out: &mut Out) {
+            (**self).digest(out);
+        }
+    }
+
+    impl<T: Digest> Digest for [T] {
+        fn digest(&self, out: &mut Out) {
+            for x in self {
+                x.digest(out);
+            }
+        }
+    }
+
+    impl<T: Digest, const N: usize> Digest for [T; N] {
+        fn digest(&self, out: &mut Out) {
+            self[..].digest(out);
+        }
+    }
+
+    impl<T: Digest> Digest for Vec<T> {
+        fn digest(&self, out: &mut Out) {
+            self[..].digest(out);
+        }
+    }
+
+    impl<T: Digest + ?Sized> Digest for Box<T> {
+        fn digest(&self, out: &mut Out) {
+            (**self).digest(out);
+        }
+    }
+
+    impl<T: Digest> Digest for Rc<T> {
+        fn digest(&self, out: &mut Out) {
+            (**self).digest(out);
+        }
+    }
+
+    impl<K: Digest, V: Digest> Digest for BTreeMap<K, V> {
+        fn digest(&self, out: &mut Out) {
+            for (key, value) in self.iter() {
+                out.put(key).put(value);
+            }
+        }
+    }
+
+    impl<T: Digest> Digest for Option<T> {
+        fn digest(&self, out: &mut Out) {
+            match self {
+                Some(x) => x.digest(out),
+                None => out.word(3),
+            }
+        }
+    }
+
+    impl<T: Digest, E: Digest> Digest for Result<T, E> {
+        fn digest(&self, out: &mut Out) {
+            match self {
+                Ok(x) => x.digest(out),
+                Err(e) => out.text("error").put(e).finish(),
+            }
+        }
+    }
+
+    impl<A: Digest, B: Digest> Digest for (A, B) {
+        fn digest(&self, out: &mut Out) {
+            out.put(&self.0).put(&self.1);
+        }
+    }
+}
