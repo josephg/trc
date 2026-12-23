@@ -163,7 +163,7 @@ impl Fx<'_> {
                     let Cv::Num(v) = v else { fail(q, "only `char` and numeric types are allowed in range patterns") };
                     return v;
                 }
-                P::MinMax(..) => self.p -= 3,
+                P::MinMax(..) => self.p = q,
                 _ => self.err("expected constant in pattern"),
             }
             let e = self.path_expr(NONE, ND);

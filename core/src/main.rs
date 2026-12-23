@@ -1639,7 +1639,9 @@ fn inherent_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl, clash: &mut Vec<(Ty,
 }
 /// Items of one name on one type are fine if they are for different arguments. Which of them got into the table first depends on
 /// the threads, so nothing may depend on the order of the lists made here.
-fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) {
+/// The result: items for types that overlap unless the bounds of one of the impls rule it out, see `twins`; and the name.
+fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32)> {
+    let mut twins = vec![];
     let mut bad = ((u32::MAX, "", u32::MAX), String::new(), NONE);
     for &(owner, n, x) in clash {
         let old = g.names.get(TYOWN | owner, n).val;
@@ -1652,13 +1654,23 @@ fn cands(g: &'static G, fx: &mut fx::Fx, clash: &[(Ty, u32, Def)]) {
         loop {
             let Cand { def, next } = g.cands[c as usize];
             let o = of(def);
-            if fx.overlap(o.0, ty) { let q = [at(o.1), at(tok)].into_iter().max_by_key(|q| g.order(*q)).unwrap(); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
+            if fx.overlap(o.0, ty) { if [def, x].iter().any(|x| dk(*x) == d::FN && g.fns[di(*x)].nib != 0 || dk(*x) == d::CONST && g.consts[di(*x)].nb != 0) { twins.push((def, x, n)); if next == 0 { break; } c = next - 1; continue; } let q = [at(o.1), at(tok)].into_iter().max_by_key(|q| g.order(*q)).unwrap(); bad = bad.min((g.order(q), format!("duplicate definitions with name `{}`", g.name(n)), q)); }
             if next == 0 { break; }
             c = next - 1;
         }
         g.cands.at(c as usize).next = g.cands.push(Cand { def: x, next: 0 }) + 1;
     }
     if bad.2 != NONE { fail(bad.2, bad.1); }
+    twins
+}
+/// Do the impls that `l` are of overlap? As for impls of a trait, once all of these are known.
+#[cold]
+#[inline(never)]
+fn twins(g: &'static G, fx: &mut fx::Fx, l: &[(Def, Def, u32)]) {
+    // What each stands for, as an impl of a trait that has the type as its argument.
+    let of = |x: Def| { let (args, np, b0, nb, tok) = if dk(x) == d::FN { let f = &g.fns[di(x)]; (f.self_ty, f.np as u32, f.b0, f.nib as u32, f.sig) } else { let c = &g.consts[di(x)]; (c.self_ty, c.np, c.b0, c.nb, c.tok) }; TImpl { args, np, b0, nb, tok, rlx: u64::MAX, ..Default::default() } };
+    let bad = l.iter().filter_map(|&(x, y, n)| { let (a, b) = (of(x), of(y)); fx.conflict(&a, &b).then(|| { let q = [a.tok, b.tok].map(|t| g.srcpos(t - 1)).into_iter().max_by_key(|q| g.order(*q)).unwrap(); (g.order(q), n, q) }) }).min_by_key(|x| x.0);
+    if let Some((_, n, q)) = bad { fail(q, format!("duplicate definitions with name `{}`", g.name(n))); }
 }
 /// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What needs a constant evaluated or an
 /// alias resolved (`Fx::deferred`: `f` must then write nothing) is done afterwards by one thread, because that memoises into shared tables;
@@ -1713,7 +1725,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         let mut l = l.iter().peekable();
         for (i, im) in impls.iter().enumerate() { if l.next_if_eq(&&i).is_some() { late.borrow_mut().push(i); } else if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     });
-    cands(g, &mut fx, &clash);
+    let twin = cands(g, &mut fx, &clash);
     for i in late.into_inner() { let im = &impls[i]; if im.for_tok != 0 && !for_proj(g, im) { link_impl(g, im); } }
     let der0 = g.timpls.len();
     if g.core.0 != 0 { subt(" headers"); derives(g); subt(" derives"); } else if let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(|a| a.der & 127 != 0) { fail(a.tok, "unsupported derive without our core"); }
@@ -1767,6 +1779,7 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("fnsigs");
     cabi::check(g);
     if tr { self_by_value(g); if !spec { overlaps(g, &mut fx); } }
+    if !twin.is_empty() { twins(g, &mut fx, &twin); }
     subt("overlaps");
     for i in g.base.timpls as usize..der0 { fx.check_impl(i as u32, &g.timpls[i]); }
     subt("check impls");

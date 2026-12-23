@@ -49,10 +49,19 @@ fn outer<R>(g: &G, f: impl FnOnce() -> R) -> R {
 fn settle(g: &G) {
     loop { let l = std::mem::take(&mut *g.declared.lock().unwrap()); if l.is_empty() { return; } for c in l { need(g, c as usize); } }
 }
+thread_local! { /** The last error was one of an initialiser that ran. */ static RAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Evaluates const `c` of an impl. If that fails, only what uses it fails too.
+fn quiet(g: &G, c: usize) {
+    RAN.set(false);
+    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eval(g, c))) { if !RAN.get() || !e.is::<CompileError>() { std::panic::resume_unwind(e); } }
+}
+/// While const `.1` is being evaluated: after an error it is as if nobody had asked.
+struct Asked<'g>(&'g G, usize);
+impl Drop for Asked<'_> { fn drop(&mut self) { if std::thread::panicking() && self.0.consts[self.1].state == 1 { state(self.0, self.1).store(0, Release); } } }
 /// The values, or IR, of all constants of the crate. Serial.
 pub fn all(g: &G) {
     let _held = hold(g);
-    for c in g.base.consts as usize..g.consts.len() { if g.consts[c].np == 0 { eval(g, c); } else { build(g, c); } }
+    for c in g.base.consts as usize..g.consts.len() { if g.consts[c].np != 0 { build(g, c); } else if g.consts[c].self_ty == NONE { eval(g, c); } else { quiet(g, c); } }
     settle(g);
 }
 /// Reads an initialiser, a second time if a local changed while an operand still referred to it, see `Fx::func`.
@@ -106,6 +115,7 @@ pub fn eval(g: &G, c: usize) {
     if kc.state == 1 { cycle(g, c as u32); }
     if kc.state == 2 { return; }
     kc.state = 1;
+    let _asked = Asked(g, c);
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
@@ -326,9 +336,9 @@ pub fn type_of(g: &G, c: usize) -> Ty {
     }
     g.consts[c].ty
 }
-/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
-pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i128, u32) {
+/// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item: `self_ty` is `Self`, and the trait of the impl with its arguments or `NONE`. Returns the position after it, too.
+pub fn anon(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> (i64, u32) { let (v, p) = anon128(g, p, module, self_ty, ty, one); (v as i64, p) }
+pub fn anon128(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> (i128, u32) {
     let r = anon_obj(g, p, module, self_ty, ty, one, true);
     let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
         let o = g.ob(r.2 as usize);
@@ -341,12 +351,12 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     (v, r.1)
 }
 /// The number if it is known without running anything, or with `num` false always the object; and the token behind.
-fn anon_obj(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
+fn anon_obj(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, (fx.self_ty, fx.own, fx.owna), fx.cmode, fx.kctx, fx.inner) = (p, module, self_ty, true, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| num && fx.b.insts.iter().all(|i| i.op == op::NOP));
     let o = if v.is_some() { 0 } else {
@@ -360,7 +370,7 @@ fn anon_obj(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool, num: boo
 }
 /// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
 #[cold]
-pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> Ty {
+pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: (Ty, u32, Ty), ty: Ty, one: bool) -> Ty {
     let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
     tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
@@ -401,7 +411,7 @@ pub fn disc(g: &G, v: usize) -> i64 {
     if x.state == 1 { cycle(i); }
     if x.state == 0 && x.tok != 0 {
         x.state = 1;
-        let (d, p) = anon(g, x.tok, a.module, a.ty, ty, false);
+        let (d, p) = anon(g, x.tok, a.module, (a.ty, NONE, NONE), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p) & 63 != k::RC { fail(p, "expected one of `,` or `}`"); }
         x.disc = d;
     }
@@ -739,7 +749,7 @@ impl<'a> Code<'a> {
 /// `at`: the instruction of the initialiser itself that is running, for errors.
 struct Vm<'g> { g: &'g G, gone: Vec<bool>, tk: u32, marks: &'g [(u32, u32)], at: u32, stat: bool, mem: Vec<Mem>, steps: u32, /** Where the innermost fn with `#[track_caller]` was called. */ who: u32, depth: u32, prom: bool, over: bool, /** Allocations that live. */ heaps: u32, codes: std::collections::HashMap<(u32, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>> }
 impl Vm<'_> {
-    fn bad(&self, m: impl Into<String>) -> ! { fail(self.tok(), m.into()) }
+    fn bad(&self, m: impl Into<String>) -> ! { RAN.set(true); fail(self.tok(), m.into()) }
     #[cold]
     fn fails(&mut self) -> i64 { if !self.prom || self.depth != 0 { self.bad(OVER); } self.over = true; 0 }
     /// Where the statement is that is running.

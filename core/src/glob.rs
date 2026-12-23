@@ -82,7 +82,7 @@ pub fn is_ptr(t: Ty) -> bool { mods(t) != 0 }
 pub fn is_int(t: Ty) -> bool { t.wrapping_sub(t::I128) <= t::U128 - t::I128 }
 /// The signature of a fn pointer: parameters, result, and as many `CABI` as this says: 1 `extern "C"`, 2 `unsafe`, 4 `...`, 8 for each step in `ABIS`, or a sum of these. The place of the result.
 /// Types of their own, though we call all of them in the same way.
-pub const ABIS: [&str; 10] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "efiapi-unwind"];
+pub const ABIS: [&str; 12] = ["C", "system", "cdecl", "sysv64", "efiapi", "C-unwind", "system-unwind", "cdecl-unwind", "sysv64-unwind", "efiapi-unwind", "win64", "win64-unwind"];
 /// `extern ".." `, of the marks `m`.
 pub fn abi_text(m: u8) -> String { if m & 1 == 0 { String::new() } else { format!("extern \"{}\" ", ABIS[m as usize >> 3]) } }
 pub fn marks(l: &[Ty]) -> (usize, u8) { let m = l.iter().rev().take_while(|x| **x == t::CABI).count(); (l.len() - 1 - m, m as u8) }
@@ -230,7 +230,7 @@ pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
 /// Impl of a trait, over its own parameters. `items`: start in `G::iitems` of its definition of each fn, const and type (+ 1) of the trait, or 0.
-#[derive(Clone, Copy)]
+#[derive(Default, Clone, Copy)]
 pub struct TImpl { pub tr: u32, pub args: Ty, pub np: u32, pub b0: u32, pub nb: u32, pub items: u32, pub next: u32, pub tok: u32, pub neg: bool /* `impl !Trait`, of an auto trait: others are not listed */, pub konst: bool, pub rlx: u64 /* parameters with `?Sized` */, pub dfl: bool /* some items are `default`: behind `items` is one more word for each, 1 if it is */, pub par: u32 /* the impl it specializes most closely, + 1 */ }
 /// A trait item, listed by name.
 #[derive(Clone, Copy)]
@@ -909,6 +909,9 @@ impl G {
         }
         (p + 1, true)
     }
+    /// Of the marks of a pointer: is it to a fn of Windows' calling convention, on another x86-64 system? There are such types, but nothing calls these fns yet.
+    #[cold]
+    pub fn win_abi(&self, m: usize) -> bool { self.target.arch == crate::target::Arch::X64 && m & !7 != 0 && { let n = ABIS[m >> 3]; n.starts_with("efiapi") || n.starts_with("win64") } }
     /// Is it an `extern "C-unwind"`?
     #[cold]
     pub fn lets_out(&self, mut q: u32) -> bool { while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; } q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0).ends_with(b"-unwind") } }
@@ -1271,6 +1274,20 @@ impl G {
         self.appoff.publish(p as usize, r + 1);
         r
     }
+    /// log2 of the alignment of type `t`, if that is the same whatever its parameters are.
+    #[cold]
+    pub fn needs_lg(&self, t: Ty, depth: u32) -> Option<u32> {
+        if t & LOCAL != 0 || depth > 30 { return None; }
+        if mods(t) != 0 { return Some(self.pw.ilog2()); }
+        if !self.hasp(t) { return Some(self.layout(t).lg as u32); }
+        match self.tys[t as usize] {
+            Tk::Array(e, _) => self.needs_lg(e, depth + 1),
+            Tk::Tuple(a, n) => (a..a + n).try_fold(0, |l, i| Some(l.max(self.needs_lg(self.tylist[i as usize], depth + 1)?))),
+            Tk::App(a, ..) if a == self.lang[La::PHANTOM as usize] => Some(0),
+            Tk::App(a, ..) if self.adts[a as usize].repr & crate::attr::UNION == 0 && self.adts[a as usize].kind != 3 => { let r = self.adts[a as usize].repr; if r & (crate::attr::ALIGNED | crate::attr::PACKED) != 0 { return None; } self.all_fields(t).iter().try_fold(0, |l, x| Some(l.max(self.needs_lg(x.2, depth + 1)?))) }
+            _ => None,
+        }
+    }
     /// Is a value of an opaque type of this crate in one of type `t`?
     #[cold]
     pub fn has_opaque(&self, t: Ty, depth: u32) -> bool {
@@ -1513,8 +1530,8 @@ impl G {
                 }
                 c = im.next;
             }
-            // For fn pointers core has one of `Unpin`, for `fn(*const T)`.
-            if any && !matches!(self.tys[(t & BASE) as usize], Tk::FnPtr(_) if mods(t) == 0) || r != 0 { return r; }
+            // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
+            if any && !(mods(t) == 0 && match self.tys[t as usize] { Tk::FnPtr(_) => true, Tk::App(a, ..) => a == self.lang[La::PATTERN as usize], _ => false }) || r != 0 { return r; }
         }
         let mut all = |l: &[Ty]| { let mut r = 2; for x in l { r = r.min(self.auto(tr, *x, env, caps, seen)); if r == 0 { break; } } r };
         if mods(t) != 0 { return all(&[self.deref(t).1]); }
@@ -2203,7 +2220,8 @@ impl G {
                 let t = di(gb.target) as u32;
                 let (r, v) = own(if is_mod { t } else { TYOWN | t });
                 if r != 0 && if is_mod { self.is_visible(v, m) } else { dk(r) == d::VARIANT } { if found != 0 && found != r { return true; } found = r; }
-                else if is_mod && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
+                // A name of its own hides what comes from globs there, seen or not.
+                else if is_mod && r == 0 && self.modules[t as usize].globs != 0 && !seen.contains(&t) { seen.push(t); }
             }
         }
         false
@@ -2246,7 +2264,8 @@ impl G {
                     let v = self.narrower(gv, if tm == NONE { self.adt(di(gb.target) as u32).unwrap().vis } else { v });
                     if found == 0 { (found, fvis) = (r, v); } else if found == r && self.is_visible(v, fvis) { fvis = v; }
                 }
-                else if tm != NONE {
+                // A name of its own hides what comes from globs there, seen or not.
+                else if tm != NONE && (r == 0 || dk(r) == d::IMPORT) {
                     if STRICT { open |= r != 0 && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0; }
                     // Nothing arrives through a module without globs but its own names.
                     if self.modules[tm as usize].globs == 0 { continue; }

@@ -184,6 +184,8 @@ pub struct Shared {
     pub log: Phase<Vec<(u32, u32)>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     pub items: Phase<Vec<bool>>, /** Those of `items` that are there only because nothing known defines them. */ pub guess: Phase<Vec<bool>>,
+    /// More of them, out of the files that a macro has `mod x;` for. Are there any?
+    pub more: std::sync::Mutex<Vec<u32>>, pub grown: std::sync::atomic::AtomicBool,
     /// Calls in bodies that were expanded to find the items they make: position, first token, end. Sorted once all items are collected.
     pub made: Phase<Vec<(u32, u32, u32)>>,
     /// Are there macros that are programs of their own? Then: the names of their attributes, and of the helpers of their derives; those derives of the library that
@@ -194,7 +196,11 @@ pub struct Shared {
 }
 impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
-    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    pub fn new(text: usize, n: usize) -> Self { Shared { last: false.into(), xnext: Alone(AtomicUsize::new(X0 as usize)), xitems: AtomicU32::new(0), top: AtomicU32::new(0), text: Alone(AtomicUsize::new(text)), limit: AtomicU32::new(128), feats: 0.into(), named: Default::default(), decls: Phase::new(false), own: Default::default(), needs: Default::default(), list: VArr::new(n), defs: VArr::new(n), core: Phase::new(false), uses: Phase::new(false), scopes: VArr::new(n), log: Phase::new(vec![]), items: Phase::new(vec![]), guess: Phase::new(vec![]), more: Default::default(), grown: false.into(), made: Phase::new(vec![]), procs: Phase::new(false), attrs: Default::default(), helpers: Default::default(), shadow: Phase::new(0), paths: VArr::new(n) } }
+    /// May a macro called `sym` make items?
+    #[inline]
+    pub fn makes(&self, sym: u32) -> bool { self.items.get(sym as usize) == Some(&true) || self.grown.load(Relaxed) && self.more.lock().unwrap().contains(&sym) }
+    pub fn no_items(&self) -> bool { self.items.is_empty() && !self.grown.load(Relaxed) }
     pub fn add(&self, m: &'static Macro) -> u32 { self.list.extend(&[m as *const Macro]) }
 }
 /// A macro as it is in an image.
@@ -597,7 +603,7 @@ impl G {
         if self.tok(q) == kw(s::PUB) || self.tok(q) & 63 == k::IDENT && (self.tok(q + 1) & 63 == k::IDENT || self.tok(q + 1) & 63 == k::KW && self.tok(q + 1) != kw(s::AS)) { return self.skip_item(q); }
         let e = self.stmt_end(q);
         if e < end && self.tok(e) == k::SEMI && self.tok(e - 1) != k::SEMI { return e + 1; }
-        if e < end && !matches!(self.tok(e - 1) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
+        if e < end && !matches!(self.tok((q..e).rev().find(|x| self.tok(*x) & 63 != k::NTC).unwrap_or(q)) & 63, k::RC | k::SEMI) { fail(e, "expected `;` or `}`"); }
         e
     }
     /// The end of the variant at `q`, which is cut out, with its comma.
@@ -1042,7 +1048,8 @@ impl<'g> X<'g> {
         while g.tok(q) & 63 == k::NTO { q += 1; }
         let Some(sym) = g.new_name(s) else { fail(q, "invalid format string") };
         self.begin(q, GLOBAL, 0, &[0]);
-        self.push(tok(if sym < NKW { k::KW } else { k::IDENT }, sym), if q < X0 { q } else { g.sidew(q) });
+        // `{in}` is `r#in`.
+        self.push(tok(if matches!(sym, s::SELF | s::SELFTY | s::CRATE | s::SUPER | s::UNDERSCORE) { k::KW } else { k::IDENT }, sym), if q < X0 { q } else { g.sidew(q) });
         self.done(1)
     }
 
@@ -1210,7 +1217,7 @@ impl<'g> X<'g> {
                 loop {
                     let t = if q == e { k::EOF } else { g.rawed(norm(g.tok(q)), q) };
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) if x == t => q += 1,
+                        Op::Tok(x) if x == t || x & t & 63 == k::STR && g.same_doc(x, t) => q += 1,
                         Op::Open(x) if x == t & 63 => q += 1,
                         Op::Frag(kind, v) if q != e && sk.starts(kind, q) => {
                             let a = q;
@@ -1236,7 +1243,7 @@ impl<'g> X<'g> {
             while let Some(mut th) = self.cur.pop() {
                 loop {
                     match arm.ops[th.ip as usize] {
-                        Op::Tok(x) => { if x == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
+                        Op::Tok(x) => { if x == t || x & t & 63 == k::STR && g.same_doc(x, t) { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Name(x, p) => { if g.rawed(x, p) == t { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Open(x) => { if x == t & 63 { self.nxt.push(Th { ip: th.ip + 1, ev: th.ev }); } break; }
                         Op::Frag(kind, _) => { if q != e && sk.starts(kind, q) { self.bb.push(th); } break; }
@@ -1671,7 +1678,7 @@ impl X<'_> {
         let g = self.g;
         let t = g.tok(q);
         if t & 63 == k::NTO { let e = q + (t >> 6); if self.piece(q + 1, any, out) != e { fail(q, "expected a literal"); } return e + 1; }
-        if t & 63 == k::MACID || matches!(t & 63, k::IDENT | k::PATH) && g.tok(q + 1) & 63 != k::COMMA {
+        if t & 63 == k::MACID || matches!(t & 63, k::IDENT | k::PATH) && g.tok(q + 1) & 63 != k::COMMA || t & 63 == k::KW && at_mac(g, q) {
             let (s, e, after) = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e { fail(q, "expected a literal"); }
@@ -1779,6 +1786,13 @@ impl G {
             if at >= HYGIENIC && at != GLOBAL { return Some(w); }
             q = self.tok(w & !CTX);
         }
+    }
+    /// Is `x` in a rule the raw string that the text of the comment `t` stands for?
+    #[cold]
+    fn same_doc(&self, x: u32, t: u32) -> bool {
+        if x & 63 != k::STR || t & 63 != k::STR { return false; }
+        let (a, b) = (self.lit(x >> 6), self.lit(t >> 6));
+        b[0] == b'/' && matches!(a[0], b'r' | b'/') && str_bytes(a, 0) == str_bytes(b, 0)
     }
     /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
     #[inline]
