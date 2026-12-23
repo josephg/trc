@@ -1,4 +1,115 @@
 // `BTreeMap`, `VecDeque` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0), by tools/takealloc.py.
+mod box_error {
+    use crate::{alloc::Allocator, borrow::Cow, boxed::Box, error::{self, Error}, fmt, string::String, sync::Arc};
+    impl<'a, E: Error + 'a> From<E> for Box<dyn Error + 'a> {
+        fn from(err: E) -> Box<dyn Error + 'a> {
+            Box::new(err)
+        }
+    }
+    impl<'a, E: Error + Send + Sync + 'a> From<E> for Box<dyn Error + Send + Sync + 'a> {
+        fn from(err: E) -> Box<dyn Error + Send + Sync + 'a> {
+            Box::new(err)
+        }
+    }
+    impl<'a> From<String> for Box<dyn Error + Send + Sync + 'a> {
+        #[inline]
+        fn from(err: String) -> Box<dyn Error + Send + Sync + 'a> {
+            struct StringError(String);
+            impl Error for StringError {}
+            impl fmt::Display for StringError {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    fmt::Display::fmt(&self.0, f)
+                }
+            }
+            impl fmt::Debug for StringError {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    fmt::Debug::fmt(&self.0, f)
+                }
+            }
+            Box::new(StringError(err))
+        }
+    }
+    impl<'a> From<String> for Box<dyn Error + 'a> {
+        fn from(str_err: String) -> Box<dyn Error + 'a> {
+            let err1: Box<dyn Error + Send + Sync> = From::from(str_err);
+            let err2: Box<dyn Error> = err1;
+            err2
+        }
+    }
+    impl<'a> From<&str> for Box<dyn Error + Send + Sync + 'a> {
+        #[inline]
+        fn from(err: &str) -> Box<dyn Error + Send + Sync + 'a> {
+            From::from(String::from(err))
+        }
+    }
+    impl<'a> From<&str> for Box<dyn Error + 'a> {
+        fn from(err: &str) -> Box<dyn Error + 'a> {
+            From::from(String::from(err))
+        }
+    }
+    impl<'a, 'b> From<Cow<'b, str>> for Box<dyn Error + Send + Sync + 'a> {
+        fn from(err: Cow<'b, str>) -> Box<dyn Error + Send + Sync + 'a> {
+            From::from(String::from(err))
+        }
+    }
+    impl<'a, 'b> From<Cow<'b, str>> for Box<dyn Error + 'a> {
+        fn from(err: Cow<'b, str>) -> Box<dyn Error + 'a> {
+            From::from(String::from(err))
+        }
+    }
+    impl<T: Error + ?Sized + 'static, A: Allocator> Box<T, A> {
+        fn downcast_error<Dst: 'static>(this: Self) -> Result<Box<Dst, A>, Self> {
+            if crate::error::error_type_id::<T>(&this) == crate::any::TypeId::of::<Dst>() {
+                Ok(unsafe { Self::cast_unchecked(this) })
+            } else {
+                Err(this)
+            }
+        }
+    }
+    impl dyn Error {
+        #[inline]
+        pub fn downcast<T: Error + 'static>(self: Box<Self>) -> Result<Box<T>, Box<dyn Error>> {
+            Box::downcast_error(self)
+        }
+    }
+    impl dyn Error + Send {
+        #[inline]
+        pub fn downcast<T: Error + 'static>(self: Box<Self>) -> Result<Box<T>, Box<dyn Error + Send>> {
+            Box::downcast_error(self)
+        }
+    }
+    impl dyn Error + Send + Sync {
+        #[inline]
+        pub fn downcast<T: Error + 'static>(self: Box<Self>) -> Result<Box<T>, Box<Self>> {
+            Box::downcast_error(self)
+        }
+    }
+    impl<E: Error, A: Allocator> Error for Box<E, A> {
+        fn cause(&self) -> Option<&dyn Error> {
+            Error::cause(&**self)
+        }
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Error::source(&**self)
+        }
+        fn provide<'b>(&'b self, request: &mut error::Request<'b>) {
+            Error::provide(&**self, request);
+        }
+    }
+    impl<T: crate::error::Error + ?Sized> crate::error::Error for Arc<T> {
+        fn cause(&self) -> Option<&dyn crate::error::Error> {
+            crate::error::Error::cause(&**self)
+        }
+        fn source(&self) -> Option<&(dyn crate::error::Error + 'static)> {
+            crate::error::Error::source(&**self)
+        }
+        fn provide<'a>(&'a self, req: &mut crate::error::Request<'a>) {
+            crate::error::Error::provide(&**self, req);
+        }
+    }
+    impl Error for crate::string::FromUtf8Error {}
+    impl Error for crate::string::FromUtf16Error {}
+    impl Error for crate::collections::TryReserveError {}
+}
 pub mod rc {
 
     use crate::any::Any;
