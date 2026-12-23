@@ -1,9 +1,6 @@
 // `Vec`, `Cow` and their like, from library/alloc of Rust (Copyright (c) The Rust Project Contributors, MIT or Apache-2.0). Changed where our core has less, and what is called often calls less: nothing is inlined.
 pub mod collections {
     use crate::{alloc::{Layout, LayoutError}, fmt};
-    pub use crate::{binary_heap, linked_list, vec_deque, binary_heap::BinaryHeap, btree::{map::BTreeMap, set::BTreeSet}, linked_list::LinkedList, vec_deque::VecDeque};
-    pub mod btree_map { pub use crate::btree::map::*; }
-    pub mod btree_set { pub use crate::btree::set::*; }
     #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct TryReserveError {
         kind: TryReserveErrorKind,
@@ -2422,19 +2419,6 @@ pub mod vec {
         unsafe fn dealloc_only(&mut self) {
             let alloc = unsafe { ManuallyDrop::take(&mut self.alloc) };
             let _ = unsafe { RawVec::from_nonnull_in(self.buf, self.cap, alloc) };
-        }
-        #[inline]
-        pub(crate) fn into_vecdeque(self) -> crate::vec_deque::VecDeque<T, A> {
-            let mut this = ManuallyDrop::new(self);
-            let buf = this.buf.as_ptr();
-            let initialized = if T::IS_ZST || this.len() == 0 {
-                0..this.len()
-            } else {
-                unsafe { (this.ptr.as_ptr() as *const T).offset_from_unsigned(this.buf.as_ptr())..this.end.offset_from_unsigned(buf) }
-            };
-            let cap = this.cap;
-            let alloc = unsafe { ManuallyDrop::take(&mut this.alloc) };
-            unsafe { crate::vec_deque::VecDeque::from_contiguous_raw_parts_in(buf, initialized, cap, alloc) }
         }
     }
     impl<T, A: Allocator> AsRef<[T]> for IntoIter<T, A> {
