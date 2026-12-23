@@ -23,7 +23,7 @@ const LONG: usize = 1 << 24;
 
 /// Lengths of the tables, and of the source, when the crate being compiled begins: what is below belongs to the compiler or to crates it depends on.
 #[derive(Clone, Copy, Default)]
-pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
+pub struct Base { pub fns: u32, pub consts: u32, pub adts: u32, pub aliases: u32, pub traits: u32, pub timpls: u32, pub tys: u32, pub atys: u32, pub bounds: u32, pub macs: u32, pub objs: u32, pub cuts: u32, /* its first token, and that of its expansions */ pub tok: u32, pub xtok: u32, pub dr: bool }
 /// A crate, as a compilation knows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crate { pub id: u64, pub name: String, pub metadata: String, pub edition: String, pub cfgs: Vec<String>, /* (name, id) */ pub externs: Vec<(String, u64)>, pub root: u32, /* symbol of `$crate`, or 0 */ pub dollar: u32, pub tok: u32, pub xtok: u32 }
