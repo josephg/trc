@@ -140,7 +140,8 @@ impl Flat {
         self.lib |= k.lib & crate::pre::DEPENDS;
         if k.insts.len() > LONG || k.labels.len() > 1 || k.loops.len() > 1 || k.ndrops != 0 || k.deadb || k.late || k.stops || k.cabi || k.stop != 0 || !(k.nodes.is_empty() && k.hops.is_empty() && k.open.is_empty()) { return None; }
         if !k.insts.last().is_some_and(|i| matches!(i.op, op::RET | op::RETG)) || k.insts.iter().filter(|i| matches!(i.op, op::RET | op::RETG | op::TRAP)).count() != 1 { return None; }
-        if (k.lib ^ f.k.lib) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| i.op <= op::GE) { return None; }
+        // The checks for overflow of a fn go with it, and `expand` goes by the body it is in.
+        if (k.lib ^ f.k.lib) & crate::pre::NOCHK != 0 && k.insts.iter().any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR)) { return None; }
         if !k.at.is_empty() && if k.track { told.is_none() } else { self.track } { return None; }
         let l = g.tuple_of(t);
         if l.iter().any(|t| g.no_size(*t)) { return None; }
