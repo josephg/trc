@@ -3,9 +3,9 @@ use crate::glob::*;
 
 /// What a byte of a value may be.
 #[derive(Clone, Copy, PartialEq)]
-enum B { /** These, or not set. */ Set([u64; 4], bool), /** Byte `.1` of a reference of this type. */ Ref(Ty, u32) }
+enum B { /** These, or if `.1` not set. */ Set([u64; 4], bool), /** Byte `.1` of a reference of this type. */ Ref(Ty, u32) }
 const ALL: [u64; 4] = [u64::MAX; 4];
-const UNSET: B = B::Set([0; 4], true);
+const UNSET: B = B::Set(ALL, true);
 /// More ways than this to fill a value are not looked at.
 const MOST: usize = 4096;
 #[derive(Clone, Copy)]
@@ -39,14 +39,15 @@ impl G {
         if on.is_empty() { return false; }
         if on.iter().any(|&k| d[k].len() == i) { return true; }
         let next = |fits: &dyn Fn(B) -> bool| on.iter().copied().filter(|&k| fits(d[k][i])).collect::<Vec<_>>();
-        // What lies behind the source is not set.
-        match w.get(i).copied().unwrap_or(UNSET) {
+        // What lies behind the source is not set, whatever is assumed.
+        let Some(&b) = w.get(i) else { return self.covers(w, i + 1, d, next(&|b| matches!(b, B::Set(_, true))), how, seen) };
+        match b {
             B::Set(s, un) => {
                 if un { let r = self.covers(w, i + 1, d, next(&|b| matches!(b, B::Set(_, true))), how, seen); if r == how.valid { return r; } }
                 let (mut done, mut some) = (vec![], false);
                 for v in 0..=255u8 {
                     if s[v as usize >> 6] >> (v & 63) & 1 == 0 { continue; }
-                    let l = next(&|b| matches!(b, B::Set(s, un) if un || s[v as usize >> 6] >> (v & 63) & 1 != 0));
+                    let l = next(&|b| matches!(b, B::Set(s, _) if s[v as usize >> 6] >> (v & 63) & 1 != 0));
                     if done.contains(&l) { continue; }
                     let r = self.covers(w, i + 1, d, l.clone(), how, seen);
                     if r == how.valid { return r; }
@@ -66,6 +67,8 @@ impl G {
         let ((a, s), (b, d)) = (self.deref(t), self.deref(u));
         if a == REF && b == MUTREF { return false; }
         let (x, y) = (self.layout(s), self.layout(d));
+        // Behind `&` nothing may change.
+        if b == REF && self.cells(d) { return false; }
         (how.align || x.align >= y.align) && x.size >= y.size && self.reads_as(s, d, how, seen) && (b == REF || self.reads_as(d, s, how, seen))
     }
     /// May the library that made the type rely on more than what the compiler knows of its values? That is so of all structs, enums and unions.

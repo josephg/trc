@@ -160,7 +160,7 @@ impl Fx<'_> {
         let (p, want) = (self.p, want(self));
         let (ty, v) = self.const_num(want, true);
         if ty == t::NEVER { return self.g.val(ty, v as i64); }
-        if !(t::BOOL..t::STR).contains(&ty) && !self.as_tree(ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
+        if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) { fail(p, "unsupported: a constant of this type as generic argument"); }
         if !self.plain(ty) { return v as Ty; }
         if is_wide(ty) { self.g.val128(ty, v as u128) } else { self.g.val(ty, v as i64) }
     }
@@ -185,7 +185,7 @@ impl Fx<'_> {
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
         if is_wide(ty) { self.chk.truncate(checks); return (ty, crate::ceval::anon128(self.g, p, self.module, self.self_ty, ty, one).0); }
-        if !int && !self.plain(ty) { return if ty == want && self.as_tree(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, self.self_ty, ty, one) as i128) } else { (t::UNIT, 0) }; }
+        if !int && !self.plain(ty) { return if (ty == want || want == NONE && ty != t::UNIT) && self.as_tree(ty) { self.chk.truncate(checks); (ty, crate::ceval::anon_tree(self.g, p, self.module, self.self_ty, ty, one) as i128) } else { (t::UNIT, 0) }; }
         let r = self.s(e);
         // What does not fold on the way is run; so is what may fail on the way, or has a pattern to check, which only the end of a body does.
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
