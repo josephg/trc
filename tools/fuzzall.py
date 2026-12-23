@@ -33,8 +33,8 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
-# Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler whose programs are scripts that call wasmtime.
-OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'regfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'abifuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'difftest', 'litfuzz'
+# Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
+OPT = {'dropfuzz': '--target', 'asyncfuzz': '--target', 'macrofuzz': '--target', 'regfuzz': '-t', 'numfuzz': '-t', 'layfuzz': '-t', 'abifuzz': '-t'}; VIA = 'latefuzz', 'filefuzz', 'litfuzz' # not difftest: its programs have literals of 64 bits for `usize`
 MODES += [(f'{m} (wasm)', f'{c} {OPT[f]} {W}' if f in OPT else c.replace(' CC ', ' WASMCC '), (n + 3) // 4, r) for m, c, n, r in MODES for f in [m.split()[0]] if f in OPT or f in VIA]
 WASMCC = f"""#!/bin/bash
 # The compiler for {W}; what it writes to -o FILE is a script.
@@ -43,7 +43,7 @@ out= a=(); while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift 2; else a
 printf '#!/bin/sh\\nwasmtime run "$0.wasm"; r=$?; [ $r != 134 ] || r=101; exit $r\\n' > "$out"; chmod +x "$out"
 """
 share = lambda m: .1 if m.endswith('(wasm)') else 1
-NEEDS = {'abifuzz': ['clang'], 'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
+NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
 NO_O = 'lexfuzz', 'pmfuzz', 'damage'
 def missing(m): return [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
@@ -88,7 +88,7 @@ def main():
         c = [sub.get(x) or (sub['P'] + x[1:] if x.startswith('P/') else x.replace('TMP', d) if x.startswith('TMP') else x) for x in cmd.split()]
         if c[0].endswith('.py'): c.insert(0, sys.executable)
         with open(d + '.log', 'w+', errors='replace') as o:
-            q = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=o, stderr=subprocess.STDOUT, env={**os.environ, 'TMPDIR': d, 'CC': a.cc, 'PYTHONDONTWRITEBYTECODE': '1'}, start_new_session=True); procs.add(q)
+            q = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=o, stderr=subprocess.STDOUT, env={**os.environ, 'PATH': (tmp + '/w:' if wasmcc in c else '') + os.environ['PATH'], 'TMPDIR': d, 'CC': a.cc, 'PYTHONDONTWRITEBYTECODE': '1'}, start_new_session=True); procs.add(q)
             try: code = q.wait(400)
             except subprocess.TimeoutExpired: code = 'not done after 400 s'
             try: os.killpg(q.pid, signal.SIGKILL)
@@ -123,7 +123,8 @@ def main():
                     for k, v in [*r[3].items()] + [('with -O:', r[0])] * opt: x['note'][k] = x['note'].get(k, 0) + v
                     x['next'] = max(1, min(int(n * 12 / max(t, .1)), 4 * n))
                 if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with -O" if opt else ""}', flush=True)
-    os.makedirs(tmp, exist_ok=True); sh = {'wasmcc': WASMCC.replace('$CC', a.cc), 'owasmcc': WASMCC.replace('$CC', a.cc).replace('--target', '-O --target'), 'occ': f'#!/bin/sh\nexec "{a.cc}" -O "$@"\n'}
+    os.makedirs(tmp, exist_ok=True); sh = {'wasmcc': WASMCC.replace('$CC', a.cc), 'owasmcc': WASMCC.replace('$CC', a.cc).replace('--target', '-O --target'), 'w/rustc': WASMCC.replace('$CC', shutil.which('rustc') or 'rustc'), 'occ': f'#!/bin/sh\nexec "{a.cc}" -O "$@"\n'}
+    os.makedirs(tmp + '/w')
     for f, x in sh.items(): open(f'{tmp}/{f}', 'w').write(x); os.chmod(f'{tmp}/{f}', 0o755)
     th = [threading.Thread(target=work) for _ in range(a.j)]
     try: [t.start() for t in th]; [t.join() for t in th]

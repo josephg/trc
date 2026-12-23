@@ -22,19 +22,19 @@ for s in $sha $tool; do ssh "$host" "mkdir -p ~/$F/bin; test -e ~/$F/bin/$s/tool
 ssh "$host" "bash -s -- $sha $tool $min $jobs $(printf %q "$only")" <<'R'
 set -e; D=~/src/derust; cd $D/target/fuzzall; sha=$1 tool=$2 min=$3 jobs=$4 only=$5; run=$(date +%m%d-%H%M%S)-$sha
 export CARGO_HOME=$D/target/cargo-home TMPDIR=$D/target/tmp PATH=$HOME/.cargo/bin:$PATH PYTHONDONTWRITEBYTECODE=1
-f="python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha"; [ -z "$only" ] || f="$f --only $only"
+f() { python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --only "$only" "$@"; }
 # The builds are part of the first round: one place in the queue is enough for both.
 cat > $TMPDIR/$run.sh <<'S'
 build() { [ -x "$1/target/release/$2" ] || (cd "$1"; cargo build --release --offline 2>&1 | grep -A9 '^error' || true); [ -x "$1/target/release/$2" ] || { echo "no $2"; exit 3; }; }
 build bin/$sha/core derust; for x in gen:minigen difftest:difftest; do build bin/$tool/tools/${x%:*} ${x#*:}; done
-exec systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 -p OOMPolicy=continue $f -t $n -j $jobs
+exec systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 -p OOMPolicy=continue python3 bin/$tool/tools/fuzzall.py --cc bin/$sha/core/target/release/derust --dir . --run $run --commit $sha --only "$only" -t $n -j $jobs
 S
-export sha tool f n jobs; trap 'rm -f $TMPDIR/$run.sh' EXIT
+export sha tool run only n jobs; trap 'rm -f $TMPDIR/$run.sh' EXIT
 left=$(python3 -c "print(int(float('$min') * 60))")
 while [ $left -gt 0 ]; do
   n=$((left < 120 ? left : 120)); left=$((left - n)); r=0
   $D/busy bash $TMPDIR/$run.sh || r=$?; [ $r != 3 ] || exit 1; [ $r = 0 ] || echo "a round ended with $r"
 done
 ls -dt bin/* | tail -n +7 | xargs -r rm -rf # the last few commits stay
-$f --report
+f --report
 R

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """abifuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [-t TARGET] [--tmp DIR] [--keep]
-Random signatures with structs, unions, arrays and many arguments, called in both directions between a program and C compiled by clang: directly, through fn
+Random signatures with structs, unions, arrays and many arguments, called in both directions between a program and C compiled by clang (on macOS and for wasm) or gcc: directly, through fn
 pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. Needs clang; for wasm32-wasip1 also
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`.
 Variadic C fns too; on macOS that is `snprintf`."""
@@ -41,7 +41,7 @@ class Gen:
         n = s.r.choice([0, 1, 2, 3, 6, 9, 14])
         while len(f.x) < n:
             t = s.scalar()
-            if t.size in (4, 8) and t.rs != 'f32': f.x.append(t)
+            if t.size in (4, 8) and t.rs != 'f32' and t.rs[0] != 'O': f.x.append(t)
         f.pv, f.xv, f.rv = [s.val(t) for t in f.p], [s.val(t) for t in f.x], f.ret and s.val(f.ret); return f
     def val(s, t):
         if t.k == 'st': return [s.val(f) for _, f in t.f]
@@ -132,6 +132,7 @@ ap.add_argument('--cc', required=True); ap.add_argument('-n', type=int, default=
 ap.add_argument('-t', default=''); ap.add_argument('--tmp'); ap.add_argument('--keep', action='store_true'); a = ap.parse_args()
 wasm, mac = 'wasm' in a.t, sys.platform == 'darwin'
 a.t and not wasm and ('apple' in a.t) != mac and sys.exit('cannot run programs for this target here')
+CC = 'clang' if wasm else 'gcc' if sys.platform == 'linux' else 'cc' # clang 18 passes what follows a 128-bit integer that found one register left on x86-64 unlike gcc and rustc
 D = a.tmp or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
 def sh(*c, **k): return subprocess.run(['sh', '-c', 'ulimit -t 20; exec "$@"', 'sh', *c], capture_output=True, text=True, timeout=60, **k)
 if wasm: root = sh('rustc', '--print', 'sysroot').stdout.strip(); lld = glob.glob(root + '/lib/rustlib/*/bin/rust-lld')[0]
@@ -141,7 +142,7 @@ def one(seed):
     open(d + '/c.c', 'w').write(g.c()); open(d + '/r.rs', 'w').write(g.rs(dl).replace('LIB', d + '/c.lib'))
     def fail(what, r): return f'seed {seed}: {what}: {(r.stderr or r.stdout)[:400]}' if r.returncode else None
     opt = ['-O0', '-O2'][seed & 1]
-    r = sh('clang', *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC']), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))
+    r = sh(CC, *(['--target=wasm32', '-nostdlib', '-c', '-ffreestanding', '-mbulk-memory'] if wasm else ['-shared', '-fPIC']), opt, '-w', d + '/c.c', '-o', d + ('/c.o' if wasm else '/c.lib'))
     if r.returncode: return fail('clang', r)
     t = ['--target', a.t] if a.t else []
     if a.cc.endswith('rustc'): r = sh(a.cc, '--edition', '2021', '-A', 'warnings', '-C', 'debug-assertions=on', *t, *(['-C', 'link-arg=' + d + '/c.o'] if wasm else [] if dl else ['-C', 'link-arg=' + d + '/c.lib']), d + '/r.rs', '-o', d + '/r')
