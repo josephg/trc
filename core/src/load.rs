@@ -50,6 +50,9 @@ pub struct Files {
     pub rt: Phase<u32>,
 }
 
+/// Is this an image that all programs read? As few pieces as can be, since each is a mapping of its own: so one thread takes them all.
+fn lone(g: &G) -> bool { g.old.making || crate::inside() }
+
 /// A thread's own piece of text and token space.
 #[derive(Default)]
 struct Room { s: usize, e: usize, t: usize, te: usize }
@@ -62,16 +65,22 @@ impl Room {
         if s + n > X0 as usize - mac::PTOKS { fail(0, "too much source text"); }
         s
     }
-    fn piece(g: &G, n: usize) -> usize { if n > PIECE { n } else if g.files.text.load(Relaxed) > *g.files.large { BIG } else { PIECE } }
+    /// An image that all programs read gets no more than it needs, since each gap in it is one mapping more.
+    fn piece(g: &G, n: usize) -> usize { if lone(g) { n.next_multiple_of(4096) } else if n > PIECE { n } else if g.files.text.load(Relaxed) > *g.files.large { BIG } else { PIECE } }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        self.s = Room::take(&g.files.text, n); self.e = self.s + n;
-        if n == BIG { will_fill(unsafe { g.src.as_ptr().add(self.s) } as *mut u8, n); }
+        let s = Room::take(&g.files.text, n);
+        // If nobody else took any since, the rest of the last piece is not lost.
+        if s != self.e { self.s = s; }
+        self.e = s + n;
+        if n == BIG { will_fill(unsafe { g.src.as_ptr().add(s) } as *mut u8, n); }
     }
     fn toks(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        self.t = Room::take(&g.files.toks, n); self.te = self.t + n;
-        if n == BIG { will_fill(unsafe { g.toks.add(self.t) } as *mut u8, n * 4); }
+        let t = Room::take(&g.files.toks, n);
+        if t != self.te { self.t = t; }
+        self.te = t + n;
+        if n == BIG { will_fill(unsafe { g.toks.add(t) } as *mut u8, n * 4); }
     }
 }
 
@@ -140,7 +149,7 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
 }
 /// Reads all of `f` into `room`; returns where it is.
 fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)> {
-    if room.e - room.s < 4096 + PAD { room.text(g, PIECE); }
+    if room.e - room.s < 4096 + PAD { room.text(g, 4096 + PAD); }
     let mut n = 0;
     loop {
         let cap = room.e - PAD - room.s;
@@ -150,8 +159,8 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
         if r == 0 || n < cap { break; }
         let size = f.len().max(2 * n);
         let old = room.s;
-        room.text(g, (size + PAD + 1).max(PIECE));
-        unsafe { std::ptr::copy_nonoverlapping(g.src.as_ptr().add(old), (g.src.as_ptr() as *mut u8).add(room.s), n); }
+        room.text(g, size + PAD + 1);
+        unsafe { std::ptr::copy(g.src.as_ptr().add(old), (g.src.as_ptr() as *mut u8).add(room.s), n); }
     }
     let (at, e) = (room.s, room.s + n);
     room.s = (e + PAD).min(room.e);
@@ -159,7 +168,7 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
 }
 /// Lexes a file in one go into `room`.
 fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
-    if room.te - room.t < file.e - p + 2 { room.toks(g, (file.e - p + 2).max(PIECE)); }
+    if room.te - room.t < file.e - p + 2 { room.toks(g, file.e - p + 2); }
     let base = room.t;
     let n = lex::lex(&g.src[..file.e + PAD], p, file.e, unsafe { (g.toks as *mut u32).add(base) }, &g.syms, None, None).and_then(|n| text(g, p, file.e).map(|_| n)).map_err(|e| lex_err(g, file, p, e))?;
     room.t += n + 1;
@@ -380,8 +389,7 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
     if at.text.max(at.toks) + len > X0 as usize - mac::PTOKS - GAPS - 2 * crate::util::PAGE { fail(0, "file too large"); }
     let end = at.text + len;
     let (s, p) = head(g, at.text, end);
-    // An image that all programs read: as few pieces as can be, since each is a mapping of its own. So one thread takes them all.
-    let lone = g.old.making || crate::inside();
+    let lone = lone(g);
     let root: &'static File = Box::leak(Box::new(File { path: g.path.clone(), s, e: end, dir: dir_of(&g.path), rel: 0, up: None, deep: 0, rank: 0.into(), lines: OnceLock::new(), inc: NONE }));
     let mut own = vec![]; // `first` adds those of other crates
     let chunks = lex_all(g, first, root, p, at.toks + p - at.text, if lone { 1 } else { *threads }, collect::CRATE, &mut own);
@@ -392,7 +400,7 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if !lone && (more || *threads > 1) { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
         w.kids(root, &chunks);
-        *g.files.large.get_mut() = if lone { 0 } else { g.files.text.load(Relaxed) + *threads * BIG };
+        *g.files.large.get_mut() = if lone { usize::MAX } else { g.files.text.load(Relaxed) + *threads * BIG };
         // A small crate is read before the others have woken up.
         loop {
             w.run(|q| g.syms.crowded() || !lone && q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));
@@ -520,7 +528,7 @@ impl G {
         let p = if into == NONE { s } else { p };
         let file: &'static File = Box::leak(Box::new(File { dir: dir_of(&path), path, s, e, rel: 0, up, deep, rank: u32::MAX.into(), lines: OnceLock::new(), inc: into }));
         let c = if toks { lex_whole(self, file, p, &mut room).unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))) } else {
-            if room.te - room.t < 2 { room.toks(self, PIECE); }
+            if room.te - room.t < 2 { room.toks(self, 2); }
             room.t += 2;
             &*Box::leak(Box::new(Cut::new(s, e, room.t as u32 - 2, 0, file)))
         };
