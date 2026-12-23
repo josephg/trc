@@ -342,8 +342,12 @@ impl Fx<'_> {
         if self.is_var(e.ty()) { let q = self.p; if !from { self.p += 1; } self.patval(e.ty()); self.p = q; }
         let v = if self.wide(e.ty()) { self.pre0(e) } else { E::new(e.ty(), S(self.held(e))) };
         let lo = from.then(|| self.patval(e.ty()));
-        let t = self.t();
+        let mut t = self.t();
         let ty = self.sh(e.ty());
+        if t == k::DOT2 && self.peek(1) == k::DOT {
+            if self.g.edition_of(self.p) >= "2021" { self.err("`...` range patterns are not allowed"); }
+            t = k::DOT2EQ; self.p += 1;
+        }
         if !matches!(t, k::DOT2 | k::DOT2EQ) {
             let lo = lo.unwrap();
             self.num_node(ty, lo);

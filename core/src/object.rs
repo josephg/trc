@@ -196,8 +196,17 @@ impl G {
         self.parts_of(t).iter().any(|t| self.names_self(tr, *t, projs))
     }
     fn walk(&self, t: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool { let t = t & BASE; f(t) || self.parts_of(t).iter().any(|t| self.walk(*t, f)) }
+    /// The numbers of the parameters in `t`, each as often as it is there.
+    pub fn params_in(&self, t: Ty, out: &mut Vec<u32>) {
+        let t = t & BASE;
+        if t.wrapping_sub(t::PARAM0) < t::NPARAM { out.push(t - t::PARAM0); return; }
+        if let Tk::Array(_, n) = self.tys[t as usize] { if n >= LEN { self.params_in(n & BASE, out); } }
+        for t in self.parts_of(t) { self.params_in(t, out); }
+    }
+    /// The type arguments of the applied struct or enum `t`.
+    pub fn app_list(&self, t: Ty) -> &[Ty] { let Tk::App(_, s, n) = self.tys[t as usize] else { return &[] }; self.tylist.slice(s as usize, n as usize) }
     /// The types that `t` is made of.
-    fn parts_of(&self, t: Ty) -> Vec<Ty> {
+    pub fn parts_of(&self, t: Ty) -> Vec<Ty> {
         match self.tys[t as usize] {
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e) | Tk::FnDef(_, e) | Tk::Closure(_, e) | Tk::Proj(_, e) | Tk::Dyn(_, e) => vec![e],
             Tk::App(_, s, n) | Tk::Tuple(s, n) => self.tylist.slice(s as usize, n as usize).to_vec(),
@@ -388,13 +397,23 @@ impl G {
 }
 
 impl Fx<'_> {
+    /// Until 2018, a trait at `start` where a type is due is one without the `dyn`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn bare_dyn(&mut self, start: u32) -> Ty {
+        let g = self.g;
+        if g.edition_of(start) >= "2021" { fail(start, "expected a type, found a trait"); }
+        self.p = start;
+        let near = start > 0 && matches!(g.tok(start - 1), x if x == k::AND || x == k::ANDAND || x & 63 == k::LIFE || x == kw(s::MUT) || x == kw(s::CONST));
+        self.dyn_ty(near)
+    }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]
     pub(super) fn dyn_ty(&mut self, near: bool) -> Ty {
         let g = self.g;
         let start = self.p;
-        self.p += 1;
+        if self.t() == kw(s::DYN) { self.p += 1; }
         let (binds, sized, relaxes) = (std::mem::take(&mut self.binds), self.sized, std::mem::take(&mut self.relaxes));
         let mut l = vec![];
         // `!` stands for `Self`, which has no name here.

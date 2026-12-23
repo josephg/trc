@@ -235,7 +235,7 @@ def judge(t, src, args, shim=False):
             code = re.compile('|'.join(re.escape(c) for c in {c for _, c, _ in ex or [] if c}) or '$^')
             said = ' '.join(lines[line])
             # rustc's syntax errors have no code: a syntax error of ours where rustc complains about something with a code is a feature we lack
-            if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584', ' '.join(c for _, c, _ in ex)): return 'weak', msg
+            if SYNTAX.search(msg) and ex and all(c for _, c, _ in ex) and not re.search('E0782|E0178|E0586|E0765|E0762|E0763|E0766|E0758|E0748|E0768|E0585|E0584', ' '.join(c for _, c, _ in ex)): return 'weak', msg
             return 'pass', msg
         if free or not lines: return 'weak', msg
         return 'gap', msg

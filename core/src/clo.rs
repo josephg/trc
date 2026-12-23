@@ -328,7 +328,7 @@ impl Fx<'_> {
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let ps = self.elems(ps);
-        self.args_from(&ps);
+        self.args_from(&ps, self.hints.len());
         let rest = if vari { self.c_rest() } else { vec![] };
         if self.p != end { self.err(format!("this function takes {} arguments", ps.len())); }
         self.p += 1;
@@ -354,24 +354,24 @@ impl Fx<'_> {
     pub(super) fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
-    pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32) {
+    pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32, h: usize) {
         // What is asked of the closure says what its parameters are.
         self.oblige_call(f, gv);
         let fun = self.g.fns[f];
         let ps: Vec<Ty> = (i..fun.nparams).map(|i| { let t = self.g.tylist[(fun.params + i) as usize]; self.inst(t, gv) }).collect();
-        self.args_from(&ps);
+        self.args_from(&ps, h);
     }
     /// Evaluates arguments up to the `)`.
-    fn args_from(&mut self, ps: &[Ty]) {
+    fn args_from(&mut self, ps: &[Ty], h: usize) {
         for (i, &pt) in ps.iter().enumerate() {
             if self.t() == k::HASH { self.elem(); }
             if self.t() == k::RP { self.err("this function takes more arguments"); }
             if self.at_clo() && i + 1 < ps.len() && self.sig_open(pt) {
                 // rustc looks at closures after all other arguments, which may settle what it is told of their types.
                 let at = self.arg_starts(ps.len() - i);
-                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at); }
+                if at.len() == ps.len() - i + 1 && at[..at.len() - 1].iter().any(|q| !self.at_clo_in(*q)) { return self.defer(&ps[i..], &at, h); }
             }
-            self.arg(pt, (NONE, NONE));
+            self.arg(pt, h);
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
     }
@@ -406,7 +406,7 @@ impl Fx<'_> {
         }
     }
     /// Checks closures last although they are built in the order written: each argument becomes a piece of code that jumps to the next.
-    fn defer(&mut self, ps: &[Ty], at: &[u32]) {
+    fn defer(&mut self, ps: &[Ty], at: &[u32], h: usize) {
         let n = ps.len();
         let id = self.b.loops.len() as u32;
         let p = self.pos();
@@ -430,7 +430,7 @@ impl Fx<'_> {
                 ends[i].0 = self.pos();
                 self.bind(lab[i]);
                 self.p = at[i];
-                self.arg(ps[i], (NONE, NONE));
+                self.arg(ps[i], h);
                 if !self.eat(k::COMMA) && self.p != at[n] { self.err("expected `,` or `)`"); }
                 if self.p != at[i + 1] { self.err("expected `,` or `)`"); }
                 // Later code comes earlier in the IR: registers are not kept for it.

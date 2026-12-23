@@ -2,7 +2,7 @@
 
 ## Who does what after the study of the real core (2026-12-23; docs/research/real-core.md has the reasons)
 - numbers: floats, 128 bits, lexer -> intrinsics of groups 1 to 3 -> atomics. All done; next: C string literals once `CStr` can be written (a last field without a size), `str`, slices, `char` and `ascii` from the real files.
-- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, `try {}`, specialization (not `default impl`), undefined behaviour in constants (E0080).
+- surface: done are const generics, `impl Trait` (arguments, results, traits), GATs, labelled blocks, let chains, `offset_of!`, `#[default]`, `union`, checks of bounds in items (SPEC, well-formed items), calls of variadic extern fns, also by pointer, `try {}`, specialization (not `default impl`), undefined behaviour in constants (E0080), `where` at associated types, expected types of arguments. Left: bounds on lifetimes (E0276 for `'a: 'b`, E0195, required bounds of GATs), reading a part of a pointer in constants.
 - core-2: auto traits (Send, Sync ..) -> builtin traits as lang items -> `?Sized` and `dyn` in one design -> formatting, `println!`, Box/Vec/String.
 - crates: performance round, macros 2.0, builtin macros as items, `${count()}` and "read over" list are done -> real files of core one by one in place of ours.
 - bugs: E0133 -> niches, field order, packed -> accepted but invalid.
@@ -163,6 +163,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - `tools/layfuzz.py --cc COMPILER -n N -s SEED -j J` compares sizes, offsets and the use of random structs, enums and tuples with rustc, also of structs with an unsized last field.
 - Enums with fields live in memory also when they would fit in a register (`Option<&T>`, `Option<u32>`): keeping them there is an optimisation to come.
 - A constant whose final value points to a temporary that is gone (`Cell::new(42).as_ptr()`) is accepted: the evaluator does not know which temporaries live on (consts/std/cell).
+- `tools/promfuzz.py COMPILER [--all]`: borrowed constants that must live on, every way to write the constant x every way to borrow it (`--all`: 40,000 valid forms, 11 s). Run it after merges that touch `iconst.rs`, `unary` or paths. Division by a constant and what has no type yet are decided in `prom_*`, before the operand is read.
 - `tools/dropfuzz.py --let-else` adds `let .. else` to its programs.
 - An arm with a guard whose pattern has alternatives inside of which several may match is compiled once per choice of alternatives, so its size is their product.
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on

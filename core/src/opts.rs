@@ -7,7 +7,7 @@ pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
     /// Print the routines instead of writing a program, see tools/routines.sh.
     pub routines: bool,
-    pub cfgs: Vec<String>, pub name: String, pub lib: bool, pub edition: String, pub metadata: String,
+    pub cfgs: Vec<String>, pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
     /// Does it stand on our core?
@@ -34,7 +34,7 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, threads: 0, time: false, map: false, repro: false, reps: 1, routines: false, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, threads: 0, time: false, cdylib: false, map: false, repro: false, reps: 1, routines: false, cfgs: vec![], name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const USAGE: &str = "usage: derust INPUT.rs [-o OUTPUT] [--crate-type bin|lib] [--crate-name NAME] [--extern NAME=FILE] [--edition YEAR] [--target T] [--cfg X] [--emit link,metadata,dep-info] [--out-dir DIR] [-C metadata=X] [-C extra-filename=X] [--print X] [--image FILE] [-j N] [--dep-info FILE] [--reproducible] [--time]";
@@ -144,7 +144,7 @@ pub fn parse(args: &[String]) -> Opts {
     // What the file itself says about these; the command line comes first.
     let (ty, own) = free.first().filter(|f| **f != "-").map_or((None, None), |f| inner(f));
     if let (true, Some((t, at))) = (types.is_empty(), &ty) {
-        if !matches!(t.as_str(), "bin" | "lib" | "rlib") { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
+        if !matches!(t.as_str(), "bin" | "lib" | "rlib") && !(t == "cdylib" && target.arch == target::Arch::Wasm32) { error(&format!("unsupported: crate type `{t}`"), &format!("\n --> {}:{}:{}", free[0], at.0, at.1)); std::process::exit(1); }
         types.push(t);
     }
     if let (Some(a), Some(b)) = (last("--crate-name"), &own) { if a != b { bad(format!("`--crate-name` and `#[crate_name]` are required to match, but `{a}` != `{b}`")); } }
@@ -156,19 +156,21 @@ pub fn parse(args: &[String]) -> Opts {
     }
     let Some(input) = free.first() else { bad(format!("no input file\n{USAGE}")) };
     if has("--test") { bad("`--test` is not supported".into()); }
+    // On wasm, a `cdylib` is a program without `main`.
+    let cdylib = target.arch == target::Arch::Wasm32 && types.contains(&"cdylib");
     let mut lib = None;
-    for t in types { let l = match t { "bin" => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
+    for t in types { let l = match t { "bin" => false, "cdylib" if cdylib => false, "lib" | "rlib" => true, _ => bad(format!("crate type `{t}` is not supported")) }; if lib.is_some_and(|x| x != l) { bad("several crate types are not supported".into()); } lib = Some(l); }
     let lib = lib.unwrap_or(false);
     let out = last("-o");
     let stem = format!("{dir}{}{name}{extra}", if lib { "lib" } else { "" });
     let mut o = Opts {
         input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
-        cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
+        cfgs: all("--cfg").iter().map(|x| x.to_string()).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
         core: !(has("--no-core") || has("--routines") || last("--image") == Some("none") || lib && name == "core"),
         externs: vec![], bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: last("--dep-info").unwrap_or("").into(), about: String::new(), name,
     };
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") { bad(format!("unknown edition `{}`", o.edition)); }
-    if o.name.is_empty() || !o.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') { if lib || has("--crate-name") { bad(format!("invalid crate name `{}`", o.name)); } }
+    if o.name.is_empty() || !o.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') { if lib || cdylib || has("--crate-name") { bad(format!("invalid crate name `{}`", o.name)); } }
     *crate::image::DIRS.lock().unwrap() = all("-L").iter().map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string()).collect();
     for e in all("--extern") {
         // `[priv,noprelude,..:]name[=file]`
@@ -184,7 +186,7 @@ pub fn parse(args: &[String]) -> Opts {
         let given = f.map(|f| f.to_string()).or(out.filter(|_| alone).map(|o| o.to_string()));
         match e {
             "link" if lib => o.rlib = given.or(out.map(|o| o.into())).unwrap_or(format!("{stem}.rlib")),
-            "link" => o.bin = given.or(out.map(|o| o.into())).unwrap_or(if dir.is_empty() && !has("--crate-name") { "a.out".into() } else { format!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }) }),
+            "link" => o.bin = given.or(out.map(|o| o.into())).unwrap_or(if dir.is_empty() && !has("--crate-name") && !cdylib { "a.out".into() } else { format!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }) }),
             "metadata" => o.rmeta = given.unwrap_or(format!("{dir}lib{}{extra}.rmeta", o.name)),
             "dep-info" => o.dep = given.unwrap_or(format!("{dir}{}{extra}.d", o.name)),
             _ => bad(format!("`--emit {e}` is not supported")),
@@ -197,7 +199,7 @@ fn print(what: &str, target: &'static Target, types: &[&str], stem: &str) {
     match what {
         "cfg" => for c in target.cfgs() { println!("{c}"); },
         "crate-name" => println!("{stem}"),
-        "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), "staticlib" => println!("lib{stem}.a"), _ => println!("lib{stem}.{}", if target.name.contains("apple") { "dylib" } else { "so" }) } }, // cargo wants a line for each
+        "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), "cdylib" if target.arch == target::Arch::Wasm32 => println!("{stem}.wasm"), "staticlib" => println!("lib{stem}.a"), _ => println!("lib{stem}.{}", if target.name.contains("apple") { "dylib" } else { "so" }) } }, // cargo wants a line for each
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),
         "target-list" => for t in target::TARGETS { println!("{}", t.name); },
         // Makes it if it is not there.

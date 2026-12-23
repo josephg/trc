@@ -383,6 +383,11 @@ positions, when the expected type is known:
 
 Nothing else is implicit. In particular Mini does not accept Rust's `&&T` → `&T` deref coercion; write `*r`.
 
+What is expected of the result of a call of a generic fn or method says what is expected of its arguments, as in rustc: in `let c: Cell<&dyn T> = Cell::new(&1u8)` the argument becomes a `&dyn T` and the parameter is that type.
+A type without a size, for an argument passed by value, is only a hint: `Box::new(|x| x + 1)` for a `Box<dyn Fn(u8) -> u8>`. More is accepted than by rustc: where the expected type would make a parameter
+a type without a size that must have one (`let s: &[u8] = f(&[1])` with `fn f<X>(x: &X) -> &X`, E0277), the result is coerced instead; and where the
+result is of the parameter's type and expected to be a number, that is only a hint too.
+
 ### 6.4 Operators
 Operands are never references (rustc accepts `&i32 + i32`; Mini does not).
 
@@ -722,7 +727,10 @@ variant's fields for enums). References and raw pointers never drop.
 - **Specialization** (`#![feature(specialization)]` or `min_specialization`, which only allows `default` before fns). Two impls of a trait may overlap if one is for a part of the types of the other, by its header and its bounds
   (`Copy` is part of `Clone`), and not the other way round. For types that both fit, the special one is taken, also while inference is not done, which may settle a variable. What an impl leaves out it has from the impl right above, and so on,
   and last from the trait. It may only replace what the impl right above has itself and marks `default` (E0520). In generic code a `default` associated type or const is not known, as another impl may have another.
-  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported. Not checked: that an impl depends on lifetimes, and what else `min_specialization` forbids.
+  An impl for a trait and one against it (`!Trait`) may never overlap. `default impl` is unsupported.
+  A `const` impl can only be specialized by one that is `const` too. With `min_specialization` alone the special impl must not depend on lifetimes: no `'static` in its head that the other does not have, no
+  parameter twice in what it puts for those of the other, at least one item, and no bounds but those of the other, those its own types ask for, and on traits with `#[rustc_specialization_trait]` (whose
+  impls are held to the same) or, without items, `#[rustc_allow_lifetime_dependent_specialization]`. With `specialization` nothing of this is checked, as in rustc.
 - **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
   is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. As `?` itself only for these two types, and a type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
