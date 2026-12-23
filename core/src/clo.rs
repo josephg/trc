@@ -54,6 +54,8 @@ impl Fx<'_> {
         &self.pclos[i]
     }
     pub(super) fn elems(&self, t: Ty) -> Vec<Ty> { let t = self.sh(t); if t == t::UNIT { return vec![]; } let Lt::Tuple(s, n) = self.lk(t) else { self.err("the parameters of `Fn` traits must be a tuple") }; (0..n).map(|i| self.telem(t, s, i)).collect() }
+    /// The parameters of something that can be called, as the `Fn` traits have them.
+    pub(super) fn plist(&mut self, l: &[Ty]) -> Ty { if l.is_empty() { t::UNIT } else { self.tuple(l) } }
     /// The signature of a fn item type.
     fn fn_sig(&mut self, f: u32, a: Ty) -> (Ty, Ty) {
         let l = self.elems(a);
@@ -61,7 +63,7 @@ impl Fx<'_> {
         self.ltl.extend(l);
         let f = self.g.fns[f as usize];
         let l: Vec<Ty> = (0..f.nparams).map(|i| { let t = self.g.tylist[(f.params + i) as usize]; self.inst(t, gv) }).collect();
-        (self.tuple(&l), self.inst(f.ret, gv))
+        (self.plist(&l), self.inst(f.ret, gv))
     }
     /// `G::callable` with inference variables and parameters.
     pub(super) fn callable(&mut self, t: Ty) -> Option<(u8, Ty, Ty)> {
@@ -81,7 +83,7 @@ impl Fx<'_> {
             return None;
         }
         match self.lk(t) {
-            Lt::FnPtr(l) => { let l = self.elems(l); let n = marks(&l).0; Some((3, self.tuple(&l[..n]), l[n])) }
+            Lt::FnPtr(l) => { let l = self.elems(l); let n = marks(&l).0; Some((3, self.plist(&l[..n]), l[n])) }
             Lt::FnDef(f, a) => { let (p, r) = self.fn_sig(f, a); Some((3, p, r)) }
             // Alloc has impls for this, which need values without a known size.
             Lt::App(a, ..) if a == self.g.lang[La::BOX as usize] => { let Lt::App(_, s, _) = self.lk(t) else { unreachable!() }; let i = self.telem(t, s, 0); self.callable(i) }
@@ -103,7 +105,7 @@ impl Fx<'_> {
     fn expected_sig(&mut self, want: Ty) -> (Option<Ty>, Option<Ty>) {
         if want == NONE { return (None, None); }
         let w = self.sh(want);
-        if let Lt::FnPtr(l) = self.lk_any(w) { let l = self.elems(l); let (n, m) = marks(&l); return if m & 1 != 0 { (None, None) } else { (Some(self.tuple(&l[..n])), Some(l[n])) }; }
+        if let Lt::FnPtr(l) = self.lk_any(w) { let l = self.elems(l); let (n, m) = marks(&l); return if m & 1 != 0 { (None, None) } else { (Some(self.plist(&l[..n])), Some(l[n])) }; }
         if self.dynamic(w) { return match self.callable(w) { Some((_, p, r)) => (Some(p), Some(r)), None => (None, None) }; }
         if !self.is_var(w) { return (None, None); }
         let mut todo: Vec<Bound> = self.pending.iter().map(|o| Bound { tr: o.tr, args: o.args }).collect();
@@ -313,7 +315,7 @@ impl Fx<'_> {
     /// Casts that only fn pointers, and types not known yet, allow.
     #[cold]
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1)); let a = self.s(e); return E::new(to, S(self.e1(op::CAST, to, a, from))); }
+        if self.is_var(from) && is_int(to) { self.narrow_(from); self.later.push((from, self.p - 1, 0)); let a = self.s(e); return E::new(to, S(self.e1(op::CAST, to, a, from))); }
         if let Lt::FnPtr(_) = self.lk_any(to) { return self.coerce(e, to); }
         if mods(from) | mods(to) == 0 && from >= t::NPRIM && to >= t::NPRIM && self.coerces(to, from) { return self.coerce_struct(e, to, from); }
         // An enum without fields that is not held in a register, because of its alignment.
@@ -331,10 +333,23 @@ impl Fx<'_> {
     /// Do arguments or the result of a C fn go where only its whole signature tells?
     #[inline(never)]
     pub(super) fn c_open(&self, f: &Func) -> bool { f.nparams > 6 || self.g.tylist.slice(f.params as usize, f.nparams as usize).iter().chain([&f.ret]).any(|t| is_float(*t) || !matches!(self.cls(*t), Cls::Unit | Cls::Scalar)) }
+    /// May type parameter `ty` have a bound with `const` or `[const]`, without which a constant cannot call it? Whether there is any in the heads around the body.
+    #[cold]
+    fn marked_const(&self, ty: Ty) -> bool {
+        let g = self.g;
+        if self.cur == u32::MAX || self.sh(ty).wrapping_sub(t::PARAM0) >= t::NPARAM { return true; }
+        let f = &g.fns[self.cur as usize];
+        // What a trait says of `Self` is not looked at.
+        if f.of_trait().is_some() && f.tr & IMPLF == 0 { return true; }
+        [f.igt & !GC, if f.gt != 0 { f.gt & !GC } else { f.sig }].into_iter().filter(|q| *q != 0).any(|mut q| {
+            while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) { if g.tok(q) == kw(s::CONST) && matches!(g.tok(q - 1) & 63, k::COLON | k::PLUS | k::LB | k::KW) { return true; } q += 1; }
+            false
+        })
+    }
     /// Calls the value `e`; the cursor is at `(`.
     #[inline(never)]
     pub(super) fn call_val(&mut self, e: E) -> E {
-        let tk = self.p;
+        let (tk, e0) = (self.p, e);
         let mut e = self.autoderef(e);
         if self.learn(e.ty()) { e = self.autoderef(e); }
         let mut ty = self.sh(e.ty());
@@ -346,7 +361,8 @@ impl Fx<'_> {
             e = self.autoderef(x); ty = self.sh(e.ty()); over = true;
         }
         if self.is_var(ty) { fail(tk, "type annotations needed"); }
-        if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
+        if self.may_impl_fn(ty) && self.callable(ty).is_none() { if let Some(r) = self.call_own(e0) { return r; } }
+        if self.kctx && !self.g.in_core(self.module) && !matches!(self.lk_any(ty), Lt::FnDef(..)) && !(self.is_param(ty) && self.ctraits() && self.marked_const(ty)) { fail(tk, "cannot call closures and fn pointers in constants and `const fn`s"); }
         let base = self.args.len();
         let mut vari = false;
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
@@ -377,10 +393,65 @@ impl Fx<'_> {
         let ret = self.sh(ret);
         let a = self.b.gargs.len() as u32;
         self.b.gargs.push(ty); self.b.gargs.extend(&rest);
-        self.b.gcalls.push((f, a, 1 + rest.len() as u32));
+        // Only an instance knows what is called: that may have the trait by an impl.
+        if f != FPTR && self.is_param(ty) { let l = self.plist(&ps); self.b.gargs.extend([l, FKIND[kind as usize - 1]]); }
+        self.b.gcalls.push((f, a, self.b.gargs.len() as u32 - a));
         let r = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1);
         if once { self.drop_callee(ty, me); }
         r
+    }
+
+    /// May this have a `Fn` trait by an impl?
+    #[inline]
+    pub(super) fn may_impl_fn(&self, t: Ty) -> bool { mods(t) != 0 || matches!(self.lk_any(t), Lt::App(..)) || t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Struct(_) | Tk::Enum(_)) }
+    /// Are the methods of the `Fn` traits there for this text?
+    #[cold]
+    pub(super) fn fn_methods(&self) -> bool {
+        let g = self.g;
+        // A body of a library keeps to the features of that.
+        g.in_core(self.module) || match crate::image::away() { 0 => g.feat(crate::mac::FNTR) || !g.own(self.p), m => g.crates.iter().any(|c| c.root == m && c.feats & crate::mac::FNTR != 0) }
+    }
+    /// A method of a `Fn` trait, the arguments of which are at `ltl[gv..]`, is called: they are about a tuple.
+    #[cold]
+    pub(super) fn fn_tuple(&self, gv: u32, tk: u32) {
+        let t = self.sh(self.ltl[gv as usize + 1]);
+        let ok = |t: Ty| t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Param(_) | Tk::Proj(..)) || matches!(self.lk(t), Lt::Var | Lt::Tuple(..) | Lt::Opq(..));
+        if mods(t) != 0 || t != t::UNIT && !ok(t) { fail(tk, "the parameters of a `Fn` trait are not a tuple"); }
+    }
+    /// The path at the cursor names a member of trait `tr`.
+    pub(super) fn fn_member(&self, tr: u32) { if tr.wrapping_sub(FNONCE) <= FN - FNONCE && !self.fn_methods() { self.g.needs(self.p - 1, crate::mac::FNTR); } }
+    /// The call, with the arguments at the cursor, of a value that has a `Fn` trait by an impl, or what it refers to: the arguments become a tuple.
+    #[cold]
+    fn call_own(&mut self, mut e: E) -> Option<E> {
+        let (tk, end) = (self.p, self.p + (self.t() >> 6));
+        let (mut n, mut q) = (0, tk + 1);
+        while q < end { n += 1; q = self.comma(q, end) + 1; }
+        loop {
+            let u = self.sh(e.ty());
+            if self.may_impl_fn(u) {
+                for tr in [FN, FNMUT, FNONCE] {
+                    let l: Vec<Ty> = (0..n).map(|_| self.newvar(false)).collect();
+                    let l = self.plist(&l);
+                    let a = self.tuple(&[u, l]);
+                    let old = std::mem::replace(&mut self.spec, true);
+                    let is = self.may(tr, a, 0);
+                    self.spec = old;
+                    if !is { continue; }
+                    self.oblige(tr, a, tk);
+                    self.poll(false);
+                    let base = self.args.len();
+                    let r = self.receiver(e, u, match tr { FN => REF, FNMUT => MUTREF, _ => 0 });
+                    self.push_val(r);
+                    self.astuple = true;
+                    let v = self.paren(l, ND);
+                    self.astuple = false;
+                    let v = self.coerce(v, l);
+                    self.push_val(v);
+                    return Some(self.call_tr(tr, 0, &[u, l], base, ND, NONE));
+                }
+            }
+            if mods(u) != 0 { if self.der(u).0 > MUTREF { return None; } e = self.deref(e); } else { e = self.over_deref(e)?; if !self.may_impl_fn(self.sh(e.ty())) { return Some(self.call_val(e)); } }
+        }
     }
 
     // ------------------------------------------------------------ arguments
@@ -388,10 +459,11 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn has_clo(&self) -> bool { matches!(self.t() & 63, k::LC | k::NTO | k::MACID) || self.at_clo() }
     #[inline]
-    pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) }
+    pub(super) fn at_clo(&self) -> bool { let t = self.t(); if matches!(t & 63, k::LP | k::AND | k::ANDAND) { return self.at_clo_in(self.p); } t == k::OR || t == k::OROR || t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(self.p) }
+    fn const_clo(&self, q: u32) -> bool { matches!(self.g.tok(q + 1), x if x == k::OR || x == k::OROR || x == kw(s::MOVE)) }
     /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
-    pub(super) fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
+    pub(super) fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) || t == kw(s::CONST) && self.const_clo(q) }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
     pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32, h: usize) {
@@ -497,9 +569,11 @@ impl Fx<'_> {
     pub(super) fn closure(&mut self, want: Ty, dst: Dst) -> E {
         let tk = self.p;
         let g = self.g;
+        let konst = self.eat(kw(s::CONST));
+        if konst { self.g.needs(self.p - 1, crate::mac::CONSTCLO); if !self.kctx && !self.g.in_core(self.module) { self.err("cannot use `const` closures outside of const contexts"); } }
         let mv = self.eat(kw(s::MOVE));
         let (eps, eret) = self.expected_sig(want);
-        let eps = eps.map(|p| self.elems(p));
+        let eps = eps.filter(|p| !self.is_var(self.sh(*p))).map(|p| self.elems(p));
         let mut pats = vec![];
         let mut tys = vec![];
         let mut half = false;
@@ -538,6 +612,7 @@ impl Fx<'_> {
             s.p = body;
             let d = s.rdst;
             s.d.tail = s.due() as u32;
+            s.kctx = konst;
             s.expr(ret, d)
         })
     }
@@ -596,7 +671,7 @@ impl Fx<'_> {
         let used = replace(&mut self.notes, up.3);
         self.npool.push(used);
         (self.incl, self.fast, self.vbase) = (up.0, up.1, up.2);
-        let params = self.tuple(tys);
+        let params = self.plist(tys);
         let (mut caps, mut real) = (Vec::with_capacity(items.len()), Vec::with_capacity(items.len()));
         let mut v = Unit;
         if !items.is_empty() || coro {
@@ -1027,11 +1102,12 @@ impl Fx<'_> {
     /// Casts to an integer that waited for the final type.
     #[cold]
     pub(super) fn check_later(&mut self) {
-        for (ty, tk) in std::mem::take(&mut self.later) {
+        for (ty, tk, how) in std::mem::take(&mut self.later) {
             let t = self.norm(ty, true);
-            let (tk, fl) = (tk & !(1 << 31), tk >> 31 != 0);
+            let fl = how & 1 != 0;
             if self.is_var(t) { fail(tk, "type annotations needed"); }
             if t == t::NEVER { continue; }
+            if how >= 2 { if is_int(t) || fl && is_float(t) { continue; } fail(tk, format!("type annotations needed for a cast to `{}`", self.tn(t))); }
             let en = mods(t) == 0 && t & LOCAL == 0 && self.adt_of(t).is_some() && self.cls(t) == Cls::Scalar;
             let thin = mods(t) != 0 && self.der(t).0 > MUTREF && self.cls(t) == Cls::Scalar;
             let ptr = thin || matches!(self.lk_any(t), Lt::FnPtr(_));
