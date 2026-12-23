@@ -263,6 +263,8 @@ impl Nanoseconds {
 }
 impl Default for Nanoseconds { #[inline] fn default() -> Self { Self::ZERO } }
 ''')),
+    ('net', 'pub use self::{ip_addr::{IpAddr, Ipv4Addr, Ipv6Addr, Ipv6MulticastScope}, parser::AddrParseError, socket_addr::{SocketAddr, SocketAddrV4, SocketAddrV6}};\nuse crate::prelude::v1::*;\n'
+        + ''.join(write(n, ('', 'use crate::prelude::v1::*;\n' + file(f'net/{n}.rs', FMT if n == 'parser' else ''))) for n in ('display_buffer', 'ip_addr', 'parser', 'socket_addr'))),
     ('time', 'use crate::iter::Iterator;\n' + file('time.rs', 'SECOND WEEK DAY HOUR MINUTE MILLISECOND MICROSECOND NANOSECOND from_weeks from_days as_weeks as_days as_hours as_mins as_millis_f64 as_millis_f32 div_duration_floor div_duration_ceil display_seconds DisplaySeconds*', change=[('crate::num::niche_types', 'crate::niche', 1)])),
     ('', file('internal_macros.rs', 'test_binder_constraints impl_fn_for_zst', change=[('(#[$attr:meta])+', '(#[$attr:meta])*', None), ('$(#[$attr])+', '$(#[$attr])*', None)])),
     ('wrapping', ('pub(crate) ', file('num/wrapping.rs', 'wrapping_int_impl wrapping_int_impl! wrapping_int_impl_signed wrapping_int_impl_signed! wrapping_int_impl_unsigned wrapping_int_impl_unsigned!'))), ('saturating', ('pub(crate) ', file('num/saturating.rs'))),
