@@ -52,7 +52,7 @@ real_m    --profile real --closures --drop --macros --lines 6000 --seed 9302
 modern    --profile modern --with lib,async --lines 6000 --seed 9400
 P
 }                                        # one minigen program per line: name, options. Seeds are consecutive from --seed, unless given (closures with seed 9017 do not compile).
-RUNS="1 4"                               # thread counts, one training run each
+RUNS="1-O 1 4"                           # thread counts, one training run each; -O: with optimisations
 # ---
 
 if [ -n "$id" ]; then cd "$R"; { cat tools/pgo.sh; for d in $TESTS; do find tests/$d -name '*.rs' | sort | xargs cat; done; cat tools/gen/Cargo.* tools/gen/src/*.rs tools/gen/src/modern/*; rustc -vV; } | git hash-object --stdin | cut -c1-8; exit; fi
@@ -110,7 +110,7 @@ lap programs; raws=() par=() i=0; : > "$out/rejects.new"
 for n in "${names[@]}"; do
   f=$(file "$n") i=$((i + 1)) k=0
   for j in $RUNS; do for T in ${tlist//,/ }; do
-    t="-j $j"; [ "$T" = default ] || t="$t --target $T"; [ $crate = core ] || t= # baseline has no -j
+    t="-j ${j%-O}"; [ "$j" = "${j%-O}" ] || t="$t -O"; [ "$T" = default ] || t="$t --target $T"; [ $crate = core ] || t= # baseline has no -j
     raw=$out/raw/$i.$k.profraw r=0
     LLVM_PROFILE_FILE=$raw limited "$out/instr/release/$name" "$f" -o "$out/exe/$i" $t > /dev/null 2> "$out/run.log" || r=$?
     case $r in 0) ;; 142) die "$n: the instrumented compiler took over 10 s ($t)";;

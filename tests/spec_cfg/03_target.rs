@@ -9,5 +9,5 @@ fn main() {
     p(one(&[cfg!(target_pointer_width = "64"), cfg!(target_pointer_width = "32"), cfg!(target_pointer_width = "16")]));
     p(cfg!(target_endian = "little") as i64); p(cfg!(target_endian = "big") as i64); p((cfg!(unix) == cfg!(target_family = "unix")) as i64); p(cfg!(windows) as i64); p(cfg!(test) as i64); p(cfg!(debug_assertions) as i64);
     p(cfg!(target_pointer_width = "64") as i64 * 8 + cfg!(target_pointer_width = "32") as i64 * 4 - core::mem::size_of::<usize>() as i64);
-    p(cfg!(panic = "abort") as i64); p(cfg!(unwind) as i64); p(cfg!(target_has_atomic = "8") as i64); p(cfg!(target_has_atomic = "ptr") as i64); p(cfg!(proc_macro) as i64);
+    p((cfg!(panic = "unwind") != cfg!(target_arch = "wasm32") && cfg!(panic = "abort") == cfg!(target_arch = "wasm32")) as i64); p(cfg!(unwind) as i64); p(cfg!(target_has_atomic = "8") as i64); p(cfg!(target_has_atomic = "ptr") as i64); p(cfg!(proc_macro) as i64);
 }

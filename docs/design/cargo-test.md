@@ -16,7 +16,7 @@ What `--test` means for us:
 - The part in the library (`core/src/lib/test.rs`, only compiled into a program that has tests) reads the arguments: filters, `--exact`, `--skip S`, `--ignored`, `--include-ignored`,
   `--list`, `--nocapture`/`--no-capture`, `--show-output`, `-q`/`--quiet`, `--test-threads N`, `--color C`, `--format pretty|terse`. Anything else is an error, exit code 101 as in libtest.
 
-**Panics end the program** with us, so a test runs in a process of its own: `fork`, both outputs into a pipe, `waitpid`. libtest does the same under `-Zpanic-abort-tests`. A child that ends with
+**Each test runs in a process of its own**, from the time when panics always ended the program: `fork`, both outputs into a pipe, `waitpid`. libtest does the same under `-Zpanic-abort-tests`. A child that ends with
 code 0 has passed; the panic's message is looked at for `expected`. A test that calls `exit` or crashes fails alone. One after the other: `fork` costs about 0.1 ms, and `--test-threads` changes
 nothing but is accepted. WebAssembly has no processes: there the tests run in the program itself, and the first that fails ends it, after its line and the summary so far.
 
