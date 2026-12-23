@@ -1373,7 +1373,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.made.get_mut().sort_unstable();

@@ -405,11 +405,22 @@ impl Fx<'_> {
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
     /// The body of the fn that calls `main` if that has a result: `ExitCode::end(main())`.
-    pub(super) fn start(&mut self) {
+    pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
+        // The real std does more around it: `lang_start(main, argc, argv, 0)`.
+        if let Some(l) = g.real_std("rt", "lang_start", 1) {
+            let ty = self.mkfndef(f as u32, g.intern_tuple(&[]));
+            let e = self.reify(E::new(ty, V::Unit));
+            self.push_arg(e);
+            for a in args { let a = self.pre(*a); self.push_arg(a); }
+            let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
+            let gv = self.fresh_on(g.fns[f].ret, 1);
+            let e = self.call_end(di(l), base, ND, gv, NONE);
+            return self.ret_(e);
+        }
         let e = self.call_end(f, base, ND, 0, NONE);
         let gv = self.fresh_on(e.ty(), 1);
         if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }

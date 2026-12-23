@@ -158,7 +158,7 @@ fn lang_items(g: &G) {
         f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
             ("atomic", "load") => intr::OLOAD, ("atomic", "store") => intr::OSTORE, ("atomic", "compare_exchange" | "compare_exchange_weak") => intr::OCAS,
             ("atomic", "update" | "try_update" | "fetch_update") => intr::OUPDATE, ("atomic", "fence" | "compiler_fence") => intr::OFENCE, ("panic", "caller") => intr::CALLER, ("panic", "locate") => intr::LOCATE, ("panic", "stop") => intr::STOP, ("panic" | "panicking", "panic_fmt") => intr::PANICF,
-            ("intrinsics_", "stop") => intr::STOP, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
+            ("ptr", "drop_glue") if f.self_ty == NONE => intr::DROP, ("intrinsics_", "stop") => intr::STOP, ("intrinsics_", "locate") => intr::LOCATE, ("intrinsics_", "caller_location") | ("location", "caller") => intr::CALLER, ("intrinsics" | "intrinsics_", _) if f.self_ty == NONE => intr::OTHER, _ => 0,
         };
     }
     let l = g.lang.get_mut();
@@ -1660,12 +1660,14 @@ fn signatures(g: &'static G, threads: usize, lib: bool) {
         if mf.gt != 0 || matches!(g.tok(mf.sig - 1), lex::k::GT | lex::k::SHR) { fail(mf.sig - 1, "`main` function is not allowed to have generic parameters"); }
         if g.find_where(mf.sig) != 0 { fail(mf.sig, "`main` function is not allowed to have a `where` clause"); }
         if mf.nparams != 0 { fail(mf.sig, "`main` function must take no arguments"); }
-        if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns {
-            let tr = g.lang[La::TERMINATION as usize];
+        let real = g.real_std("rt", "lang_start", 1);
+        if mf.ret != t::UNIT && mf.ret != t::NEVER || *g.main < g.base.fns || real.is_some() {
+            let tr = if real.is_some() { g.real_std("process", "Termination", 0).map_or(NONE, |t| di(t) as u32) } else { g.lang[La::TERMINATION as usize] };
             // An opaque type is looked at in the call.
             if tr == NONE || mf.opaques == 0 && !g.holds(tr, mf.ret, 0) { fail(mf.sig, format!("`main` has invalid return type `{}`", g.tyname(mf.ret))); }
             let f = g.fns.at(*g.start as usize);
-            (f.body, f.params, f.ret) = (mf.sig, 0, t::UNIT); *g.main.get_mut() = *g.start;
+            let l = if real.is_some() { vec![t::ISIZE, g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR)] } else { vec![] };
+            (f.body, f.params, f.nparams, f.ret) = (mf.sig, g.tylist.extend(&l), l.len() as u32, if real.is_some() { t::ISIZE } else { t::UNIT }); *g.main.get_mut() = *g.start;
         } }
     *g.nstr0.get_mut() = g.objs.len() as u32;
     ceval::all(g);

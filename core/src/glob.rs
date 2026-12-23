@@ -2161,6 +2161,16 @@ impl G {
         let f = if self.galloc.load(Relaxed) != 0 { self.to_galloc(f) } else { f };
         if f >= self.base.fns && f < *self.dfn0 || self.fns[f as usize].body == 0 { f } else { RINST | self.instance(f, t::UNIT, 0) }
     }
+    /// `name` of module `m` of the real std, if the program stands on that.
+    #[cold]
+    pub fn real_std(&self, m: &str, name: &str, ns: usize) -> Option<Def> {
+        let std = self.names.get(0, crate::lex::s::STD).ty;
+        if dk(std) != d::MOD || di(std) as u32 == self.core.0 { return None; }
+        let m = self.names.get(di(std) as u32, self.syms.find(m)?).ty;
+        if dk(m) != d::MOD { return None; }
+        let x = self.lookup(di(m) as u32, self.syms.find(name)?, ns as _);
+        (x != 0).then_some(x)
+    }
     /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
     #[cold]
     pub fn galloc_fn(&self, k: u32) -> Option<(u32, u32)> {
