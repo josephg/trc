@@ -2918,12 +2918,15 @@ impl<'g> Fx<'g> {
         if self.incl { self.note_value(r); }
         r = self.rv(r);
         if t == k::EQ { r = self.coerce(r, lty); }
+        // Only the value says what is there: `*p.cast() = 1u8`.
+        let (lty, agg, var) = if lty & LOCAL != 0 && t == k::EQ { let l = self.sh(lty); (l, self.cls(l) == Cls::Agg, true) } else { (lty, agg, var) };
         if agg { if let M(p, o) = r.v() { if !clean && (rk(p) != ADDR || var) { let d = self.memlocal(lty); self.copy(lty, d.p, 0, p, o); r.set_v(M(d.p, 0)); } } }
         let t1 = self.pos();
         let pl = if clean { let _ = t0; e } else {
             let m = if DR { self.due() } else { 0 };
             if DR { if let M(p, o) = r.v() { self.part(lty, p, o); } }
             let end = std::mem::replace(&mut self.p, p0); let e = self.binary1::<DR>(1, NONE, ND); self.p = end;
+            if e.ty() & LOCAL != 0 { let t = self.sh(e.ty()); if self.is_var(t) { self.unify(t, lty); } }
             if DR { self.land(m); path = self.path_at(e); }
             e
         };
@@ -6189,7 +6192,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.g.in_core(self.module) { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        for i in &self.b.insts { if i.op == op::DROP && i.x & (DF_OPEN | DF_ONCE) == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]

@@ -303,7 +303,27 @@ impl W<'_> {
         let e = self.ext(im.ty_tok, u32::MAX, true);
         self.scan(im.ty_tok, e, M::Head);
         if self.t(e) == kw(s::WHERE) { let mut b = e + 1; while self.t(b) & 63 != k::LC { b = self.ext(b, u32::MAX, true) + 1; if self.t(b - 1) & 63 == k::LC { b -= 1; } } self.scan(e + 1, b, M::Bound); }
-        for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { self.assoc(di(*x) as u32); } }
+        let mut any = false;
+        for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { self.assoc(di(*x) as u32); any = true; } }
+        if any && self.names.iter().any(|n| *n & TYPE == 0) { self.constrained(im, e); }
+    }
+    /// Do the trait and the type of `im`, which end at `e`, or a bound on an associated type, say what the lifetimes are that its associated types name?
+    #[cold]
+    fn constrained(&self, im: &Impl, e: u32) {
+        let g = self.g;
+        let mut l = vec![];
+        self.heads(im.lt.max(im.gt & !GC), |p, _| if self.t(p) & 63 == k::LIFE { l.push(p); });
+        let mut q = im.ty_tok;
+        while q < e {
+            // `<T as Trait<'a>>::X` says nothing.
+            if self.t(q) == k::LT && !(self.t(q - 1) & 63 == k::IDENT || self.t(q - 1) == k::PATH) { q = g.skip_angles(q); continue; }
+            l.retain(|p| self.t(*p) != self.t(q)); q += 1;
+        }
+        // `X = &'a T` in the bounds: more than rustc takes, which looks whether the rest is known.
+        let mut b = im.lt.max(im.gt & !GC);
+        while !l.is_empty() && self.t(b) & 63 != k::LC { if self.t(b) == k::EQ { let e = self.ext(b + 1, u32::MAX, false); while b < e { l.retain(|p| self.t(*p) != self.t(b)); b += 1; } } b += 1; }
+        if l.is_empty() { return; }
+        for (_, x, _) in g.items(im) { if dk(*x) == d::ATYPE { let q = di(*x) as u32; for q in q..self.semi(q) { if let Some(p) = l.iter().find(|p| self.t(**p) == self.t(q)) { fail(*p, format!("the lifetime parameter `'{}` is not constrained by the impl trait, self type, or predicates", g.name(self.t(q) >> 6))); } } } }
     }
     fn tr(&mut self, x: &Trait) {
         let g = self.g;

@@ -838,11 +838,13 @@ impl<'g> Collect<'g> {
         let g = self.g;
         // Statements that are items (0), define macros (1), or calls that may make items (2), each with the `{` around it.
         let (mut l, mut open, mut q) = (vec![], vec![], b);
+        // Behind the `#![..]` of a block.
+        let mut inner = NONE;
         while q < end {
             while open.last().is_some_and(|o| o + (g.tok(*o) >> 6) <= q) { open.pop(); }
             let t = g.tok(q);
             let block = open.last().copied().unwrap_or(NONE);
-            if if q == b { exp } else { matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) } && (exp || block != NONE) {
+            if if q == b { exp } else { matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::SEMI) || q == inner } && (exp || block != NONE) {
                 let mut a = q;
                 while g.tok(a) == k::HASH && g.tok(a + 1) & 63 == k::LB { a += (g.tok(a + 1) >> 6) + 2; }
                 if g.item_at(a) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
@@ -853,7 +855,7 @@ impl<'g> Collect<'g> {
                 if t >> 6 != s::MACRO_RULES && hot(g, q) { if self.x.is_none() { self.calls.push(q); } else { l.push((block, call_start(g, q), 2)); } }
                 q = call_group(g, q); if opens(g.tok(q)) { q += g.tok(q) >> 6; } q += 1; continue;
             }
-            if t & 63 == k::LC { open.push(q); }
+            if t & 63 == k::LC { open.push(q); while g.tok(q + 1) == k::HASH && g.tok(q + 2) == k::BANG && g.tok(q + 3) & 63 == k::LB { q += (g.tok(q + 3) >> 6) + 3; inner = q + 1; } }
             q += 1;
         }
         // Macros that an expansion defines are seen by the calls behind it, which may make items.
