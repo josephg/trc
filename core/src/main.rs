@@ -483,6 +483,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
         *g.files.known.get_mut() = assets; g.assets();
+        if !o.rlib.is_empty() { link::statics(g); }
         if !o.lib { *g.has_static.get_mut() = !link::natives(g, &|_| Some(String::new())).1.is_empty(); }
         *g.nsym.get_mut() = g.syms.count();
         if *g.main == u32::MAX && !o.lib && !o.cdylib { fail(0, "`main` function not found in crate"); }

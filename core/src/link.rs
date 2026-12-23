@@ -38,7 +38,7 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
         if k == FRAMEWORK && !mac { fail(0, "link kind `framework` is only supported on Apple targets"); }
         let file = if k == FRAMEWORK { format!("{n}.framework/{n}") } else if mac { format!("lib{n}.dylib") } else { format!("lib{n}.so") };
         let ar = || find(&format!("lib{n}.a"));
-        if k == STATIC { stat.push(ar().unwrap_or_else(|| fail(0, format!("could not find native static library `{n}`: `lib{n}.a` is not in a directory given by `-L`")))); continue; }
+        if k == STATIC { stat.push(ar().unwrap_or_else(|| no_static(&n))); continue; }
         // As a linker, takes a static one if there is no other.
         let path = find(&file);
         if path.is_none() { if let Some(p) = ar() { stat.push(p); continue; } }
@@ -55,6 +55,9 @@ pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>,
     }
     (out, stat)
 }
+fn no_static(n: &str) -> ! { fail(0, format!("could not find native static library `{n}`: `lib{n}.a` is not in a directory given by `-L`")) }
+/// The static libraries of a library must be there when it is made, though only a program needs them.
+pub fn statics(g: &G) { for (n, k) in own_libs(g) { if k == STATIC && !crate::image::DIRS.lock().unwrap().iter().any(|d| std::path::Path::new(&format!("{d}/lib{n}.a")).is_file()) { no_static(&n); } } }
 /// Where fn or static `f` of ours is that a C library asks for.
 pub fn owned(g: &G, f: u32, fnpos: &VArr<(u32, u32)>, code: &dyn Fn(u32) -> usize, oaddr: &[u64]) -> i64 {
     let at = if f & OWN != 0 { oaddr[g.consts[(f & !OWN) as usize].obj as usize] as usize } else if f < g.base.fns && fnpos[f as usize].0 != LATE { 0 } else { code(f) };

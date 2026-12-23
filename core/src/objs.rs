@@ -1,6 +1,6 @@
 //! Object files of C compilers in static libraries (ELF x86-64, Mach-O arm64): which of them a program needs, and their sections and relocations in one form for both.
 //! Sections that are not written go behind the code, the others in front of our data. What one of them defines is an import with a place of its own in the program.
-use crate::{glob::*, link::a, util::*};
+use crate::{glob::*, link::a};
 use std::collections::HashMap;
 
 type Name = &'static str;
