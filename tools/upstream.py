@@ -161,7 +161,7 @@ def compile_(t, src, args, sec=10, out=None):
     out = out or os.path.join(A.dir, 'prog')
     try: os.remove(out)
     except FileNotFoundError: pass
-    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + args, os.path.dirname(src), sec)
+    r, o, e = run([A.cc, src, '-o', out, '-j', '1'] + (['--target', A.target] if A.cross else []) + ['--edition', '2021' if not t else t.edition if t.edition in ('2015', '2018', '2021') else '2024'] + A.cc_args + A.lib + args, os.path.dirname(src), sec)
     e = e.decode('utf-8', 'replace'); first = e.strip().split('\n')[0]
     if r is None: return 'hang', 'overflowed its stack, then ' * ('overflowed its stack' in e) + 'no end', None, 0, ''
     if r == 0: return 'ok', '', None, 0, ''
@@ -431,6 +431,7 @@ def main():
     a.cross = bool(a.target); a.target = a.target or ('aarch64-apple-darwin' if sys.platform == 'darwin' else 'x86_64-unknown-linux-gnu')
     a.tmp = os.path.join(a.tmp, f'run{os.getpid()}')
     try:
+        a.lib = helpers(a)
         if a.bugs: return bugs(a)
         for s in a.suite.split(','): suite(a, s)
     finally: shutil.rmtree(a.tmp, ignore_errors=True)
@@ -458,11 +459,20 @@ def log(a, label, files, tests, count, rel, ok):
     if a.mutate: return
     sha, when, branch = (os.environ.get('UPSTREAM_COMMIT') or '').split(' ') if os.environ.get('UPSTREAM_COMMIT') else (git('rev-parse', 'HEAD')[:12] + ('+' if git('status', '--porcelain', '--untracked-files=no', 'core') else ''), git('log', '-1', '--format=%cI'), git('rev-parse', '--abbrev-ref', 'HEAD'))
     p = os.environ.get('UPSTREAM_LOG') or os.path.join(os.path.dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir')), 'upstream-runs.tsv')
-    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, 'shim' if a.shim else '-', files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
+    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, options(a), files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
     new = not os.path.exists(p)
     # One write: runs at the same time do not mix their lines.
     with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
 
+def options(a): return ','.join(['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib)) or '-'
+
+def helpers(a):
+    """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
+    c, d = os.path.join(a.rust, 'tests/auxiliary/rust_test_helpers.c'), os.path.join(a.tmp, 'lib')
+    if a.cross or not os.path.exists(c) or not shutil.which('cc'): return []
+    os.makedirs(d); o = os.path.join(d, 'helpers.o')
+    ok = subprocess.run(['cc', '-O1', '-w', '-c', c, '-o', o], capture_output=True).returncode == 0 and subprocess.run(['ar', 'rcs', os.path.join(d, 'librust_test_helpers.a'), o], capture_output=True).returncode == 0
+    return ['-L', 'native=' + d] if ok else []
 def suite(a, s):
     places = dict(ui='tests/ui', crashes='tests/crashes', miri='src/tools/miri/tests/pass', cranelift='compiler/rustc_codegen_cranelift/example', gcc='compiler/rustc_codegen_gcc/tests/run')
     top = os.path.join(a.rust, places[s]) if s in places else os.path.abspath(s); a.kind = s if s in ('ui', 'crashes', 'miri') else 'run' if s in places else 'dg'
@@ -509,7 +519,7 @@ def suite(a, s):
     if a.mutate: return
     p = os.path.join(a.baseline, label + '.txt')
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
         old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):

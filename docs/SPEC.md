@@ -77,7 +77,7 @@ and constants of §6.6, and the path `core::mem::size_of`.
   type `&'static [u8; N]`.
 - **Escapes**: `\n \r \t \\ \0 \' \"`; `\xHH` (≤ `7F` in char and string; any in byte forms); `\u{H…}` with 1–6 hex
   digits (char and string only). A `\` at the end of a line in a string skips all white space that follows. CR LF in a string is one LF; a bare CR is an error.
-- **Raw strings** `r".."`, `r#".."#`, `br".."`. **C strings** `c".."`, `cr".."` are read, but have no type yet: they can only be given to macros.
+- **Raw strings** `r".."`, `r#".."#`, `br".."`. **C strings** `c".."`, `cr".."` are of type `&'static CStr`, with a 0 behind the text; they take the escapes of both, `\0` in them is an error.
 - **Punctuation**, longest match first: `<<= >>= ..= && || == != <= >= += -= *= /= %= ^= &= |= << >> -> => :: .. + - * /
   % ^ & | ! = < > @ . , ; : # ( ) [ ] { }`. The parser splits `&&` where it expects `&`, and `>>`, `>=`, `>>=` where it
   expects a closing `>`.
@@ -354,7 +354,7 @@ One forward pass over the body in source order with unification suffices:
 - `if` without `else`: `()`. `if`/`match` arms: a common type; diverging arms are ignored.
 - `loop`: type of its `break` values (`()` for a bare `break`, `!` if there is none). `while`, `for`, `=`, `op=`: `()`.
 - `derive(Default)` on an enum: the variant with `#[default]`, exactly one and without fields. Parameters get no bounds from it.
-- `offset_of!(T, a.0.b)`: a constant if `T` is known. In core it is `builtin # offset_of(..)`, as in the real one. Unstable there and here an error: variants of enums, slices.
+- `offset_of!(T, a.0.b)`: a constant if `T` is known. In core it is `builtin # offset_of(..)`, as in the real one. With `offset_of_enum` also fields of variants (`offset_of!(E, B.x)`). Unstable there and here an error: slices.
 - `union`: laid out as a struct with all fields at offset 0. `union` is a keyword only before a name where an item may begin. Fields must be `Copy`, `ManuallyDrop`, references, or tuples and
   arrays of these. Exactly one field in an expression or pattern, no `..`. Reading a field is unsafe, also by a pattern other than `_`, but not `u.a = x`, `u.a.b = x` or
   `&raw const u.a`. What is in a union is never dropped; it may implement `Drop` itself. Only `Copy`, `Clone` (if it is `Copy`) and `Eq` can be derived. For exhaustiveness
@@ -675,11 +675,11 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   `Self`, `Self::Item`, `T::Item` and `<T as Tr>::Item` denote what they do in Rust.
 - Bounds on associated types where a trait is named: `Iterator<Item: Copy + Into<u64>>`, in all places of bounds. In a supertrait they hold for all that has the trait.
 - `const trait`, `const impl`, `T: [const] A`, `T: const A`, `derive_const` (unstable; `const_trait_impl`, `derive_const`): their fns run in constants, and so do operators,
-  `==` and `*` of types with `const impl`s. Not checked: that a bound in a `const fn` is `[const]`. Not supported: closures in constants.
+  `==` and `*` of types with `const impl`s. Not checked: that a bound in a `const fn` is `[const]`. Closures in constants can be called if they are `const |x| ..` (feature `const_closures`), as fn items can.
 - **`impl Trait`.** As the type of a parameter of a fn, also within it (`&[impl A]`): a type parameter without a name. Such a fn takes explicit arguments
   for its named parameters only. In the result of a free fn or an inherent method, also within it (`Option<impl A>`): an opaque type, one for each fn, place and
   list of the fn's generic arguments. Users of the fn see its bounds and nothing else, but for auto traits: it has those of the type behind it, also if
-  that is in another crate. The body must return one type per `impl`, which meets the bounds. A fn may call itself: that value has the opaque type;
+  that is in another crate. The body must return one type per `impl`, which meets the bounds. A fn may call itself: that value has the opaque type, or that behind it where it is used as such;
   if nothing else tells the type it is `()`, and a type that would hold itself is an error.
   `impl A + use<'a, T>` must name all type and constant parameters; what it says of lifetimes is not checked. `impl A + ?Sized` may only stand behind a pointer.
   In the result of a trait's fn each `impl` is an associated type without a name, whose parameters are those of the fn. An impl gives it by the result of its
@@ -723,7 +723,9 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   tuples/arrays/closures of `Copy`; via `derive` for nominal types if the type arguments are `Copy`); `Clone`
   (`clone(&self)`, bitwise for `Copy` types, field-wise when derived, except that deriving both on a type without parameters
   copies the bits); `Drop`; `Fn*`. `Copy` and `Clone` may be implemented by hand for structs and enums; a type that is `Copy`
-  must be `Clone`, have no `Drop`, and only `Copy` fields (the last is not checked when derived). User impls of `Fn*` are excluded.
+  must be `Clone`, have no `Drop`, and only `Copy` fields (the last is not checked when derived). `Fn*` may be implemented with the features `unboxed_closures` and `fn_traits`: `impl FnOnce<(u8,)> for S { type Output = u8; extern "rust-call" fn call_once(self, a: (u8,)) -> u8 {..} }`.
+  Values of such a type are called as closures are, also behind `dyn`; `f.call((1,))` works on whatever can be called. A fn with `extern "rust-call"` has one parameter besides `self`, a tuple.
+- **Trait aliases** (feature `trait_alias`): `trait A<T> = B<T> + C where T: D;`. As a bound it means all that is written, the `where` too; whatever satisfies that has the alias, so it cannot be implemented by hand. `use A;` brings the methods of `B` and `C`. `dyn A` is `dyn` of what is behind it, if `Self` is not named in the arguments. No `unsafe`, `auto`, supertraits or `?Sized`.
 - Raw pointers gain `read(self) -> T` and `write(self, T)`: bitwise, no drop of the old value.
 
 ### 11.4 Closures and fn values
@@ -767,8 +769,9 @@ variant's fields for enums). References and raw pointers never drop.
   A `const` impl can only be specialized by one that is `const` too. With `min_specialization` alone the special impl must not depend on lifetimes: no `'static` in its head that the other does not have, no
   parameter twice in what it puts for those of the other, at least one item, and no bounds but those of the other, those its own types ask for, and on traits with `#[rustc_specialization_trait]` (whose
   impls are held to the same) or, without items, `#[rustc_allow_lifetime_dependent_specialization]`. With `specialization` nothing of this is checked, as in rustc.
+- **`?`** takes any type with `Try` (`Option`, `Result`, `ControlFlow` and, with `try_trait_v2`, those of the program) and gives what `FromResidual` of the result of the fn or block makes of its residual.
 - **`try` blocks** (unstable; core uses them; not in edition 2015): `try { .. }` is `Some` or `Ok` of the block's value, `?` in it leaves the block. All errors in it have the type of the block's (no `From`), and the first `?` says whether it
-  is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. `?` itself takes everything that implements `Try`, also `ControlFlow` and `Poll`, and converts by `FromResidual`; the value of a block becomes `Some` or `Ok` only. A type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
+  is an `Option` or a `Result` if nothing else did; `try bikeshed TYPE { .. }` converts them as fns do. A type that only later code tells is unsupported ("type annotations needed"). `break` and `continue` go past it. No `let` extends what its tail borrows.
 - **Edition 2024** (`--edition 2024`): temporaries of a block's tail expression drop before the block's variables, whatever is around the block, and what the
   condition of an `if let` leaves (temporaries and bindings) drops before the `else` part begins.
 - **`let` in conditions.** `if`, `while` (edition 2024 only) and guards (all editions) take a chain `a && let P = e && b`, read from left to right; `||` cannot
