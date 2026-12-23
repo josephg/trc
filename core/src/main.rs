@@ -696,7 +696,7 @@ fn compile<C: Gen + 'static>(Job { o, base, externs, procs, given, assets, drops
         if miss.is_empty() { break o; }
         // Only code and objects of an image have named these instances, whose own code does not do.
         miss.sort_unstable();
-        for i in miss { g.again(i, 0); }
+        for i in miss { if i < g.base.insts { g.again(i, 0); } }
         let l = Mutex::new(vec![(cgs.len() - 2, cgs.pop().unwrap())]);
         instances(g, &l, ibatch, &first, false, &errs);
         if failed(&errs) { return 1; }

@@ -97,9 +97,9 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub unsafe fn vtable_align(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(2) }
 
 // Types.
-#[rustc_intrinsic] pub fn size_of<T>() -> usize { size_of::<T>() }
-#[rustc_intrinsic] pub fn align_of<T>() -> usize { align_of::<T>() }
-#[rustc_intrinsic] pub fn needs_drop<T: ?Sized>() -> bool { needs_drop::<T>() }
+#[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
+#[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
+#[rustc_intrinsic] pub const fn needs_drop<T: ?Sized>() -> bool { needs_drop::<T>() }
 #[rustc_intrinsic] pub const unsafe fn size_of_val<T: ?Sized>(ptr: *const T) -> usize { size_of_val(ptr) }
 #[rustc_intrinsic] pub const unsafe fn align_of_val<T: ?Sized>(ptr: *const T) -> usize { align_of_val(ptr) }
 #[rustc_intrinsic] pub const fn assert_inhabited<T>() {}

@@ -882,7 +882,10 @@ impl Fx<'_> {
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
         // What `const_eval_select` calls tells of the caller of that.
-        self.b.track = g.loud && g.fns[g.tracked(t) as usize].track;
+        let f = &g.fns[g.tracked(t) as usize];
+        self.b.track = g.loud && f.track;
+        // Not where the body was that this thread read before.
+        if self.b.track { self.st = g.fn_start(f.sig); }
         let me = if once { t } else { g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF }) };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
         self.unsz = once && g.no_size(t);

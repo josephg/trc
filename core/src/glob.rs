@@ -2277,7 +2277,8 @@ impl G {
     /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
     #[cold]
     pub fn to_galloc(&self, f: u32) -> u32 {
-        let Some(i) = (0..4).find(|i| self.lang[La::RALLOC as usize + i] == f) else { return f };
+        // The real core has none of them: see `attr::connect`.
+        let Some(i) = (0..4).find(|i| f != 0 && self.lang[La::RALLOC as usize + i] == f) else { return f };
         *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {

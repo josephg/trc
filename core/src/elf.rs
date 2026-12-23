@@ -225,6 +225,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
             let w = (r.at - b.start) as usize;
             let x = r.target & 0x3fff_ffff;
             let t = match r.target >> 30 { 0 if x & RINST == 0 && g.fns[x as usize].body == 0 && g.fns[x as usize].import & crate::attr::OWN == 0 => got + g.fns[x as usize].import as usize * 8, 1 => p.oaddr[x as usize] as usize, 2 => if x == 0 { panic } else { panic + TELL / 2 }, _ => code(x) };
+            // Code of an image that was made when `x` was only declared goes through a slot, which there is none of now: `call [rip + n]` and `mov r, [rip + n]`.
+            if r.target >> 30 == 0 && x & RINST == 0 && g.fns[x as usize].body == 0 && x < g.base.fns && g.fns[x as usize].import & crate::attr::OWN != 0 {
+                unsafe { let p = o.add(w - 2); if *p == 0xff && *p.add(1) == 0x15 { *p = 0x67; *p.add(1) = 0xe8; } else if *p == 0x8b && *p.add(1) & 0xc7 == 5 { *p = 0x8d; } }
+            }
             unsafe { (o.add(w) as *mut i32).write_unaligned(t as i32 - (bases[i] + w + 4) as i32); }
         }
     });

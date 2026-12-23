@@ -100,7 +100,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         }
         "feature" => {
             if g.tok(p + 1) & 63 != k::LP { fail(p, "malformed `feature` attribute input"); }
-            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
+            for q in p + 2..end - 1 { let t = g.tok(q); if t & 63 == k::IDENT { let n = g.name(t >> 6); g.mac.named.lock().unwrap().push(t >> 6); if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) { g.mac.feats.fetch_or(f.1, Relaxed); } if FEATURES.contains(&n) && !lib { fail(q, format!("unsupported feature `{n}`")); } } else if t != k::COMMA { fail(q, "malformed `feature` attribute input"); } }
         }
         "no_std" | "no_core" if n == "no_std" || lib => { g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed); }
         // The one named `prelude`, see `prelude_of`.
@@ -477,8 +477,8 @@ impl G {
             if f & OWN != 0 { fail(x.sig, "unsupported: this names a static of the program"); }
             if self.fns[f as usize].cabi != x.cabi { fail(x.sig, "unsupported: this names a fn of the program that has another ABI"); }
             let old = std::mem::replace(&mut self.fns.at(i).import, f | OWN);
-            // Its code is not there yet.
-            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
+            // Its code is not there yet: `Walk::far` sees to that, but on wasm.
+            if old != f | OWN && i < self.base.fns as usize && f < self.base.fns && self.target.arch == crate::target::Arch::Wasm32 { self.old.mask.fetch_or(crate::pre::ALL, Relaxed); }
         }
         for i in 0..self.consts.len() {
             let x = self.consts.at(i);

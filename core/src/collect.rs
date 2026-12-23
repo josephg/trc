@@ -1274,6 +1274,27 @@ pub fn is_final(g: &G, sig: u32) -> bool {
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
     g.tok(q - 1) == kw(s::FINAL)
 }
+/// Is fn `f` of the library, with a method of that name in a trait, one that this program needs a feature for which it does not have?
+#[cold]
+#[inline(never)]
+pub fn is_unstable(g: &G, f: u32) -> bool {
+    let mut q = g.fns[f as usize].sig;
+    if q == 0 { return false; }
+    while g.tok(q) != kw(s::FN) { q -= 1; }
+    let head = |t: u32| t & 63 == k::STR || t & 63 == k::KW && matches!(t >> 6, s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB);
+    while head(g.tok(q - 1)) { q -= 1; }
+    while g.tok(q - 1) & 63 == k::RB {
+        let (end, mut d) = (q - 1, 0);
+        loop { q -= 1; match g.tok(q) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } if d == 0 { break; } }
+        if g.tok(q - 1) != k::HASH { return false; }
+        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == "unstable" {
+            let n = (q + 3..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
+            return n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) });
+        }
+        q -= 1;
+    }
+    false
+}
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     // What a `macro` makes in a block is seen there only: outside its tokens are elsewhere.

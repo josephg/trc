@@ -13,7 +13,7 @@ pub const FAILED: u32 = 1; pub const CHECKS: u32 = 2; pub const GALLOC: u32 = 4;
 pub const OPT: u8 = 1; pub const NOCHK: u8 = 2; pub const DEPENDS: u8 = 4;
 
 /// Kinds of keys. `CODE`: `fn_obj`; `OBJ` and `CLO`: the n-th object or closure that reading a body made.
-pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7;
+pub const STR: u32 = 1; pub const CODE: u32 = 2; pub const VTABLE: u32 = 3; pub const PATH: u32 = 4; pub const REC: u32 = 5; pub const OBJ: u32 = 6; pub const CLO: u32 = 7; const SAME: u32 = 8;
 type Key = [u32; 4];
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -88,25 +88,31 @@ impl G {
     /// The same object for the same contents: programs compare addresses of constants, such as those of `RawWakerVTable`s.
     pub fn same_obj(&self, o: Obj) -> u32 {
         // Those of a body of an image have numbers by which they are found again.
-        if READ.get().0 != 0 && (self.old.making || !self.old.keys.is_empty()) { return self.read_obj(o); }
+        if READ.get().0 != 0 && (self.old.making || !self.old.keys.is_empty()) {
+            let k = next(OBJ);
+            if let Some(i) = self.old_obj(k, &o) { return i; }
+            if self.old.making { return self.made_obj(k, o); }
+        }
         use std::hash::BuildHasher;
         let h = Bh::default().hash_one((&o.bytes, &o.relocs, o.align, o.cst, o.unset.len()));
         let mut m = self.sames.lock().unwrap();
-        if let Some(&i) = m.get(&h) { let x = self.ob(i as usize); if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
+        if let Some(i) = m.get(&h).copied().or_else(|| self.made([SAME, h as u32, (h >> 32) as u32, 0])) { let x = self.ob(i as usize); if (&x.bytes, &x.relocs, &x.unset, x.align, x.cst) == (&o.bytes, &o.relocs, &o.unset, o.align, o.cst) { return i; } }
         let i = self.new_obj(o);
         m.insert(h, i);
         i
     }
     #[cold]
     #[inline(never)]
-    fn read_obj(&self, o: Obj) -> u32 {
-        let k = next(OBJ);
-        if let Some(i) = self.made(k) {
-            let x = self.ob(i as usize);
-            if x.bytes == o.bytes && x.relocs == o.relocs && x.align == o.align { return i; }
-            // The text of a panic, which only says where it was.
-            assert!(!self.loud, "a body of the library made another object than before");
-        }
+    fn read_obj(&self, o: Obj) -> u32 { let k = next(OBJ); self.old_obj(k, &o).unwrap_or_else(|| self.made_obj(k, o)) }
+    fn old_obj(&self, k: Key, o: &Obj) -> Option<u32> {
+        let i = self.made(k)?;
+        let x = self.ob(i as usize);
+        if x.bytes == o.bytes && x.relocs == o.relocs && x.align == o.align { return Some(i); }
+        // The text of a panic, which only says where it was.
+        assert!(!self.loud, "a body of the library made another object than before");
+        None
+    }
+    fn made_obj(&self, k: Key, o: Obj) -> u32 {
         let i = self.new_obj(o);
         if self.old.making { self.old.made.lock().unwrap().push((k, i)); }
         i
@@ -148,6 +154,7 @@ impl G {
         l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
         l.extend(self.paths.lock().unwrap().iter().map(|(k, o)| ([PATH, (*k >> 32) as u32, *k as u32, 0], *o)));
         l.extend(self.recs.lock().unwrap().iter().map(|(k, o)| ([REC, k.0, k.1, k.2], *o)));
+        l.extend(self.sames.lock().unwrap().iter().map(|(h, o)| ([SAME, *h as u32, (*h >> 32) as u32, 0], *o)));
         let codes: HashMap<u32, u32> = self.fnobjs.lock().unwrap().0.iter().copied().collect();
         l.extend(codes.iter().map(|(o, t)| ([CODE, *t, 0, 0], *o)));
         l.sort_unstable();
@@ -178,7 +185,7 @@ pub fn make<C: crate::cg::Gen + 'static>(g: &'static G, c: C, run: impl FnOnce(C
     let (c, errs) = run(c);
     let c: &'static C = Box::leak(Box::new(c));
     let n = g.insts.len(); g.pbatch.set_len(n);
-    for i in 0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | (0..4).any(|k| g.lang[La::RALLOC as usize + k] == x.f) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }
+    for i in 0..n { let x = g.insts.at(i); x.depth = ALL | (g.pbatch[i].f1 != 0) as u32 * FAILED | (x.f != 0 && (0..4).any(|k| g.lang[La::RALLOC as usize + k] == x.f)) as u32 * GALLOC; let b = g.pbatch.at(i); (b.f0, b.f1) = (0, 0); }
     for (i, f) in g.old.notes.lock().unwrap().iter() { g.insts.at(*i as usize).depth |= f; }
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();
