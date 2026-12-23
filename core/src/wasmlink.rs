@@ -27,7 +27,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
     if let Some(x) = cells(g, cgs, &o, &mut vec![]).first() { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; let k = &g.consts[c as usize]; fail(k.tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", g.link_name_of(k))); }
-    let ext: Vec<usize> = externs(g, cgs, &o, &fnobjs, true).into_iter().map(|f| f as usize).collect();
+    let ext: Vec<usize> = externs(g, &o, true).into_iter().map(|f| f as usize).collect();
     let Order { all, lits, ipos, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
     // Imported fns: those of the runtime, our own, or from outside.

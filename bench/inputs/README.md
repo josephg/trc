@@ -1,5 +1,5 @@
 Frozen benchmark inputs. Unpack with
-`for f in r30 r100 r1m r100c r100cd r100m r100n k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
+`for f in r30 r100 r1m r100c r100cd r100m r100n r100f k10 k100 m1; do xz -dc bench/inputs/$f.rs.xz > target/bench/$f.rs; done`
 
 | File | Role | Code lines | Bytes | SHA-1 |
 |---|---|---|---|---|
@@ -10,6 +10,7 @@ Frozen benchmark inputs. Unpack with
 | `r100cd` | the same plus owning types with `Drop` impls | 103,944 | 4795734 | ed11831c76e28205d4c5f75804cfc9f5a99d4bb4 |
 | `r100m` | the same plus macros (SPEC 13.4) | 98,787 | 4509135 | a7b4be2141de07cdffeb9d12a85191027d4dc3d6 |
 | `r100n` | `r100m` plus floats, 128-bit integers, methods of integers and atomics, at the rates of real Rust | 99,736 | 4563079 | d0f18b3d84fa235365189caa91c9630e2aaace27 |
+| `r100f` | `r100n` plus `derive(Debug)`, `println!`, `eprintln!` and `write!`, at the rates of real Rust | 100,981 | 4605672 | 21ca747a062f26fb1a7a3699f70d749c88353e1f |
 | `k100`, `m1` | control without traits, and for comparison with older results | 100 k, 1 M | | |
 | `k10` | the same, small | 10 k | | |
 
@@ -30,3 +31,6 @@ macros expanded (135,154 code lines, prints the same; `target/bench/r100m-hand.r
 
 `r100n` is `minigen --profile real --seed 1 --lines 76000 --closures --drop --macros --numbers`, generator of the commit that adds the file. Rates and what the corpus has: `experiments/measure/numbers.py`. As with the others,
 compare it with `r100m` per line only. `minigen --profile numbers --lines 20000` has nothing but these items: a stress test, not a basis for decisions. The rule about PGO holds for both.
+
+`r100f` is `minigen --profile real --seed 1 --lines 76000 --closures --drop --macros --numbers --prints`, generator of the commit that adds the file: 4.3 derives of `Debug` and 2.5 macros that format per
+1000 code lines. All else in it is `r100n`, so here the difference of the two times is what the additions cost.

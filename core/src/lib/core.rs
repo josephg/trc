@@ -1492,8 +1492,8 @@ pub mod any {
 pub mod process {
     #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
     #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
-    pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] super::intrinsics::abort() }
-    pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] super::intrinsics::abort() }
+    pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] panic!() }
+    pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] panic!() }
     #[lang = "ExitCode"] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct ExitCode(u8);
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);

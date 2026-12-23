@@ -12,15 +12,9 @@ pub struct Img(pub *mut u8);
 unsafe impl Sync for Img {}
 
 /// The fns from `extern` blocks: those of this crate that `o` refers to, or `all`, in the order of their declaration, those of other crates that `o` refers to in the order of the references.
-pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)], all: bool) -> Vec<u32> {
+pub fn externs(g: &G, o: &Order, all: bool) -> Vec<u32> {
     let mut l: Vec<u32> = (g.base.fns..g.fns.len() as u32).filter(|&f_| { let f = &g.fns[f_ as usize]; f.body == 0 && f.tr == 0 && f.import & OWN == 0 && (all || o.ext.used[f_ as usize - o.ext.lo]) }).collect();
-    if !*g.has_externs || !all && !o.ext.far { return l; }
-    let mut seen = vec![false; g.base.fns as usize];
-    let mut add = |t: u32| if t & RINST == 0 && t < g.base.fns && !std::mem::replace(&mut seen[t as usize], true) { l.push(t); };
-    let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
-    let taken = |ob: usize, add: &mut dyn FnMut(u32)| if let Some(x) = code.get(&(ob as u32)) { add(*x); };
-    for b in &o.all { for r in &cgs[b.worker as usize].relocs()[b.r0 as usize..b.r1 as usize] { if matches!(r.target >> 30, 0 | 3) { add(r.target & 0x3fff_ffff); } } }
-    for ob in (g.base.objs as usize..*g.nstr1 as usize).chain(o.lits.iter().copied()) { taken(ob, &mut add); }
+    l.extend(&o.ext.far);
     l
 }
 /// The names of the imported fns, noted in `Func::import`, and the number of `exit`.
@@ -48,7 +42,7 @@ pub fn cells<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Vec<&'g str
     out
 }
 /// Names that are in every libc, so that nobody need look for whether they are used.
-const LIBC: [&str; 70] = ["_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
+const LIBC: [&str; 73] = ["__cxa_atexit", "__errno_location", "__error", "_exit", "abort", "abs", "atoi", "bsearch", "calloc", "clock", "clock_gettime", "close", "dup", "dup2", "execve", "exit", "fclose", "fflush", "fgets", "fopen", "fork", "fprintf", "fputc", "fputs", "fread", "free", "fwrite",
     "getchar", "getenv", "getpid", "gettimeofday", "isatty", "kill", "labs", "lseek", "malloc", "memchr", "memcmp", "memcpy", "memmove", "memset", "mmap", "munmap", "nanosleep", "open", "perror", "pipe", "posix_memalign", "pthread_create", "pthread_join",
     "putchar", "puts", "qsort", "rand", "read", "realloc", "sbrk", "signal", "sleep", "snprintf", "sprintf", "srand", "strcmp", "strcpy", "strlen", "strncmp", "strtol", "time", "unlink", "usleep", "waitpid", "write", "printf"];
 /// Those of the imported fns `ext` and slots `cells` that something refers to that `main` gets to. A program does not start if an import does not
@@ -99,16 +93,16 @@ pub fn live<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<(u32, u32)>, fnobj
 /// `all`: the batches and after them the instances that are reachable; `ipos`: the place of each instance there; `lits`: the objects
 /// made for bodies that are reachable.
 pub struct Order { pub all: Vec<Batch>, pub lits: Vec<usize>, pub ipos: Vec<u32>, ext: Ext }
-/// Which fns from `lo` on are referred to; the imported ones are among them. `far`: also an imported one of another crate, which is rare: core has some.
-struct Ext { lo: usize, used: Vec<bool>, far: bool }
+/// Which fns from `lo` on are referred to; the imported ones are among them. `far`: the imported ones of other crates, in the order of the references: core has some, for `println!`.
+struct Ext { lo: usize, used: Vec<bool>, far: Vec<u32> }
 impl Ext {
     fn new(g: &G) -> Self {
         let is = |i: &usize| g.fns[*i].body == 0 && g.fns[*i].tr == 0;
         let lo = (g.base.fns as usize..g.fns.len()).find(is).unwrap_or(g.fns.len());
-        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)], far: false }
+        Ext { lo, used: vec![false; (lo..g.fns.len()).rev().find(is).map_or(0, |hi| hi + 1 - lo)], far: vec![] }
     }
     #[inline]
-    fn note(&mut self, g: &G, t: u32) { if t < g.base.fns { self.far |= g.fns[t as usize].body == 0; } else if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
+    fn note(&mut self, g: &G, t: u32) { if t < g.base.fns { let f = &g.fns[t as usize]; if f.body == 0 && f.tr == 0 && !self.far.contains(&t) { self.far.push(t); } } else if let Some(x) = self.used.get_mut((t as usize).wrapping_sub(self.lo)) { *x = true; } }
 }
 /// Generic instances and string literals were numbered in whatever order the workers met them.
 /// Walks references breadth-first from the ordinary functions: that order is reproducible.
