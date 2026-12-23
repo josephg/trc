@@ -192,8 +192,8 @@ impl<'g> Fx<'g> {
         let x = self.ptr_to(i, MUTREF);
         let e = self.rv(E::new(x, L(p, off)));
         if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
-        // Every box needs drop: one without a path is behind a reference or an index.
-        if self.dr && self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
+        // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
+        if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }
         let r = self.deref(e);
         if let (true, L(q, o)) = (self.dr, r.v()) { self.note_field((p, off), t, drops::CONTENT, r.ty(), (q, o)); }
         r
