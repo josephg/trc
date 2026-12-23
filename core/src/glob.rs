@@ -1682,7 +1682,8 @@ impl G {
             let mut x = Lx { pad: [0; 7], niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
             // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
             if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
-            // An integer or `char` that is not 0. A niche of 16 bytes does not exist: core has no `NonZero<u128>`.
+            // An integer or `char` that is not 0. A niche of 16 bytes does not exist, so `Option<NonZero<u128>>` is larger than with rustc.
+            else if a == self.lang[La::NON_ZERO as usize] && l.size == 16 { x.niche = None; }
             else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
             else if a == self.lang[La::NANOS as usize] { x.niche = Some(Niche { off: 0, lg: 2, lo: 0, hi: 999_999_999 }); }
             return (self.lay_ok(l.size, l.align), x);

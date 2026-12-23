@@ -8169,26 +8169,38 @@ macro_rules! impl_nonzero_int_from_nonzero_int {
 impl_nonzero_int_from_nonzero_int!(u8 => u16);
 impl_nonzero_int_from_nonzero_int!(u8 => u32);
 impl_nonzero_int_from_nonzero_int!(u8 => u64);
+impl_nonzero_int_from_nonzero_int!(u8 => u128);
 impl_nonzero_int_from_nonzero_int!(u8 => usize);
 impl_nonzero_int_from_nonzero_int!(u16 => u32);
 impl_nonzero_int_from_nonzero_int!(u16 => u64);
+impl_nonzero_int_from_nonzero_int!(u16 => u128);
 impl_nonzero_int_from_nonzero_int!(u16 => usize);
 impl_nonzero_int_from_nonzero_int!(u32 => u64);
+impl_nonzero_int_from_nonzero_int!(u32 => u128);
+impl_nonzero_int_from_nonzero_int!(u64 => u128);
 impl_nonzero_int_from_nonzero_int!(i8 => i16);
 impl_nonzero_int_from_nonzero_int!(i8 => i32);
 impl_nonzero_int_from_nonzero_int!(i8 => i64);
+impl_nonzero_int_from_nonzero_int!(i8 => i128);
 impl_nonzero_int_from_nonzero_int!(i8 => isize);
 impl_nonzero_int_from_nonzero_int!(i16 => i32);
 impl_nonzero_int_from_nonzero_int!(i16 => i64);
+impl_nonzero_int_from_nonzero_int!(i16 => i128);
 impl_nonzero_int_from_nonzero_int!(i16 => isize);
 impl_nonzero_int_from_nonzero_int!(i32 => i64);
+impl_nonzero_int_from_nonzero_int!(i32 => i128);
+impl_nonzero_int_from_nonzero_int!(i64 => i128);
 impl_nonzero_int_from_nonzero_int!(u8 => i16);
 impl_nonzero_int_from_nonzero_int!(u8 => i32);
 impl_nonzero_int_from_nonzero_int!(u8 => i64);
+impl_nonzero_int_from_nonzero_int!(u8 => i128);
 impl_nonzero_int_from_nonzero_int!(u8 => isize);
 impl_nonzero_int_from_nonzero_int!(u16 => i32);
 impl_nonzero_int_from_nonzero_int!(u16 => i64);
+impl_nonzero_int_from_nonzero_int!(u16 => i128);
 impl_nonzero_int_from_nonzero_int!(u32 => i64);
+impl_nonzero_int_from_nonzero_int!(u32 => i128);
+impl_nonzero_int_from_nonzero_int!(u64 => i128);
 macro_rules! impl_nonzero_int_try_from_int {
     ($Int:ty) => {
         impl TryFrom<$Int> for NonZero<$Int> {
@@ -8204,11 +8216,13 @@ impl_nonzero_int_try_from_int!(u8);
 impl_nonzero_int_try_from_int!(u16);
 impl_nonzero_int_try_from_int!(u32);
 impl_nonzero_int_try_from_int!(u64);
+impl_nonzero_int_try_from_int!(u128);
 impl_nonzero_int_try_from_int!(usize);
 impl_nonzero_int_try_from_int!(i8);
 impl_nonzero_int_try_from_int!(i16);
 impl_nonzero_int_try_from_int!(i32);
 impl_nonzero_int_try_from_int!(i64);
+impl_nonzero_int_try_from_int!(i128);
 impl_nonzero_int_try_from_int!(isize);
 macro_rules! impl_nonzero_int_try_from_nonzero_int {
     ($source:ty => $($target:ty),+) => {$(
@@ -8224,21 +8238,25 @@ macro_rules! impl_nonzero_int_try_from_nonzero_int {
 impl_nonzero_int_try_from_nonzero_int!(u16 => u8);
 impl_nonzero_int_try_from_nonzero_int!(u32 => u8, u16, usize);
 impl_nonzero_int_try_from_nonzero_int!(u64 => u8, u16, u32, usize);
-impl_nonzero_int_try_from_nonzero_int!(usize => u8, u16, u32, u64);
+impl_nonzero_int_try_from_nonzero_int!(u128 => u8, u16, u32, u64, usize);
+impl_nonzero_int_try_from_nonzero_int!(usize => u8, u16, u32, u64, u128);
 impl_nonzero_int_try_from_nonzero_int!(i16 => i8);
 impl_nonzero_int_try_from_nonzero_int!(i32 => i8, i16, isize);
 impl_nonzero_int_try_from_nonzero_int!(i64 => i8, i16, i32, isize);
-impl_nonzero_int_try_from_nonzero_int!(isize => i8, i16, i32, i64);
+impl_nonzero_int_try_from_nonzero_int!(i128 => i8, i16, i32, i64, isize);
+impl_nonzero_int_try_from_nonzero_int!(isize => i8, i16, i32, i64, i128);
 impl_nonzero_int_try_from_nonzero_int!(u8 => i8);
 impl_nonzero_int_try_from_nonzero_int!(u16 => i8, i16, isize);
 impl_nonzero_int_try_from_nonzero_int!(u32 => i8, i16, i32, isize);
 impl_nonzero_int_try_from_nonzero_int!(u64 => i8, i16, i32, i64, isize);
-impl_nonzero_int_try_from_nonzero_int!(usize => i8, i16, i32, i64, isize);
-impl_nonzero_int_try_from_nonzero_int!(i8 => u8, u16, u32, u64, usize);
-impl_nonzero_int_try_from_nonzero_int!(i16 => u8, u16, u32, u64, usize);
-impl_nonzero_int_try_from_nonzero_int!(i32 => u8, u16, u32, u64, usize);
-impl_nonzero_int_try_from_nonzero_int!(i64 => u8, u16, u32, u64, usize);
-impl_nonzero_int_try_from_nonzero_int!(isize => u8, u16, u32, u64, usize);
+impl_nonzero_int_try_from_nonzero_int!(u128 => i8, i16, i32, i64, i128, isize);
+impl_nonzero_int_try_from_nonzero_int!(usize => i8, i16, i32, i64, i128, isize);
+impl_nonzero_int_try_from_nonzero_int!(i8 => u8, u16, u32, u64, u128, usize);
+impl_nonzero_int_try_from_nonzero_int!(i16 => u8, u16, u32, u64, u128, usize);
+impl_nonzero_int_try_from_nonzero_int!(i32 => u8, u16, u32, u64, u128, usize);
+impl_nonzero_int_try_from_nonzero_int!(i64 => u8, u16, u32, u64, u128, usize);
+impl_nonzero_int_try_from_nonzero_int!(i128 => u8, u16, u32, u64, u128, usize);
+impl_nonzero_int_try_from_nonzero_int!(isize => u8, u16, u32, u64, u128, usize);
 use crate::num_::{IntErrorKind, ParseIntError, TryFromIntError};
 use crate::cmp::Ordering;
 use crate::hash::{Hash, Hasher};
@@ -8261,11 +8279,13 @@ impl_zeroable_primitive!(
     NonZeroU16Inner(u16),
     NonZeroU32Inner(u32),
     NonZeroU64Inner(u64),
+    NonZeroU128Inner(u128),
     NonZeroUsizeInner(usize),
     NonZeroI8Inner(i8),
     NonZeroI16Inner(i16),
     NonZeroI32Inner(i32),
     NonZeroI64Inner(i64),
+    NonZeroI128Inner(i128),
     NonZeroIsizeInner(isize),
     NonZeroCharInner(char),
 );
@@ -8438,11 +8458,13 @@ impl_ref_try_from! {
     u16,
     u32,
     u64,
+    u128,
     usize,
     i8,
     i16,
     i32,
     i64,
+    i128,
     isize,
     char,
 }
@@ -8522,6 +8544,7 @@ where
 {
 #[inline]
     pub const fn new(n: T) -> Option<Self> {
+        if size_of::<T>() == 16 { return if unsafe { intrinsics::transmute_unchecked::<T, u128>(n) } == 0 { None } else { Some(unsafe { intrinsics::transmute_unchecked(n) }) }; }
         unsafe { intrinsics::transmute_unchecked(n) }
     }
 #[inline]
@@ -8543,6 +8566,7 @@ where
     }
 #[inline]
     pub fn from_mut(n: &mut T) -> Option<&mut Self> {
+        if size_of::<T>() == 16 { return if Self::new(*n).is_none() { None } else { Some(unsafe { &mut *ptr::from_mut(n).cast::<Self>() }) }; }
         let opt_n = unsafe { &mut *(ptr::from_mut(n).cast::<Option<Self>>()) };
         opt_n.as_mut()
     }
@@ -8569,6 +8593,7 @@ where
     }
 #[inline]
     fn from_ref(n: &T) -> Option<&Self> {
+        if size_of::<T>() == 16 { return if Self::new(*n).is_none() { None } else { Some(unsafe { &*ptr::from_ref(n).cast::<Self>() }) }; }
         let opt_n = unsafe { &*(ptr::from_ref(n).cast::<Option<Self>>()) };
         opt_n.as_ref()
     }
@@ -9069,6 +9094,17 @@ nonzero_integer! {
     swapped = "0x5634129078563412",
     reversed = "0x6a2c48091e6a2c48",
 }
+nonzero_integer! {
+    Self = NonZeroU128,
+    Primitive = unsigned u128,
+    SignedPrimitive = i128,
+    rot = 16,
+    rot_op = "0x13f40000000000000000000000004f76",
+    rot_result = "0x4f7613f4",
+    swap_op = "0x12345678901234567890123456789012",
+    swapped = "0x12907856341290785634129078563412",
+    reversed = "0x48091e6a2c48091e6a2c48091e6a2c48",
+}
 #[cfg(target_pointer_width = "16")]
 nonzero_integer! {
     Self = NonZeroUsize,
@@ -9148,6 +9184,17 @@ nonzero_integer! {
     swap_op = "0x1234567890123456",
     swapped = "0x5634129078563412",
     reversed = "0x6a2c48091e6a2c48",
+}
+nonzero_integer! {
+    Self = NonZeroI128,
+    Primitive = signed i128,
+    UnsignedPrimitive = u128,
+    rot = 16,
+    rot_op = "0x13f40000000000000000000000004f76",
+    rot_result = "0x4f7613f4",
+    swap_op = "0x12345678901234567890123456789012",
+    swapped = "0x12907856341290785634129078563412",
+    reversed = "0x48091e6a2c48091e6a2c48091e6a2c48",
 }
 #[cfg(target_pointer_width = "16")]
 nonzero_integer! {
@@ -15304,8 +15351,24 @@ fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 mod option_ {
 use crate::option::Option;
-use crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, slice};
+use crate::{iter::FusedIterator, marker::Destruct, ops::{self, ControlFlow, Deref, DerefMut, Residual, Try}, hint, mem, pin::Pin, slice};
 impl<T> Option<T> {
+#[inline]
+    pub const fn as_pin_ref(self: Pin<&Self>) -> Option<Pin<&T>> {
+        match Pin::get_ref(self).as_ref() {
+            Some(x) => unsafe { Some(Pin::new_unchecked(x)) },
+            None => None,
+        }
+    }
+#[inline]
+    pub const fn as_pin_mut(self: Pin<&mut Self>) -> Option<Pin<&mut T>> {
+        unsafe {
+            match Pin::get_unchecked_mut(self).as_mut() {
+                Some(x) => Some(Pin::new_unchecked(x)),
+                None => None,
+            }
+        }
+    }
 #[inline]
     pub const fn as_slice(&self) -> &[T] {
         match self { Some(x) => slice::from_ref(x), None => &[] }

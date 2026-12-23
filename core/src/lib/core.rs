@@ -211,6 +211,7 @@ pub mod convert {
     impl<T, U: TryFrom<T>> TryInto<U> for T { type Error = U::Error; #[inline] fn try_into(self) -> Result<U, U::Error> { U::try_from(self) } }
     impl<T, U: Into<T>> TryFrom<U> for T { type Error = Infallible; #[inline] fn try_from(value: U) -> Result<T, Infallible> { Ok(U::into(value)) } }
     #[derive(Copy, Debug)] pub enum Infallible {}
+    impl super::fmt::Display for Infallible { fn fmt(&self, _: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { match *self {} } }
     impl Clone for Infallible { fn clone(&self) -> Infallible { match *self {} } }
     impl PartialEq for Infallible { fn eq(&self, _: &Infallible) -> bool { match *self {} } } impl Eq for Infallible {}
     impl PartialOrd for Infallible { fn partial_cmp(&self, _: &Self) -> Option<super::cmp::Ordering> { match *self {} } }
@@ -561,6 +562,7 @@ pub mod mem {
     #[lang = "maybe_uninit"] #[repr(transparent)] pub struct MaybeUninit<T> { value: T }
     impl<T: Copy> Copy for MaybeUninit<T> {}
     impl<T: Copy> Clone for MaybeUninit<T> { #[inline] fn clone(&self) -> Self { *self } }
+    impl<T> super::fmt::Debug for MaybeUninit<T> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { let n = super::any::type_name::<Self>(); f.pad(&n[n.find("MaybeUninit").unwrap()..]) } }
     impl<T> MaybeUninit<T> {
         #[inline] pub const fn new(val: T) -> MaybeUninit<T> { MaybeUninit { value: val } }
         #[inline] pub const fn uninit() -> MaybeUninit<T> { intrinsics::uninit() }
@@ -1719,6 +1721,8 @@ pub mod prelude {
     pub mod rust_2021 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
     pub mod rust_2024 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
 }
+/// Only of the `std` that we stand for.
+pub mod os { pub mod raw { pub use crate::ffi::{c_char, c_double, c_float, c_int, c_long, c_longlong, c_schar, c_short, c_uchar, c_uint, c_ulong, c_ulonglong, c_ushort, c_void}; } }
 /// The names of C's types; `char` is signed on all our targets.
 pub mod ffi {
     #[repr(u8)] pub enum c_void { #[doc(hidden)] __variant1, #[doc(hidden)] __variant2 }
@@ -1727,4 +1731,5 @@ pub mod ffi {
     #[cfg(target_pointer_width = "32")] pub type c_long = i32; #[cfg(target_pointer_width = "32")] pub type c_ulong = u32;
     pub type c_longlong = i64; pub type c_ulonglong = u64; pub type c_float = f32; pub type c_double = f64;
     pub use crate::c_str_ as c_str; pub use self::c_str::CStr;
+    impl crate::fmt::Debug for c_void { fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result { f.debug_struct("c_void").finish() } }
 }
