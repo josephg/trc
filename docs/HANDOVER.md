@@ -160,7 +160,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - mir/mir_raw_fat_ptr of rustc's tests fails: it wants two equal promoted constants at one address, which rustc merges and we do not.
 - `alloc` is a name only after `extern crate alloc` (`G::alloc`).
 - E0382 is reported for a second move of a value, not for reads and borrows after one; that comes with the borrow checker. For `struct D(i32)` and `struct P { a: D, b: D }` with drops these are accepted, each after `let b = a`, `a.a` or `*a`: `&a`; `&a.a`; `&a` with `a.a` gone; `a.f()` through autoref; `a.0`; for a box `&*a`, `a.f()`, `a.0`, `&a`, `&*a` with `a.a` gone; `&a.b` after `drop(a)`. Right are `&a` after `*a = ..` has filled it again, and `a.b` with `a.a` gone.
-- `async`: core/src/coro.rs, docs/design/async.md, SPEC 11.7. Steps 1 to 3 of 5 are done; next: `async fn` in traits, `dyn Future` in rustc's tests, async closures. `tools/asyncfuzz.py --cc COMPILER -n N -s SEED -j J [--drops] [--edition 2024]
+- `async`: core/src/coro.rs, docs/design/async.md, SPEC 11.7. Steps 1 to 4 of 5 are done; next: async closures. `tools/asyncfuzz.py --cc COMPILER -n N -s SEED -j J [--drops] [--edition 2024]
   [--target wasm32-wasip1]` writes random programs, drops each future after every number of polls and compares with rustc. **When unwinding comes**, a saved future may need drop flags again that we leave out now, and a state for "panicked".
   What a future holds at an `.await` must be all that is used after it: a pass that moves or merges locals must run before `states` or know of `YIELD`.
 - In an array that a pattern took some elements out of, where several exits share the drop, rustc drops the rest first and then the taken element, we in order; plain fns too.
@@ -202,6 +202,7 @@ with `tools/leaf.sh OLD,NEW ..`. Plain builds are only for quick iteration; neve
 - Spec errors reported by the baseline agent: match arm bodies (3.5), `a[i]` order through a reassigned reference (8.1), guards on
   or-patterns (8.3), `char` ranges (3.4). `core` now follows rustc on the second and top-level third; the spec text is unchanged.
 - `fma` is done in software on all targets. Read-modify-write atomics ignore the ordering (always sequentially consistent).
+- Closures: two parts of one variable that have one type with a `drop` but no size, and share an address, are not told apart: if both are moved, all of the variable is captured (`twins` in clo.rs), so its other parts are dropped with the closure and not at the end of their scope.
 - Numbers: `%` of floats in a closure whose type is only known later is rejected ("annotate it"). C strings have no type yet. rustc takes some literals with unknown suffixes as arguments of macros; we do not.
   `stringify!` of a doc comment gives `#[doc = ".."]`. `r#foo` and `foo` are the same to the rules of a macro. EXPERIMENTS 35.
 - Two globs with different items of one name (E0659) are found where the name is used in a body or signature, but not when `use a::f;` names it through module `a`, nor for macros: there one of the two is taken.
