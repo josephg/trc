@@ -459,10 +459,12 @@ def log(a, label, files, tests, count, rel, ok):
     if a.mutate: return
     sha, when, branch = (os.environ.get('UPSTREAM_COMMIT') or '').split(' ') if os.environ.get('UPSTREAM_COMMIT') else (git('rev-parse', 'HEAD')[:12] + ('+' if git('status', '--porcelain', '--untracked-files=no', 'core') else ''), git('log', '-1', '--format=%cI'), git('rev-parse', '--abbrev-ref', 'HEAD'))
     p = os.environ.get('UPSTREAM_LOG') or os.path.join(os.path.dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir')), 'upstream-runs.tsv')
-    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, 'shim' if a.shim else '-', files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
+    row = [re.sub(r'(\d\d)$', r':\1', time.strftime('%Y-%m-%dT%H:%M:%S%z')), sha, when, branch, 'run', sys.platform, label, options(a), files, tests, rel, ok, f'{100 * ok / max(1, rel):.2f}', count['wrong-accept'], count['wrong-run'], count['wrong-crash'], count['gap'], count['weak'], ','.join(a.filter) or '-']
     new = not os.path.exists(p)
     # One write: runs at the same time do not mix their lines.
     with open(p, 'a') as f: f.write(('\t'.join(LOG) + '\n' if new else '') + '\t'.join(map(str, row)) + '\n')
+
+def options(a): return ','.join(['shim'] * bool(a.shim) + ['helpers'] * bool(a.lib)) or '-'
 
 def helpers(a):
     """Options for `librust_test_helpers.a`, the C fns that tests of extern fns call, made with the C compiler that is there."""
@@ -517,7 +519,7 @@ def suite(a, s):
     if a.mutate: return
     p = os.path.join(a.baseline, label + '.txt')
     if a.update:
-        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
+        baseline_write(p, res, f'# {label}: status of each test for tools/upstream.py, written by --update{" --shim" if a.shim else ""}{" with helpers" if a.lib else ""}, target {a.target}. Tests that are not here are missing features (gap) or not relevant (skip).\n# {dict(sorted(count.items()))}\n'); print('written', p)
     elif os.path.exists(p):
         old, rank = baseline_read(p), {'pass': 3, 'shim': 2, 'weak': 1}
         for title, f in (('worse', lambda x, y: rank.get(y, 0) < rank.get(x, 0) or y.startswith('wrong') and not x.startswith('wrong')), ('better', lambda x, y: rank.get(y, 0) > rank.get(x, 0) or x.startswith('wrong') and not y.startswith('wrong'))):

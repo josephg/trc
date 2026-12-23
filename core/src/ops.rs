@@ -109,13 +109,15 @@ impl<'g> Fx<'g> {
         let l = self.rv(place);
         if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
     }
+    /// The value of a scalar that stays where it is.
+    fn look(&mut self, e: E) -> E { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let e = self.rv(e); if self.incl { if let S(a) = e.v() { self.peek_at(Some(a)); } } e }
     pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
         self.gated("this comparison");
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
-        let mut l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let mut l = if tag { self.look(l) } else if mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() && !self.is_param(lt) || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
@@ -124,8 +126,8 @@ impl<'g> Fx<'g> {
         // `assert_eq!` would print them.
         if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
-        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
-        if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
+        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = if !tag { self.reread(place, l, t0) } else if self.last_side >= t0 || self.last_call >= t0 { self.look(place) } else { l }; }
+        if tag && self.unify(lt, r.ty()) { let r = self.look(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         // The operands are borrowed as they stand, however far the comparison looks through them.
         if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
@@ -189,15 +191,18 @@ impl<'g> Fx<'g> {
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
         Some(self.deref(r))
     }
+    /// Has the box `t` the allocator that has no size?
+    fn plain_box(&self, t: Ty) -> bool { let Lt::App(_, a, _) = self.lk(t) else { unreachable!() }; let a = self.telem(t, a, 1); let a = self.sh(a); self.adt_of(a) == Some(self.g.lang[La::GLOBAL as usize]) }
     /// The place in the box `e`, of type `t`. It can be moved out of.
     #[cold]
     pub(super) fn unbox(&mut self, e: E, t: Ty) -> E {
         let (p, off) = self.place(e);
-        // It begins with the pointer. As a reference, for the sake of closures.
-        let Lt::App(_, a, _) = self.lk(t) else { unreachable!() };
+        // The pointer is its first field, though not always at the beginning. As a reference, for the sake of closures.
+        let Lt::App(d, a, _) = self.lk(t) else { unreachable!() };
         let i = self.telem(t, a, 0);
+        let (q, qo) = if self.plain_box(t) { (p, off) } else { let r = self.fplace1(t, p, off, self.g.adts[d as usize].fields); (r.1, r.2) };
         let x = self.ptr_to(i, MUTREF);
-        let e = self.rv(E::new(x, L(p, off)));
+        let e = self.rv(E::new(x, L(q, qo)));
         if self.incl { if let S(q) | F(q, _) = e.v() { self.note_box(q, t); } }
         // Every box needs drop: one without a path is behind a reference or an index. Without `dr` (core by itself) there are no paths to tell.
         if !self.dr || self.path_at(E::new(t, L(p, off))) != NONE { if let S(q) | F(q, _) = e.v() { self.d.boxes.push(q); } }

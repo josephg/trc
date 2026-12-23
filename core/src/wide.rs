@@ -112,8 +112,11 @@ impl Fx<'_> {
             _ => (self.wbin(o, a.0, b.0), self.wbin(o, a.1, b.1)),
         }
     }
+    /// Without checks for overflow. The body of a constant always has them.
+    fn nochk(&self) -> bool { self.g.opt.has(crate::opt::WRAP) && !self.cmode }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
+        let o = if self.nochk() { crate::cg::wraps(o) } else { o };
         let ty = self.sh(l.ty());
         let sg = ty == t::I128;
         let a = self.halves(l);
@@ -164,13 +167,14 @@ impl Fx<'_> {
     }
     /// The amount of a shift, of any type, as a `u64` that is too large if it is negative or too large.
     pub(super) fn wamount(&mut self, r: E) -> Ref {
-        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); let c = self.bin(op::NE, W, h, z); self.never_if(c); return l; }
+        if self.wide(r.ty()) { let (l, h) = self.halves(r); let z = self.imm(0); if !self.nochk() { let c = self.bin(op::NE, W, h, z); self.never_if(c); } return l; }
         let ty = self.sh(r.ty());
         let v = self.s(r);
         if self.b.cval(v).is_some() { v } else { self.e1(op::CAST, W, v, ty) }
     }
     fn wshift(&mut self, o: u8, ty: Ty, (l, h): (Ref, Ref), n: Ref) -> E {
         let sg = ty == t::I128 && o == op::SHR;
+        let n = if !self.nochk() { n } else { let m = self.imm(127); self.bin(op::AND, W, n, m) };
         if let Some(n) = self.b.cval(n).filter(|n| (*n as u64) < 128) {
             let n = n as u32;
             let ht = if sg { t::I64 } else { W };
@@ -183,9 +187,7 @@ impl Fx<'_> {
             };
             return self.wjoin(ty, a, b);
         }
-        let top = self.imm(128);
-        let c = self.bin(op::GE, W, n, top);
-        self.never_if(c);
+        if !self.nochk() { let top = self.imm(128); let c = self.bin(op::GE, W, n, top); self.never_if(c); }
         self.wrt(if o == op::SHL { SHL } else if sg { SAR } else { SHR }, &[E::new(ty, F(l, h)), E::new(W, S(n))], ty)
     }
     /// `-e`; `lit`: of a literal, which may be one more than there is without the sign.

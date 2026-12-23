@@ -69,13 +69,15 @@ impl Fx<'_> {
     pub(super) fn due(&self) -> usize { self.d.sch.len() }
     #[inline(never)]
     pub(super) fn reset_drops(&mut self) { let y24 = self.dr && self.g.since2024(); let d = &mut self.d; d.y24 = y24; d.sch.clear(); d.el.0 = NOREF; d.recs.clear(); d.boxes.clear(); d.kids.clear(); d.at.clear(); d.pend.clear(); d.roots.clear(); d.chains.clear(); d.moves = 0; (d.ext, d.under, d.extm, d.top) = (false, false, false, false); d.tail = u32::MAX; d.test = (0, 0, 0); }
+    /// This body may have values that need drop, though others of this crate have none, see `G::mayd`.
+    pub fn drops_on(&mut self) { if !self.bdr { (self.dr, self.bdr) = (true, true); self.reset_drops(); } }
     /// May a value of this type need drop?
     #[inline]
-    pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.nd1(t) }
+    pub(super) fn nd(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && self.bdr && self.nd1(t) }
     fn nd1(&self, t: Ty) -> bool {
         let t = self.sh(t);
         if mods(t) != 0 || t < t::NPRIM { return false; }
-        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => !self.is_param(t) || self.builtin(COPY, t) != 2, _ => true }; }
+        if t & LOCAL == 0 && !self.g.hasc(t) { return match self.g.nd(t) { 0 => false, 1 => self.builtin(COPY, t) != 2, _ => true }; }
         let any = |s: u32, n: u32| (0..n).any(|i| self.nd(self.telem(t, s, i)));
         match self.lk(t) {
             Lt::Var => true, Lt::Opq(..) => self.builtin(COPY, t) != 2,
@@ -193,7 +195,7 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ what is due
     /// Emits the drop of the value at `p + off`. It counts as a call.
-    fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
+    pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
         if self.dead { return; }
         let a = self.addr(p, off);
         self.b.ncalls += 1; self.b.ndrops += 1;
