@@ -59,7 +59,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
             TMP if b.insts[ri(r)].op == op::ACADDR => { let k = b.insts[ri(r)]; crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))) }
             _ => return None,
         };
-        let o = unsafe { &*g.objs[o as usize] };
+        let o = g.ob(o as usize);
         (o.unset.is_empty() && !o.var).then_some(&o.bytes[..])
     }
 }
@@ -179,7 +179,7 @@ impl Cg<Arm64> {
         if k != 0 && ins.uses != 0 { self.result(b, i); }
     }
     pub fn blob1(&mut self, g: &G, b: &Ir, x: usize) {
-        let l = unsafe { &(*g.objs[ri(b.extra[x + 3])]).bytes };
+        let l = &g.ob(ri(b.extra[x + 3])).bytes;
         let w = |i: usize| u32::from_le_bytes(l[4 * i..][..4].try_into().unwrap());
         let (text, tk) = (&l[4 * (4 + w(0) + w(1) + w(2)) as usize..], w(3));
         let (late, rel) = if tk != 0 { crate::asm::operands(g, b, x, tk, text, &|r| self.constant(g, b, r), self.depth + 1) } else { Default::default() };
@@ -192,7 +192,7 @@ impl Cg<Arm64> {
         let x = b.insts[i].b as usize;
         let (block, code) = (b.extra[x + 2], b.extra[x + 3]);
         if rk(block) != ADDR || rk(code) != OBJ { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a coroutine"); }
-        let o = unsafe { &*g.objs[ri(code)] };
+        let o = g.ob(ri(code));
         let w: Vec<u32> = o.bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         let (n, o) = self.base(b, block, Self::A);
         let (ins, r) = w[4..].split_at(w[0] as usize);
