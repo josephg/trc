@@ -225,7 +225,7 @@ pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pu
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
 /// `hid` the type that the body returns, + 1, once that is checked. Its arguments are the tuple of all parameters of the fn.
 pub struct AType { pub name: u32, pub tr: u32, pub tok: u32 /* after the name */, pub b0: u32, pub nb: u32, pub hid: u32,
-    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */, pub sized: bool /* `where Self: Sized` */ }
+    /** `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs */ pub gt: u32, pub np: u32, pub w0: u32, pub nw: u32, pub rlx: bool /* `?Sized` */, pub sized: bool /* `where Self: Sized` */, pub al: u32 /* see opaque.rs, `ALIAS` */ }
 /// `args: tr`. `args` is `Self`, or the tuple `(Self, parameters..)` if the trait has any.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Bound { pub tr: u32, pub args: Ty }
@@ -427,7 +427,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]`: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Is there an `impl Trait` in an alias or an associated type of an impl? */ pub aliased: std::sync::atomic::AtomicBool, /** The bodies that define opaque types, with the thread that reads each now. */ pub reading: Mutex<std::collections::HashMap<u32, Option<std::thread::ThreadId>>>, /** Which consts and statics define which opaque types. */ pub kdefs: Mutex<Vec<(u32, u32)>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -2002,7 +2002,7 @@ impl G {
             Tk::Prim if ty == t::STR => Layout { size: 0, lg: 0, kind: 0 },
             Tk::Dyn(..) => Layout { size: 0, lg: 0, kind: 0 },
             // A field with the opaque type of an alias: the fn that defines it was checked before all others, or is one of another crate.
-            Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty()) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
+            Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || self.aliased.load(Relaxed) && { crate::ask_own(self, it); self.atys[it as usize].hid != 0 }) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x.keep()]) + 1); }

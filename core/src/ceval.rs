@@ -88,7 +88,8 @@ fn initial(g: &'static G, c: usize, fx: &mut Fx<'static>) -> Option<i64> {
         if !fx.at_eq() { fail(fx.p, "expected `=`"); }
         fx.p += 1;
         (fx.cmode, fx.kctx) = (true, true);
-        fx.const_init(kc.ty)
+        let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) { let l = g.const_defs(c as u32); if l.is_empty() { fx.nz(kc.ty) } else { fx.hide_const(l, kc.ty) } } else { kc.ty };
+        fx.const_init(ty)
     });
     HEADS.with(|h| h.borrow_mut().retain(|x| *x != c));
     v
@@ -128,6 +129,7 @@ pub fn eval(g: &G, c: usize) {
     }
     if g.tok(fx.p) != k::SEMI { fail(fx.p, "expected `;`"); }
     fx.finish();
+    fx.publish();
     if kc.import != 0 { state(g, c).store(2, Release); done(fx); return; }
     let kd = g.layout(ty).kind;
     // The value may be known, but what was computed on the way can still fail.

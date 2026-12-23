@@ -75,7 +75,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "scalable_vector", "simd_monomorphize_lane_limit", "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "needs_allocator", "needs_panic_runtime", "no_core", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
@@ -192,7 +192,12 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
             naked(g, end, p);
         }
         "compiler_builtins" if lib => {}
-        "define_opaque" if lib => g.definers.lock().unwrap().push(p + 2),
+        "define_opaque" => {
+            if g.tok(p + 1) & 63 != k::LP || p + 2 + (g.tok(p + 1) >> 6) != end { malformed(g, p, end); }
+            g.needs(p, crate::mac::TAIT);
+            if fn_behind(g, end).is_none() && const_behind(g, end).is_none() { refuse(g, end, p, "`#[define_opaque]` attribute cannot be used here"); }
+            g.definers.lock().unwrap().push(p + 2);
+        }
         "linkage" if lib && &str_bytes(g.lit(value(g, p, end)), 0)[..] == b"extern_weak" => g.weaks.lock().unwrap().push(p),
         "alloc_error_handler" | "ffi_const" | "ffi_pure" | "linkage" | "panic_runtime" | "needs_allocator" | "needs_panic_runtime" | "default_lib_allocator" | "unstable_removed" if lib => {}
         "lang" if lib => {}
@@ -718,18 +723,6 @@ impl G {
     }
 }
 
-/// The fn that says `#[define_opaque(..)]` of the alias called `name`.
-pub fn definer(g: &G, name: u32) -> Option<u32> {
-    // What waited for a macro was read twice, at two places.
-    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter(|q| g.tok(**q) >> 6 == name).filter_map(|q| fn_behind(g, *q)).collect();
-    if l.is_empty() { return None; }
-    (g.base.fns as usize..g.fns.len()).find(|f| l.contains(&g.fns[*f].sig)).map(|f| f as u32)
-}
-/// The fns that define the opaque types of aliases.
-pub fn definers(g: &G) -> Vec<u32> {
-    let l: Vec<u32> = g.definers.lock().unwrap().iter().filter_map(|q| fn_behind(g, *q)).collect();
-    if l.is_empty() { vec![] } else { (g.base.fns..g.fns.len() as u32).filter(|f| l.contains(&g.fns[*f as usize].sig)).collect() }
-}
 /// Is what follows the attribute that ends at `p` a trait?
 #[cold]
 fn of_trait(g: &G, mut p: u32) -> bool {
@@ -758,12 +751,24 @@ fn behind(g: &G, mut p: u32) -> u32 {
     p
 }
 /// Where the parameters are of the fn behind the attribute at `p`.
-fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
+pub fn fn_behind(g: &G, mut p: u32) -> Option<u32> {
     p = behind(g, p);
     loop { match g.tok(p) { t if t == kw(s::FN) => break, t if t & 63 == k::LP => p += t >> 6, t if t & 63 == k::NTO => {} t if !matches!(t & 63, k::KW | k::STR) => return None, _ => {} } p += 1; }
     p += 2;
     if g.tok(p) == k::LT { p = g.skip_angles(p); }
     (g.tok(p) & 63 == k::LP).then_some(p)
+}
+/// Where the `:` is of the const or static behind the attribute at `p`.
+pub fn const_behind(g: &G, mut p: u32) -> Option<u32> {
+    p = behind(g, p);
+    if g.tok(p) == kw(s::PUB) { p += 1; if g.tok(p) & 63 == k::LP { p += 1 + (g.tok(p) >> 6); } }
+    while g.tok(p) & 63 == k::IDENT || matches!(g.tok(p), t if t == kw(s::UNSAFE)) { p += 1; }
+    if g.tok(p) != kw(s::CONST) && g.tok(p) != kw(s::STATIC) { return None; }
+    p += 1;
+    if g.tok(p) == kw(s::MUT) { p += 1; }
+    p += 1;
+    if g.tok(p) == k::LT { p = g.skip_angles(p); }
+    (g.tok(p) == k::COLON).then_some(p)
 }
 impl G {
     /// The tests, sorted by name.
