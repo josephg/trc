@@ -142,6 +142,18 @@ pub fn quads(o: u8, a: u128, b: u128) -> bool {
 }
 
 impl Fx<'_> {
+    /// A literal of which `f32: From<_>` is asked is an `f32`, as it was before `f16` could be meant, too.
+    #[cold]
+    pub(super) fn single(&mut self) {
+        for i in 0..self.pending.len() {
+            let o = self.pending[i];
+            if o.tr & crate::glob::BIND != 0 { continue; }
+            let x = &self.g.traits[o.tr as usize];
+            if x.np != 1 && x.np != 2 || !self.g.in_core(x.module) || !matches!(self.g.name(x.name), "From" | "Into") { continue; }
+            let (a, b) = self.pair(o.args); let (to, from) = if self.g.name(x.name) == "From" { (a, b) } else { (b, a) };
+            if self.sh(to) == t::F32 && matches!(self.lk_any(self.sh(from)), Lt::FloatVar) { self.unify(from, t::F32); }
+        }
+    }
     /// The name `f16` or `f128` before here as a type.
     #[cold]
     pub(super) fn odd_float(&self, m: u32, sym: u32) -> Def {

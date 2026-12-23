@@ -1877,6 +1877,7 @@ impl<'g> Fx<'g> {
         self.poll(true);
         if !self.opens.is_empty() { self.settle_opens(); }
         if !self.reps.is_empty() { for (n, t, tk) in std::mem::take(&mut self.reps) { let n = self.ln(n); if Self::ln_open(n) { fail(tk, "type annotations needed: the length of an array"); } if n > 1 { self.oblige(COPY, t, tk); } } }
+        if !self.pending.is_empty() && self.lt.iter().any(|x| matches!(x, Lt::FloatVar)) { self.single(); }
         for x in self.lt.iter_mut() { match x { Lt::IntVar => *x = Lt::Link(t::I32), Lt::FloatVar => *x = Lt::Link(t::F64), _ => {} } }
         if !self.hid.is_empty() { self.settle_hid(); }
         for t in std::mem::take(&mut self.divs) { if self.is_var(t) { self.unify(t, t::NEVER); } }
