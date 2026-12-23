@@ -1,10 +1,10 @@
 //! What the writers of all file formats share: which code and data get into the program, and in which order.
 use crate::{attr::OWN, cg::*, glob::*, util::*};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// A run of consecutive functions compiled by one worker. Offsets are in bytes of its code.
 #[derive(Clone, Copy, Default)]
-pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, pub f0: u32, pub f1: u32 }
+pub struct Batch { pub worker: u32, pub start: u32, pub end: u32, pub r0: u32, pub r1: u32, /** Its frames in `Unw::frs`. */ pub u0: u32, pub u1: u32, /** Of `Sites`. */ pub p0: u32, pub p1: u32, pub f0: u32, pub f1: u32 }
 pub fn a(x: usize, n: usize) -> usize { (x + n - 1) & !(n - 1) }
 /// In place of the batch in `fnpos`: the code is that of an instance, whose number is in place of the offset.
 pub const LATE: u32 = u32::MAX;
@@ -302,6 +302,17 @@ impl Around {
         }
         to
     }
+}
+/// `f` for each batch, on several threads. One takes the batches that begin in the next 64 KB: most instances are tiny.
+pub fn each(threads: usize, bases: &[usize], f: impl Fn(usize) + Sync) {
+    const N: usize = 1 << 16;
+    let (next, n) = (AtomicUsize::new(0), bases.last().map_or(0, |b| b / N + 1));
+    crate::par::par(threads.min(n), |_| loop {
+        let k = next.fetch_add(1, Relaxed);
+        if k >= n { break; }
+        let from = bases.partition_point(|b| *b < k * N);
+        for i in from..bases.len() { if bases[i] >= (k + 1) * N { break; } f(i); }
+    });
 }
 /// What a format needs: room for its header in front; size of the stubs of imported fns, which begin the `extra` bytes after the
 /// code; bytes in front of the data; page size.
