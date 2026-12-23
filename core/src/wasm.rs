@@ -992,7 +992,7 @@ impl Wasm {
         if g.is_box(t) {
             if own == ST_DEAD { return; }
             let l = self.local(I32);
-            self.get(at.0); self.mem(false, g.pk, at.1); self.set(l);
+            self.get(at.0); self.mem(false, g.pk, at.1 + g.box_ptr(t)); self.set(l);
             self.rest(g, b, st, q + 1, g.boxed(t), (l, 0), u8::MAX);
             self.free(l, I32);
             if own != ST_LIVE { self.get(self.home[own as usize] as u32); self.op2(IF, 0x40); }

@@ -14,6 +14,8 @@ pub const OPEN: u8 = 1 << 7;
 pub const MARK: u32 = 1 << 26; pub const ALWAYS: u32 = 1 << 27;
 /// From `attrs`: `#[repr]`.
 pub const REPR: u32 = 1 << 3;
+/// From `attrs`: `#[global_allocator]`.
+pub const GALLOC: u32 = 1 << 29;
 /// Before a variant; there was `#[default]`.
 pub const HELPER: u32 = 1 << 30; pub const DEFAULT: u32 = 1 << 31;
 
@@ -32,7 +34,7 @@ const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_im
     "no_implicit_autorefs", "no_mir_inline", "no_writable", "non_const_trait_method", "nonnull_optimization_guaranteed", "nounwind", "on_unimplemented", "preserve_ub_checks", "promotable", "pub_transparent", "should_not_be_called_on_const_items",
     "splat", "trivial_field_reads"];
 /// Others that rustc has, but for most of its own (`rustc_..`).
-const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "global_allocator", "lang", "link_ordinal", "link_section",
+const KNOWN: &[&str] = &["alloc_error_handler", "cfg_accessible", "cfg_eval", "cfi_encoding", "coroutine", "custom_mir", "define_opaque", "derive_const", "ffi_const", "ffi_pure", "instruction_set", "patchable_function_entry", "lang", "link_ordinal", "link_section",
     "linkage", "loop_match", "const_continue", "marker", "may_dangle", "naked", "needs_allocator", "needs_panic_runtime", "no_core", "no_implicit_prelude", "no_main", "panic_handler", "panic_runtime", "pin_v2", "prelude_import", "proc_macro",
     "proc_macro_attribute", "proc_macro_derive", "profiler_runtime", "reexport_test_harness_main", "register_tool", "register_attribute_tool", "register_lint_tool", "test_runner", "thread_local", "compiler_builtins"];
 /// Features that change what a program means without another syntax. All others are accepted: where they matter, what they allow is an error.
@@ -69,6 +71,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut u32) {
         "test" | "bench" | "test_case" => *r |= OFF,
         "no_mangle" | "export_name" | "link_name" => { if n != "no_mangle" && str_bytes(g.lit(value(g, p, end)), 0).contains(&0) { fail(p, format!("`{n}` may not contain null characters")); } *r |= SYMBOL; }
         "rustc_intrinsic" => *r |= INTR,
+        "global_allocator" => *r |= GALLOC,
         "rustc_builtin_macro" => { g.needs(p, crate::mac::RUSTC); *r |= crate::mac::BUILTIN; }
         "default" if *r & HELPER != 0 => { if p + 1 != end { fail(p, "`#[default]` attribute does not accept a value"); } if *r & DEFAULT != 0 { fail(p, "multiple `#[default]` attributes"); } *r |= DEFAULT; }
         // Ours: a `Drop` that does nothing but drop what the value holds. Only in core.
@@ -193,6 +196,7 @@ fn form(g: &G, p: u32, end: u32, n: &str) {
         "target_feature" => t & 63 == k::LP && p + 3 != end && (g.tok(p + 3) == k::EQ && g.tok(p + 4) & 63 == k::STR),
         "windows_subsystem" => text() && matches!(&str_bytes(g.lit(g.tok(p + 2) >> 6), 0)[..], b"console" | b"windows"),
         "test" => word,
+        "global_allocator" => { if !word { fail(p, "malformed `global_allocator` attribute input"); } if matches!(place(g, p, end), 0..=4 | 6..=31) { refuse(g, end, p, "allocators must be statics"); } true }
         _ => true
     };
     if !ok { return malformed(g, p, end); }
@@ -388,6 +392,8 @@ impl G {
 }
 /// In `Func::import` of a fn without a body: it is another one of the program; or, before linking, the symbol of the literal that names it.
 /// `EXT`: none of these, for statics. `OWN` is also set in `G::exports` for statics.
+/// In `G::exports`, in place of a name: the static is the global allocator.
+pub const ALLOCATOR: u32 = u32::MAX - 1;
 pub const OWN: u32 = 1 << 31; const LINK: u32 = 1 << 30; pub const EXT: u32 = 1 << 29;
 impl G {
     /// What the linker calls a fn from outside.
@@ -419,6 +425,7 @@ impl G {
         if l.is_empty() { return false; }
         let mut names = std::collections::HashMap::new();
         for &(f, lit) in l.iter() {
+            if lit == ALLOCATOR { if self.galloc.swap(f & !OWN, Relaxed) != 0 { fail(self.consts[(f & !OWN) as usize].tok - 1, "cannot define multiple global allocators"); } continue; }
             if f & OWN != 0 {
                 let x = self.consts.at((f & !OWN) as usize);
                 if x.import != 0 { x.import = lit | LINK; continue; }
