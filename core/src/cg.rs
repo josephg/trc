@@ -270,14 +270,18 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let [me, to, x] = Self::KEEP;
         let from = Self::arg(0);
+        let a = g.inner(t);
         if g.flat(t) {
-            let l = g.layout(t);
+            let (l, t) = (g.layout(t), a);
+            let l = Layout { kind: g.layout(t).kind, ..l };
             if g.is_fat(t) { self.mem(false, KPTR, Self::R1, from, 8); self.mem(false, KPTR, Self::R0, from, 0); } else if l.kind != 0 { self.mem(false, l.kind, Self::R0, from, 0); } else if !g.is_unit(t) { self.mov(Self::A, Self::SRET); self.copy(Self::A, 0, from, 0, l.size); }
             self.ret();
             return;
         }
         self.glue_enter(3);
-        self.mov(me, from); self.mov(to, Self::SRET);
+        // What travels in registers is made in the frame.
+        let regs = a != t && !g.by_addr(a);
+        if regs { self.addi(Self::SP, Self::SP, -16); self.mov(me, from); self.addi(to, Self::SP, 0); } else { self.mov(me, from); self.mov(to, Self::SRET); }
         let al = g.packed_to(t);
         let one = |s: &mut Self, t: Ty, o: i64| {
             let args = g.intern_tuple(&[t]);
@@ -287,8 +291,9 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
             s.addi(Self::SRET, to, o);
             s.bl(g, target);
             if z != 0 { s.addi(Self::SP, Self::SP, z); }
+            let t = g.inner(t);
             let k = g.layout(t).kind;
-            if k != 0 { s.addi(Self::R1, to, o); s.mem(true, k, Self::R0, Self::R1, 0); }
+            if k != 0 { s.addi(Self::R1, to, o); s.mem(true, k, Self::R0, Self::R1, 0); } else if mods(t) != 0 { s.addi(Self::B, to, o); s.mem(true, KPTR, Self::R0, Self::B, 0); s.mem(true, KPTR, Self::R1, Self::B, 8); }
         };
         if let Tk::Array(e, n) = g.tys[t as usize] {
             self.movi(x, n as i64);
@@ -310,6 +315,7 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
                 if let Some(at) = skip { let n = self.code.n as u32; self.patch(at, n); }
             }
         }
+        if regs { let k = g.layout(a).kind; if k != 0 { self.mem(false, k, Self::R0, Self::SP, 0); } else if mods(a) != 0 { self.mem(false, KPTR, Self::R0, Self::SP, 0); self.mem(false, KPTR, Self::R1, Self::SP, 8); } self.addi(Self::SP, Self::SP, 16); }
         self.glue_leave(3); self.ret();
     }
 }
@@ -498,7 +504,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::JMP => { if !(i + 1 < n && b.insts[i + 1].op == op::LABEL && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a)) { self.jump(b, ins.a); } i = self.skip(b, i); continue; }
                 op::TRAP => { self.jump_cold(); i = self.skip(b, i); continue; }
                 op::RETG => {
-                    let t = res(g, b.ltres, ins.ty);
+                    let t = g.inner(res(g, b.ltres, ins.ty));
                     let l = g.layout(t);
                     if b.cabi && l.kind == 0 && !g.is_unit(t) { self.c_give(g, b, *ins, t); returns = true; i = self.skip(b, i); if i < n_ { self.jump_end(); } continue; }
                     let (n, o) = self.base(b, ins.a, Self::A);
@@ -618,7 +624,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let h = self.home[l];
         if h == i32::MAX { return; }
         match p >> 30 {
-            PM_LO => { let k = if g.is_fat(res(g, b.ltres, b.locals[l].ty)) { KPTR } else { g.layout(res(g, b.ltres, b.locals[l].ty)).kind }; self.mem(true, k, r, Self::SP, !h); }
+            PM_LO => { let t = g.inner(res(g, b.ltres, b.locals[l].ty)); let k = if g.is_fat(t) { KPTR } else { g.layout(t).kind }; self.mem(true, k, r, Self::SP, !h); }
             PM_HI => self.mem(true, KPTR, r, Self::SP, !h + 8),
             _ => { let n = g.layout(res(g, b.ltres, b.locals[l].ty)).size; if r == Self::B { self.mov(Self::A, Self::B); self.copy(Self::SP, !h, Self::A, 0, n); } else { self.copy(Self::SP, !h, r, 0, n); } }
         }
@@ -672,13 +678,13 @@ impl<I> Cg<I> where Cg<I>: Emit {
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
         let (mut code, mut ptr, mut more, mut cres, mut c, mut virt) = (NONE, (NOREF, 0), 0, None, false, (NOREF, 0, 0));
-        let rt = if typed { res(g, b.ltres, ins.ty) } else { 0 };
+        let rt = if typed { g.inner(res(g, b.ltres, ins.ty)) } else { 0 };
         if typed {
             self.fl.clear();
             for j in 0..n {
                 let (a, t) = (b.extra[x + 2 + j], b.extra[x + 2 + n + j]);
                 if t == NONE { self.fl.push((a, 0, 0)); continue; }
-                let t = res(g, b.ltres, t);
+                let t = g.inner(res(g, b.ltres, t));
                 if mods(t) != 0 && g.is_fat(t) { self.fl.push((a, 0, KPTR)); self.fl.push((a, 8, KPTR)); } else { let k = g.layout(t).kind; if k != 0 { self.fl.push((a, 0, k)); } else if !g.is_unit(t) { self.fl.push((a, 0, 0)); } }
             }
             if ins.a & GENF != 0 && b.gcalls[(ins.a & !GENF) as usize].0.wrapping_sub(FCALL) <= FPTR - FCALL { (code, ptr, more) = self.call_val(g, b, ins.a); }
@@ -734,7 +740,8 @@ impl<I> Cg<I> where Cg<I>: Emit {
         }
         if c && target == NONE && !fl { let k = if rt == t::NEVER { 0 } else { g.layout(rt).kind }; if k != 0 { self.small(Self::R0, k); } }
         if b.extra[x] & GRET != 0 {
-            // The result's class was unknown to the body, which expects it in memory.
+            // The result's class was unknown to the body, which expects it in memory. There it is already if a C fn got the address.
+            if sret == NOREF { return; }
             let h = !self.home[ri(sret)];
             if mods(rt) != 0 && g.is_fat(rt) { self.mem(true, KPTR, Self::R0, Self::SP, h); self.mem(true, KPTR, Self::R1, Self::SP, h + 8); } else { let k = g.layout(rt).kind; if k != 0 { self.mem(true, k, if fl { 32 } else { Self::R0 }, Self::SP, h); } }
             return;
@@ -757,6 +764,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
         match g.tys[t as usize] {
             Tk::FnPtr(l) => { self.csig = g.ptr_csig(l, if f == FPTR { rest } else { &[] }); self.fl.remove(0); (NONE, (a, d + (f != FPTR) as u32), 0) }
             Tk::Dyn(..) if d == 0 => (RVIRT | g.call_slot(t), (NOREF, 0), 0),
+            _ if d == 0 && matches!(rest.last(), Some(&(t::UNIT | t::U8))) && g.lends(t) => (self.callee(g, FONCE, g.intern_tuple(&[t])), (NOREF, 0), 0),
             _ if (g.is_dyn(t) || g.is_box(t)) && g.callable(me).is_some() => (self.callee(g, FSHIM, g.intern_tuple(&[me])), (NOREF, 0), 0),
             Tk::Closure(c, args) if g.clos[c as usize].ncaps != 0 => {
                 if d != 0 { self.fl[0].2 = KPTR; }

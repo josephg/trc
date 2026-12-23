@@ -130,6 +130,7 @@ impl Fx<'_> {
             k::IDENT | k::KW | k::LT | k::SHL if { let q = self.ctor_group(tk); q != 0 && close(self, q) + 1 == end } => {
                 let P::Def(td, vd) = self.path() else { self.err("invalid left-hand side of assignment") };
                 let named = self.t() & 63 == k::LC;
+                let vd = if named { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = match dk(vd) { d::VARIANT => vd, d::CTOR if !named => vd, _ if named && dk(td) == d::TYPE && di(td) >= t::NPRIM as usize => match self.g.tys[di(td)] { Tk::Struct(a) => mkdef(d::CTOR, a), _ => 0 }, _ => 0 };
                 if x == 0 { self.err("invalid left-hand side of assignment"); }

@@ -355,7 +355,6 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
     if rust && r & !(ALIGNED | PACKED | 7) != 0 { fail(p, "conflicting representation hints"); }
     if en && any && a.nvariants == 0 { fail(p, "an enum without variants cannot have this representation"); }
     if en && r & TRANSPARENT != 0 && a.nvariants != 1 { fail(a.tok, format!("transparent enum needs exactly one variant, but has {}", a.nvariants)); }
-    if en && r & TRANSPARENT != 0 { fail(p, "unsupported: `repr(transparent)` on an enum"); }
     if r & PACKED != 0 { g.packed.store(true, Relaxed); }
     r
 }

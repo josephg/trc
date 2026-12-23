@@ -401,7 +401,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 || self.t() == kw(s::WHERE) { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, thin: 0, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
@@ -419,7 +419,7 @@ impl<'g> Collect<'g> {
                         let kind = match self.t() & 63 { k::LP => 1, k::LC => 0, _ => 2 };
                         if kind != 2 { self.skip_group(); }
                         let mut tok = 0;
-                        if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); }
+                        if self.eat(k::EQ) { tok = self.p; self.p = g.skip_expr(tok); self.body(tok - 1, 0); }
                         if self.p != end && self.t() != k::COMMA { fail(self.p, "expected one of `,` or `}`"); }
                         if dflt && kind != 2 { fail(at, "the `#[default]` attribute may only be used on unit enum variants"); }
                         self.o.variants.push(Variant { name: vn, adt: id, disc: 0, fields: 0, nfields: 0, tok, kind, state: 0, dflt });
@@ -442,6 +442,7 @@ impl<'g> Collect<'g> {
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     if uni { if a.repr & attr::TRANSPARENT != 0 { g.needs(start, TUNION); } a.repr |= attr::UNION; g.unions.store(true, Relaxed); }
                 }
+                a.thin = if a.repr & attr::TRANSPARENT != 0 { 1 } else if a.kind == 3 && a.nvariants == 2 && a.repr == 0 && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != 2) { 2 } else if a.lang == La::BOX as u8 + 1 { 3 } else { 0 };
                 self.define(name, mkdef(d::TYPE, id), if matches!(a.kind, 0 | 3) { 0 } else { mkdef(d::CTOR, id) }, vis, at);
                 self.o.hc |= flags & 3 == 1 << COPY;
                 self.heads(start);
@@ -1294,12 +1295,13 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         if c.bare { g.modules.at(cur as usize).bare = true; }
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
         while cur != root { cur = g.modules[cur as usize].parent; m.up.push(cur); }
-        for x in &c.mods { g.modules.push(Module { parent: m.get(g, x.parent, 0), ..*x }); }
+        for x in &c.mods { let parent = m.get(g, x.parent, 0); assert!(parent < g.modules.len() as u32, "module inside itself"); g.modules.push(Module { parent, ..*x }); }
         g.note_dirs(c, m.up[0], |x| m.get(g, x, 0));
         // What the target adds.
         if c.mods.first().is_some_and(|m| m.name == s::UNDERSCORE) { *g.files.rt.get_mut() = m.base; }
         cur = m.get(g, c.end, 0);
         mods.push(m);
+        if let Some(k) = &c.kid { assert!(g.modules[cur as usize].name == k.name, "file for another module"); }
     }
     if g.syms.macs.load(Relaxed) { *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)); }
     macro_uses(g, &chunks);
@@ -1453,7 +1455,8 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         let mut new = walk1(g, p, a.0, a.1, l);
         for c in chunks.iter_mut().filter(|c| c.from.0 == p) {
             let n = &mut new[c.from.1 as usize];
-            (c.mods, c.marks, c.pieces) = (std::mem::take(&mut n.mods), std::mem::take(&mut n.marks), std::mem::take(&mut n.pieces));
+            // There may be more modules now, so what counts them is new too.
+            (c.mods, c.end, c.paths, c.marks, c.pieces) = (std::mem::take(&mut n.mods), n.end, std::mem::take(&mut n.paths), std::mem::take(&mut n.marks), std::mem::take(&mut n.pieces));
             if c.unnamed { c.unname(); }
         }
     }

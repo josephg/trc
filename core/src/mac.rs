@@ -321,11 +321,10 @@ impl Skim<'_> {
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
                 s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
-                s::CONST if matches!(self.t(q + 1) & 63, k::OR | k::OROR) => self.closure(q + 1, ns), s::CONST if self.is(q + 1, s::MOVE) => self.closure(q + 2, ns),
-                s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } self.body(q) }
+                s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } if matches!(self.t(q), k::OR | k::OROR) { self.closure(q, ns) } else { self.body(q) } }
                 // `do yeet x`: only macros ever see it.
                 s::DO if self.t(q + 1) & 63 == k::IDENT && self.g.name(self.t(q + 1) >> 6) == "yeet" => if begins_expr(self.t(q + 2)) { self.expr(q + 2, ns) } else { q + 2 },
-                s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && self.t(q) & 63 == k::LC) { self.expr(q, ns) } else { q } }
+                s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && t == kw(s::BREAK) && self.t(q) & 63 == k::LC) { self.expr(q, false) } else { q } }
                 s::CONTINUE => q + 1 + (self.t(q + 1) & 63 == k::LIFE) as u32,
                 s::LET => { q = self.pat(q + 1, true); q = self.want(q, k::EQ, "`=`"); self.expr(q, ns) }
                 _ => fail(q, "expected expression"),
