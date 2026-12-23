@@ -6,4 +6,4 @@
 # target/tmp and target/upstream/tmp there are links to /tmp/derust, in memory (16 GB for all): the disk is no part of any timing. Clean up after yourself; a restart empties it.
 host=${DERUST_HOST:-simbox}
 put_locks() { ssh "$host" 'mkdir -p ~/src/derust/target /tmp/derust && cd ~/src/derust && { [ -x quiet ] && [ -x busy ] || {
-for k in quiet busy; do s=$([ $k = busy ] && echo -s); printf "%s\n" "#!/bin/bash" "# see tools/host.sh" "d=\$HOME/src/derust/target; exec 8>> \$d/gate.lock; flock 8; exec 9>> \$d/machine.lock; flock $s 9; exec 8>&-; \"\$@\" 9>&-" > $k.new; chmod +x $k.new; mv $k.new $k; done; }; }'; }
+for k in quiet busy; do s=$([ $k = busy ] && echo -s); printf "%s\n" "#!/bin/bash" "# see tools/host.sh" "d=\$HOME/src/derust/target; exec 8>> \$d/gate.lock; flock 8; exec 9>> \$d/machine.lock; flock $s 9; exec 8>&-; \"\$@\" 9>&-" > $k.$$; chmod +x $k.$$; mv $k.$$ $k; done; }; }'; }
