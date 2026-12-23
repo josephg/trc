@@ -124,12 +124,11 @@ impl<'g> Fx<'g> {
         }
         if t == odd::TRAP { return self.trap(); }
         if t & 63 != k::MACID && !(t == k::PATH && self.at_mac_path()) { self.err("expected expression"); }
-        if t & 63 == k::MACID { if let Some(e) = self.borrowed(self.p + 2) { return e; } }
-        self.within("expression", |s| s.expr(want, dst))
+        self.mac_path(want, dst)
     }
     /// The same for a path to a macro at the cursor.
-    #[cold]
-    pub(super) fn mac_path(&mut self, want: Ty, dst: Dst) -> E { self.within("expression", |s| s.expr(want, dst)) }
+    #[inline]
+    pub(super) fn mac_path(&mut self, want: Ty, dst: Dst) -> E { let q = self.mac_at(); if let Some(e) = self.borrowed(q + 2) { return e; } self.within("expression", |s| s.expr(want, dst)) }
     #[inline(never)]
     pub(super) fn mac_ty(&mut self) -> Ty {
         let t = self.t();
@@ -153,7 +152,9 @@ impl<'g> Fx<'g> {
         self.p = after;
     }
     /// Is the path at the cursor one to a macro?
-    pub(super) fn at_mac_path(&self) -> bool { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } self.g.tok(q) & 63 == k::MACID }
+    pub(super) fn at_mac_path(&self) -> bool { self.g.tok(self.mac_at()) & 63 == k::MACID }
+    /// Where the last name of a path of names at the cursor is.
+    fn mac_at(&self) -> u32 { let mut q = self.p + (self.t() == k::PATH) as u32; while matches!(self.g.tok(q) & 63, k::IDENT | k::KW) && self.g.tok(q + 1) == k::PATH { q += 2; } q }
     /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that is a statement of its
     /// own. Then the cursor goes to the expansion, whose end is returned, and there is one more `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
