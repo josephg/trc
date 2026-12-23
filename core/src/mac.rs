@@ -1158,7 +1158,7 @@ impl<'g> X<'g> {
     pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
         let (m, q, open) = self.find(p);
         if m.is_null() { self.missing(q); }
-        if self.depth >= self.g.mac.limit.load(Relaxed) { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
+        if self.depth >= self.g.limit() { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
         // Those that made items are read as they are.
         if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {
             let x = self.g.mac.made[i];
@@ -1564,7 +1564,7 @@ impl X<'_> {
     }
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the expansion and its end.
     pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> (u32, u32) {
-        if self.depth >= self.g.mac.limit.load(Relaxed) { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
+        if self.depth >= self.g.limit() { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
         self.need(r.t.len() as u32);
@@ -1858,20 +1858,22 @@ impl G {
         let at = |i: usize| { let m = unsafe { *self.syms.blocks.add(i) }; let b = (i << 6) + (c.s & 63); (m, m << 6 >> 6, b + (m >> 26) as usize) };
         // Can a token not start there? What comes may belong to the name before it: `r"`, or a letter that is not ASCII.
         let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
+        // Those count too, but are no place to begin: only the text tells, so it is asked at the end and not at each step.
+        let n = |i: usize| unsafe { *self.syms.blocks.add(i) << 6 >> 6 };
+        let is = |i: &usize| unsafe { *self.syms.blocks.add(*i) != 0 };
         let (mut a, mut b) = (lo, hi + 1);
-        // From one place to the next it is mostly not far.
-        let mut step = 0;
-        let m = near.get();
-        if m > lo && m < b { let x = at(m); if x.0 != 0 && x.1 <= k { (a, step) = (m, 1); } }
-        let mut end = (c.n, c.e);
+        // From one place to the next it is mostly not far, in either direction.
+        let (m, mut step, mut up) = (near.get(), 0, false);
+        if m > lo && m < b && is(&m) { (step, up) = (1, n(m) <= k); if up { a = m; } else { b = m; } }
         while b - a > 1 {
-            let m = if step != 0 && a + step < b { a + step } else { (a + b) / 2 };
+            let m = if step == 0 { (a + b) / 2 } else if up { (a + step).min(b - 1) } else { b.saturating_sub(step).max(a + 1) };
             step *= 2;
-            let Some((i, n, p)) = (a + 1..=m).rev().map(|i| (i, at(i))).find(|x| x.1.0 != 0 && !bad(x.1.2)).map(|x| (x.0, x.1.1, x.1.2)) else { a = m; continue };
-            if n <= k { a = m; } else { (b, step) = (i, 0); end = (n, p); }
+            let Some(i) = (a + 1..=m).rev().find(is) else { a = m; continue };
+            if n(i) <= k { a = m; if !up { step = 0; } } else { b = i; if up { step = 0; } }
         }
         near.set(a);
-        (lo + 1..=a).rev().map(at).find(|x| x.0 != 0 && !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
+        let end = (b..=hi).filter(is).map(at).find(|x| !bad(x.2)).map_or((c.n, c.e), |x| (x.1, x.2));
+        (lo + 1..=a).rev().filter(is).map(at).find(|x| !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
     }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
     #[cold]
@@ -1931,6 +1933,10 @@ impl G {
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
     pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
+    /// The recursion limit of the crate whose code this thread compiles.
+    pub fn limit(&self) -> u32 { let own = self.mac.limit.load(Relaxed); match crate::image::away() { 0 => own, m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit) } }
+    /// For what may be of this crate or of that: the larger one.
+    pub fn limits(&self) -> u32 { self.limit().max(self.mac.limit.load(Relaxed)) }
     /// Does the crate have feature `f`?
     pub fn feat(&self, f: u64) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.

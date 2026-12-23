@@ -277,7 +277,7 @@ impl<'g> Fx<'g> {
         loop {
             let t = self.sh(e.ty());
             steps += 1;
-            if steps > self.g.mac.limit.load(std::sync::atomic::Ordering::Relaxed) { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
+            if steps > self.g.limit() { let m = format!("reached the recursion limit while auto-dereferencing `{}`", self.tn(t)); self.err(m); }
             if mods(t) != 0 && self.der(t).0 == REF { shared = true; }
             let next = if mods(t) == 0 { self.over_deref(e) } else if self.der(t).0 <= MUTREF { Some(self.deref(e)) } else { None };
             // What was tried in vain leaves no calls.

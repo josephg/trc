@@ -116,7 +116,6 @@ impl<A: Tuple, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
 """
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
-    ('stdarch', r'\bmod\s+(?:core_arch|arch)\b\s*(?=[;{])', whole),
     ('portable-simd', r'\bmod\s+(?:core_simd|simd)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/intrinsics/mod.rs') else whole(m, f)),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
@@ -135,8 +134,9 @@ RULES = [
     ('`AsyncFn` and its like: rustc knows what implements them, here impls say it', r'\bimpl<[^{;]*>\s+(?=AsyncFn(?:Once|Mut)?<\w+>\s+for\s+(?:Box|SyncView)<)', lambda m, f: (m.start(), f.pair[f.mask.index('{', m.end())] + 1, '')),
     ('extern types', r'(?:\bunsafe\s+)?\bextern\s+(?:~+\s*)?\{\s*((?:#\[' + A + r'\]\s*)*(?:pub(?:\([^)]*\))?\s+)?)type\s+(\w+)\s*;\s*\}', lambda m, f: f'{m[1]}struct {m[2]};'),
 ]
-# Without vectors on wasm there is no `core::arch` yet.
-if not any('wasm' in x for x in more): RULES = [r for r in RULES if r[0] not in ('stdarch', 'portable-simd') and not r[0].startswith('code for processors')]
+# On wasm `core::arch` is there without vectors and atomics, and `core::simd` is not.
+wasm = any('wasm' in x for x in more)
+RULES = [r for r in RULES if wasm or r[0] != 'portable-simd' and not r[0].startswith('code for processors')]
 if without: RULES = [r for r in RULES if not re.search(without, r[0])]
 used, RULE, dropped = collections.defaultdict(lambda: [0, set()]), [''], {}
 def rules(f):
@@ -155,8 +155,13 @@ for d, _, l in [x for c in [crate] + ['backtrace'] * (crate == 'std') for x in o
     for n in l:
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 # `core::arch`, when a caller leaves the rule for it out: what has numbers of 16 or 128 bits goes at once.
-if crate == 'core' and 'stdarch' not in [r[0] for r in RULES]:
+if crate == 'core':
     RULES = [('f16, f128 in core_arch', r'\b(?!\w*(?:extract|insert|perm2|permute2|broadcast)f128)\w*(?:float16|f16|f128)\w*|\b(?:mod|use self::)\s*(?:avx512fp16|avxneconvert)\b', lambda m, f: whole(m, f) if f.item(m.start()) else None)]
+    if wasm:
+        there = lambda m, f: whole(m, f) if f.path.endswith('/wasm32/mod.rs') else None
+        RULES += [('vectors and atomics on wasm', r'\b(?:mod|use self::)\s*(?:simd128|relaxed_simd|atomic)\b', there),
+                  ('the memory of wasm', r'\bunsafe extern ~+ \{[^}]*\}', lambda m, f: 'unsafe extern "C" { #[link_name = "__memory_grow"] fn llvm_memory_grow(pages: usize) -> usize; #[link_name = "__memory_size"] fn llvm_memory_size() -> usize; }' if f.path.endswith('/wasm32/memory.rs') else None),
+                  ('the memory of wasm', r'(?<=llvm_memory_grow\()MEM, |(?<=llvm_memory_size\()MEM(?=\))', '')]
     for d, _, l in os.walk(f'{src}/stdarch/crates/core_arch/src'):
         for n in l:
             if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
