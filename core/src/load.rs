@@ -4,7 +4,7 @@
 //! `Cut`, which knows where its text and where its tokens start. The root file comes first. What its `mod x;` name is read by threads that share a
 //! queue: whoever has walked a file queues what that names. `join` then puts all chunks in the order they would have if each file stood
 //! in the place of its `mod x;`, so numbers and messages depend neither on the schedule nor on what is in which file.
-use crate::{collect::{self, Chunk, Kid}, glob::*, lex::{self, k, kw, s, LexErr}, mac, par::{self, par}, util::{soon_used, will_fill, Phase}};
+use crate::{collect::{self, Chunk, Kid}, glob::*, lex::{self, k, kw, s, LexErr}, mac, par::{self, par}, util::{huge_pages, soon_used, will_fill, Phase, MUCH}};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{atomic::{AtomicU32, AtomicUsize, Ordering::*}, Mutex, OnceLock};
@@ -220,7 +220,9 @@ impl Work<'_> {
         let g = self.g;
         let r = guard(|| {
             let (file, p) = read(g, t, room);
-            self.bytes.fetch_add(file.e - file.s, Relaxed);
+            let n = file.e - file.s;
+            let old = self.bytes.fetch_add(n, Relaxed);
+            if old < MUCH && old + n >= MUCH { huge_pages(true); }
             if file.e - p > self.size { self.large.lock().unwrap().push((t.id, file, p)); return None; }
             Some(lex_whole(g, file, p, room).and_then(|c| { cuts.push(c); guard(|| { let l = collect::walk(g, c.base, c.base + c.n, collect::FILE); let k = self.kids(file, &l); (file, l, k) }) }))
         });
