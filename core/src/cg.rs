@@ -20,8 +20,8 @@ impl Code {
     /// That of an image: nobody adds to it.
     pub fn old(b: &'static [u8]) -> Self { Code { p: b.as_ptr() as *mut u8, n: b.len(), cap: 0, hi: 0 } }
     pub fn bytes(&self) -> usize { self.cap }
-    /// Erases what abandoned attempts left after the end.
-    pub fn clear_tail(&self) { if self.hi > self.n { unsafe { std::ptr::write_bytes(self.p.add(self.n), 0, self.hi - self.n) } } }
+    /// Gives what is behind the first `at` bytes, and erases it there, as well as what abandoned attempts left after the end.
+    pub fn cut_tail(&self, at: usize) -> Vec<u8> { unsafe { let t = std::slice::from_raw_parts(self.p.add(at), self.n - at).to_vec(); std::ptr::write_bytes(self.p.add(at), 0, self.hi.max(self.n) - at); t } }
     #[inline(always)]
     pub fn w(&mut self, x: u32) { unsafe { *(self.p.add(self.n) as *mut u32) = x; } self.n += 4; }
     #[inline(always)]

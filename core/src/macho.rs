@@ -107,11 +107,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
     const ID: &[u8] = b"mini\0";
     let hoff = 20 + 88 + ID.len();
     let total = sig + hoff + nslots * 32;
-    // Code that is already contiguous and in order (one worker) stays where it was generated: the image is
-    // built around it, in the room `Code` keeps in front of its buffer and after it.
-    let c0 = cgs[batches[0].worker as usize].code();
-    let inplace = hdr == HDR && batches[0].start == 0 && total <= c0.bytes() && batches.windows(2).all(|w| w[1].worker == w[0].worker && w[1].start == w[0].end);
-    let img = Img(if inplace { c0.clear_tail(); unsafe { c0.p.sub(HDR) } } else { let p = reserve(total); crate::util::all_used(threads, &[(p, total)]); p });
+    let site = Around::new(cgs, batches, total, hdr == HDR, threads);
+    let img = Img(site.img.0);
     let put = |off: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(off), b.len()) };
     // Header.
     let mut h = W(vec![]);
@@ -202,8 +199,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<(u32, u32)>, mut o: Order, th
         if i >= batches.len() { break; }
         let b = &batches[i];
         let c = &cgs[b.worker as usize];
-        let n = (b.end - b.start) as usize;
-        let o = unsafe { let o = { let r = &img; r.0 }.add(bases[i]); if !inplace { std::ptr::copy_nonoverlapping(c.code().p.add(b.start as usize), o, n); } o };
+        let o = site.copy(cgs, b, i, bases[i]);
         for r in &c.relocs()[b.r0 as usize..b.r1 as usize] {
             let w = (r.at - b.start) as usize;
             let pc = bases[i] + w;
