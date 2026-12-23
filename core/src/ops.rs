@@ -165,7 +165,7 @@ impl<'g> Fx<'g> {
     fn stay(&mut self, e: E) -> E {
         let e = if let Var(_) = e.v() { self.rv(e) } else { e };
         let f = |s: &mut Self, r: Ref, ty: Ty| if rk(r) == TMP { let l = s.newlocal(ty, 0); s.set(l, r); mk(LOC, l) } else { r };
-        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let a = f(self, a, t::USIZE); F(a, f(self, n, t::USIZE)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
+        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let w = if self.wide(e.ty()) { t::U64 } else { t::USIZE }; let a = f(self, a, w); F(a, f(self, n, w)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
     }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {

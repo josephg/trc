@@ -5854,11 +5854,18 @@ impl<'g> Fx<'g> {
         if byval { self.check_unsized(fun.body); } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) { self.check_values(fun.body); }
         if fun.konst && self.b.ndrops != 0 { self.const_drops(fun.body); }
     }
+    /// Has `t` nothing to drop but what is bounded by `Destruct`? Whether that is `[const]` is not looked at.
+    fn const_drop(&self, t: Ty) -> bool {
+        if !self.nd(t) { return true; }
+        let d = self.g.lang[La::DESTRUCT as usize];
+        if self.is_param(t) { return d != 0 && self.env.iter().any(|b| b.tr == d && self.sh(b.args) == t); }
+        mods(t) == 0 && t & LOCAL == 0 && !matches!(self.g.tys[t as usize], Tk::Proj(..) | Tk::Dyn(..) | Tk::Tuple(..)) && self.adt_of(t).is_none_or(|a| self.g.adts[a as usize].drop == 0) && self.g.drop_fields(t).iter().all(|x| self.const_drop(x.2))
+    }
     /// Rejects a `const fn` that drops a parameter. Other values may turn out to need none, which shows when it runs.
     #[cold]
     fn const_drops(&self, tk: u32) {
         if self.g.in_core(self.module) { return; }
-        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && self.nd(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
+        for i in &self.b.insts { if i.op == op::DROP && i.x & DF_OPEN == 0 && matches!(rk(i.a), LOC | ADDR) && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(i.a)) && !self.const_drop(self.norm(i.ty, true)) { fail(tk, format!("destructor of `{}` cannot be evaluated at compile-time", self.tn(i.ty))); } }
     }
     /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not be `Sized`.
     #[inline(never)]
