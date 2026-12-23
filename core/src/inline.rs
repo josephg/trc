@@ -185,11 +185,13 @@ impl Inl {
     /// thread is at, so waits only if there is none; otherwise both make it.
     fn callee1(&mut self, f: u32, t: Ty) -> usize {
         let g = self.g;
+        // Many are there already, made by who may.
+        let slot = g.done[self.quiet].slot(f, t);
+        let p = slot.load(Acquire); if p > RING { return p; }
         let Some(mut k) = (if f == FSPREAD { self.with(|_, fx| { fx.spread(g.tuple_of(t)); fx.b.keep(g) }) } else { self.first(f) }) else { return 2 };
         if k.insts.len() > 4 * self.limit(f) || k.stop != 0 || k.cabi || !k.hops.is_empty() { return 2; }
         let done = self.known(f); if k.late && !done { return 2; }
         if self.path.len() > 300 { return 0; }
-        let slot = self.g.done[self.quiet].slot(f, t);
         loop { match slot.load(Acquire) {
             0 => if slot.compare_exchange(0, 1, Acquire, Relaxed).is_ok() { break; },
             1 => if self.path.is_empty() { std::thread::yield_now(); } else { break; },
@@ -1465,13 +1467,27 @@ impl Inl {
         let o = &mut s.out;
         o.clear();
         (o.track, o.def, o.lib) = (b.track, b.def, b.lib & crate::pre::OPT | s.lib & (crate::pre::DEPENDS | crate::pre::ASKS | crate::pre::CHECKED));
-        o.sret = b.sret; o.ltres.clear(); o.unsorted = true; o.params.extend(b.params); o.info = 0; o.frame = 0;
+        o.ltres.clear(); o.unsorted = true; o.info = 0; o.frame = 0;
         o.ret = if b.ret == NONE { NONE } else { word(g, res(g, b.ltres, b.ret)) };
-        o.labels.resize(s.refs.len(), Lab { refs: 0, alias: 0 });
         std::mem::swap(&mut o.bigs, &mut s.bigs); std::mem::swap(&mut o.gcalls, &mut s.gcalls); std::mem::swap(&mut o.extra, &mut s.extra);
-        for l in &s.locals { o.locals.push(Local { ty: l.ty, start: u32::MAX, end: 0, weight: 0, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: l.depth, flags: if l.flags & MEM != 0 && !l.esc && l.flags & PAIR == 0 { l.flags | READ } else { l.flags } }); }
-        for &p in b.params { let x = &mut o.locals[(p & 0x3fff_ffff) as usize]; x.start = 0; if x.flags & MEM != 0 { x.end = u32::MAX; } }
-        if b.sret != NOREF { o.locals[ri(b.sret)].start = 0; }
+        // Only what is left in it gets a number: a body that is taken in brings all of its locals and labels along. That number is kept with `NUM` where the uses were counted.
+        const NUM: u32 = 1 << 31;
+        #[inline(never)]
+        fn number(o: &mut Body, locals: &mut [Loc], l: usize) -> usize {
+            // The two halves of a pair stay side by side.
+            let l0 = if l > 0 && locals[l - 1].flags & PAIR != 0 { l - 1 } else { l };
+            for k in l0..=l0 + (locals[l0].flags & PAIR != 0) as usize {
+                let y = &mut locals[k]; y.reads = NUM | o.locals.len() as u32;
+                o.locals.push(Local { ty: y.ty, start: u32::MAX, end: 0, weight: 0, call_s: 0, call_e: 0, last_mod: 0, loopid: 0, depth: y.depth, flags: if y.flags & MEM != 0 && !y.esc && y.flags & PAIR == 0 { y.flags | READ } else { y.flags } });
+            }
+            (locals[l].reads & !NUM) as usize
+        }
+        macro_rules! loc { ($l:expr) => { { let l = $l as usize; let r = s.locals[l].reads; if r & NUM != 0 { (r & !NUM) as usize } else { number(o, &mut s.locals, l) } } } }
+        macro_rules! lab { ($l:expr) => { { let l = $l as usize; if s.refs[l] & NUM == 0 { s.refs[l] = NUM | o.labels.len() as u32; o.labels.push(Lab { refs: 0, alias: 0 }); } s.refs[l] & !NUM } } }
+        lab!(0);
+        for &p in b.params { let n = loc!(p & 0x3fff_ffff); o.params.push(p & 0xc000_0000 | n as u32); let x = &mut o.locals[n]; x.start = 0; if x.flags & MEM != 0 { x.end = u32::MAX; } }
+        o.sret = b.sret; if b.sret != NOREF { let n = loc!(ri(b.sret)); o.sret = mk(rk(b.sret), n as u32); o.locals[n].start = 0; }
+        let sret = o.sret;
         let (mut block, mut call) = (0u32, 0u32);
         s.deep.clear(); s.deep.reserve(n); o.insts.reserve(n);
         let stack = &mut s.open;
@@ -1486,7 +1502,7 @@ impl Inl {
         }
         let mut extra = std::mem::take(&mut o.extra);
         let (mut does, mut ac) = (0, 0);
-        let out = |r: Ref| if rk(r) == ADDR { 0 } else if r == b.sret { PUTS } else { WRITES };
+        let out = |r: Ref| if rk(r) == ADDR { 0 } else if r == sret { PUTS } else { WRITES };
         for k in 0..n {
             let mut i = s.ins[k];
             let p = o.insts.len() as u32;
@@ -1513,10 +1529,11 @@ impl Inl {
                     }
                     if o.insts[t].x & CROSS != 0 { let h = o.insts[t].x & HINT; let l = if h != HINT { h as usize } else { o.bigcross.iter().find(|c| c.0 == t as u32).unwrap().1 as usize }; mention(o, stack, l, p); }
                 }
-                LOC => mention(o, stack, ri(*r), p),
-                ADDR => { let x = &mut o.locals[ri(*r)]; x.flags |= MEM; x.end = u32::MAX; x.weight = 1; x.start = x.start.min(p); }
+                LOC => { let l = loc!(ri(*r)); *r = mk(LOC, l as u32); mention(o, stack, l, p) }
+                ADDR => { let l = loc!(ri(*r)); *r = mk(ADDR, l as u32); let x = &mut o.locals[l]; x.flags |= MEM; x.end = u32::MAX; x.weight = 1; x.start = x.start.min(p); }
                 _ => {}
             });
+            match i.op { op::SET => i.a = loc!(i.a) as u32, op::LABEL | op::JMP => i.a = lab!(i.a), op::BRT | op::BRF => i.b = lab!(i.b), _ => {} }
             // Hints are for values with one use.
             if i.op == op::SET && rk(i.b) == TMP && ri(i.b) == last && o.insts[last].uses == 1 && i.a < (HINT - HLOC) as u32 && o.insts[last].x == 0 && o.insts[last].op != op::RET2 { o.insts[last].x = HLOC + i.a as u16; }
             if matches!(i.op, op::BRT | op::BRF) && rk(i.a) == TMP && ri(i.a) == last && o.insts[last].uses == 1 && o.insts[last].x == 0 && ((op::EQ..=op::GE).contains(&o.insts[last].op) || o.insts[last].op == op::ISVAR) { o.insts[last].x = FUSED; }
@@ -1549,7 +1566,7 @@ impl Inl {
         for l in &mut o.locals { if l.start == u32::MAX { l.start = 0; } if l.flags & MEM != 0 && l.end != 0 && l.ty != NONE { frame += g.layout(l.ty).size; } }
         o.frame = frame;
         // What it adds where it is taken in: the jumps to its end and what puts the result together mostly go there.
-        o.cost = o.insts.iter().filter(|i| match i.op { op::NOP | op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => false, op::STORE => i.a != b.sret || b.sret == NOREF, _ => true }).count() as u32;
+        o.cost = o.insts.iter().filter(|i| match i.op { op::NOP | op::LABEL | op::RET | op::RETG | op::JMP | op::SETVAR => false, op::STORE => i.a != sret || sret == NOREF, _ => true }).count() as u32;
     }
 }
 impl State {
