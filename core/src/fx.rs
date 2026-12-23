@@ -4409,7 +4409,7 @@ impl<'g> Fx<'g> {
             guess = i + 1;
             cnt += 1;
             self.d.ext = ext;
-            if self.peek(1) == k::COLON { self.p += 2; self.finit(ty, ds, fields + i); } else { self.see_field(&self.g.fields[(fields + i) as usize], self.p); let P::Var(x) = self.path() else { self.err("cannot find value for field shorthand") }; let x = if self.fast == 0 { self.slow_var(x) } else { let x = self.vars[x as usize]; x }; let gv = self.app_args(ty); let fty = self.g.fields[(fields + i) as usize].ty; let fty = self.inst(fty, gv); let e = self.coerce(x, fty); let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i); self.put(Dst { p, off }, e); if self.dr { self.part(fty, p, off); } }
+            if self.peek(1) == k::COLON { self.p += 2; self.finit(ty, ds, fields + i); } else { self.see_field(&self.g.fields[(fields + i) as usize], self.p); let at = self.p; let P::Var(x) = self.path() else { self.p = at; self.finit(ty, ds, fields + i); if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `}`"); } continue }; let x = if self.fast == 0 { self.slow_var(x) } else { let x = self.vars[x as usize]; x }; let gv = self.app_args(ty); let fty = self.g.fields[(fields + i) as usize].ty; let fty = self.inst(fty, gv); let e = self.coerce(x, fty); let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i); self.put(Dst { p, off }, e); if self.dr { self.part(fty, p, off); } }
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `}`"); }
         }
         if self.p != end { self.err("expected `}`"); }
@@ -4512,6 +4512,9 @@ impl<'g> Fx<'g> {
     fn made_anew(&self, mut p: u32, mut end: u32) -> bool {
         loop { let t = self.g.tok(p); match t & 63 { k::NTO => p += 1, k::LP if p + (t >> 6) + 1 == end => { p += 1; end -= 1; } _ => return self.kpath == (p, end) || t == kw(s::CONST) } }
     }
+    /// Is it a constant with an `as`? In `[K as Box<dyn T>; 0]` it is not even made (`check_constness` of rustc).
+    #[cold]
+    fn cast_const(&self, p: u32, end: u32) -> bool { let ((a, mut b), mut p) = (self.kpath, p); while self.g.tok(p) & 63 == k::LP { p += 1; b += 1; } a == p && b < end && self.g.tok(b) == kw(s::AS) && self.g.skip_ty(b + 1) == end }
     fn array(&mut self, want: Ty, dst: Dst) -> E { self.array_(want, dst, 0) }
     /// `free`: that many elements are not told what they will become.
     fn array_(&mut self, want: Ty, dst: Dst, free: u32) -> E {
@@ -4556,6 +4559,7 @@ impl<'g> Fx<'g> {
             } else { self.coerce(e, el) };
             if n == 0 && self.eat(k::SEMI) {
                 let anew = self.made_anew(e0, self.p - 1);
+                let shut = self.p - 1;
                 let e = self.rv(e);
                 let holes = std::mem::replace(&mut self.holes, true);
                 let cnt = self.const_usize();
@@ -4564,7 +4568,7 @@ impl<'g> Fx<'g> {
                 if !anew && cnt > 1 && self.sh(el) >= t::NPRIM { if Self::ln_open(cnt) || self.norm(el, false) & LOCAL != 0 { self.reps.push((cnt, el, e0)); } else { self.oblige(COPY, el, e0); } }
                 let val = match e.v() { S(r) => r, Done => self.addr(d.p, d.off), M(p, o) => self.addr(p, o), F(..) => { let t = self.memlocal(el); self.put(t, e); t.p } _ => self.imm(0) };
                 if e.v() != Unit && !self.uninit(t0) { self.u(d.p); self.u(val); let x = self.b.extra.len() as u32; self.b.extra.extend([d.p, d.off, val, cnt]); let byref = !matches!(e.v(), S(_)) as u16; self.raw(op::FILL, byref, el, x, 0); }
-                if self.dr && cnt == 0 && !anew { self.drop_unused(e.typed(el)); }
+                if self.dr && cnt == 0 && !anew && !self.cast_const(e0, shut) { self.drop_unused(e.typed(el)); }
                 n = cnt;
                 break;
             }
