@@ -275,7 +275,7 @@ impl Cg<X64> {
                     Step::High(v, p) => { let a = at[p.0 as usize]; self.rm(0, 0x160f, v, a.0, a.1 + p.1 as i32); }
                     Step::Op(p, op, r, m) => self.vv0(p, op, r, m),
                     Step::Num(p, op, r, m, n) => { self.vv0(p, op, r, m); self.e(n as u64, 1); }
-                    Step::Mask(v, l) => { let o = g.obj(Obj { unset: vec![], bytes: l, relocs: vec![], align: 16, cst: true, own: NONE, var: false }); self.objaddr(CX, o); self.vmem(false, 16, 5, CX, 0); self.vv0(0x66, 0x3800, v, 5); }
+                    Step::Mask(v, l) => { let o = g.obj(Obj { unset: vec![], bytes: l, relocs: vec![], align: 16, cst: true, own: NONE, var: false, val: false }); self.objaddr(CX, o); self.vmem(false, 16, 5, CX, 0); self.vv0(0x66, 0x3800, v, 5); }
                 }
             }
             if k > 1 { self.vv0(0, 0x28, 8 + j as u32, 0); }

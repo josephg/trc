@@ -113,7 +113,7 @@ impl Cg<Arm64> {
             let t = match name { "simd_splat" => types(g, ret)?, "simd_cast" | "simd_as" => types(g, ret)? + &types(g, ps[0])?, "simd_select" => { if g.layout(ps[0]).size != g.layout(ret).size { return None; } types(g, ret)? } _ => types(g, ps[0])? };
             row(name, &t)
         };
-        let row = *self.rows.entry((f, ps.first().copied().unwrap_or(0), ret)).or_insert_with(find);
+        let row = *self.insts.entry((f, ps.first().copied().unwrap_or(0), ret)).or_insert_with(find);
         let Some((kinds, words)) = row else { return false };
         let (kinds, to) = kinds.split_once('>').unwrap();
         // First the numbers that are a part of the instruction.
@@ -191,7 +191,7 @@ impl Cg<Arm64> {
         let (saves, code) = r.split_at(w[2] as usize);
         if o + (w[3..].len() as i32) * 16 > 32000 { fail(g.fns[b.insts[i].a as usize].sig, "unsupported: `asm!` in a fn with that many variables"); }
         // Register, class, place.
-        let mut go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); if w >> 8 & 15 == 0 { s.mem(store, 3, r, n, at); } else { s.vmem(store, 16, r, n, at); } };
+        let go = |s: &mut Self, store: bool, w: u32| { let (r, at) = (w & 255, o + (w >> 16) as i32); if w >> 8 & 15 == 0 { s.mem(store, 3, r, n, at); } else { s.vmem(store, 16, r, n, at); } };
         for w in saves { go(self, true, *w); }
         for w in ins { go(self, false, *w); }
         for w in code { self.code.w(*w); }
@@ -273,7 +273,7 @@ impl Cg<Arm64> {
                     let mut mask = vec![255u8; 16];
                     for (i, f) in l.iter().enumerate() { if let Some(j) = p.iter().position(|p| *p == (f.0, f.1 / 16)) { mask[i] = (j as u32 * 16 + f.1 % 16) as u8; } }
                     for (v, p) in p.iter().enumerate() { let a = at[p.0 as usize]; self.vmem(false, (sx - p.1 * 16).min(16), v as u32, a.0, a.1 + (p.1 * 16) as i32); }
-                    let o = g.obj(Obj { unset: vec![], bytes: mask, relocs: vec![], align: 16, cst: true, own: NONE, var: false });
+                    let o = g.obj(Obj { unset: vec![], bytes: mask, relocs: vec![], align: 16, cst: true, own: NONE, var: false, val: false });
                     self.objaddr(Self::SRET, o);
                     self.vmem(false, 16, 4, Self::SRET, 0);
                     self.code.w(0x4e04_0005 | (p.len() as u32 - 1) << 13 | ((r != 0) as u32) << 12);

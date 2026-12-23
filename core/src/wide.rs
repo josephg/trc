@@ -77,7 +77,7 @@ impl Fx<'_> {
     }
     /// The same, where the operand may change before it is used.
     pub(super) fn wread(&mut self, e: E) -> E { let e = self.rv(e); let (a, b) = self.halves(e); E::new(e.ty(), F(a, b)) }
-    fn wmem(&mut self, e: E) -> E { match e.v() { F(a, b) => self.wjoin(e.ty(), a, b), _ => e } }
+    pub(super) fn wmem(&mut self, e: E) -> E { match e.v() { F(a, b) => self.wjoin(e.ty(), a, b), _ => e } }
     fn flag(&mut self, c: Ref) -> Ref { match self.b.cval(c) { Some(_) => c, _ => self.e1(op::CAST, W, c, t::BOOL) } }
     /// Panics if `c`.
     fn never_if(&mut self, c: Ref, kind: u32) {
@@ -113,7 +113,7 @@ impl Fx<'_> {
         }
     }
     /// Without checks for overflow. The body of a constant always has them.
-    fn nochk(&self) -> bool { self.g.opt.has(crate::opt::WRAP) && !self.cmode }
+    fn nochk(&self) -> bool { self.b.lib & crate::pre::NOCHK != 0 || self.g.opt.has(crate::opt::WRAP) && !self.cmode }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
         let o = if self.nochk() { crate::cg::wraps(o) } else { o };
@@ -157,6 +157,7 @@ impl Fx<'_> {
     /// A comparison: a `bool`.
     pub(super) fn wcmp(&mut self, o: u8, l: E, r: E) -> Ref {
         let sg = self.sh(l.ty()) == t::I128;
+        let [l, r] = [l, r].map(|e| if matches!(e.v(), M(..) | L(..) | F(..)) { e } else { self.rv(e) });
         let (a, b) = (self.halves(l), self.halves(r));
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) { return self.imm(fold128(o, x, y, sg).unwrap() as i64); }
         match o {

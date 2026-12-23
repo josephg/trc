@@ -389,7 +389,8 @@ pub fn load(g: &G, first: impl FnOnce() -> Result<(), CompileError> + Send, at: 
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work { g, queue: Default::default(), left: 0.into(), large: Default::default(), size: if more || *threads > 1 { small().unwrap_or(PIECE) } else { usize::MAX }, ids: 0.into(), bytes: len.into(), got: Default::default(), cuts: Default::default() };
         w.kids(root, &chunks);
-        *g.files.large.get_mut() = g.files.text.load(Relaxed) + *threads * BIG;
+        // An image that all programs read: as few pieces as can be, since each is a mapping of its own.
+        *g.files.large.get_mut() = if g.old.making { 0 } else { g.files.text.load(Relaxed) + *threads * BIG };
         // A small crate is read before the others have woken up.
         loop {
             w.run(|q| g.syms.crowded() || q.len() > 1 && (if more { w.bytes.load(Relaxed) > 32 << 10 } else { *threads > 1 }));

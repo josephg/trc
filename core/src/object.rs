@@ -349,7 +349,9 @@ impl G {
     pub fn last_field(&self, t: Ty) -> (u32, Ty) { let l = self.all_fields(t); let x = l.last().unwrap(); (x.1, x.2) }
     /// The type that object `o` is a vtable of, unless `o` is from a library.
     #[cold]
-    pub fn vtable_of(&self, o: u32) -> Option<Ty> { self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| x.0.0) }
+    pub fn vtable_of(&self, o: u32) -> Option<Ty> { self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| x.0.0).or_else(|| self.old_vtable(o)) }
+    #[cold]
+    fn old_vtable(&self, o: u32) -> Option<Ty> { if o < self.base.objs { self.keys_of(crate::pre::VTABLE).find(|x| x[4] == o).map(|x| x[1]) } else { None } }
     /// Is object `o` a vtable for `dyn` type `d`? What libraries have is believed.
     #[cold]
     pub fn is_vtable(&self, o: u32, d: Ty) -> bool {
@@ -378,12 +380,13 @@ impl G {
         let own = |b: &Bound| { let l = self.trargs(b.tr, &b.args); self.on_self(t, &l[1..]) };
         let key = (t, b.map_or(NONE, |b| b.tr), b.map_or(NONE, |b| own(&b)));
         if let Some(o) = self.vtabs.lock().unwrap().get(&key) { return *o; }
+        if let Some(o) = self.made([crate::pre::VTABLE, key.0, key.1, key.2]) { return o; }
         let y = self.layout(t);
         let pw = self.pw as usize;
         let l = b.map_or(vec![], |b| self.slots(b));
         let mut bytes = vec![0; (3 + l.len()) * pw];
         bytes[pw..2 * pw].copy_from_slice(&(y.size as u64).to_le_bytes()[..pw]);
-        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align as u64).to_le_bytes()[..pw]);
+        bytes[2 * pw..3 * pw].copy_from_slice(&(y.align() as u64).to_le_bytes()[..pw]);
         let mut relocs = vec![];
         if self.needs_drop(t) { relocs.push((0, self.fn_obj(if self.is_box(t) { self.box_drop(t, depth + 1) } else { RINST | if self.coro(t).is_some() { self.instance(FCORO, self.intern_tuple(&[t]), depth + 1) } else { self.instance(FDROP, t, depth + 1) } }), 0)); }
         for (i, s) in l.iter().enumerate() {
@@ -394,7 +397,7 @@ impl G {
             };
             relocs.push((((3 + i) * pw) as u32, o, 0));
         }
-        let o = self.obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.new_obj(Obj { unset: vec![], bytes, relocs, align: self.pw, cst: false, own: NONE, var: false, val: false });
         *self.vtabs.lock().unwrap().entry(key).or_insert(o)
     }
     /// The name of `dyn` type `t`.
@@ -851,6 +854,7 @@ impl Fx<'_> {
         self.pass_args(&l[1..], &pls[1..]);
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1)); self.b.gargs.push(u);
         let d = self.rdst;
+        if once && !eaten { self.owe_callee(t, me); }
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
         if lends { self.keep(held, u, d, ret); }
         if eaten { self.drop_eaten(t, u, me); } else if once { self.drop_callee(t, me); }
@@ -877,6 +881,11 @@ impl Fx<'_> {
         self.late.clear(); self.fast = crate::load::X0;
         (self.inbody, self.uns, self.gener, self.openp, self.p) = (true, true, false, 0, 0);
         let Some((_, _, ret)) = g.callable(t) else { fail(0, format!("`{}` cannot be called", g.tyname(t))) };
+        // What `const_eval_select` calls tells of the caller of that.
+        let f = &g.fns[g.tracked(t) as usize];
+        self.b.track = g.loud && f.track;
+        // Not where the body was that this thread read before.
+        if self.b.track { self.st = g.fn_start(f.sig); }
         let me = if once { t } else { g.ptr_to(t, if x[2] == FKIND[1] { MUTREF } else { REF }) };
         (self.ret, self.b.ret, self.b.cabi) = (ret, ret, false);
         self.unsz = once && g.no_size(t);
@@ -893,7 +902,9 @@ impl Fx<'_> {
         // By value: see `Cg::call_val`.
         self.b.gcalls.push((f, self.b.gargs.len() as u32, 1 + once as u32)); self.b.gargs.push(t); if once { self.b.gargs.push(t::UNIT); }
         let d = self.rdst;
+        if once { if let L(p, _) | M(p, _) = at.v() { self.owe_callee(t, p); } }
         let e = self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, d, 1);
+        if self.b.track { let i = self.last_call; self.tell_at(i, pn::CALL); }
         if once { if let L(p, _) | M(p, _) = at.v() { self.drop_callee(t, p); } }
         if !self.dead { self.ret_(e); }
         self.pls = pls;
@@ -957,9 +968,9 @@ impl Fx<'_> {
         self.by_kind(ty, |s| if s.dynamic(ty) { s.load(t::USIZE, m, 2 * pw) } else { let e = s.meta_call(FALIGN, ty, &[m], t::USIZE); s.s(e) }, |s| s.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0))
     }
     /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is known of it.
-    /// `pack`: what the struct is packed to.
-    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 1 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
-    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, pack as i64, op::LE) } }
+    /// `pack`: log2 of what the struct is packed to.
+    pub(super) fn end_at(&mut self, ty: Ty, pack: u8, p: Ref, m: Ref) -> Ref { if pack == 0 || self.ends_dyn(ty) == Some(false) { return p; } let al = self.align_with(ty, m); let al = self.at_most(al, pack); self.round(p, al) }
+    fn at_most(&mut self, al: Ref, pack: u8) -> Ref { if pack == u8::MAX { al } else { self.choose(al, 1 << pack, op::LE) } }
     /// `a`, if it is so to `b`, or `b`.
     fn choose(&mut self, a: Ref, b: i64, how: u8) -> Ref {
         let b = self.imm(b);
@@ -1006,7 +1017,7 @@ impl Fx<'_> {
         let (i, n) = self.g.last_field(t);
         let (al, sz) = self.dyn_layout(n, va, m, size);
         let end = self.at_most(al, g.packed_to(t));
-        let al = self.choose(end, g.layout(t).align as i64, op::GE);
+        let al = self.choose(end, g.layout(t).align() as i64, op::GE);
         if !size { return (al, NOREF); }
         let o = self.imm(g.field_off(t, i) as i64);
         let x = self.round(o, end);
@@ -1016,6 +1027,8 @@ impl Fx<'_> {
     fn drop_body(&mut self, t: Ty, p: Ref, m: Ref) {
         let g = self.g;
         let whole = |s: &mut Self, t: Ty, p: Ref| if s.nd(t) { s.b.ncalls += 1; s.b.ndrops += 1; s.u(p); let r = s.raw(op::DROP, 0, t, p, NONE); s.last_call = r; s.last_side = s.pos(); };
+        // A slice of a type that needs none may be longer than one can count to.
+        if !g.is_dyn(t) && !g.needs_drop(t) { return; }
         if !g.no_size(t) { return whole(self, t, p); }
         if g.is_dyn(t) {
             let (f, end) = (self.load(t::USIZE, m, 0), self.label());
@@ -1039,7 +1052,10 @@ impl Fx<'_> {
             let top = self.enter_loop(NONE, t::UNIT, ND, true);
             self.u(p); self.u(mk(LOC, i));
             let q = self.raw(op::ELEM, 0, e, p, mk(LOC, i));
+            // One that panics does not keep the others.
+            if self.unw && self.nd(e) { let n = self.e2(op::WSUB, t::USIZE, m, mk(LOC, i)); self.d.more = vec![Node { ty: e, p: n, off: 0, x: N_TO, b: NONE, up: 0 }, Node { ty: e, p: q, off: 0, x: N_REST, b: NONE, up: 0 }]; }
             whole(self, e, q);
+            self.d.more.clear();
             let one = self.imm(1);
             let v = self.e2(op::WADD, t::USIZE, mk(LOC, i), one);
             self.set(i, v);
@@ -1060,7 +1076,10 @@ impl Fx<'_> {
                 self.b.gcalls.push((f, self.b.gargs.len() as u32, l.len() as u32)); self.b.gargs.extend_from_slice(l);
                 GENF | (self.b.gcalls.len() as u32 - 1)
             };
+            // Then the fields are due all the same, but for the last one, whose size is not known here.
+            if self.unw { let i = g.last_field(t).0; for x in g.drop_fields(t).iter().rev().filter(|x| x.1 != i) { let o = self.imm(g.field_off(t, x.1) as i64); let q = self.e2(op::WADD, t::USIZE, p, o); self.owe(x.2, q); } }
             self.emit_call(to, t::UNIT, base, ND, 0);
+            self.forget(0);
         }
         if g.adt(t).is_some_and(|_| matches!(g.tys[t as usize], Tk::App(a, ..) if a == g.lang[La::MANUALLY as usize])) { return; }
         let last = self.g.last_field(t);

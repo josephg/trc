@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2541 "${bad[@]}"; need tests 994 "${here[@]}"; need wasm 978 "${wasm[@]}"; need cuts 668 "${cuts[@]}"
+need rejects 2544 "${bad[@]}"; need tests 1017 "${here[@]}"; need wasm 1001 "${wasm[@]}"; need cuts 676 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -44,14 +44,16 @@ BUILT=1 tests/asserts.sh "${here[@]}" "${bad[@]}" tests/spec_{cfg,privacy}/*.rs 
 for t in tests/spec_{closures,drop,macros,traits}_err; do bash $t/check.sh $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 for t in tests/spec_{files,privacy,cfg}{,_err}; do bash $t/check.sh -j $JOBS $D > $T/s || { head -20 $T/s; touch $T/bad; }; tail -1 $T/s; done
 tools/routines.sh $D --check || touch $T/bad
+# The same bytes with the code of the library that is in its image and without.
+for f in "--target $host" "--target $host --test" "--target $host --no-panic-messages" "--target $host -C overflow-checks=off" "--target wasm32-wasip1" "--target aarch64-apple-darwin -C panic=unwind"; do echo "precompiled, $f: $(tools/precompiled.py -j $JOBS $D "${all[@]}" -- $f > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s)"; done
 # Programs of several crates; every test once more as a library with a program on top; damaged libraries.
 for t in $host wasm32-wasip1; do
   python3 tests/crates.py tests/crates -j $JOBS --target $t $D > $T/s && python3 tests/crates.py tests/crates_err -j $JOBS --target $t $D >> $T/s && if [ $t = $host ]; then python3 tools/split.py $D -j $JOBS "${here[@]}" tests/spec_{cfg,privacy}/*.rs tests/spec_files/*/; else python3 tools/split.py $D --target $t -j $JOBS "${wasm[@]}"; fi >> $T/s || touch $T/bad; tail -5 $T/s | cut -c1-400; done
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-wasip1 x86_64-unknown-freebsd; do python3 tests/crates.py tests/crates -j $JOBS --target $t --hash $D | grep '^hash' | tee -a $T/h || touch $T/bad; done
 grep '"<core>"' core/src/main.rs | grep -o 'lib/[a-z]*\.rs' | sed 's,^,core/src/,' | xargs cat > $T/core.rs; for t in $($D --print target-list); do $D --target $t --edition 2024 --crate-type lib --crate-name core $T/core.rs -o $T/core.img || touch $T/bad; done # all of it, not only what a program uses
 python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -j $JOBS > $T/s || { head -12 $T/s; touch $T/bad; }; tail -1 $T/s # macros that are programs of their own
-[ $host != aarch64-apple-darwin ] || tests/unwind.sh $D || touch $T/bad
-tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
+tests/unwind.sh $D || touch $T/bad
+tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null
 # Without messages, which name the files.
 n=$( (perl -e 'alarm 10; exec @ARGV' $D --no-panic-messages target/bench/r100.rs -o $T/whole -j 1; shasum < $T/whole; for j in 1 2 8; do for k in 999999999 5000; do rm -f $T/cut; CHUNK=$k perl -e 'alarm 10; exec @ARGV' $D --no-panic-messages $T/tree/main.rs -o $T/cut -j $j; shasum < $T/cut; done; done) | sort -u | wc -l)

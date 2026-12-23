@@ -204,6 +204,12 @@ impl Fx<'_> {
         if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == 2 && self.g.syms.find("bindings_with_variant_name").is_none() { let m = format!("pattern binding `{0}` is named the same as one of the variants of the type `{1}`: use `{1}::{0}`", self.g.name(n), self.tn(t)); self.err(m); }
     }
     /// `ref`, `mut` or `@` make the name at `q` a new variable, which must not hide a constant or constructor.
+    /// Is there nothing to look at when the plain name `n` binds? Most are no constant anywhere. The code of the library is the same in every program: for it only this place counts.
+    #[inline(always)]
+    pub(super) fn binds(&mut self, n: u32) -> bool { self.g.patsym.raw_get(n) & 1 == 0 || self.no_const(n) }
+    #[cold]
+    #[inline(never)]
+    fn no_const(&mut self, n: u32) -> bool { self.g.in_core(self.module) && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) }
     fn no_shadow(&mut self, q: u32, n: u32) { if self.g.patsym.raw_get(n) & 1 != 0 && matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT) { fail(q, "match bindings cannot shadow constants, statics, unit structs or variants"); } }
     /// `&pat` or `&mut pat` for a value of unknown type.
     #[cold]
@@ -310,7 +316,7 @@ impl Fx<'_> {
                         if uni && !self.uns && (short || !(self.p + 2..end).all(|q| matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE))) { self.risky(UREAD, self.p); }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
-                        if short && (q != self.p || self.g.patsym.raw_get(nt >> 6) & 1 == 0) { if q != self.p { self.no_shadow(self.p, nt >> 6); } let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { if !short { self.p += 2; } self.part_of(i); self.pattern(fe, mode, fl); } // `K { a }` where `a` may be a constant
+                        if short && (q != self.p || self.binds(nt >> 6)) { if q != self.p { self.no_shadow(self.p, nt >> 6); } let m = if self.g.tok(q) == kw(s::REF) { if self.g.tok(q + 1) == kw(s::MUT) { MUTREF } else { REF } } else if q != self.p { 0 } else { mode }; let n = self.bsym(self.p, nt >> 6); self.p += 1; self.bindname(n, fe, m); } else { if !short { self.p += 2; } self.part_of(i); self.pattern(fe, mode, fl); } // `K { a }` where `a` may be a constant
                     }
                     cnt += 1;
                     if !self.eat(k::COMMA) && self.p != end { self.err("expected `,`"); }
@@ -396,7 +402,7 @@ impl Fx<'_> {
     }
     /// Tokens of a `..` at `q` that is no range: 1, 3 if a macro put it there, or 0.
     #[inline]
-    fn rest_at(&self, q: u32) -> u32 {
+    pub(super) fn rest_at(&self, q: u32) -> u32 {
         match self.g.tok(q) & 63 {
             k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
             k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => 3,
@@ -594,7 +600,7 @@ impl Fx<'_> {
         if crate::par::here() < self.low { fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply"); }
         let g = self.g;
         if ty <= t::NEVER { return; }
-        let obj = |o: u32| unsafe { &*g.objs[o as usize] };
+        let obj = |o: u32| g.ob(o as usize);
         let num = |c: Cv, k: u8| match c { Cv::Num(v) => v as i64, Cv::At(o, off) => { let mut x = [0; 8]; let n = 1 << (k & 3); x[..n].copy_from_slice(&obj(o).bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), k) } };
         if mods(ty) != 0 {
             let (kd, to) = g.deref(ty);
@@ -647,10 +653,10 @@ impl Fx<'_> {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
                 // A `==` by hand may do anything.
-                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
+                if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) && (ai == 0 || ai != g.lang[La::PATTERN as usize]) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
-                    let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if unsafe { &*g.objs[q as usize] }.relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();
+                    let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if g.ob(q as usize).relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();
                     self.pnote(pn::VAR, ty, x as i128, 0);
                     pl = self.is_a(e, ty, x, fl);
                     (f0, n) = (g.variants[x as usize].fields, g.variants[x as usize].nfields);
@@ -663,7 +669,7 @@ impl Fx<'_> {
     }
     fn wide_cv(&self, c: Cv) -> Cv {
         let Cv::At(o, off) = c else { return c };
-        let o = unsafe { &*self.g.objs[o as usize] };
+        let o = self.g.ob(o as usize);
         let mut x = [0; 16]; x.copy_from_slice(&o.bytes[off as usize..off as usize + 16]);
         Cv::Num(i128::from_le_bytes(x))
     }
@@ -671,7 +677,7 @@ impl Fx<'_> {
     fn cpat_ref(&mut self, e: E, ty: Ty, c: Cv, r: (u32, u32), fl: u32, tk: u32) {
         let g = self.g;
         let (Cv::At(o, off), to) = (c, g.deref(ty).1) else { unreachable!() };
-        let obj = |o: u32| unsafe { &*g.objs[o as usize] };
+        let obj = |o: u32| g.ob(o as usize);
         if !g.is_fat(ty) { let e = self.deref(e); return self.cpat(e.typed(to), to, Cv::At(r.0, r.1), fl, tk); }
         let n = { let mut x = [0; 8]; let k = g.pw as usize; x[..k].copy_from_slice(&obj(o).bytes[off as usize + k..off as usize + 2 * k]); u64::from_le_bytes(x) as u32 };
         if to == t::STR { return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl); }

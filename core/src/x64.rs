@@ -319,7 +319,7 @@ impl Cg<X64> {
     }
 }
 impl Emit for Cg<X64> {
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, fnpos, o, threads) }
     const TEMPS: u64 = 0b111 << 8;
     const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0;
@@ -342,6 +342,7 @@ impl Emit for Cg<X64> {
     }
     #[inline]
     fn mov(&mut self, d: u32, s: u32) { if d != s { if (d | s) > 31 { return self.vmov(d, s); } self.rr(W, 0x89, s, d); } }
+    fn or(&mut self, d: u32, s: u32) { self.rr(W, 0x09, s, d); }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
@@ -395,8 +396,9 @@ impl Emit for Cg<X64> {
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
-    fn word(&self) -> u32 { NONE }
-    fn glue_word(_: u32) -> u32 { NONE }
+    // Bits 0 to 5: rbx, rbp, r12 to r15 are saved, in this order from the return address down; 6: rbp points to the last of them; then the room below in units of 8 bytes. The code around does not matter: a panic only starts at calls.
+    fn word(&self) -> u32 { let s = self.saved as u32; s >> 3 & 1 | s >> 4 & 2 | s >> 10 & 0x3c | (self.over() as u32) << 6 | self.adj().min((1 << 27) - 8) / 8 << 7 }
+    fn glue_word(n: u32, room: u32) -> u32 { if n == 2 { 3 | (room / 8 + 1) << 7 } else { 7 | room / 8 << 7 } }
     fn up(&self) -> Option<u32> { Some(if self.over() { 0 } else { self.adj() + self.saved.count_ones() * 8 }) }
     fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at: at + 1, target: RPANIC }); self.e(0xe8, 5); at }
     fn patch(&mut self, at: usize, to: u32) { unsafe { (self.code.p.add(at) as *mut i32).write_unaligned(to as i32 - at as i32 - 4); } }
@@ -453,7 +455,7 @@ impl Emit for Cg<X64> {
         }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
@@ -579,7 +581,7 @@ impl Emit for Cg<X64> {
                 if small { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
-            op::DIV | op::REM => self.div(b, i, k, g.opt.has(crate::opt::DIV)),
+            op::DIV | op::REM => self.div(b, i, k, b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::DIV)),
             op::SHL | op::SHR => {
                 let bits = 8u32 << (k & 3);
                 let o = if ins.op == op::SHL { 4 } else if sg { 7 } else { 5 };
@@ -638,7 +640,7 @@ impl Emit for Cg<X64> {
     fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
     fn call_to(&mut self, g: &G, target: u32) {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
-        if f.is_some_and(|f| f.import & crate::attr::OWN == 0) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot
+        if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
         self.relocs.push(Reloc { at: self.code.n as u32, target }); self.e(0, 4);
         // C leaves the upper bits of small results open.
         if let Some(f) = f { let k = if f.ret == t::NEVER { 0 } else { g.layout(g.inner(f.ret)).kind }; if k != 0 && k & 3 < 2 { self.ext(A, A, k); } }

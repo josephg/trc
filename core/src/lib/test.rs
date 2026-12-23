@@ -11,14 +11,16 @@ mod testing {
         }
         pub const ALONE: bool = true;
         /// In the child: `None`. In its parent: how it ended (its code, or the signal below 0) and what it wrote. With `through` only to the second output, and that is passed on at once.
-        pub fn child(through: Option<(&str, bool)>) -> Option<(i32, Vec<u8>)> {
+        /// Last what `tell` says of the panic that ended it, if it has to have `expected` in its message.
+        pub fn child(through: Option<(&str, bool)>, expected: &'static str) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+            let (mut q, mut told) = ([0; 2], Vec::new());
             let (mut p, mut out, mut b) = ([0; 2], Vec::new(), [0; 4096]);
             unsafe {
-                if pipe(&raw mut p as *mut i32) != 0 { panic!("cannot make a pipe"); }
+                if pipe(&raw mut p as *mut i32) != 0 || pipe(&raw mut q as *mut i32) != 0 { panic!("cannot make a pipe"); }
                 let id = fork();
                 if id < 0 { panic!("cannot start a process"); }
-                if id == 0 { if through.is_none() { dup2(p[1], 1); crate::stdio::at_once(); } dup2(p[1], 2); close(p[0]); close(p[1]); return None; }
-                close(p[1]);
+                if id == 0 { if through.is_none() { dup2(p[1], 1); crate::stdio::at_once(); } dup2(p[1], 2); close(p[0]); close(p[1]); close(q[0]); WANT = (q[1], expected); #[cfg(panic = "unwind")] if !expected.is_empty() { crate::unwind_::imp::LAST = Some(tell); } return None; }
+                close(p[1]); close(q[1]);
                 loop {
                     let n = read(p[0], &raw mut b as *mut u8, 4096);
                     if n <= 0 { break; }
@@ -26,10 +28,22 @@ mod testing {
                     out.extend_from_slice(&b[..n as usize]);
                 }
                 close(p[0]);
+                loop { let n = read(q[0], &raw mut b as *mut u8, 4096); if n <= 0 { break; } told.extend_from_slice(&b[..n as usize]); }
+                close(q[0]);
                 let mut s = 0;
                 while waitpid(id, &mut s, 0) != id {}
-                Some((if s & 127 == 0 { s >> 8 & 255 } else { -(s & 127) }, out))
+                Some((if s & 127 == 0 { s >> 8 & 255 } else { -(s & 127) }, out, told))
             }
+        }
+        /// Where to `tell` it, and what is expected.
+        static mut WANT: (i32, &str) = (0, "");
+        /// `y`: it is there; `s` and the message; `n` and the type of something else. Not so long that a pipe cannot hold it.
+        #[cfg(panic = "unwind")]
+        fn tell(p: &(dyn crate::any::Any + Send)) {
+            let (f, want) = unsafe { WANT };
+            let s = p.downcast_ref::<&'static str>().copied().or_else(|| p.downcast_ref::<crate::string::String>().map(|s| s.as_str()));
+            let t = match s { Some(s) if super::find(s.as_bytes(), want.as_bytes()).is_some() => super::text(format_args!("y")), Some(s) => super::text(format_args!("s{s}")), None => super::text(format_args!("n{:?}", p.type_id())) };
+            crate::stdio::raw(f, &t.as_bytes()[..t.len().min(16000)]);
         }
         pub unsafe fn text(p: *const u8) -> &'static [u8] { unsafe { let mut n = 0; while *p.add(n) != 0 { n += 1; } crate::slice::from_raw_parts(p, n) } }
         /// `name` ends with a 0.
@@ -47,7 +61,7 @@ mod testing {
         unsafe extern "C" { fn args_sizes_get(n: *mut usize, z: *mut usize) -> i32; fn args_get(p: *mut *const u8, b: *mut u8) -> i32; fn clock_time_get(id: i32, precision: i64, t: *mut i64) -> i32; }
         /// There are no processes: a test that fails ends the program.
         pub const ALONE: bool = false;
-        pub fn child(_: Option<(&str, bool)>) -> Option<(i32, Vec<u8>)> { None }
+        pub fn child(_: Option<(&str, bool)>, _: &str) -> Option<(i32, Vec<u8>, Vec<u8>)> { None }
         pub fn env(_: &str) -> Option<&'static [u8]> { None }
         #[cfg(target_os = "wasi")]
         pub fn args(_: usize, _: *const *const u8) -> Vec<&'static [u8]> {
@@ -107,6 +121,8 @@ mod testing {
                     _ => wrong(text(format_args!("Unrecognized option: '{}'", opt.trim_start_matches('-')))),
                 }
             }
+            // rustc's asks terminfo, which knows nothing of a terminal without a name.
+            self.color &= sys::env("TERM\0").is_some_and(|t| t != b"" && t != b"dumb");
             if let Some(v) = sys::env("RUST_TEST_THREADS\0") { if !crate::str::from_utf8(v).ok().and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n > 0) { panic!("RUST_TEST_THREADS is `{}`, should be a positive integer.", String::from_utf8_lossy(v)); } }
             if ignored && all { wrong(String::from("the options --include-ignored and --ignored are mutually exclusive")); }
             for t in &mut self.all {
@@ -144,14 +160,16 @@ mod testing {
             if !self.quiet { say(&text(format_args!("test {}{} ... ", t.name, if must { " - should panic" } else { "" }))); }
             if t.flags & 1 != 0 || must && !sys::ALONE { self.ignored += 1; let s = if t.why.is_empty() || t.flags & 1 == 0 { String::from("ignored") } else { text(format_args!("ignored, {}", t.why)) }; self.tell(i, &s, 3); return false; }
             let (name, expected, place) = (t.name, t.expected, t.place);
-            let Some((code, mut out)) = sys::child(self.through.then_some((name, self.noted))) else { return true };
-            let said = message(&out).to_vec();
+            let Some((code, mut out, told)) = sys::child(self.through.then_some((name, self.noted)), if must { expected } else { "" }) else { return true };
+            // Without unwinding only what it has printed tells.
+            let said = match told.first() { Some(b's') => told[1..].to_vec(), Some(b'y') => Vec::from(expected.as_bytes()), _ => message(&out).to_vec() };
             out = named(&out, name, self.noted);
             if find(&out, NOTE).is_some() { self.noted = true; }
             let mut failed = code != 0;
             let more = if must {
                 failed = code != 101;
                 if failed { if code == 0 { text(format_args!("note: test did not panic as expected at {place}")) } else { ended(code) } }
+                else if told.first() == Some(&b'n') { failed = true; text(format_args!("note: expected panic with string value,\n found non-string value: `{}`\n     expected substring: {expected:?}", String::from_utf8_lossy(&told[1..]))) }
                 else if let Some((said, false)) = (!expected.is_empty()).then(|| (&said, find(&said, expected.as_bytes()).is_some())) { failed = true; text(format_args!("note: panic did not contain expected string\n      panic message: {:?}\n expected substring: {expected:?}", String::from_utf8_lossy(&said))) }
                 else { String::new() }
             } else if code != 0 && code != 101 { ended(code) } else { String::new() };

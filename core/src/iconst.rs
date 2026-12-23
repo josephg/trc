@@ -15,9 +15,9 @@ impl Fx<'_> {
         let e = if !self.whole && matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE) && !matches!(self.peek(1), k::DOT | k::LB) { self.unary::<false>(want, ND) } else { self.apart(want, true) };
         if std::mem::replace(&mut self.bhd, 0) == 2 { self.unsure = false; let e = self.pre(e); let e = self.deref(e); self.bhd = 2; return e; }
         if std::mem::take(&mut self.unsure) && matches!(e.v(), L(..)) && !self.settled(e.ty()) { return self.temp(e); }
-        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: true, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if self.wide(e.ty()) && matches!(e.v(), M(..)) { let h = self.halves(e); if let Some(v) = self.wval(h) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 16, cst: true, own: NONE, var: false, val: true }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         // Eight bytes do for any size it may turn out to have.
-        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
+        if let S(r) = e.v() { if let Some(v) = self.b.cval(r) { let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false, val: true }); return E::new(e.ty(), L(mk(OBJ, o), 0)); } }
         e
     }
     /// The same for `&&expr`, the cursor at the `&&`.
@@ -118,7 +118,7 @@ impl Fx<'_> {
     pub(super) fn fixed(&mut self, e: E) -> E { if let S(r) = e.v() { if matches!(rk(r), IMM | BIG) && !self.cmode && mods(self.sh(e.ty())) == 0 { return self.pinned(e, r); } } e }
     #[cold]
     #[inline(never)]
-    fn pinned(&mut self, e: E, r: Ref) -> E { let v = self.b.cval(r).unwrap(); let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false }); E::new(e.ty(), L(mk(OBJ, o), 0)) }
+    fn pinned(&mut self, e: E, r: Ref) -> E { let v = self.b.cval(r).unwrap(); let o = self.g.obj(Obj { unset: vec![], bytes: v.to_le_bytes().to_vec(), relocs: vec![], align: 8, cst: true, own: NONE, var: false, val: true }); E::new(e.ty(), L(mk(OBJ, o), 0)) }
     /// May the operand of `&` at the cursor be promoted?
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
@@ -408,7 +408,7 @@ impl Fx<'_> {
                     k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
                         while q < end {
-                            if g.tok(q) == k::DOT2 { q = self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
+                            if g.tok(q) == k::DOT2 { self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
                             let f = g.tok(q);
                             if g.tok(q + 1) != k::COLON { return None; }
                             q = self.prom_expr(q + 2)?;
@@ -467,6 +467,8 @@ impl Fx<'_> {
         self.unal.truncate(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if over && !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.tell(pn::EXPLICIT); self.dead = true; }
+        // A part of a constant keeps its place in it, and with that the alignment of the whole.
+        if let Some((p, o)) = self.within.take() { if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over { self.pool.push(body); return E::new(ty, L(p, o)); } }
         if let Some(v) = plain { self.pool.push(body); return E::new(ty, S(self.imm(v))); }
         let np = self.psc.len() as u32;
         let c = g.consts.extend(&[Konst { name: if one { s::REF } else { s::UNDERSCORE }, module: self.module, self_ty: NONE, tok: tk, ty: NONE, state: 1, kind: 0, unsaf: false, val: 0, obj: 0, scalar: false, holds: 0, import: 0, igt: 0, tr: 0, np, b0: 0, nb: 0, vis: 0 }]);

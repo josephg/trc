@@ -133,9 +133,66 @@ impl<'g> Fx<'g> {
     pub(super) fn mac_ty(&mut self) -> Ty {
         let t = self.t();
         if t & 63 == k::NTO { if matches!(self.nt_kind(), fr::TY | fr::PATH) { return self.inside(|s| s.ty_unsized()); } self.err("expected type, found a matched fragment"); }
+        if t == odd::TRAP && self.g.tok(self.p + 1) >> 6 == 8 { return self.pattern_type(); }
         if t & 63 != k::MACID && !self.at_mac_path() { self.err("expected type"); }
         self.no_include("type");
         self.within("type", |s| s.ty_unsized())
+    }
+    /// `~8 (type is pattern)`, see `mac::PRELUDE`: the type with the allowed values, as `Is<type, from, to>` of core.
+    #[cold]
+    fn pattern_type(&mut self) -> Ty {
+        let g = self.g;
+        let a = g.lang[La::PATTERN as usize];
+        if a == 0 { self.err("unsupported: pattern types"); }
+        self.p += 2;
+        let (start, end) = (self.p, self.p + (self.t() >> 6));
+        self.p += 1;
+        let ty = self.ty();
+        // `is !null` looks like a macro.
+        if !matches!(self.t() & 63, k::IDENT | k::MACID) || g.name(self.t() >> 6) != "is" { self.err("expected `is`"); }
+        self.p += 1;
+        if self.nolazy && self.t() != k::BANG { self.deferred = true; self.p = end + 1; return t::UNIT; }
+        let mut l = vec![];
+        self.ranges(ty, &mut l);
+        if self.p != end { self.err("expected `)`"); }
+        self.p = end + 1;
+        let m = if ty & LOCAL == 0 && mods(ty) == 0 && (is_int(ty) || ty == t::CHAR) { u128::MAX >> (128 - 8 * g.layout(ty).size) } else { u128::MAX };
+        // As on a circle: what goes on where another one ends is one with it.
+        while l.len() > 1 {
+            let Some((i, j)) = (0..l.len()).flat_map(|i| (0..l.len()).map(move |j| (i, j))).find(|&(i, j)| i != j && l[i].1.wrapping_add(1) & m == l[j].0) else { fail(start, "unsupported: a pattern type with several gaps") };
+            l[i].1 = l[j].1;
+            l.remove(j);
+        }
+        let l = [ty, g.val128(t::U128, l[0].0), g.val128(t::U128, l[0].1)];
+        self.apply(start, g.adts[a as usize].ty, &l)
+    }
+    /// The parts of the pattern of a pattern type, both ends inclusive.
+    fn ranges(&mut self, ty: Ty, l: &mut Vec<(u128, u128)>) {
+        if self.t() & 63 == k::NTO { return self.inside(|s| s.ranges(ty, l)); }
+        loop {
+            if self.eat(k::BANG) {
+                if self.t() & 63 != k::IDENT && self.t() & 63 != k::KW || self.g.name(self.t() >> 6) != "null" { self.err("expected `null`"); }
+                self.p += 1;
+                l.push((1, u128::MAX));
+            } else {
+                if ty & LOCAL != 0 || !(is_int(ty) || ty == t::CHAR) { self.err("the type of a pattern type must be an integer or `char`"); }
+                let bits = 8 * self.g.layout(ty).size;
+                let m = u128::MAX >> (128 - bits);
+                let min = if self.g.layout(ty).kind & 4 != 0 || ty == t::I128 { 1u128 << (bits - 1) } else { 0 };
+                let max = if ty == t::CHAR { 0x10ffff } else { min.wrapping_sub(1) & m };
+                let open = |s: &Self| matches!(s.t(), k::DOT2 | k::DOT2EQ);
+                let lo = if open(self) { min } else { self.const_num(ty, true).1 as u128 & m };
+                let t = self.t();
+                if !open(self) { l.push((lo, lo)); } else {
+                    self.p += 1;
+                    let last = matches!(self.t() & 63, k::RP | k::OR | k::NTC);
+                    if last && t == k::DOT2EQ { self.err("inclusive range with no end"); }
+                    let hi = if last { max } else { self.const_num(ty, true).1 as u128 & m };
+                    l.push((lo, if !last && t == k::DOT2 { hi.wrapping_sub(1) & m } else { hi }));
+                }
+            }
+            if !self.eat(k::OR) { return; }
+        }
     }
     /// `include!` only makes items and expressions.
     fn no_include(&self, what: &str) { if self.t() == tok(k::MACID, s::INCLUDE) && unsafe { (*self.x.find(self.p).0).native } == crate::mac::Native::Include { self.err(&format!("non-{what} macro in {what} position: include")); } }

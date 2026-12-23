@@ -162,7 +162,7 @@ impl Fx<'_> {
         let mut bytes: Vec<u8> = lists.iter().flat_map(|l| (l.len() as u32).to_le_bytes()).collect();
         for w in lists.iter().flatten() { bytes.extend(w.to_le_bytes()); }
         bytes.extend(code);
-        let obj = g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 4, cst: false, own: NONE, var: false });
+        let obj = g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 4, cst: false, own: NONE, var: false, val: false });
         let Some(f) = self.asm_fn() else { fail(tk, "unsupported: `asm!` with this core") };
         let base = self.args.len();
         let t0 = self.pos();

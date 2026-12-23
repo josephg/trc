@@ -8,12 +8,12 @@ pub mod ops {
         #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
         #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
         $(
-            impl $T for $t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: $t) -> $t { self $o rhs } }
-            impl $T<&$t> for $t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: &$t) -> $t { self $o *rhs } }
-            impl $T<$t> for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: $t) -> $t { *self $o rhs } }
-            impl $T<&$t> for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self, rhs: &$t) -> $t { *self $o *rhs } }
-            impl $A for $t { #[inline] #[track_caller] fn $g(&mut self, rhs: $t) { *self $p rhs } }
-            impl $A<&$t> for $t { #[inline] #[track_caller] fn $g(&mut self, rhs: &$t) { *self $p *rhs } }
+            impl $T for $t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $f(self, rhs: $t) -> $t { self $o rhs } }
+            impl $T<&$t> for $t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $f(self, rhs: &$t) -> $t { self $o *rhs } }
+            impl $T<$t> for &$t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $f(self, rhs: $t) -> $t { *self $o rhs } }
+            impl $T<&$t> for &$t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $f(self, rhs: &$t) -> $t { *self $o *rhs } }
+            impl $A for $t { #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $g(&mut self, rhs: $t) { *self $p rhs } }
+            impl $A<&$t> for $t { #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $g(&mut self, rhs: &$t) { *self $p *rhs } }
         )* )* } }
     binary! {
         "add" "add_assign" Add add AddAssign add_assign + += [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64]
@@ -41,10 +41,10 @@ pub mod ops {
         impl<R: Amount> ShlAssign<&R> for $t where $t: ShlAssign<R> { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: &R) { ShlAssign::shl_assign(self, *rhs) } }
         impl<R: Amount> ShrAssign<&R> for $t where $t: ShrAssign<R> { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: &R) { ShrAssign::shr_assign(self, *rhs) } }
         $(
-        impl Shl<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: $r) -> $t { self << rhs } }
-        impl Shr<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: $r) -> $t { self >> rhs } }
-        impl ShlAssign<$r> for $t { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
-        impl ShrAssign<$r> for $t { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
+        impl Shl<$r> for $t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn shl(self, rhs: $r) -> $t { self << rhs } }
+        impl Shr<$r> for $t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn shr(self, rhs: $r) -> $t { self >> rhs } }
+        impl ShlAssign<$r> for $t { #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
+        impl ShrAssign<$r> for $t { #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn shr_assign(&mut self, rhs: $r) { *self >>= rhs } }
     )* )* } }
     shifts! {
         i8 [i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
@@ -82,8 +82,8 @@ pub mod ops {
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
     #[lang = "not"] pub const trait Not { type Output; fn not(self) -> Self::Output; }
     macro_rules! unary { ($($T:ident $f:ident $o:tt [$($t:ty)*])*) => { $($(
-        impl $T for $t { type Output = $t; #[inline] #[track_caller] fn $f(self) -> $t { $o self } }
-        impl $T for &$t { type Output = $t; #[inline] #[track_caller] fn $f(self) -> $t { $o *self } } )*)* } }
+        impl $T for $t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $f(self) -> $t { $o self } }
+        impl $T for &$t { type Output = $t; #[inline] #[track_caller] #[rustc_inherit_overflow_checks] fn $f(self) -> $t { $o *self } } )*)* } }
     unary! { Neg neg - [i8 i16 i32 i64 i128 isize f32 f64] Not not ! [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize] }
 
     #[lang = "index"] pub const trait Index<Idx> { type Output: ?Sized; #[track_caller] fn index(&self, index: Idx) -> &Self::Output; }
@@ -378,7 +378,10 @@ pub mod intrinsics {
     #[inline] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { super::mem::transmute_copy(&super::mem::MaybeUninit::new(src)) }
     /// Only where the library itself is wrong.
     #[inline] pub const unsafe fn unreachable() -> ! { super::hint::unreachable_unchecked() }
-    #[inline] pub const fn overflow_checks() -> bool { true }
+    /// Is the program checked for overflow? A body with this in it is one for each answer.
+    #[rustc_intrinsic] pub const fn overflow_checks() -> bool;
+    /// Is it to look for broken promises of `unsafe` code?
+    #[rustc_intrinsic] pub const fn ub_checks() -> bool;
     use crate::intrinsics_::{CarryingMulAdd, FunnelShift};
     #[inline] pub const fn carrying_mul_add<T: CarryingMulAdd<Unsigned = U>, U>(a: T, b: T, c: T, carry: T) -> (U, T) { a.carrying_mul_add(b, c, carry) }
     #[inline] pub const unsafe fn unchecked_funnel_shl<T: FunnelShift>(a: T, b: T, shift: u32) -> T { a.unchecked_funnel_shl(b, shift) }
@@ -845,6 +848,12 @@ pub mod panic {
         pub const fn caller() -> &'static Location<'static> {
             let mut l = NOWHERE;
             unsafe { locate(&mut l); }
+            l.keep()
+        }
+        /// As `rt_report` gives it, for good.
+        pub(crate) fn of(file: &'static str, line: u32, col: u32) -> &'static Location<'static> { Location { file, line, col }.keep() }
+        const fn keep(self) -> &'static Location<'static> where 'a: 'static {
+            let l = self;
             let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
             for _ in 0..PLACES {
                 i = (i + 1) % PLACES;
@@ -858,6 +867,7 @@ pub mod panic {
         }
         /// A panic with a message that has arguments.
         #[track_caller] #[cold] #[inline(never)] fn panic_fmt(message: super::fmt::Arguments<'_>) -> ! {
+            #[cfg(panic = "unwind")] unsafe { let mut l = NOWHERE; locate(&mut l); crate::unwind_::begin(&message, &l); }
             unsafe { locate(ptr::null_mut()); }
             // The note comes from the runtime, which knows whether it was written before.
             #[cfg(unix)] super::stdio::_eprint(message);
@@ -866,7 +876,8 @@ pub mod panic {
         }
     }
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
-    pub use crate::unwind_::{catch_unwind, resume_unwind};
+    pub use crate::unwind_::{catch_unwind, panic_any, resume_unwind};
+    #[cfg(panic = "unwind")] pub use crate::unwind_::{set_hook, take_hook, PanicHookInfo, PanicHookInfo as PanicInfo};
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
         use crate::{cell::UnsafeCell, future_::Future, pin_::Pin, task_::{Context, Poll}, ops::{Deref, DerefMut}, ptr::NonNull};
@@ -1008,7 +1019,7 @@ pub mod iter {
         type Item;
         #[lang = "next"] fn next(&mut self) -> Option<Self::Item>;
         #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
-        fn count(self) -> usize where Self: Sized { let mut n = 0; let mut it = self; while let Some(_) = it.next() { n += 1; } n }
+        #[rustc_inherit_overflow_checks] fn count(self) -> usize where Self: Sized { let mut n = 0; let mut it = self; while let Some(_) = it.next() { n += 1; } n }
         fn last(self) -> Option<Self::Item> where Self: Sized { let mut r = None; let mut it = self; while let Some(x) = it.next() { r = Some(x); } r }
         fn nth(&mut self, n: usize) -> Option<Self::Item> { let mut i = 0; while i < n { if self.next().is_none() { return None; } i += 1; } self.next() }
         #[inline] fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F> where Self: Sized { Map { iter: self, f } }
@@ -1184,12 +1195,13 @@ pub mod iter {
     )* } }
     wrapped! { Sum sum Product product }
     macro_rules! ints { ($($t:ty)*) => { $(
-        impl Product for $t { #[inline] fn product<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 1; while let Some(x) = it.next() { n *= x; } n } }
-        impl<'a> Product<&'a $t> for $t { #[inline] fn product<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 1; while let Some(x) = it.next() { n *= *x; } n } }
-        impl Sum for $t { #[inline] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += x; } n } }
-        impl<'a> Sum<&'a $t> for $t { #[inline] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += *x; } n } }
+        impl Product for $t { #[inline] #[rustc_inherit_overflow_checks] fn product<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 1; while let Some(x) = it.next() { n *= x; } n } }
+        impl<'a> Product<&'a $t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn product<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 1; while let Some(x) = it.next() { n *= *x; } n } }
+        impl Sum for $t { #[inline] #[rustc_inherit_overflow_checks] fn sum<I: Iterator<Item = $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += x; } n } }
+        impl<'a> Sum<&'a $t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sum<I: Iterator<Item = &'a $t>>(iter: I) -> $t { let mut it = iter; let mut n = 0; while let Some(x) = it.next() { n += *x; } n } }
         unsafe impl TrustedStep for $t {} impl Step for $t { #[inline] fn up(self) -> $t { self.wrapping_add(1) } #[inline] fn down(self) -> $t { self.wrapping_sub(1) }
             #[inline] fn gap(self, end: $t) -> Option<usize> { let d = end.abs_diff(self); if super::mem::size_of::<$t>() <= super::mem::size_of::<usize>() || d as u128 <= usize::MAX as u128 { Some(d as usize) } else { None } }
+            #[inline] #[rustc_inherit_overflow_checks] fn forward(self, n: usize) -> $t { if self.forward_checked(n).is_none() { let _ = <$t>::MAX + 1; } self.on(n) }
             #[inline] fn on(self, n: usize) -> $t { self.wrapping_add(n as $t) } }
     )* } }
     macro_rules! floats { ($($t:ty)*) => { $(
@@ -1205,7 +1217,7 @@ pub mod iter {
         // As in the real one, for what is taken from there.
         #[inline] fn before(self) -> Option<Self> { let x = self.down(); if x < self { Some(x) } else { None } }
         #[inline] fn forward_checked(self, n: usize) -> Option<Self> { let x = self.on(n); if x >= self && self.gap(x) == Some(n) { Some(x) } else { None } }
-        #[inline] fn forward(self, n: usize) -> Self { match self.forward_checked(n) { Some(x) => x, None => panic!("attempt to add with overflow") } } }
+        #[inline] fn forward(self, n: usize) -> Self { self.forward_checked(n).expect("overflow in `Step::forward`") } }
     // Without the surrogates.
     unsafe impl TrustedStep for char {} impl Step for char {
         #[inline] fn up(self) -> char { unsafe { super::char::from_u32_unchecked(match self { '\u{d7ff}' => 0xe000, '\u{10ffff}' => 0x10ffff, _ => self as u32 + 1 }) } }
@@ -1247,7 +1259,7 @@ pub mod iter {
     impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for FilterMap<I, F> { type Item = B; #[inline] fn next(&mut self) -> Option<B> { while let Some(x) = self.iter.next() { if let Some(y) = (self.f)(x) { return Some(y); } } None } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { (0, self.iter.size_hint().1) } }
     impl<B, I: DoubleEndedIterator, F: FnMut(I::Item) -> Option<B>> DoubleEndedIterator for FilterMap<I, F> { #[inline] fn next_back(&mut self) -> Option<B> { while let Some(x) = self.iter.next_back() { if let Some(y) = (self.f)(x) { return Some(y); } } None } }
     #[derive(Clone, Debug)] pub struct Enumerate<I> { iter: I, count: usize }
-    impl<I: Iterator> Iterator for Enumerate<I> { type Item = (usize, I::Item); #[inline] fn next(&mut self) -> Option<(usize, I::Item)> { match self.iter.next() { Some(x) => { let i = self.count; self.count += 1; Some((i, x)) } None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
+    impl<I: Iterator> Iterator for Enumerate<I> { type Item = (usize, I::Item); #[inline] #[rustc_inherit_overflow_checks] fn next(&mut self) -> Option<(usize, I::Item)> { match self.iter.next() { Some(x) => { let i = self.count; self.count += 1; Some((i, x)) } None => None } } #[inline] fn size_hint(&self) -> (usize, Option<usize>) { self.iter.size_hint() } }
     impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Enumerate<I> { #[inline] fn next_back(&mut self) -> Option<(usize, I::Item)> { match self.iter.next_back() { Some(x) => Some((self.count + self.iter.len(), x)), None => None } } }
     impl<I: ExactSizeIterator> ExactSizeIterator for Enumerate<I> { #[inline] fn len(&self) -> usize { self.iter.len() } }
     #[derive(Clone)] pub struct Zip<A, B> { a: A, b: B }
@@ -1534,7 +1546,7 @@ pub mod num {
         #[inline] pub const fn saturating_add(self, rhs: $t) -> $t { let (r, o) = intrinsics::add_with_overflow(self, rhs); if !o { r } else { ints!(@ $k self < 0, $t::MIN, $t::MAX, $t::MAX) } }
         #[inline] pub const fn saturating_sub(self, rhs: $t) -> $t { let (r, o) = intrinsics::sub_with_overflow(self, rhs); if !o { r } else { ints!(@ $k self < 0, $t::MIN, $t::MAX, 0) } }
         #[inline] pub const fn saturating_mul(self, rhs: $t) -> $t { let (r, o) = intrinsics::mul_with_overflow(self, rhs); if !o { r } else { ints!(@ $k (self < 0) != (rhs < 0), $t::MIN, $t::MAX, $t::MAX) } }
-        pub const fn pow(self, exp: u32) -> $t { let (mut b, mut n, mut r) = (self, exp, 1); if n == 0 { return 1; } while n > 1 { if n & 1 != 0 { r = r * b; } n >>= 1; b = b * b; } r * b }
+        #[rustc_inherit_overflow_checks] pub const fn pow(self, exp: u32) -> $t { let (mut b, mut n, mut r) = (self, exp, 1); if n == 0 { return 1; } while n > 1 { if n & 1 != 0 { r = r * b; } n >>= 1; b = b * b; } r * b }
         pub const fn wrapping_pow(self, exp: u32) -> $t { self.overflowing_pow(exp).0 }
         pub const fn overflowing_pow(self, exp: u32) -> ($t, bool) { let (mut b, mut n, mut r, mut o) = (self, exp, 1, false); if n == 0 { return (1, false); } while n > 1 { if n & 1 != 0 { let x = b.overflowing_mul(r); r = x.0; o |= x.1; } n >>= 1; let x = b.overflowing_mul(b); b = x.0; o |= x.1; } let x = b.overflowing_mul(r); (x.0, o | x.1) }
         pub const fn checked_pow(self, exp: u32) -> Option<$t> { let (r, o) = self.overflowing_pow(exp); if o { None } else { Some(r) } }
@@ -1564,10 +1576,10 @@ pub mod num {
         #[inline] pub const fn abs_diff(self, other: $t) -> $t { if self < other { other - self } else { self - other } }
         #[inline] pub const fn is_power_of_two(self) -> bool { intrinsics::ctpop(self) == 1 }
         pub const fn checked_next_power_of_two(self) -> Option<$t> { if self <= 1 { return Some(1); } let n = (self - 1).leading_zeros(); if n == 0 { None } else { Some(1 << $n * 8 - n) } }
-        pub const fn next_power_of_two(self) -> $t { match self.checked_next_power_of_two() { Some(x) => x, None => panic!("attempt to add with overflow") } }
+        #[rustc_inherit_overflow_checks] pub const fn next_power_of_two(self) -> $t { match self.checked_next_power_of_two() { Some(x) => x, None => $t::MAX + 1 } }
         #[track_caller] pub const fn div_ceil(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
         #[inline] pub const fn is_multiple_of(self, rhs: $t) -> bool { if rhs == 0 { self == 0 } else { self % rhs == 0 } }
-        pub const fn next_multiple_of(self, rhs: $t) -> $t { match self % rhs { 0 => self, r => self + (rhs - r) } }
+        #[rustc_inherit_overflow_checks] pub const fn next_multiple_of(self, rhs: $t) -> $t { match self % rhs { 0 => self, r => self + (rhs - r) } }
         pub const fn checked_next_multiple_of(self, rhs: $t) -> Option<$t> { if rhs == 0 { return None; } match self % rhs { 0 => Some(self), r => self.checked_add(rhs - r) } }
         #[inline] pub const fn midpoint(self, rhs: $t) -> $t { ((self ^ rhs) >> 1) + (self & rhs) }
         #[inline] pub const fn cast_signed(self) -> $i { self as $i }
@@ -1590,7 +1602,7 @@ pub mod num {
         #[inline] #[track_caller] pub const fn saturating_div(self, rhs: $t) -> $t { if rhs == -1 && self == $t::MIN { $t::MAX } else { self / rhs } }
         #[track_caller] pub const fn div_euclid(self, rhs: $t) -> $t { let q = self / rhs; if self % rhs < 0 { if rhs > 0 { q - 1 } else { q + 1 } } else { q } }
         #[track_caller] pub const fn rem_euclid(self, rhs: $t) -> $t { let r = self % rhs; if r < 0 { r.wrapping_add(rhs.wrapping_abs()) } else { r } }
-        #[inline] pub const fn abs(self) -> $t { if self < 0 { -self } else { self } }
+        #[inline] #[rustc_inherit_overflow_checks] pub const fn abs(self) -> $t { if self < 0 { -self } else { self } }
         #[inline] pub const fn wrapping_abs(self) -> $t { if self < 0 { self.wrapping_neg() } else { self } }
         #[inline] pub const fn unsigned_abs(self) -> $u { self.wrapping_abs() as $u }
         #[inline] pub const fn overflowing_abs(self) -> ($t, bool) { (self.wrapping_abs(), self == $t::MIN) }
@@ -1774,6 +1786,7 @@ pub mod thread {
     use crate::{fmt, num::NonZero};
     #[derive(Eq, PartialEq, Clone, Copy, Hash, Debug)] pub struct ThreadId(NonZero<u64>);
     #[derive(Clone)] pub struct Thread { id: ThreadId }
+    pub fn panicking() -> bool { crate::unwind_::panicking() }
     #[must_use] pub fn current() -> Thread { Thread { id: ThreadId(NonZero::<u64>::MIN) } }
     impl Thread { #[must_use] pub fn id(&self) -> ThreadId { self.id } #[must_use] pub fn name(&self) -> Option<&str> { Some("main") } }
     impl fmt::Debug for Thread { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Thread").field("id", &self.id()).field("name", &self.name()).finish_non_exhaustive() } }

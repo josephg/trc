@@ -90,6 +90,7 @@ struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it
 pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
+const WEAK: u8 = 16;
 fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
     let mut c = Collect::new(g, p, UP, None);
     c.force = force;
@@ -215,7 +216,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
             q += 1;
             if g.tok(q) == k::COMMA || *r & OFF != 0 { continue; }
             if g.tok(q) == k::PATH || g.tok(q + 1) == k::PATH {
-                const AT: [(&str, &str); 9] = [("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
+                const AT: [(&str, &str); 10] = [("marker", "ConstParamTy"), ("clone", "Clone"), ("marker", "Copy"), ("cmp", "PartialEq"), ("cmp", "Eq"), ("cmp", "PartialOrd"), ("cmp", "Ord"), ("hash", "Hash"), ("default", "Default"), ("fmt", "Debug")];
                 match attr::lib_path(g, q, end - 1) { Some((e, m)) if AT.iter().any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) => q = e, _ if *g.mac.procs => { *r |= PROC; while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end { q += 1; } continue; } _ => fail(q, "unsupported: this path to a derive macro") }
             }
             let t = g.tok(q);
@@ -430,7 +431,7 @@ impl<'g> Collect<'g> {
                     if dd && !given { fail(start, "`#[derive(Default)]` on enum with no `#[default]`"); }
                     if flags & attr::REPR != 0 { a.repr = attr::repr(g, first, start, &a); }
                     let vs = &self.o.variants[a.variants as usize..];
-                    if vs.iter().any(|v| v.kind != 2) && a.repr >> 8 == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
+                    if vs.iter().any(|v| v.kind != 2) && a.repr >> attr::INT == 0 { if let Some(v) = vs.iter().find(|v| v.tok != 0) { fail(v.tok, "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants"); } }
                 } else {
                     if uni {
                         if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }
@@ -636,7 +637,7 @@ impl<'g> Collect<'g> {
                 self.p += 1;
             }
             if self.eat(kw(s::STATIC)) {
-                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3);
+                let m = self.eat(kw(s::MUT)); let at = self.p; let (n, c) = self.konst(5 + m as u8 | (safe as u8) << 3 | (crate::inside() && self.g.weaks.lock().unwrap().iter().any(|p| (first..start).contains(p))) as u8 * WEAK);
                 if flags & attr::SYMBOL != 0 { self.symbol(first, start, c, true); }
                 self.define(n, 0, c, vis, at); continue;
             }
@@ -927,6 +928,7 @@ impl<'g> Collect<'g> {
             }
         }
     }
+    /// `kind`: that of `Konst`, and 4 in an `extern` block, 8 if it is safe there, `WEAK`.
     fn konst(&mut self, kind: u8) -> (u32, Def) {
         let name = if kind == 0 && self.eat(kw(s::UNDERSCORE)) { s::UNDERSCORE } else { self.ident() };
         self.o.consts.push(Con { name, module: self.m, tok: self.p, tr: 0, kind });
@@ -1276,6 +1278,27 @@ pub fn is_final(g: &G, sig: u32) -> bool {
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
     g.tok(q - 1) == kw(s::FINAL)
 }
+/// Is fn `f` of the library, with a method of that name in a trait, one that this program needs a feature for which it does not have?
+#[cold]
+#[inline(never)]
+pub fn is_unstable(g: &G, f: u32) -> bool {
+    let mut q = g.fns[f as usize].sig;
+    if q == 0 { return false; }
+    while g.tok(q) != kw(s::FN) { q -= 1; }
+    let head = |t: u32| t & 63 == k::STR || t & 63 == k::KW && matches!(t >> 6, s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB);
+    while head(g.tok(q - 1)) { q -= 1; }
+    while g.tok(q - 1) & 63 == k::RB {
+        let (end, mut d) = (q - 1, 0);
+        loop { q -= 1; match g.tok(q) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } if d == 0 { break; } }
+        if g.tok(q - 1) != k::HASH { return false; }
+        if g.tok(q + 1) & 63 == k::IDENT && g.name(g.tok(q + 1) >> 6) == "unstable" {
+            let n = (q + 3..end).find(|x| g.tok(*x) & 63 == k::IDENT && g.name(g.tok(*x) >> 6) == "feature" && g.tok(*x + 2) & 63 == k::STR);
+            return n.is_some_and(|x| { let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0); !g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n) });
+        }
+        q -= 1;
+    }
+    false
+}
 /// The visibility at `*q` of something in module `m`, and moves past it.
 pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     // What a `macro` makes in a block is seen there only: outside its tokens are elsewhere.
@@ -1375,7 +1398,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         *g.main.get_mut() = di(f) as u32;
         // Room for the fn that calls it and looks at its result, see `Fx::start`.
         let m = g.fns[di(f)]; let q = m.sig;
-        if di(f) < g.base.fns as usize || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
+        if di(f) < g.base.fns as usize || g.real_std("rt", "lang_start", 1).is_some() || g.tok(q + (g.tok(q) >> 6) + 1) == k::ARROW { *g.start.get_mut() = g.fns.push(Func { import: 3, body: 0, ..m }); }
     }
     g.mac.log.get_mut().sort_by_key(|x| x.0);
     g.mac.made.get_mut().sort_unstable();
@@ -1403,9 +1426,13 @@ fn intrinsics(g: &G) {
         let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2) & 63 == k::LP && g.tok(end + 2) >> 6 == 1);
         format!("{}{ty}{c}{n}{}", if x.unsaf { 'u' } else { 's' }, r as u8)
     };
+    // Also those that alloc and std declare for themselves.
+    let own = g.syms.find("intrinsics_").map(|s| g.names.get(g.core.0, s).ty).filter(|d| dk(*d) == d::MOD).map_or(NONE, |d| di(d) as u32);
     for f in l {
         let x = g.fns.at(f as usize);
-        if !g.in_core(x.module) {
+        // One of the real core with a body has another here only where that is for run time alone, as `type_id_eq`.
+        if x.body != 0 { if g.in_core(x.module) && own != NONE && x.module != own { let t = g.names.get(own, x.name).val; if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); } } continue; }
+        if !g.in_core(x.module) && !crate::inside() {
             g.owned.store(true, Relaxed);
             let n = g.name(x.name);
             let Some(l) = include_str!("intrinsics.txt").lines().find(|l| l.split(' ').any(|w| w == n)) else { fail(x.sig, format!("unrecognized intrinsic function: `{n}`")) };
@@ -1416,11 +1443,13 @@ fn intrinsics(g: &G) {
         // Nothing for the linker.
         (x.import, x.cabi) = (attr::OWN, false);
         if x.intr == 0 { x.intr = match g.name(x.name) { "in_const" => intr::CONSTS, "number_of" => intr::NUMBER, "lanes_of" => intr::LANES, _ => intr::OTHER }; }
-        let m = if !g.in_core(x.module) { *g.intrm } else { match g.syms.find("intrinsics_").map(|s| g.names.get(*g.root, s).ty) { Some(d) if dk(d) == d::MOD => di(d) as u32, _ => NONE } };
+        let m = if !g.in_core(x.module) && !crate::inside() { *g.intrm } else { own };
         if m == NONE { continue; }
         let mut t = g.names.get(m, x.name).val;
         // The other module of ours, lib/simd.rs.
         if t == 0 && g.name(x.name).starts_with("simd_") { if let Some(m) = g.syms.find("simd_").map(|s| g.names.get(*g.root, s).ty).filter(|m| dk(*m) == d::MOD) { t = g.names.get(di(m) as u32, x.name).val; } }
+        // Its types say more here: see `intr::TWIN`.
+        if dk(t) == d::FN && g.fns[di(t)].body != 0 && !g.in_core(x.module) && crate::inside() { x.konst |= g.fns[di(t)].konst; (x.intr, x.import) = (intr::TWIN, attr::OWN | di(t) as u32); continue; }
         if dk(t) == d::FN && g.fns[di(t)].body != 0 { g.names.at(x.module, x.name).mean(1, t); }
     }
 }
@@ -1671,11 +1700,12 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
         if feat && tr != 0 { fail(x.sig, "cannot be applied to safe trait method: `#[target_feature(..)]`"); }
         g.fns.set(b.fns as usize + i, Func { name: x.name, module: md(x.module), self_ty, sig: x.sig, body: x.body, params: 0, nparams: 0, ret: 0, has_self: false, sized: false, cabi: c || tr == 0 && x.body == 0 && x.tr & RUST == 0, vari: false, unsaf: x.tr & UNSAFE != 0 || feat, feat, asyn: x.tr & ASYNC != 0, inner: x.tr & INNER != 0, konst: x.tr & KONST != 0, track: x.tr & TRACKED != 0, anon: false, opaques: 0, gives: false, intr: if x.tr & INTRF != 0 { INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1) } else { 0 }, import: 0, igt, gt: x.gt, tr, b0: 0, nb: 0, nig: 0, np: 0, vis: 0 });
     }
-    if p.fns.iter().any(|x| x.tr & (INTRF | CDEF) == INTRF && x.body == 0) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| p.fns[i].tr & (INTRF | CDEF) == INTRF && p.fns[i].body == 0).map(|i| b.fns + i as u32)); }
+    let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF && (x.body == 0 || crate::inside());
+    if p.fns.iter().any(bare) { g.bare.lock().unwrap().extend((0..p.fns.len()).filter(|&i| bare(&p.fns[i])).map(|i| b.fns + i as u32)); }
     if !p.exports.is_empty() { attr::llvm(g, &p.exports, b.fns); g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: 0, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: (x.kind & WEAK != 0) as i64, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);
@@ -1740,7 +1770,7 @@ fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
     loop {
         let t = g.tok(q);
         if t & 63 == k::IDENT && t != tok(k::IDENT, s::AUTO) && t != UNI { return g.scribe(q); }
-        if t == kw(s::USE) { let w = g.scribe(q)?; while g.tok(q) != k::SEMI { q += 1; if g.scribe(q) != Some(w) { return None; } } return Some(w); }
+        if t == kw(s::USE) { let w = g.scribe(q)?; while g.tok(q) != k::SEMI { q += 1; if g.scribe(q) != Some(w) || g.tok(q) == kw(s::UNDERSCORE) { return None; } } return Some(w); }
         if t == kw(s::UNDERSCORE) || t != UNI && t != tok(k::IDENT, s::AUTO) && t & 63 != k::STR && (t & 63 != k::KW || matches!(t >> 6, s::IMPL | s::MACRO | s::CRATE)) { return None; }
         q += 1;
     }

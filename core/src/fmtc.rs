@@ -10,7 +10,7 @@ const COUNT: u8 = KINDS.len() as u8;
 const PLAIN: u32 = 0x6000_0020;
 #[derive(Clone, Copy, PartialEq)]
 enum Count { No, Is(u16), Arg(usize) }
-/// A parsed format string; type and address of each argument, and the text of those that are a string.
+/// A parsed format string; type and address of each argument, and the token of those that are a string or a number.
 type Pieces = (Vec<Piece>, Vec<(Ty, Ref)>, Vec<Option<u32>>);
 /// What `panic!`, `unreachable!`, `todo!` and `unimplemented!` say before the message.
 const WHAT: [&str; 4] = ["", "internal error: entered unreachable code", "not yet implemented", "not implemented"];
@@ -115,7 +115,7 @@ impl Fx<'_> {
                 (a, b, kind) = (from(s), from(s).wrapping_add(e - s), pn::COND);
                 if a >= X0 || b > X0 || (s..e).any(|q| from(q) != a + (q - s)) {
                     let mut t = "assertion failed: ".to_string(); g.write_text(s, e, &mut t);
-                    (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }), 0, pn::TEXT);
+                    (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }), 0, pn::TEXT);
                 }
             }
         }
@@ -123,11 +123,15 @@ impl Fx<'_> {
             let old = if self.p < end && what < 2 && self.g.edition_of(tk) < "2021" { self.any_message(tk, end, what, make) } else { None };
             let given = self.p < end || old.is_some();
             let (mut out, mut args, mut lits) = old.unwrap_or_else(|| if self.p < end { self.format(end, false, make) } else { Default::default() });
+            // `panic!("{}", x)` alone does not look at what `x` is: its payload is a `String`.
+            if what == 0 && matches!(&out[..], [Piece::Arg { .. }]) { lits.fill(None); }
             if make && !self.dead {
                 let eq = ["", "assertion `left == right` failed", "assertion `left != right` failed"];
                 let s = if what < 4 { WHAT[what as usize] } else { eq[what as usize - 4] };
                 if !s.is_empty() { out.insert(0, Piece::Text(format!("{s}{}", if given { ": " } else { "" }).into_bytes())); }
                 if let Some((l, r)) = shown { for (s, e) in [("\n  left: ", l), ("\n right: ", r)] {
+                    // Its halves are no pointer with a length.
+                    let e = match e.v() { F(a, b) if self.wide(e.ty()) => self.wjoin(e.ty(), a, b), _ => e };
                     let S(p) = self.addr_of(e) else { let ty = self.ptr_to(self.sh(e.ty()), REF); let v = self.addr_of(e); let e = self.temp(E::new(ty, v)); let L(p, _) = e.v() else { unreachable!() }; out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No }); args.push((ty, p)); lits.push(None); continue };
                     out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No });
                     args.push((self.sh(e.ty()), p)); lits.push(None);
@@ -144,7 +148,7 @@ impl Fx<'_> {
                         self.core_fn(ty, "panic_fmt", base, ND);
                         self.kctx = old;
                     }
-                    Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }); kind = pn::TEXT; }
+                    Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); kind = pn::TEXT; }
                 }
             }
         }
@@ -217,7 +221,7 @@ impl Fx<'_> {
             } else if !names.is_empty() { self.err("positional arguments cannot follow named arguments"); }
             let mut q = self.p;
             while g.tok(q) & 63 == k::NTO { q += 1; }
-            lits.push((g.tok(q) & 63 == k::STR && matches!(g.tok(q + 1) & 63, k::COMMA | k::NTC | k::RB) && names.is_empty()).then(|| g.tok(q) >> 6));
+            lits.push((matches!(g.tok(q) & 63, k::STR | k::INT) && matches!(g.tok(q + 1) & 63, k::COMMA | k::NTC | k::RB | k::RP) && names.is_empty()).then(|| g.tok(q)));
             let a = self.fmt_arg(ext, make);
             args.push(a);
         }
@@ -258,7 +262,7 @@ impl Fx<'_> {
         for x in out {
             match x {
                 Piece::Text(s) => text.extend(s),
-                Piece::Arg { arg, kind: 0, flags: PLAIN, .. } if lits[*arg].is_some() => text.extend(str_bytes(g.lit(lits[*arg].unwrap()), 0)),
+                Piece::Arg { arg, kind: 0, flags: PLAIN, .. } if lits[*arg].is_some() => { let t = lits[*arg].unwrap(); if t & 63 == k::INT { text.extend((t >> 6).to_string().as_bytes()) } else { text.extend(str_bytes(g.lit(t >> 6), 0)) } }
                 &Piece::Arg { arg, kind, flags, width, prec } => {
                     flush(&mut code, &mut text);
                     let at = code.len();
@@ -279,7 +283,7 @@ impl Fx<'_> {
         let d = self.memlocal(ty);
         flush(&mut code, &mut text);
         code.push(0);
-        let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
         self.store(t::USIZE, d.p, 0, o);
         let a = self.fmt_slots(&slots, args);
         self.store(t::USIZE, d.p, g.pw, a);
@@ -288,7 +292,7 @@ impl Fx<'_> {
     /// `fmt::Arguments` at `d` of a text only.
     fn fmt_text(&mut self, d: Dst, text: Vec<u8>) -> E {
         let n = self.imm((text.len() << 1 | 1) as i64);
-        let o = mk(OBJ, self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+        let o = mk(OBJ, self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
         self.store(t::USIZE, d.p, 0, o);
         self.store(t::USIZE, d.p, self.g.pw, n);
         E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
@@ -359,7 +363,7 @@ impl Fx<'_> {
             let mut text = g.name(name).as_bytes().to_vec();
             if kind == 0 && !real { for x in g.fields.slice(f0 as usize, nf as usize) { text.push(b' '); text.extend(g.name(x.name).as_bytes()); } }
             let len = self.imm(text.len() as i64);
-            let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
+            let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }));
             if nf == 0 && plain { self.set(p, o); self.set(n, len); self.jmp(short); self.bind(next); continue; }
             let mut vals = vec![];
             for i in f0..f0 + nf {
@@ -378,7 +382,7 @@ impl Fx<'_> {
             let (dynt, arr) = if nf > 5 { let Tk::Slice(e) = g.tys[g.deref(dynd).1 as usize] else { unreachable!() }; (g.deref(e).1, self.memlocal(g.intern(Tk::Array(e, nf)))) } else { (g.deref(dynd).1, ND) };
             let named = kind == 0 && real;
             let mut names = vec![];
-            if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false })), n)); } }
+            if named { for x in g.fields.slice(f0 as usize, nf as usize) { let s = g.name(x.name).as_bytes().to_vec(); let n = self.imm(s.len() as i64); names.push(F(mk(OBJ, g.obj(Obj { unset: vec![], bytes: s, relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false })), n)); } }
             if named && nf > 5 {
                 let st = t::STR | REF << 24;
                 let l = self.memlocal(g.intern(Tk::Array(st, nf)));
@@ -409,11 +413,22 @@ impl Fx<'_> {
         if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
     }
     /// The body of the fn that calls `main` if that has a result: `ExitCode::end(main())`.
-    pub(super) fn start(&mut self) {
+    pub(super) fn start(&mut self, args: &[E]) {
         let g = self.g;
         // `main` may be one of another crate.
         let f = (0..*g.start as usize).rev().find(|f| g.fns[*f].sig == g.fns[*g.start as usize].sig).unwrap();
         let base = self.args.len();
+        // The real std does more around it: `lang_start(main, argc, argv, 0)`.
+        if let Some(l) = g.real_std("rt", "lang_start", 1) {
+            let ty = self.mkfndef(f as u32, g.intern_tuple(&[]));
+            let e = self.reify(E::new(ty, V::Unit));
+            self.push_arg(e);
+            for a in args { let a = self.pre(*a); self.push_arg(a); }
+            let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
+            let gv = self.fresh_on(g.fns[f].ret, 1);
+            let e = self.call_end(di(l), base, ND, gv, NONE);
+            return self.ret_(e);
+        }
         let e = self.call_end(f, base, ND, 0, NONE);
         let gv = self.fresh_on(e.ty(), 1);
         if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); } else { self.push_arg(e); }
@@ -428,7 +443,7 @@ impl Fx<'_> {
         let l = g.test_fns();
         let base = self.args.len();
         for t in &l {
-            let text = |s: &mut Self, b: &[u8]| { let n = s.imm(b.len() as i64); let o = g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); s.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n))); };
+            let text = |s: &mut Self, b: &[u8]| { let n = s.imm(b.len() as i64); let o = g.obj(Obj { unset: vec![], bytes: b.to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); s.push_arg(E::new(t::STR | REF << 24, F(mk(OBJ, o), n))); };
             text(self, t.name.as_bytes());
             let n = self.imm(t.flags as i64); self.push_arg(E::new(t::U32, S(n)));
             text(self, &t.why); text(self, &t.expected); text(self, t.place.as_bytes());
@@ -465,18 +480,18 @@ impl Fx<'_> {
         let f = g.lookup(di(m) as u32, g.syms.find(name)?, 1);
         (dk(f) == d::FN).then(|| di(f))
     }
-    /// The call of an intrinsic that we do not have: in the real core that is an error only for a program that comes there.
-    #[cold]
     /// Does the target have an instruction for this one of LLVM's?
     #[cold]
     pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.llvm_name(fun).is_some_and(|n| match self.g.target.arch { crate::target::Arch::Arm64 => crate::neon::knows(n), crate::target::Arch::X64 => crate::sse::knows(n), _ => false }) }
     /// The vector instructions of x86-64 that this fn may use: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, and 8 more with FMA.
     pub(super) fn level(&self) -> u32 { if self.g.target.arch == crate::target::Arch::X64 { self.g.level(self.cur) << LEVEL } else { 0 } }
+    /// The call of an intrinsic that we do not have: in the real core that is an error only for a program that comes there.
+    #[cold]
     pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
         let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));
         if !crate::inside() || !self.g.in_core(self.module) { self.err(text); }
         self.args.truncate(base);
-        if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
+        if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }
         E::new(ret, self.poison(ret))
     }
     pub(super) fn core_fn(&mut self, ty: Ty, name: &str, base: usize, dst: Dst) -> E { let f = self.core_def(ty, name); self.call_end(f, base, dst, 0, NONE) }

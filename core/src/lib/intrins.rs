@@ -4,6 +4,9 @@ mod intrinsics_ {
 #![allow(warnings)]
 use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
 
+/// `pattern_type!(T is LO..=HI)`, both as numbers without a sign; if `HI` is less, all but what is between. The layout knows it.
+#[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
+
 /// Ends the program without a word.
 pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
@@ -15,7 +18,7 @@ pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
 #[rustc_intrinsic] const fn number_of<T>(v: *const T) -> u64;
-#[rustc_intrinsic] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET> { if in_const() { called_in_const.call_once(arg) } else { called_at_rt.call_once(arg) } }
+#[rustc_intrinsic] #[track_caller] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET> { if in_const() { called_in_const.call_once(arg) } else { called_at_rt.call_once(arg) } }
 
 // Memory.
 #[repr(C)] union Same<A, B> { a: MD<A>, b: MD<B> }
@@ -28,6 +31,8 @@ pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
 #[rustc_intrinsic] pub fn rustc_peek<T>(x: T) -> T { x }
 #[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = MD::new(value); }
+/// Of alloc: `B` is the box.
+#[rustc_intrinsic] pub const fn write_box_via_move<B, T>(b: B, x: T) -> B { unsafe { write_via_move(cut::<B, *mut T>(&b), x); } b }
 #[rustc_intrinsic] pub const unsafe fn volatile_load<T>(src: *const T) -> T { read_via_copy(src) }
 #[rustc_intrinsic] pub const unsafe fn volatile_store<T>(dst: *mut T, val: T) { write_via_move(dst, val) }
 #[rustc_intrinsic] pub unsafe fn unaligned_volatile_load<T>(src: *const T) -> T { read_via_copy(src) }
@@ -36,6 +41,7 @@ pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub unsafe fn volatile_copy_nonoverlapping_memory<T>(dst: *mut T, src: *const T, count: usize) { copy_nonoverlapping(src, dst, count) }
 #[rustc_intrinsic] pub unsafe fn volatile_copy_memory<T>(dst: *mut T, src: *const T, count: usize) { copy(src, dst, count) }
 #[rustc_intrinsic] pub const unsafe fn volatile_set_memory<T>(dst: *mut T, val: u8, count: usize) { write_bytes(dst, val, count) }
+#[repr(Rust, packed)] struct Loose<T>(T);
 /// `n` bytes, 16 at a time. What a constant copies are values, as there may be addresses in them.
 #[inline] unsafe fn ahead(s: *const u8, d: *mut u8, n: usize) {
     let mut i = 0;
@@ -49,6 +55,12 @@ unsafe fn back(s: *const u8, d: *mut u8, n: usize) {
 }
 #[rustc_intrinsic] pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
     if !in_const() { return ahead(src as *const u8, dst as *mut u8, count * size_of::<T>()); }
+    // Bytes may be those of addresses, which are read as a whole.
+    if size_of::<T>() == 1 {
+        let (s, d, mut i) = (src as *const u8, dst as *mut u8, 0);
+        while i < count { if count - i >= size_of::<usize>() { write_via_move(d.wrapping_add(i) as *mut Loose<MU<usize>>, read_via_copy(s.wrapping_add(i) as *const Loose<MU<usize>>)); i += size_of::<usize>(); } else { *(d.wrapping_add(i) as *mut MU<u8>) = read_via_copy(s.wrapping_add(i) as *const MU<u8>); i += 1; } }
+        return;
+    }
     let mut i = 0; while i < count { *(dst.wrapping_add(i) as *mut MU<T>) = read_via_copy(src.wrapping_add(i) as *const MU<T>); i += 1; }
 }
 #[rustc_intrinsic] pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
@@ -87,22 +99,26 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub unsafe fn vtable_align(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(2) }
 
 // Types.
-#[rustc_intrinsic] pub fn size_of<T>() -> usize { size_of::<T>() }
-#[rustc_intrinsic] pub fn align_of<T>() -> usize { align_of::<T>() }
-#[rustc_intrinsic] pub fn needs_drop<T: ?Sized>() -> bool { needs_drop::<T>() }
+#[rustc_intrinsic] pub const fn size_of<T>() -> usize { size_of::<T>() }
+#[rustc_intrinsic] pub const fn align_of<T>() -> usize { align_of::<T>() }
+#[rustc_intrinsic] pub const fn needs_drop<T: ?Sized>() -> bool { needs_drop::<T>() }
 #[rustc_intrinsic] pub const unsafe fn size_of_val<T: ?Sized>(ptr: *const T) -> usize { size_of_val(ptr) }
 #[rustc_intrinsic] pub const unsafe fn align_of_val<T: ?Sized>(ptr: *const T) -> usize { align_of_val(ptr) }
 #[rustc_intrinsic] pub const fn assert_inhabited<T>() {}
 #[rustc_intrinsic] pub const fn assert_zero_valid<T>() {}
 #[rustc_intrinsic] pub const fn assert_mem_uninitialized_valid<T>() {}
-#[rustc_intrinsic] pub fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
+#[rustc_intrinsic] pub const fn type_id_eq(a: crate::any::TypeId, b: crate::any::TypeId) -> bool { a.data[0] == b.data[0] }
+#[rustc_intrinsic] pub const fn type_id<T: ?Sized>() -> crate::any::TypeId { crate::any::TypeId { data: [type_name::<T>() as *const str as *const (); 16 / size_of::<*const ()>()] } }
 #[rustc_intrinsic] pub const fn discriminant_value<T>(v: &T) -> <T as DiscriminantKind>::Discriminant {
     let n = number_of(v);
     unsafe { match size_of::<<T as DiscriminantKind>::Discriminant>() { 1 => cut(&(n as u8)), 2 => cut(&(n as u16)), 4 => cut(&(n as u32)), 8 => cut(&n), _ => cut(&(n as i64 as i128)) } }
 }
 
-// Places. A panic is the end of the program, so nothing is ever caught.
-#[rustc_intrinsic] pub unsafe fn catch_unwind<Data>(try_fn: unsafe fn(*mut Data), data: *mut Data, catch_fn: unsafe fn(*mut Data, *mut u8)) -> bool { try_fn(data); false }
+/// The linker makes it, but not for wasm: there a panic is the end.
+unsafe fn attempt(f: unsafe fn(*mut u8), data: *mut u8, caught: unsafe fn(*mut u8, *mut u8)) -> bool { f(data); false }
+#[rustc_intrinsic] pub unsafe fn catch_unwind<Data>(try_fn: unsafe fn(*mut Data), data: *mut Data, catch_fn: unsafe fn(*mut Data, *mut u8)) -> bool { attempt(conv(try_fn), data as *mut u8, conv(catch_fn)) }
+
+// Places.
 /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says nothing about others.
 const PLACES: usize = 4096;
 static mut KNOWN: [MU<Location<'static>>; PLACES] = [const { MU::uninit() }; PLACES];
@@ -116,6 +132,9 @@ unsafe fn locate(out: *mut Place) {}
 #[track_caller] pub fn caller_location() -> &'static Location<'static> {
     let mut l = Place { file: "<unknown>", line: 0, col: 0 };
     unsafe { locate(&mut l); }
+    known(l)
+}
+fn known(l: Place) -> &'static Location<'static> {
     let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
     for _ in 0..PLACES {
         i = (i + 1) % PLACES;
@@ -126,6 +145,65 @@ unsafe fn locate(out: *mut Place) {}
         if ptr::eq(q.file, l.file) && q.line == l.line && q.col == l.col { return unsafe { &*(p as *const Location<'static>) }; }
     }
     stop()
+}
+
+/// A panic that the compiler wrote: of an index, of arithmetic, or whose message is a text.
+#[cfg(not(target_family = "wasm"))] pub(crate) mod imp {
+    use super::*;
+    use crate::{panic::PanicInfo, fmt::Arguments};
+    unsafe extern "C" {
+        pub(crate) fn _Unwind_GetLanguageSpecificData(c: *mut u8) -> *const u8; pub(crate) fn _Unwind_GetRegionStart(c: *mut u8) -> usize;
+        pub(crate) fn _Unwind_GetIP(c: *mut u8) -> usize; pub(crate) fn _Unwind_GetCFA(c: *mut u8) -> usize; pub(crate) fn _Unwind_GetGR(c: *mut u8, r: i32) -> usize;
+        pub(crate) fn _Unwind_SetGR(c: *mut u8, r: i32, v: usize); pub(crate) fn _Unwind_SetIP(c: *mut u8, v: usize);
+    }
+    unsafe extern "Rust" { fn panic_impl(pi: &PanicInfo<'_>) -> !; }
+    /// As the lang items `panic_cannot_unwind` and `panic_in_cleanup`.
+    pub(crate) fn stuck(c: bool) -> ! { use crate::panicking::*; if c { panic_nounwind("panic in a function that cannot unwind") } else { panic_nounwind_nobacktrace("panic in a destructor during cleanup") } }
+    /// `lang_start` catches what `main` lets out; without std nothing does.
+    unsafe fn __unwind_main(e: *mut u8) { stop() }
+    /// `rt_report` has found the place and the text, `len` bytes that are always the same if `text` is not null; `fixed`: also what it has said is always the same.
+    #[repr(C)] #[derive(Clone, Copy)] struct Found { at: Place, text: *const u8, len: usize, fixed: usize }
+    /// More than that is cut off.
+    const TEXT: usize = 4096;
+    static BUSY: AtomicU32 = AtomicU32::new(0);
+    static mut SAID: [u8; TEXT] = [0; TEXT]; static mut LEN: usize = 0; static mut FOUND: Option<Found> = None;
+    /// Called by `rt_report`: with 0 first, then with 2 and parts of the message, then with -1 and a `Found`. From the first on until `__unwind_start` others wait.
+    unsafe extern "C" fn __unwind_said(f: i32, p: *const u8, n: usize) -> isize {
+        if f == 0 { while BUSY.compare_exchange(0, 1, Acquire, Relaxed).is_err() {} LEN = 0; }
+        else if f < 0 { FOUND = Some(*(p as *const Found)); }
+        else { let n = if n > TEXT - LEN { TEXT - LEN } else { n }; ahead(p, (&raw mut SAID as *mut u8).wrapping_add(LEN), n); LEN += n; }
+        n as isize
+    }
+    unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str { conv::<Fat<*const u8, usize>, &'a str>(Fat { d: p, m: n }) }
+    /// Texts that are made here but have to stay, as the payload is a `&'static str`: a length, then that many bytes. When there is no more room `None`.
+    static mut KEPT: [u8; 1 << 14] = [0; 1 << 14]; static mut USED: usize = 0;
+    unsafe fn keep(s: &str) -> Option<&'static str> {
+        let (k, mut i) = (&raw mut KEPT as *mut u8, 0);
+        while i < USED { let n = read_via_copy(k.wrapping_add(i) as *const Loose<usize>).0; let t = text(k.wrapping_add(i + size_of::<usize>()), n); if t == s { return Some(t); } i += size_of::<usize>() + n; }
+        if i + size_of::<usize>() + s.len() > 1 << 14 { return None; }
+        write_via_move(k.wrapping_add(i) as *mut Loose<usize>, Loose(s.len()));
+        ahead(s.as_ptr(), k.wrapping_add(i + size_of::<usize>()), s.len());
+        USED = i + size_of::<usize>() + s.len();
+        Some(text(k.wrapping_add(i + size_of::<usize>()), s.len()))
+    }
+    /// What a check that has failed goes on with.
+    fn __unwind_start() -> ! {
+        unsafe {
+            // Without messages in the program there is nothing to say.
+            let Some(f) = FOUND else { panic_impl(&PanicInfo::new(&Arguments::from_str("explicit panic"), Location::caller(), true, false)) };
+            FOUND = None;
+            let mut own = [0u8; TEXT];
+            let mut n = LEN;
+            ahead(&raw const SAID as *const u8, &raw mut own as *mut u8, n);
+            // A character that was cut.
+            if n == TEXT { while n > 0 && own[n - 1] >> 6 == 2 { n -= 1; } if n > 0 && own[n - 1] > 127 { n -= 1; } }
+            let said = text(&raw const own as *const u8, n);
+            let fixed = if f.fixed == 0 { None } else if f.text.is_null() { keep(said) } else { Some(text(f.text, f.len)) };
+            BUSY.store(0, Release);
+            let at = known(f.at);
+            match fixed { Some(t) => panic_impl(&PanicInfo::new(&Arguments::from_str(t), at, true, false)), None => panic_impl(&PanicInfo::new(&crate::format_args!("{}", said), at, true, false)) }
+        }
+    }
 }
 
 // Integers: which one it is only a trait can say that all types have, and of which only that for integers is worth anything.
@@ -158,6 +236,8 @@ macro_rules! wide { ($t:ident $x:ident $y:ident $r:ident $add:expr, $sub:expr, $
     fn osub($x: $t, $y: $t) -> ($t, bool) { let $r = wrapping_sub($x, $y); ($r, $sub) }
     fn omul($x: $t, $y: $t) -> ($t, bool) { let $r = wrapping_mul($x, $y); ($r, $mul) }
 } } }
+impl Num for char { #[inline] fn cmp(x: char, y: char) -> Order { Num::cmp(x as u32, y as u32) } }
+impl Num for bool { #[inline] fn cmp(x: bool, y: bool) -> Order { Num::cmp(x as u8, y as u8) } }
 wide! { u128 x y r r < x, x < y, (x | y) >> 64 != 0 && x != 0 && r / x != y }
 wide! { i128 x y r (x ^ r) & (y ^ r) < 0, (x ^ y) & (x ^ r) < 0, if x == -1 { y == i128::MIN } else { x != 0 && r / x != y } }
 #[rustc_intrinsic] #[inline] pub const fn ctpop<T: Copy>(x: T) -> u32 { Num::ctpop(x) }

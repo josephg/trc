@@ -31,6 +31,8 @@ impl Fx<'_> {
             intr::CALLER if !self.g.loud || !self.b.track => { let q = self.g.callpos(self.st); let o = crate::places::caller(self.g, q); return Some(E::new(ret, S(mk(OBJ, o)))); }
             intr::STOP => { self.raw(op::TRAP, 0, 0, 0, 0); (self.dead, self.div) = (true, true); return Some(Self::never()); }
             intr::CALLER | intr::LOCATE | intr::PANICF => return None,
+            // `fn<T>(b: Box<MaybeUninit<T>>, x: T)` as `fn<B, T>(b: B, x: T)`: core does not know a box.
+            intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
             intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
@@ -41,6 +43,8 @@ impl Fx<'_> {
             self.err(format!("use of unstable library feature `core_intrinsics`: `{}`", self.g.name(fun.name)));
         }
         if fun.intr == intr::OTHER { return None; }
+        // What the program is made with, also in the library. Assertions for debugging are always on.
+        if matches!(fun.intr, intr::OFLOW | intr::UB) { self.b.lib |= crate::pre::DEPENDS; let v = self.imm(if fun.intr == intr::UB { self.g.ub } else { self.cmode || !self.g.opt.has(crate::opt::WRAP) } as i64); return Some(E::new(ret, S(v))); }
         if (intr::WADD..=intr::READ).contains(&fun.intr) { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {

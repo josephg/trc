@@ -90,13 +90,15 @@ impl Gen for Wasm {
         Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
+    fn old(g: &G, r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(g, r), lent(list(r.sigs)), lent(list(r.isigs))); x }
+    fn raw_sigs(&self) -> (&[u8], &[u8]) { (crate::pre::bytes(&self.fns), crate::pre::bytes(&self.isigs)) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &crate::places::Sites { &self.sites }
     fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, o, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
@@ -220,7 +222,7 @@ impl Gen for Wasm {
     fn moved(&mut self, g: &G, t: Ty) {
         let n0 = self.begin(); let r0 = self.relocs.len();
         let l = g.layout(t);
-        let z = up(l.size as u64, 16) as i32;
+        let z = up(l.size as u64, 4) as i32;
         (self.nloc, self.frame, self.cold) = (1, 0, false);
         let f = self.local(I32);
         self.op2(GGET, 0); self.i32(z); self.op(SUB); self.tee(f); self.op2(GSET, 0);
@@ -255,7 +257,7 @@ impl Gen for Wasm {
                 let target = s.callee(g, FCLONE, args);
                 let r = result(g, t);
                 if r != 0 { s.get(1); }
-                let z = if g.layout(t).align > al { up(g.layout(t).size as u64, 16) as i32 } else { 0 };
+                let z = if g.layout(t).lg > al { up(g.layout(t).size as u64, 4) as i32 } else { 0 };
                 if z != 0 { let f = s.local(I32); s.op2(GGET, 0); s.i32(z); s.op(SUB); s.tee(f); s.op2(GSET, 0); s.copy((f, 0), (0, o), g.layout(t).size); s.get(f); s.free(f, I32); } else { s.get(0); s.addi(o); }
                 if agg(g, t) { s.get(1); s.addi(o); }
                 s.bl(target);
@@ -312,6 +314,13 @@ impl Wasm {
         self.op2(if store { S[(k & 3 | (k & FL) >> 2) as usize] } else { L[(k & 7 | (k & FL) >> 1) as usize] }, k & 3); self.leb(off as u32);
     }
     fn load(&mut self, k: u8, a: At) { self.get(a.0); self.mem(false, k, a.1); }
+    /// Loads what tells the variant of an enum; the address is on the stack.
+    fn tag(&mut self, k: u8, off: i32) {
+        if k & BOTHW == 0 { return self.mem(false, k, off); }
+        let l = self.local(I32);
+        self.set(l); self.get(l); self.mem(false, KPTR, off); self.get(l); self.mem(false, KPTR, off + 8); self.num(OR, I64);
+        self.free(l, I32);
+    }
     fn ext(&mut self, k: u8) { match k & 7 { 0 | 1 => { self.i32(if k & 3 == 0 { 0xff } else { 0xffff }); self.op(AND); } 4 => self.op(0xc0), 5 => self.op(0xc1), _ => {} } }
     fn rel(&mut self, target: u32, n: usize) { self.relocs.push(Reloc { at: self.code.n as u32, target }); self.code.n += n; }
     fn bl(&mut self, target: u32) { self.op(0x10); self.rel(target, 4); }
@@ -513,8 +522,8 @@ impl Wasm {
             if *k == 0 { *k = g.pk; }
             if l.flags & DFLAG != 0 { *k = 8; if l.ty != NONE && !g.needs_drop(res(g, b.ltres, l.ty)) { self.home[i] = i32::MAX; continue; } }
             else if l.flags & MEM != 0 || pair {
-                let lay = if l.ty == NONE { Layout { size: g.pw, align: g.pw as u8, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
-                let al = lay.align as u32;
+                let lay = if l.ty == NONE { Layout { size: g.pw, lg: g.pk & 3, kind: g.pk } } else { g.layout(res(g, b.ltres, l.ty)) };
+                let al = lay.align();
                 mem = (mem + al - 1) & !(al - 1);
                 if al > 16 { self.al = self.al.max(al); }
                 self.home[i] = !(mem as i32); mem += lay.size; framed = 1;
@@ -727,7 +736,7 @@ impl Wasm {
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }
@@ -942,7 +951,7 @@ impl Wasm {
     /// `Cg::called`.
     fn called(&mut self, g: &G, b: &Ir, target: u32) {
         let Ok(a) = b.at.binary_search_by_key(&self.cur, |a| a.i) else { return };
-        let f = if target == NONE { None } else if target & RINST != 0 { Some(g.insts[(target & (RINST - 1)) as usize].f) } else { Some(target) };
+        let f = if target == NONE { None } else if target & RINST != 0 { Some(g.told_of(target & (RINST - 1))) } else { Some(target) };
         match b.at[a].kind { pn::MAY => if f.is_some_and(|f| f & CLOF == 0 && f < RPANIC && g.fns[f as usize].track) { self.tell(g, b, false); }, pn::CALL => self.tell(g, b, false), _ => if self.says { self.tell(g, b, true); } }
     }
     /// Puts the arguments behind the parameters of a variadic fn into memory, at the last operand, which is what the fn gets.
@@ -995,7 +1004,7 @@ impl Wasm {
     fn if_variant(&mut self, g: &G, t: Ty, v: u32, a: At) {
         if v == NONE { return; }
         let is = g.is_variant(t, v);
-        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.load(k, (a.0, a.1 + o as i32)); }
+        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { self.get(a.0); self.tag(k, a.1 + o as i32); }
         self.says(is); self.op2(IF, 0x40);
     }
     /// Takes the scalar that tells the variant, if one does: is it the one of `is`?
@@ -1013,18 +1022,17 @@ impl Wasm {
     fn less(&mut self, k: u8, v: i64) { if v != 0 { self.cons(wt(k), v); self.num(SUB, wt(k)); if k & 3 < 2 { self.ext(k & !4); } } }
     fn on_variant(&mut self, g: &G, b: &Ir, ins: Inst) {
         let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
-        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let at = self.take(b, &[od(ins.a, I32)]); self.mem(false, k, at + o as i32); } else { self.drop1(b, ins.a); }
+        if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is { let at = self.take(b, &[od(ins.a, I32)]); self.tag(k, at + o as i32); } else { self.drop1(b, ins.a); }
         self.says(is);
     }
     /// The discriminant, as an i64.
     fn disc(&mut self, g: &G, b: &Ir, ins: Inst) {
         let t = res(g, b.ltres, ins.ty);
-        if !g.is_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
         let e = g.enc(t);
         if g.no_enum(t) { self.drop1(b, ins.a); return self.cons(I64, 0); }
         if e.one != NONE { self.drop1(b, ins.a); return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize)); }
         let at = self.take(b, &[od(ins.a, I32)]);
-        self.mem(false, e.kind, at + e.off as i32);
+        self.tag(e.kind, at + e.off as i32);
         let ty = wt(e.kind);
         if e.big == NONE { if ty == I32 { self.op(if e.kind & 4 != 0 { EXT_S } else { EXT_U }); } return; }
         let l = self.local(ty);
@@ -1040,7 +1048,7 @@ impl Wasm {
         let t = res(g, b.ltres, ins.ty);
         if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) { return self.drop1(b, ins.a); }
         let at = self.at(b, ins.a);
-        let al = if ins.x & DF_PACK != 0 { 1 } else { u8::MAX };
+        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
         if ins.x & DF_OPEN != 0 {
             let x = ins.b as usize;
             let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize].chunks(2).map(|c| (c[0], c[1])).collect();

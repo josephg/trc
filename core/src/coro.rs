@@ -404,7 +404,7 @@ impl Fx<'_> {
         }
         b.locals[sl as usize].end = out.len() as u32;
         if self.g.loud {
-            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false });
+            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false });
             b.at.insert(b.at.partition_point(|a| a.i < head), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
             out.push(ins(op::TRAP, 0, 0, 0, text, 0));
         } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }
@@ -507,6 +507,8 @@ impl Fx<'_> {
             if l.end != 0 && l.end != u32::MAX { l.end = to(l.end); }
         }
         for l in b.loops.iter_mut().skip(1) { (l.start, l.end) = (to(l.start), to(l.end)); }
+        // Not yet: what is due when a panic goes through `poll` (docs/design/unwind.md, step 4).
+        (b.due, b.nodes) = (vec![], vec![]);
         b.at.retain_mut(|a| { let i = a.i as usize; if a.i & NEW != 0 { a.i &= !NEW; return true; } a.i = map[i]; !gone[i] });
         for c in &mut b.bigcross { c.0 = map[c.0 as usize]; }
         for h in &mut b.hops { *h = (to(h.0), to(h.1)); }

@@ -5,7 +5,7 @@ matches by value and by `ref mut`, and prints what it finds. The output must be 
 import argparse, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 PRE = '''#![allow(warnings)]
-use std::cell::{Cell, UnsafeCell}; use std::mem::{size_of, align_of, ManuallyDrop, MaybeUninit};
+use std::cell::{Cell, UnsafeCell}; use std::num::NonZero; use std::mem::{size_of, align_of, ManuallyDrop, MaybeUninit};
 extern "C" { fn putchar(c: i32) -> i32; }
 fn num(n: u64) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + (n % 10) as i32); } }
 fn out(n: u64) { num(n); unsafe { putchar(32); } }
@@ -37,6 +37,8 @@ NICHE = [BOOL, BOOL, T('char', lambda r: r.choice(["'a'", "'\\0'", "'\\u{10ffff}
     T("&'static dyn Dn", lambda r: r.choice(['(&5u8 as &dyn Dn)', '(&7u32 as &dyn Dn)']), lambda e: f'h = mix(h, {e}.dn());', cp=False, st=False), T('*const dyn Dn', lambda r: r.choice(['(&5u8 as &dyn Dn as *const dyn Dn)', '(&7u32 as &dyn Dn as *const dyn Dn)']), lambda e: f'h = mix(h, unsafe {{ (*{e}).dn() }});', cp=False, st=False),
     T('C2', lambda r: r.choice(['C2::A', 'C2::B']), lambda e: f'h = mix(h, {e} as u64);'), T('C3', lambda r: r.choice(['C3::A', 'C3::B', 'C3::C']), lambda e: f'h = mix(h, {e} as i64 as u64);'), T('CU', lambda r: r.choice(['CU::A', 'CU::B', 'CU::C']), lambda e: f'h = mix(h, {e} as u64);')]
 ODD = [T('()', lambda r: '()', lambda e: ''), T('One', lambda r: 'One::A', lambda e: f'h = mix(h, {e} as u64);'), T('Void', lambda r: None, lambda e: '', un=True), T('f64', lambda r: r.choice(['0.0', '1.5', '-2.0']), lambda e: f'h = mix(h, ({e} * 4.0) as i64 as u64);'), T('f32', lambda r: '0.25', lambda e: f'h = mix(h, ({e} * 4.0) as u64);')]
+NZ = [T(f'NonZero<{n}>', lambda r, n=n, b=b: f'NonZero::<{n}>::new({r.choice([1, 2, 1 << b - 2, 1 << b // 2, r.getrandbits(b - 2) + 1])}).unwrap()', lambda e, b=b: f'h = mix(mix(h, {e}.get() as u64), ({e}.get() >> {b // 2}) as u64);')
+    for n, b in (('u8', 8), ('i32', 32), ('u64', 64), ('u128', 128), ('i128', 128), ('u128', 128))]
 class Gen:
     def __init__(s, seed):
         s.r = random.Random(seed); s.defs, s.named, s.anon = [], [], []; s.n = 0
@@ -46,7 +48,7 @@ class Gen:
     def ty(s, d=2):
         r, x = s.r, s.r.random()
         if d == 0 or x < .30: return r.choice(PRIM)
-        if x < .55: return r.choice(NICHE)
+        if x < .55: return r.choice(NICHE if r.random() < .8 else NZ)
         if x < .60: return r.choice(ODD)
         if x < .72 and s.named: return r.choice(s.named)
         if x < .78:

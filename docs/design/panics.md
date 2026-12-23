@@ -9,7 +9,7 @@ index out of bounds: the len is 3 but the index is 7
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 ```
 
-Then the program ends with 101. With `-C panic=unwind` (arm64 macOS so far, unwind.md) it goes up to `catch_unwind` or the start of the program, but destructors do not run yet; without it a panic is the end. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101. `tests/messages.sh` compares output, place and exit code of 80 programs with rustc, natively and on wasm.
+Then the program ends with 101. With `-C panic=unwind` (arm64 macOS so far, unwind.md) it goes up to `catch_unwind` or the start of the program, and what is due is dropped; without it a panic is the end. `--no-panic-messages` (or `-C panic=immediate-abort`) leaves the messages out; the program still ends with 101. `tests/messages.sh` compares output, place and exit code of 80 programs with rustc, natively and on wasm.
 
 ## What it costs
 
@@ -51,4 +51,4 @@ The runtime of a wasm program is always all there, so an empty program is larger
 
 - Panics inside of core that are not `track_caller` name `<core>:LINE:COL`; rustc names a file of its library. `i32::pow` says "attempt to multiply with overflow" there, rustc "exponentiate".
 - `RUST_BACKTRACE` has no effect.
-- Panic hooks, `PanicInfo` and `#[panic_handler]` do not exist yet.
+- Panic hooks and `PanicHookInfo` exist only on arm64 macOS so far (unwind.md); `#[panic_handler]` does not.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box [--rc]] [--half] [--macros] [--edition E]
+"""dropfuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep] [--let-else] [--core] [--labels] [--box [--rc]] [--half] [--macros] [--unwind] [--edition E]
 Random programs about what is dropped when: moves of variables and their parts, conditional initialisation, temporaries, patterns,
 closures, and every way out of a scope. All are accepted by rustc, whose output is compared with that of COMPILER."""
-import argparse, copy, os, random, signal, subprocess, sys, tempfile
+import re, argparse, copy, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -632,24 +632,38 @@ def run(cmd, timeout=None, env=None):
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
-    wasm and with glibc; there `stdbuf` helps."""
+    wasm and with glibc; there `stdbuf` helps; with --unwind ours abort too."""
+    # rustc ends a program at once if a drop panics on the way up; of a value of which something is moved out later we may drop the next field before that.
+    if UNWIND: return x == y or x[0] == y[0] == -6 and y[1].startswith(x[1].rstrip(b' ')) and len(y[1]) - len(x[1]) < 100
     want, got = (101 if x[0] in (-6, 134) else x[0]), y[0]
     return want == got and (y[1].startswith(x[1]) if a.wasm and want == 101 else x[1] == y[1])
 def setup(a):
     a.wasm = a.target.startswith('wasm'); a.run = ['wasmtime', 'run'] if a.wasm else []; a.ref = a.run or (['stdbuf', '-o0'] if sys.platform == 'linux' else []); a.t = ['--target', a.target] if a.target else []
+UNWIND = False
+def unwinding(p, ends):
+    """The program run again and again, each time with a panic after one more of the things it says, until none comes. With `ends` there is one at the end
+    in any case, so that no code comes behind it."""
+    if ends: assert p.endswith('    ch(10);\n}\n'); p = p[:-2] + '    let _last = (mk(1), 0); let _p = std::panic::resume_unwind(Box::new(0));\n}\n'
+    a = 'fn ch(c: i32) { unsafe { putchar(c); } }'
+    assert p.count(a) == 1 and p.count('fn main() {') == 1
+    p = p.replace(a, 'static mut EV: i32 = 0; fn ch(c: i32) { unsafe { putchar(c); if EV > 0 && (c < 48 || c > 57) { EV -= 1; if EV == 0 { std::panic::resume_unwind(Box::new(c)); } } } }')
+    # Fns that call nothing fail a check instead.
+    p = re.sub(r'(fn (?:swap|fst|either)<[^{]*\{ )', r'\1let z = [0u8; 1]; let _z = z[unsafe { if EV > 0 { EV -= 1; (EV == 0) as usize } else { 0 } }]; ', p)
+    return p.replace('fn main() {', 'fn main() { let mut n = 1; loop { unsafe { SEED = 0; EV = n; } let r = std::panic::catch_unwind(run); let over = unsafe { let e = EV; EV = 0; e > 0 }; ch(if r.is_ok() { 43 } else { 124 }); ch(10); if over || r.is_ok() { return; } n += 1 + n / 32; } }\nfn run() {')
 def one(a, seed):
     b = f'{a.tmp}/d{seed}'
-    open(b + '.rs', 'w').write(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed))
-    r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0', '-C', 'panic=abort'] + a.t + [b + '.rs', '-o', b + '.ref'])
+    how = ['-C', 'panic=unwind'] if UNWIND else ['-C', 'panic=abort']
+    open(b + '.rs', 'w').write((lambda p: unwinding(p, seed & 1) if UNWIND else p)(program(seed).replace('extern "C" {', 'unsafe extern "C" {') if a.edition >= '2024' else program(seed)))
+    r = run(['rustc', '--edition', a.edition, '-A', 'warnings', '-C', 'opt-level=0', '-C', 'debuginfo=0'] + how + a.t + [b + '.rs', '-o', b + '.ref'])
     if r.returncode: res = 'rejected', r.stderr.decode()
     else:
-        m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
+        m = run([a.cc, '--edition', a.edition] + how + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
             def end(cmd, env=None):
                 try: x = run(cmd, timeout=20, env=env); return x.returncode, x.stdout
                 except subprocess.TimeoutExpired as e: return None, e.output or b''
-            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'], SPOIL)
+            x, y = end(a.ref + [b + '.ref']), end((a.ref if UNWIND else a.run) + [b + '.out'], SPOIL)
             # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
             # `SLOW`: rustc's alone ran out of time, which says nothing.
             if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
@@ -667,8 +681,9 @@ if __name__ == '__main__':
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
     p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--rc', action='store_true', help='with `Rc` and `Arc`; needs --box or --half'); p.add_argument('--half', action='store_true', help='with ways out of half-built values, blocks around boxes, constant conditions; turns on all of the others'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
     p.add_argument('--macros', action='store_true', help='with `assert_eq!`, `format!`, `matches!` and others around what moves')
+    p.add_argument('--unwind', action='store_true', help='with a panic in every place in turn, which is caught')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
-    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; RC = a.rc; HALF = a.half; MACROS = a.macros
+    a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box; RC = a.rc; HALF = a.half; MACROS = a.macros; UNWIND = a.unwind
     if HALF:
         LET_ELSE = LABELS = CORE = BOX = True; BOXED.append('L'); TYPES += ['L', 'L', 'bool', 'bool']; PARTS['L'] = [('d', 'D'), ('e', 'D')]; READS['L'] = [('d', 'D'), ('e', 'D')]
     if RC: TYPES += ['Rc<D>', 'Rc<D>', 'Arc<P>']; BOX_HEAD = RC_HEAD + BOX_HEAD
