@@ -200,6 +200,8 @@ pub fn parse(args: &[String]) -> Opts {
     let lib = !test && lib.unwrap_or(false);
     let out = last("-o");
     let mut opt = crate::opt::Opt::level(level != "0");
+    // Our own core is there for the fastest compilation: with it only on demand.
+    if last("--std") != Some("real") && !has("--image") { opt.on &= !crate::opt::LIB; }
     let libopt = !all("-C").iter().filter_map(|x| x.strip_prefix("opt=")).any(|x| x.split(',').any(|x| !matches!(x, "" | "lib" | "+lib" | "-lib")));
     for x in all("-C") { if let Some(x) = x.strip_prefix("opt=") { opt.change(x).unwrap_or_else(|e| bad(e)); } }
     if !on("overflow-checks").unwrap_or(asserts) { opt.on |= crate::opt::WRAP; }
