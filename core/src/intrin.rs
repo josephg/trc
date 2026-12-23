@@ -283,7 +283,8 @@ impl Fx<'_> {
         for i in base..self.args.len() { let (r, t0) = self.args[i]; if t0 < ARGT { self.hz(r, t0); } a[i - base] = r; }
         self.args.truncate(base);
         let v = match what {
-            intr::ALOAD => if arch == Arch::X64 || self.order(ord) == RELAXED { self.load(ty, a[0], 0) } else { self.e1(op::ALOAD, ty, a[0], 0) },
+            // Never a `LOAD`: a loop that waits for another thread has to look each time.
+            intr::ALOAD => self.e1(op::ALOAD, ty, a[0], (arch == Arch::X64 || self.order(ord) == RELAXED) as u32),
             intr::ASTORE => {
                 let o = self.order(ord);
                 if o == RELAXED || arch == Arch::X64 && o != SEQ_CST { self.store(ty, a[0], 0, a[1]); } else { self.e2(op::ASTORE, ty, a[0], a[1]); self.last_side = self.pos(); }
