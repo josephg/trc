@@ -1156,7 +1156,7 @@ impl<'g> X<'g> {
     pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
         let (m, q, open) = self.find(p);
         if m.is_null() { self.missing(q); }
-        if self.depth >= self.g.mac.limit.load(Relaxed) { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
+        if self.depth >= self.g.limit() { fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q) >> 6))); }
         // Those that made items are read as they are.
         if !self.g.mac.made.is_empty() { if let Ok(i) = self.g.mac.made.binary_search_by_key(&p, |x| x.0) {
             let x = self.g.mac.made[i];
@@ -1562,7 +1562,7 @@ impl X<'_> {
     }
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the expansion and its end.
     pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> (u32, u32) {
-        if self.depth >= self.g.mac.limit.load(Relaxed) { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
+        if self.depth >= self.g.limit() { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
         self.need(r.t.len() as u32);
@@ -1929,6 +1929,10 @@ impl G {
     pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
     pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
+    /// The recursion limit of the crate whose code this thread compiles.
+    pub fn limit(&self) -> u32 { let own = self.mac.limit.load(Relaxed); match crate::image::away() { 0 => own, m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit) } }
+    /// For what may be of this crate or of that: the larger one.
+    pub fn limits(&self) -> u32 { self.limit().max(self.mac.limit.load(Relaxed)) }
     /// Does the crate have feature `f`?
     pub fn feat(&self, f: u64) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.

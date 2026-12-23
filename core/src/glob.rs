@@ -2337,13 +2337,13 @@ impl Above {
         let l = AUTO.with(|l| { let mut l = l.borrow_mut(); let r = (l.len(), first && l.contains(&(tr, t))); l.push((tr, t)); r });
         let up = Above; // before `fail`, which may unwind
         // The type may be too long to print.
-        if l.1 || l.0 > g.mac.limit.load(Relaxed).min(1000) as usize && Above::deep(g) { fail(0, format!("overflow evaluating the requirement `_: {}`", g.name(g.traits[tr as usize].name))); }
+        if l.1 || l.0 > g.limits().min(1000) as usize && Above::deep(g) { fail(0, format!("overflow evaluating the requirement `_: {}`", g.name(g.traits[tr as usize].name))); }
         up
     }
     /// What an async block holds, and what is behind an opaque type, does not count as a step.
     #[cold]
     fn deep(g: &G) -> bool {
-        AUTO.with(|l| { let l = l.borrow(); l.len() > 1000 || l.iter().filter(|x| mods(x.1) != 0 || g.coro(x.1).is_none() && !matches!(g.tys[x.1 as usize], Tk::Proj(it, _) if g.opaque(it))).count() > g.mac.limit.load(Relaxed) as usize })
+        AUTO.with(|l| { let l = l.borrow(); l.len() > 1000 || l.iter().filter(|x| mods(x.1) != 0 || g.coro(x.1).is_none() && !matches!(g.tys[x.1 as usize], Tk::Proj(it, _) if g.opaque(it))).count() > g.limits() as usize })
     }
 }
 impl Drop for Above { fn drop(&mut self) { AUTO.with(|l| { l.borrow_mut().pop(); }); } }
