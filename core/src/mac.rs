@@ -106,6 +106,14 @@ macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { 
 macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
 macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { true => {}, false => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { true => {}, false => { ~($($t)+) } }; } } }
 macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~($r) { false => {}, true => { ~() } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~($r) { false => {}, true => { ~($($t)+) } }; } } }
+macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
+macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
+macro_rules! print { ($($t:tt)*) => { $crate::stdio::_print(~[$($t)*]) } }
+macro_rules! println { ($($t:tt)*) => { $crate::stdio::_print(~[~ $($t)*]) } }
+macro_rules! eprint { ($($t:tt)*) => { $crate::stdio::_eprint(~[$($t)*]) } }
+macro_rules! eprintln { ($($t:tt)*) => { $crate::stdio::_eprint(~[~ $($t)*]) } }
+macro_rules! write { ($d:expr, $($t:tt)*) => { $d.write_fmt(~[$($t)*]) } }
+macro_rules! writeln { ($d:expr $(,)?) => { $d.write_fmt(~[~]) }; ($d:expr, $($t:tt)*) => { $d.write_fmt(~[~ $($t)*]) } }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } } }
 "#;
 
@@ -813,7 +821,7 @@ impl Def_<'_> {
 /// Reads the rules between `q`, their opening bracket, and its partner.
 pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
     let mut m = Macro::new(name, Native::No, depth, at);
-    (m.open, m.dollar) = (q, g.crate_at(q).dollar);
+    (m.open, m.dollar) = (q, g.crates.iter().find(|c| c.root == g.core.0 && (X0 - PTOKS as u32..X0).contains(&q)).unwrap_or_else(|| g.crate_at(q)).dollar);
     // `macro name(..) { .. }` is a rule without brackets around it.
     let new = g.tok(q - 2) == kw(s::MACRO);
     let one = new && g.tok(q) & 63 == k::LP;
@@ -946,6 +954,18 @@ impl<'g> X<'g> {
     /// The first token of the expansion, after `n` contexts, and its end.
     fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); (self.start + 2 * n as u32, self.pos - 1) }
 
+    /// The name `s` as an expression of its own, seen from the string at `q`; and its end.
+    #[cold]
+    pub fn word(&mut self, q: u32, s: &str) -> (u32, u32) {
+        let g = self.g;
+        let mut q = q;
+        while g.tok(q) & 63 == k::NTO { q += 1; }
+        let Some(sym) = g.new_name(s) else { fail(q, "invalid format string") };
+        self.begin(q, GLOBAL, &[0]);
+        self.push(tok(if sym < NKW { k::KW } else { k::IDENT }, sym), if q < X0 { q } else { g.sidew(q) });
+        self.done(1)
+    }
+
     // ------------------------------------------------------------ names
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
@@ -1000,7 +1020,7 @@ impl<'g> X<'g> {
     fn builtin(&self, q: u32, name: u32) -> *const Macro { match self.g.names.get(CORE, MACSYM | name).ty { 0 => fail(q, format!("unsupported: macro `{}`", self.g.name(name))), x => self.g.mac_of(di(x)) } }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q) >> 6);
-        if matches!(n, "println" | "print" | "eprintln" | "eprint" | "format" | "format_args" | "write" | "writeln" | "vec" | "dbg" | "thread_local" | "env" | "option_env" | "include" | "include_str" | "include_bytes" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
+        if matches!(n, "format" | "vec" | "dbg" | "thread_local" | "env" | "option_env" | "include" | "include_str" | "include_bytes" | "asm" | "global_asm" | "concat_bytes" | "offset_of" | "addr_of" | "addr_of_mut" | "pin" | "ready") { fail(q, format!("unsupported: macro `{n}!`")); }
         fail(q, format!("cannot find macro `{n}` in this scope"))
     }
     /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.

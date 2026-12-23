@@ -1,5 +1,5 @@
-# The plan of tools/takecore.py: Python, for `PLAN`, a list of modules. What needs `fmt::Formatter` (Display, Error, escapes) waits for `dyn`.
-FMT = '\nimpl fmt::Display for?\nimpl Error for?\nuse crate::error::Error?\nuse crate::fmt::{F?\n'
+# The plan of tools/takecore.py: Python, for `PLAN`, a list of modules. `Error` waits.
+FMT = '\nimpl Error for?\nuse crate::error::Error?\n'
 # Iterators of ours have no `advance_by` and nothing for `TrustedLen`; what is left out has a default or cannot be named by a stable program.
 ITER = '\nadvance_by? advance_back_by? __iterator_get_unchecked?\nimpl TrustedLen for?\nimpl TrustedRandomAccess for?\nimpl TrustedRandomAccessNoCoerce for?\n'
 CASE = '''        #[$stab:meta]
@@ -14,9 +14,10 @@ def between(path, a, b):
 char_mod = between('char/mod.rs', '            fn advance_by(&mut self, n: usize)', '        }\n        #[$dendstab]')
 char_back = between('char/mod.rs', '            fn advance_back_by(&mut self, n: usize)', '        }\n        #[$fusedstab]')
 char_len = between('char/mod.rs', '            fn is_empty(&self) -> bool {\n                self.0', '        }\n        unsafe impl TrustedLen')
-char_tail = between('char/mod.rs', '        unsafe impl TrustedLen for $ITER_NAME {}', '    }\n}\ncasemappingiter_impls!')
+char_tail = between('char/mod.rs', '        unsafe impl TrustedLen for $ITER_NAME {}', '        #[$displaystab]')
 # Macros of the real core for its own use, as far as we need them: a message is the one for constants, checks for undefined behaviour are left out, and what constants do is done always.
-MACROS = '''macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
+MACROS = '''macro_rules! keep { ($($t:tt)*) => { $($t)* }; }
+macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
 macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
 macro_rules! const_eval_select { (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
 '''
@@ -50,17 +51,11 @@ PLAN = [
     ('unicode', '#![allow(non_snake_case)]\n' + file('unicode/mod.rs', 'unicode_data') + write('unicode_data', file('unicode/unicode_data.rs'))),
     ('char',
         file('char/mod.rs', FMT + ITER + '''
-            EscapeUnicode* EscapeDefault* EscapeDebug*
-            use crate::escape
-            use crate::ascii
-            use self::methods::EscapeDebugExtArgs
             use crate::num::NonZero
-            convert decode methods is_empty''', change=[(CASE, '', 1), ('        #[$stab]\n', '', 2), ('        #[$dendstab]\n', '', 1), ('        #[$fusedstab]\n', '', 1), ('        #[$exactstab]\n', '', 1), (char_mod, '', 1), (char_len, '', 1), (char_back, '', 1), (char_tail, '', 1)])
+            convert decode methods is_empty''', change=[(CASE, '', 1), ('        #[$stab]\n', '', 2), ('        #[$dendstab]\n', '', 1), ('        #[$fusedstab]\n', '', 1), ('        #[$exactstab]\n', '', 1), (char_mod, '', 1), (char_len, '', 1), (char_back, '', 1), (char_tail, '', 1), ('        #[$displaystab]\n', '', 1)])
         + write('convert', ('', file('char/convert.rs', FMT + INTERNAL)))
         + write('decode', ('', file('char/decode.rs', FMT)))
-        + write('methods', ('', file('char/methods.rs', '''escape_unicode escape_debug_ext escape_debug escape_default EscapeDebugExtArgs as_ascii as_ascii_unchecked
-            impl EscapeDebugExtArgs
-            ''' + INTERNAL)))),
+        + write('methods', ('', file('char/methods.rs', INTERNAL)))),
     ('str', STRFNS +
         file('str/mod.rs', INTERNAL + '''
             use iter::{EscapeDebug
@@ -118,21 +113,43 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
 ''')),
     ('intrinsics_', ('pub(crate) ', 'use crate::intrinsics as super_;\n' + file('intrinsics/fallback.rs', change=[('super::', 'super_::', None)]))),
     # `T::NonZeroInner` is one struct whose niche the compiler knows. Without 128 bits, for which there are no niches.
-    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
+    ('nonzero', ('pub(crate) ', '#[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);\nimpl<T> StructuralPartialEq for NonZeroInner<T> {}\nuse crate::{fmt, intrinsics, marker::StructuralPartialEq, ptr, slice};\n' + no128(file('convert/num.rs', only='impl_nonzero_int_from_nonzero_int\nimpl_nonzero_int_try_from_int\nimpl_nonzero_int_try_from_nonzero_int')) + file('num/nonzero.rs', FMT + INTERNAL + '''
         use crate::clone::
         use crate::marker::
         use crate::num::imp
         use crate::panic::{RefUnwindSafe
         use crate::{fmt
-        impl_nonzero_fmt!
-        impl_nonzero_fmt
         impl_nonzero_auto_trait!
         impl<T> UseCloned for
-        impl<T> TrivialClone for''', change=[('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
+        impl<T> TrivialClone for''', change=[('$(#[$Attribute:meta] $Trait:ident)*', '$($Trait:ident)*', 1), ('            #[$Attribute]\n', '', 1), ('super::niche_types::$NonZeroInner', 'NonZeroInner<$primitive>', 1), ('        #[$stability:meta]\n', '', None), ('        #[$stability]\n', '', None),
             ('    NonZeroU128Inner(u128),\n', '', 1), ('    NonZeroI128Inner(i128),\n', '', 1), ('    u128,\n', '', 1), ('    i128,\n', '', 1),
             (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroU128', '#[cfg('), '', 1), (between('num/nonzero.rs', 'nonzero_integer! {\n    Self = NonZeroI128', '#[cfg('), '', 1),
             ('ub_checks::assert_unsafe', 'assert_unsafe', None), ('n.try_map(NonZero::new)', '{ let mut i = 0; while i < N { NonZero::new(n[i])?; i += 1; } Some(n.map(|x| unsafe { NonZero::new_unchecked(x) })) }', 1),
             ('use super::{IntErrorKind', 'use crate::num_::{IntErrorKind', 1), ('imp::int_log10::$Int(self)', 'self.get().ilog10()', 1), ('forward_ref_unop! { impl Neg, neg for NonZero<$Int>,\n         }', "impl<'a> Neg for &'a NonZero<$Int> { type Output = NonZero<$Int>; #[inline] fn neg(self) -> NonZero<$Int> { -*self } }", 1)]))),
+    # Without what is of 16 and 128 bits, and of `cell` for now. With us a struct of one pointer is not passed as a pointer is, so a pointer goes to `formatter`.
+    ('fmt', file('fmt/mod.rs', '''
+        use crate::cell::
+        use crate::char::EscapeDebugExtArgs
+        use macros::Debug
+        impl Debug for Cell
+        impl Debug for RefCell
+        impl Debug for Ref
+        impl Debug for RefMut
+        impl Debug for SyncUnsafeCell
+        maybe_tuple_doc nofloat num_buffer builders float num rt macros''', change=[(between('fmt/mod.rs', '        trait SpecWriteFmt {', '    }\n}\nimpl<W: Write + ?Sized> Write for &mut W'), '        let mut s = self; write(&mut s, args)\n', 1), ('        maybe_tuple_doc! {\n            $($name)+ @\n', '        keep! {\n', 1), ('if core::intrinsics::is_val_statically_known(s.is_some()) { s } else { None }', 's', 1), ('<<T as core::ptr::Pointee>::Metadata as core::unit::IsUnit>::IS_UNIT', 'size_of::<*const T>() == size_of::<usize>()', 1), ('&core::ptr::metadata(ptr)', 'unsafe { &(&raw const ptr).cast::<usize>().add(1).read() }', 1), ('''            let remaining = match iter.advance_by(usize::from(max_char_count)) {
+                Ok(()) => 0,
+                Err(remaining) => remaining.get(),
+            };
+''', '''            let mut remaining = usize::from(max_char_count);
+            while remaining > 0 && iter.next().is_some() { remaining -= 1; }
+''', 1), ('write!(f, "PhantomData<{}>", crate::any::type_name::<T>())', 'f.write_str("PhantomData")', 1), ('pub trait Display: ?Sized {', '#[lang = "Display"] pub trait Display: ?Sized {', 1), ('pub trait LowerHex: ?Sized {', '#[lang = "LowerHex"] pub trait LowerHex: ?Sized {', 1), ('pub trait UpperHex: ?Sized {', '#[lang = "UpperHex"] pub trait UpperHex: ?Sized {', 1), ('pub trait Octal: ?Sized {', '#[lang = "Octal"] pub trait Octal: ?Sized {', 1), ('pub trait Binary: ?Sized {', '#[lang = "Binary"] pub trait Binary: ?Sized {', 1), ('pub trait LowerExp: ?Sized {', '#[lang = "LowerExp"] pub trait LowerExp: ?Sized {', 1), ('pub trait UpperExp: ?Sized {', '#[lang = "UpperExp"] pub trait UpperExp: ?Sized {', 1), ('pub trait Pointer: ?Sized {', '#[lang = "Pointer"] pub trait Pointer: ?Sized {', 1), ('pub struct Formatter<', '#[lang = "Formatter"] pub struct Formatter<', 1), ('pub struct Error;', '#[lang = "format_error"] pub struct Error;', 1), ('pub trait Debug: ?Sized {', '#[lang = "Debug"] pub trait Debug: ?Sized {', 1)]) + 'use crate::{cell::{Cell, UnsafeCell}, char::EscapeDebugExtArgs};\nimpl<T: Copy + Debug> Debug for Cell<T> { fn fmt(&self, f: &mut Formatter<\'_>) -> Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }\n'
+        + write('builders', ('', file('fmt/builders.rs'))) + write('float', ('', file('fmt/float.rs', 'impl Debug for f16\nimpl Display for f16\nimpl LowerExp for f16\nimpl UpperExp for f16\nimpl Debug for f128')))
+        + write('num', ('', file('fmt/num.rs'))) + write('num_buffer', ('', file('fmt/num_buffer.rs'))) + write('rt', file('fmt/rt.rs', change=[('formatter: unsafe fn(NonNull<()>, &mut', 'formatter: unsafe fn(*mut (), &mut', 1), ('formatter(value, f)', 'formatter(value.as_ptr(), f)', 1)]))),
+    ('imp_', ('pub(crate) ', 'pub(crate) use self::traits::{Float, FloatExt, Int, CastInto};\n' + write('fmt', file('num/imp/fmt.rs')) + write('bignum', file('num/imp/bignum.rs', 'tests', change=[('        impl crate::clone::UseCloned for $name {}\n', '', 1)])) + write('diy_float', file('num/imp/diy_float.rs')) + write('traits', file('num/imp/traits.rs', 'impl Float for f16\nimpl FloatExt for f16'))
+        + write('flt2dec', file('num/imp/flt2dec/mod.rs', 'decoder estimator strategy') + write('decoder', file('num/imp/flt2dec/decoder.rs', 'impl DecodableFloat for f16')) + write('estimator', file('num/imp/flt2dec/estimator.rs'))
+            + write('strategy', write('dragon', file('num/imp/flt2dec/strategy/dragon.rs')) + write('grisu', file('num/imp/flt2dec/strategy/grisu.rs')))))),
+    ('ascii', file('ascii.rs', ITER + 'ascii_char') + write('ascii_char', ('', 'use crate::fmt;\n' + file('ascii/ascii_char.rs', 'use crate::{assert_unsafe_precondition', change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { transmute(*b"0123456789abcdef") }', 1)])))),
+    ('escape', ('pub(crate) ', file('escape.rs', ITER, change=[('= *b"0123456789abcdef".as_ascii().unwrap()', '= unsafe { crate::mem::transmute(*b"0123456789abcdef") }', 1)]))),
     # Ours stay: iterators over all of a slice, and small methods whose bodies are compiled again for each type.
     ('slice',
         'pub use crate::slice_::{Iter, IterMut, from_mut, from_raw_parts, from_raw_parts_mut, from_ref};\n' + file('slice/mod.rs', FMT + INTERNAL + '''
@@ -152,7 +169,7 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             impl [f32]
             impl [f64]
             impl GetDisjointMutIndex for range::''', change=[('self.spec_clone_from(src);', 'let mut i = 0; while i < src.len() { self[i].clone_from(&src[i]); i += 1; }', 1), ('crate::ptr::align_offset(ptr, align_of::<U>())', 'ptr.align_offset(align_of::<U>())', None)])
-        + 'use crate::{hint, ops as range, ptr, slice};\n'
+        + 'use crate::{fmt, hint, ops as range, ptr, slice};\n'
         + write('index', ('pub(crate) ', 'use crate::slice_::slice_get_unchecked;\n' + file('slice/index.rs', INTERNAL + 'use crate::intrinsics::slice_get_unchecked\nuse crate::marker::Destruct\nimpl<T> SliceIndex<[T]> for range::\nimpl<T> SliceIndex<[T]> for ops::IndexRange', change=[('use crate::{ops, range};', 'use crate::ops;', 1), ('crate::intrinsics::offset(ptr, offset)', 'ptr.add(offset)', 2), ('crate::intrinsics::aggregate_raw_ptr(ptr, len)', 'ptr.cast_slice(len)', 2)])))
         + write('rotate', ('', file('slice/rotate.rs')))
         + write('ascii', ('', 'use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};\n' + file('slice/ascii.rs', FMT + INTERNAL + '''EscapeAscii* as_ascii as_ascii_unchecked escape_ascii
@@ -173,5 +190,5 @@ more_int! { i8 i8 u8 } more_int! { i16 i16 u16 } more_int! { i32 i32 u32 } more_
             impl<T: Sync> Sync for IterMut?
             impl<T> Clone for Iter<
             impl<T> AsRef<[T]> for Iter
-            iterator!''')))),
+            iterator!''', change=[('&self.make_slice()', '&self.rest()', 1)])))),
 ]

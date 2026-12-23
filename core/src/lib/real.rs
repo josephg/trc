@@ -3,6 +3,7 @@
 // Copyright (c) The Rust Project Contributors. Licensed under the Apache License, Version 2.0 <https://www.apache.org/licenses/LICENSE-2.0>
 // or the MIT license <https://opensource.org/licenses/MIT>, at your option.
 // The tables in `unicode_data` are made from the Unicode Character Database, (c) Unicode, Inc., Unicode License v3 <https://www.unicode.org/license.txt>.
+macro_rules! keep { ($($t:tt)*) => { $($t)* }; }
 macro_rules! const_panic { ($a:literal, $($t:tt)*) => { panic!($a) }; }
 macro_rules! assert_unsafe_precondition { ($($t:tt)*) => {}; }
 macro_rules! const_eval_select { (@capture $c:tt -> $r:ty: if const $(#[$a:meta])* $x:block else $($t:tt)*) => { $x }; }
@@ -1579,7 +1580,10 @@ pub use self::convert::ParseCharError;
 pub use self::decode::{DecodeUtf16, DecodeUtf16Error};
 pub use self::methods::encode_utf16_raw;
 pub use self::methods::{encode_utf8_raw, encode_utf8_raw_unchecked};
-use crate::fmt;
+use crate::ascii;
+pub(crate) use self::methods::EscapeDebugExtArgs;
+use crate::escape::{AlwaysEscaped, EscapeIterInner, MaybeEscaped};
+use crate::fmt::{self, Write};
 use crate::iter::{FusedIterator};
 const TAG_CONT: u8 = 0b1000_0000;
 const TAG_TWO_B: u8 = 0b1100_0000;
@@ -1606,6 +1610,145 @@ pub const unsafe fn from_u32_unchecked(i: u32) -> char {
 #[inline]
 pub const fn from_digit(num: u32, radix: u32) -> Option<char> {
     self::convert::from_digit(num, radix)
+}
+#[derive(Clone, Debug)]
+pub struct EscapeUnicode(EscapeIterInner<10, AlwaysEscaped>);
+impl EscapeUnicode {
+#[inline]
+    const fn new(c: char) -> Self {
+        Self(EscapeIterInner::unicode(c))
+    }
+}
+impl Iterator for EscapeUnicode {
+type Item = char;
+#[inline]
+    fn next(&mut self) -> Option<char> {
+        self.0.next().map(char::from)
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.0.len();
+        (n, Some(n))
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.len()
+    }
+#[inline]
+    fn last(mut self) -> Option<char> {
+        self.0.next_back().map(char::from)
+    }
+}
+impl ExactSizeIterator for EscapeUnicode {
+#[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+impl FusedIterator for EscapeUnicode {
+
+}
+impl fmt::Display for EscapeUnicode {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct EscapeDefault(EscapeIterInner<10, AlwaysEscaped>);
+impl EscapeDefault {
+#[inline]
+    const fn printable(c: ascii::Char) -> Self {
+        Self(EscapeIterInner::ascii(c.to_u8()))
+    }
+#[inline]
+    const fn backslash(c: ascii::Char) -> Self {
+        Self(EscapeIterInner::backslash(c))
+    }
+#[inline]
+    const fn unicode(c: char) -> Self {
+        Self(EscapeIterInner::unicode(c))
+    }
+}
+impl Iterator for EscapeDefault {
+type Item = char;
+#[inline]
+    fn next(&mut self) -> Option<char> {
+        self.0.next().map(char::from)
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.0.len();
+        (n, Some(n))
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.len()
+    }
+#[inline]
+    fn last(mut self) -> Option<char> {
+        self.0.next_back().map(char::from)
+    }
+}
+impl ExactSizeIterator for EscapeDefault {
+#[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+impl FusedIterator for EscapeDefault {
+
+}
+impl fmt::Display for EscapeDefault {
+#[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct EscapeDebug(EscapeIterInner<10, MaybeEscaped>);
+impl EscapeDebug {
+#[inline]
+    const fn printable(chr: char) -> Self {
+        Self(EscapeIterInner::printable(chr))
+    }
+#[inline]
+    const fn backslash(c: ascii::Char) -> Self {
+        Self(EscapeIterInner::backslash(c))
+    }
+#[inline]
+    const fn unicode(c: char) -> Self {
+        Self(EscapeIterInner::unicode(c))
+    }
+}
+impl Iterator for EscapeDebug {
+type Item = char;
+#[inline]
+    fn next(&mut self) -> Option<char> {
+        self.0.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.len();
+        (n, Some(n))
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.len()
+    }
+}
+impl ExactSizeIterator for EscapeDebug {
+fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+impl FusedIterator for EscapeDebug {
+
+}
+impl fmt::Display for EscapeDebug {
+#[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
 }
 macro_rules! casemappingiter_impls {
     (
@@ -1651,6 +1794,12 @@ macro_rules! casemappingiter_impls {
         impl ExactSizeIterator for $ITER_NAME {
             fn len(&self) -> usize {
                 self.0.len()
+            }
+        }
+        impl fmt::Display for $ITER_NAME {
+            #[inline]
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
             }
         }
     }
@@ -1722,8 +1871,22 @@ fn len(&self) -> usize {
 impl FusedIterator for CaseMappingIter {
 
 }
+impl fmt::Display for CaseMappingIter {
+#[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for c in self.0.clone() {
+            f.write_char(c)?;
+        }
+        Ok(())
+    }
+}
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct TryFromCharError(pub(crate) ());
+impl fmt::Display for TryFromCharError {
+fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        "unicode code point out of range".fmt(fmt)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CharCase {
     Lower = 0b00,
@@ -1816,6 +1979,15 @@ enum CharErrorKind {
     EmptyString,
     TooManyChars,
 }
+impl fmt::Display for ParseCharError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            CharErrorKind::EmptyString => "cannot parse char from empty string",
+            CharErrorKind::TooManyChars => "too many characters in string",
+        }
+        .fmt(f)
+    }
+}
 impl FromStr for char {
 type Err = ParseCharError;
 #[inline]
@@ -1845,6 +2017,11 @@ type Error = CharTryFromError;
 }
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CharTryFromError(());
+impl fmt::Display for CharTryFromError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        "converted integer out of range for `char`".fmt(f)
+    }
+}
 #[inline]
 pub(super) const fn from_digit(num: u32, radix: u32) -> Option<char> {
     if radix > 36 {
@@ -1923,6 +2100,11 @@ pub fn unpaired_surrogate(&self) -> u16 {
         self.code
     }
 }
+impl fmt::Display for DecodeUtf16Error {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unpaired surrogate found: {:x}", self.code)
+    }
+}
 }
 mod methods {
 use super::*;
@@ -1969,6 +2151,49 @@ pub const UNICODE_VERSION: (u8, u8, u8) = crate::unicode::UNICODE_VERSION;
             (self as u32).wrapping_sub('0' as u32)
         };
         if value < radix { Some(value) } else { None }
+    }
+#[inline]
+    pub fn escape_unicode(self) -> EscapeUnicode {
+        EscapeUnicode::new(self)
+    }
+#[inline]
+    pub(crate) fn escape_debug_ext(self, args: EscapeDebugExtArgs) -> EscapeDebug {
+        match self {
+            '\"' if args.escape_double_quote => EscapeDebug::backslash(ascii::Char::QuotationMark),
+            '\'' if args.escape_single_quote => EscapeDebug::backslash(ascii::Char::Apostrophe),
+            '\\' => EscapeDebug::backslash(ascii::Char::ReverseSolidus),
+            '\n' => EscapeDebug::backslash(ascii::Char::SmallN),
+            '\t' => EscapeDebug::backslash(ascii::Char::SmallT),
+            '\r' => EscapeDebug::backslash(ascii::Char::SmallR),
+            '\0' => EscapeDebug::backslash(ascii::Char::Digit0),
+            '\x20'..='\x7E' | '\u{FF9E}' | '\u{FF9F}' => EscapeDebug::printable(self),
+            _ if self.is_control()
+                || self.is_private_use()
+                || self.is_whitespace()
+                || self.is_grapheme_extender()
+                || self.is_default_ignorable()
+                || self.is_format_control()
+                || !self.is_assigned() =>
+            {
+                EscapeDebug::unicode(self)
+            }
+            _ => EscapeDebug::printable(self),
+        }
+    }
+#[inline]
+    pub fn escape_debug(self) -> EscapeDebug {
+        self.escape_debug_ext(EscapeDebugExtArgs::ESCAPE_ALL)
+    }
+#[inline]
+    pub fn escape_default(self) -> EscapeDefault {
+        match self {
+            '\t' => EscapeDefault::backslash(ascii::Char::SmallT),
+            '\r' => EscapeDefault::backslash(ascii::Char::SmallR),
+            '\n' => EscapeDefault::backslash(ascii::Char::SmallN),
+            '\\' | '\'' | '\"' => EscapeDefault::backslash(self.as_ascii().unwrap()),
+            '\x20'..='\x7e' => EscapeDefault::printable(self.as_ascii().unwrap()),
+            _ => EscapeDefault::unicode(self),
+        }
     }
 #[inline]
     pub const fn len_utf8(self) -> usize {
@@ -2143,6 +2368,23 @@ pub const UNICODE_VERSION: (u8, u8, u8) = crate::unicode::UNICODE_VERSION;
         *self as u32 <= 0x7F
     }
 #[inline]
+    pub const fn as_ascii(&self) -> Option<ascii::Char> {
+        if self.is_ascii() {
+            Some(unsafe { ascii::Char::from_u8_unchecked(*self as u8) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub const unsafe fn as_ascii_unchecked(&self) -> ascii::Char {
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "as_ascii_unchecked requires that the char is valid ASCII",
+            (it: &char = self) => it.is_ascii()
+        );
+        unsafe { ascii::Char::from_u8_unchecked(*self as u8) }
+    }
+#[inline]
     pub const fn to_ascii_uppercase(&self) -> char {
         if self.is_ascii_lowercase() {
             (*self as u8).ascii_change_case_unchecked() as char
@@ -2217,6 +2459,14 @@ pub const UNICODE_VERSION: (u8, u8, u8) = crate::unicode::UNICODE_VERSION;
     pub const fn is_ascii_control(&self) -> bool {
         matches!(*self, '\0'..='\x1F' | '\x7F')
     }
+}
+pub(crate) struct EscapeDebugExtArgs {
+    pub(crate) escape_single_quote: bool,
+    pub(crate) escape_double_quote: bool,
+}
+impl EscapeDebugExtArgs {
+pub(crate) const ESCAPE_ALL: Self =
+        Self { escape_single_quote: true, escape_double_quote: true };
 }
 #[inline]
 const fn len_utf8(code: u32) -> usize {
@@ -2936,9 +3186,27 @@ impl Utf8Error {
         }
     }
 }
+impl fmt::Display for Utf8Error {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(error_len) = self.error_len {
+            write!(
+                f,
+                "invalid utf-8 sequence of {} bytes from index {}",
+                error_len, self.valid_up_to
+            )
+        } else {
+            write!(f, "incomplete utf-8 byte sequence from index {}", self.valid_up_to)
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParseBoolError;
+impl fmt::Display for ParseBoolError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        "provided string was not `true` or `false`".fmt(f)
+    }
+}
 }
 mod iter {
 use crate::iter::{Copied, Filter, FusedIterator, Map};
@@ -2946,7 +3214,7 @@ use super::{BytesIsNotEmpty, IsAsciiWhitespace, IsNotEmpty, IsWhitespace, LinesM
 use super::pattern::{DoubleEndedSearcher, Pattern, ReverseSearcher, Searcher};
 use super::validations::{next_code_point, next_code_point_reverse};
 use crate::char as char_mod;
-use crate::fmt;
+use crate::fmt::{self, Write};
 use crate::slice::{self, Split as SliceSplit};
 #[derive(Clone)]
 pub struct Chars<'a> {
@@ -2973,7 +3241,12 @@ type Item = char;
     }
 }
 impl fmt::Debug for Chars<'_> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Chars(")?;
+        f.debug_list().entries(self.clone()).finish()?;
+        write!(f, ")")?;
+        Ok(())
+    }
 }
 impl<'a> DoubleEndedIterator for Chars<'a> {
 #[inline]
@@ -3165,7 +3438,13 @@ macro_rules! generate_pattern_iterators {
         impl<'a, P> fmt::Debug for $forward_iterator<'a, P>
         where
             P: Pattern<Searcher<'a>: fmt::Debug>,
-        {}
+        {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple(stringify!($forward_iterator))
+                    .field(&self.0)
+                    .finish()
+            }
+        }
         $(#[$common_stability_attribute])*
         impl<'a, P: Pattern> Iterator for $forward_iterator<'a, P> {
             type Item = $iterty;
@@ -3190,7 +3469,13 @@ macro_rules! generate_pattern_iterators {
         impl<'a, P> fmt::Debug for $reverse_iterator<'a, P>
         where
             P: Pattern<Searcher<'a>: fmt::Debug>,
-        {}
+        {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple(stringify!($reverse_iterator))
+                    .field(&self.0)
+                    .finish()
+            }
+        }
         $(#[$common_stability_attribute])*
         impl<'a, P> Iterator for $reverse_iterator<'a, P>
         where
@@ -3267,7 +3552,15 @@ impl<'a, P> fmt::Debug for SplitInternal<'a, P>
 where
     P: Pattern<Searcher<'a>: fmt::Debug>,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitInternal")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("matcher", &self.matcher)
+            .field("allow_trailing_empty", &self.allow_trailing_empty)
+            .field("finished", &self.finished)
+            .finish()
+    }
 }
 impl<'a, P: Pattern> SplitInternal<'a, P> {
 #[inline]
@@ -3439,7 +3732,12 @@ impl<'a, P> fmt::Debug for SplitNInternal<'a, P>
 where
     P: Pattern<Searcher<'a>: fmt::Debug>,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitNInternal")
+            .field("iter", &self.iter)
+            .field("count", &self.count)
+            .finish()
+    }
 }
 impl<'a, P: Pattern> SplitNInternal<'a, P> {
 #[inline]
@@ -3509,7 +3807,9 @@ impl<'a, P> fmt::Debug for MatchIndicesInternal<'a, P>
 where
     P: Pattern<Searcher<'a>: fmt::Debug>,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("MatchIndicesInternal").field(&self.0).finish()
+    }
 }
 impl<'a, P: Pattern> MatchIndicesInternal<'a, P> {
 #[inline]
@@ -3547,7 +3847,9 @@ impl<'a, P> fmt::Debug for MatchesInternal<'a, P>
 where
     P: Pattern<Searcher<'a>: fmt::Debug>,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("MatchesInternal").field(&self.0).finish()
+    }
 }
 impl<'a, P: Pattern> MatchesInternal<'a, P> {
 #[inline]
@@ -3711,7 +4013,9 @@ type Item = &'a str;
     }
 }
 impl<'a, P: Pattern<Searcher<'a>: fmt::Debug>> fmt::Debug for SplitInclusive<'a, P> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitInclusive").field("0", &self.0).finish()
+    }
 }
 impl<'a, P: Pattern<Searcher<'a>: Clone>> Clone for SplitInclusive<'a, P> {
 fn clone(&self) -> Self {
@@ -3741,7 +4045,9 @@ pub struct EncodeUtf16<'a> {
     pub(super) extra: u16,
 }
 impl fmt::Debug for EncodeUtf16<'_> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncodeUtf16").finish_non_exhaustive()
+    }
 }
 impl<'a> Iterator for EncodeUtf16<'a> {
 type Item = u16;
@@ -4276,7 +4582,12 @@ impl<F> fmt::Debug for CharPredicateSearcher<'_, F>
 where
     F: FnMut(char) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CharPredicateSearcher")
+            .field("haystack", &self.0.haystack)
+            .field("char_indices", &self.0.char_indices)
+            .finish()
+    }
 }
 unsafe impl<'a, F> Searcher<'a> for CharPredicateSearcher<'a, F>
 where
@@ -5437,6 +5748,18 @@ pub const fn kind(&self) -> IntErrorKind {
         self.0
     }
 }
+impl fmt::Display for TryFromIntError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            IntErrorKind::Empty | IntErrorKind::InvalidDigit => unreachable!(),
+            IntErrorKind::PosOverflow => "number too large to fit in target type",
+            IntErrorKind::NegOverflow => "number too small to fit in target type",
+            IntErrorKind::Zero => "number would be zero for non-zero type",
+            IntErrorKind::NotAPowerOfTwo => "number is not a power of two",
+        }
+        .fmt(f)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseIntError {
     pub(super) kind: IntErrorKind,
@@ -5454,6 +5777,19 @@ pub enum IntErrorKind {
 impl ParseIntError {
 pub const fn kind(&self) -> &IntErrorKind {
         &self.kind
+    }
+}
+impl fmt::Display for ParseIntError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            IntErrorKind::Empty => "cannot parse integer from empty string",
+            IntErrorKind::InvalidDigit => "invalid digit found in string",
+            IntErrorKind::PosOverflow => "number too large to fit in target type",
+            IntErrorKind::NegOverflow => "number too small to fit in target type",
+            IntErrorKind::Zero => "number would be zero for non-zero type",
+            IntErrorKind::NotAPowerOfTwo => "number is not a power of two",
+        }
+        .fmt(f)
     }
 }
 use crate::str::FromStr;
@@ -6602,9 +6938,8 @@ impl_carryless_mul! {
 }
 pub(crate) mod nonzero {
 #[lang = "non_zero"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct NonZeroInner<T>(T);
-impl<T: ZeroablePrimitive + crate::fmt::Debug> crate::fmt::Debug for NonZero<T> {}
 impl<T> StructuralPartialEq for NonZeroInner<T> {}
-use crate::{intrinsics, marker::StructuralPartialEq, ptr, slice};
+use crate::{fmt, intrinsics, marker::StructuralPartialEq, ptr, slice};
 macro_rules! impl_nonzero_int_from_nonzero_int {
     ($Small:ty => $Large:ty) => {
         impl From<NonZero<$Small>> for NonZero<$Large> {
@@ -6720,6 +7055,31 @@ impl_zeroable_primitive!(
 );
 #[repr(transparent)]
 pub struct NonZero<T: ZeroablePrimitive>(T::NonZeroInner);
+macro_rules! impl_nonzero_fmt {
+    ($($Trait:ident)*) => {
+        $(
+            impl<T> fmt::$Trait for NonZero<T>
+            where
+                T: ZeroablePrimitive + fmt::$Trait,
+            {
+                #[inline]
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    self.get().fmt(f)
+                }
+            }
+        )*
+    };
+}
+impl_nonzero_fmt! {
+    Debug
+    Display
+    Binary
+    Octal
+    LowerHex
+    UpperHex
+    LowerExp
+    UpperExp
+}
 macro_rules! impl_nonzero_auto_trait {
     (unsafe $Trait:ident) => {
         unsafe impl<T> $Trait for NonZero<T> where T: ZeroablePrimitive + $Trait {}
@@ -7602,6 +7962,4562 @@ nonzero_integer! {
     swap_op = "0x1234567890123456",
     swapped = "0x5634129078563412",
     reversed = "0x6a2c48091e6a2c48",
+}
+}
+pub mod fmt {
+use crate::hint::assert_unchecked;
+use crate::marker::{PhantomData};
+use crate::num::imp::fmt as numfmt;
+use crate::ops::Deref;
+use crate::ptr::NonNull;
+use crate::{mem, result, str};
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    Left,
+    Right,
+    Center,
+}
+pub use num_buffer::NumBuffer;
+pub use num_buffer::NumBufferTrait;
+pub use self::builders::{DebugList, DebugMap, DebugSet, DebugStruct, DebugTuple};
+pub use self::builders::{FromFn, from_fn};
+pub type Result = result::Result<(), Error>;
+#[derive(Copy, Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[lang = "format_error"] pub struct Error;
+pub trait Write {
+    fn write_str(&mut self, s: &str) -> Result;
+    fn write_char(&mut self, c: char) -> Result {
+        self.write_str(c.encode_utf8(&mut [0; char::MAX_LEN_UTF8]))
+    }
+    fn write_fmt(&mut self, args: Arguments<'_>) -> Result {
+        let mut s = self; write(&mut s, args)
+    }
+}
+impl<W: Write + ?Sized> Write for &mut W {
+fn write_str(&mut self, s: &str) -> Result {
+        (**self).write_str(s)
+    }
+fn write_char(&mut self, c: char) -> Result {
+        (**self).write_char(c)
+    }
+fn write_fmt(&mut self, args: Arguments<'_>) -> Result {
+        (**self).write_fmt(args)
+    }
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Sign {
+    Plus,
+    Minus,
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DebugAsHex {
+    Lower,
+    Upper,
+}
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub struct FormattingOptions {
+    flags: u32,
+    width: u16,
+    precision: u16,
+}
+mod flags {
+    pub(super) const SIGN_PLUS_FLAG: u32 = 1 << 21;
+    pub(super) const SIGN_MINUS_FLAG: u32 = 1 << 22;
+    pub(super) const ALTERNATE_FLAG: u32 = 1 << 23;
+    pub(super) const SIGN_AWARE_ZERO_PAD_FLAG: u32 = 1 << 24;
+    pub(super) const DEBUG_LOWER_HEX_FLAG: u32 = 1 << 25;
+    pub(super) const DEBUG_UPPER_HEX_FLAG: u32 = 1 << 26;
+    pub(super) const WIDTH_FLAG: u32 = 1 << 27;
+    pub(super) const PRECISION_FLAG: u32 = 1 << 28;
+    pub(super) const ALIGN_BITS: u32 = 0b11 << 29;
+    pub(super) const ALIGN_LEFT: u32 = 0 << 29;
+    pub(super) const ALIGN_RIGHT: u32 = 1 << 29;
+    pub(super) const ALIGN_CENTER: u32 = 2 << 29;
+    pub(super) const ALIGN_UNKNOWN: u32 = 3 << 29;
+}
+impl FormattingOptions {
+pub const fn new() -> Self {
+        Self { flags: ' ' as u32 | flags::ALIGN_UNKNOWN, width: 0, precision: 0 }
+    }
+pub const fn sign(&mut self, sign: Option<Sign>) -> &mut Self {
+        let sign = match sign {
+            None => 0,
+            Some(Sign::Plus) => flags::SIGN_PLUS_FLAG,
+            Some(Sign::Minus) => flags::SIGN_MINUS_FLAG,
+        };
+        self.flags = self.flags & !(flags::SIGN_PLUS_FLAG | flags::SIGN_MINUS_FLAG) | sign;
+        self
+    }
+pub const fn sign_aware_zero_pad(&mut self, sign_aware_zero_pad: bool) -> &mut Self {
+        if sign_aware_zero_pad {
+            self.flags |= flags::SIGN_AWARE_ZERO_PAD_FLAG;
+        } else {
+            self.flags &= !flags::SIGN_AWARE_ZERO_PAD_FLAG;
+        }
+        self
+    }
+pub const fn alternate(&mut self, alternate: bool) -> &mut Self {
+        if alternate {
+            self.flags |= flags::ALTERNATE_FLAG;
+        } else {
+            self.flags &= !flags::ALTERNATE_FLAG;
+        }
+        self
+    }
+pub const fn fill(&mut self, fill: char) -> &mut Self {
+        self.flags = self.flags & (u32::MAX << 21) | fill as u32;
+        self
+    }
+pub const fn align(&mut self, align: Option<Alignment>) -> &mut Self {
+        let align: u32 = match align {
+            Some(Alignment::Left) => flags::ALIGN_LEFT,
+            Some(Alignment::Right) => flags::ALIGN_RIGHT,
+            Some(Alignment::Center) => flags::ALIGN_CENTER,
+            None => flags::ALIGN_UNKNOWN,
+        };
+        self.flags = self.flags & !flags::ALIGN_BITS | align;
+        self
+    }
+pub const fn width(&mut self, width: Option<u16>) -> &mut Self {
+        if let Some(width) = width {
+            self.flags |= flags::WIDTH_FLAG;
+            self.width = width;
+        } else {
+            self.flags &= !flags::WIDTH_FLAG;
+            self.width = 0;
+        }
+        self
+    }
+pub const fn precision(&mut self, precision: Option<u16>) -> &mut Self {
+        if let Some(precision) = precision {
+            self.flags |= flags::PRECISION_FLAG;
+            self.precision = precision;
+        } else {
+            self.flags &= !flags::PRECISION_FLAG;
+            self.precision = 0;
+        }
+        self
+    }
+pub const fn debug_as_hex(&mut self, debug_as_hex: Option<DebugAsHex>) -> &mut Self {
+        let debug_as_hex = match debug_as_hex {
+            None => 0,
+            Some(DebugAsHex::Lower) => flags::DEBUG_LOWER_HEX_FLAG,
+            Some(DebugAsHex::Upper) => flags::DEBUG_UPPER_HEX_FLAG,
+        };
+        self.flags = self.flags & !(flags::DEBUG_LOWER_HEX_FLAG | flags::DEBUG_UPPER_HEX_FLAG)
+            | debug_as_hex;
+        self
+    }
+pub const fn get_sign(&self) -> Option<Sign> {
+        if self.flags & flags::SIGN_PLUS_FLAG != 0 {
+            Some(Sign::Plus)
+        } else if self.flags & flags::SIGN_MINUS_FLAG != 0 {
+            Some(Sign::Minus)
+        } else {
+            None
+        }
+    }
+pub const fn get_sign_aware_zero_pad(&self) -> bool {
+        self.flags & flags::SIGN_AWARE_ZERO_PAD_FLAG != 0
+    }
+pub const fn get_alternate(&self) -> bool {
+        self.flags & flags::ALTERNATE_FLAG != 0
+    }
+pub const fn get_fill(&self) -> char {
+        unsafe { char::from_u32_unchecked(self.flags & 0x1FFFFF) }
+    }
+pub const fn get_align(&self) -> Option<Alignment> {
+        match self.flags & flags::ALIGN_BITS {
+            flags::ALIGN_LEFT => Some(Alignment::Left),
+            flags::ALIGN_RIGHT => Some(Alignment::Right),
+            flags::ALIGN_CENTER => Some(Alignment::Center),
+            _ => None,
+        }
+    }
+pub const fn get_width(&self) -> Option<u16> {
+        if self.flags & flags::WIDTH_FLAG != 0 { Some(self.width) } else { None }
+    }
+pub const fn get_precision(&self) -> Option<u16> {
+        if self.flags & flags::PRECISION_FLAG != 0 { Some(self.precision) } else { None }
+    }
+pub const fn get_debug_as_hex(&self) -> Option<DebugAsHex> {
+        if self.flags & flags::DEBUG_LOWER_HEX_FLAG != 0 {
+            Some(DebugAsHex::Lower)
+        } else if self.flags & flags::DEBUG_UPPER_HEX_FLAG != 0 {
+            Some(DebugAsHex::Upper)
+        } else {
+            None
+        }
+    }
+pub const fn create_formatter<'a>(self, write: &'a mut (dyn Write + 'a)) -> Formatter<'a> {
+        Formatter { options: self, buf: write }
+    }
+pub fn write_fmt_specifier(&self, f: &mut Formatter<'_>, str_escape: bool) -> Result {
+        let fill = self.get_fill();
+        if fill != ' ' {
+            if str_escape {
+                write!(f, "{}", fill.escape_debug())?;
+            } else {
+                write!(f, "{fill}")?;
+            }
+        }
+        match self.get_align() {
+            Some(Alignment::Left) => write!(f, "<")?,
+            Some(Alignment::Right) => write!(f, ">")?,
+            Some(Alignment::Center) => write!(f, "^")?,
+            None => (),
+        }
+        match self.get_sign() {
+            Some(Sign::Plus) => write!(f, "+")?,
+            Some(Sign::Minus) => write!(f, "-")?,
+            None => (),
+        }
+        if self.get_alternate() {
+            write!(f, "#")?;
+        }
+        if self.get_sign_aware_zero_pad() {
+            write!(f, "0")?;
+        }
+        if let Some(width) = self.get_width() {
+            write!(f, "{width}")?;
+        }
+        if let Some(precision) = self.get_precision() {
+            write!(f, ".{precision}")?;
+        }
+        match self.get_debug_as_hex() {
+            Some(DebugAsHex::Lower) => write!(f, "x")?,
+            Some(DebugAsHex::Upper) => write!(f, "X")?,
+            None => (),
+        }
+        Ok(())
+    }
+}
+impl Default for FormattingOptions {
+fn default() -> Self {
+        Self::new()
+    }
+}
+impl Debug for FormattingOptions {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_struct("FormattingOptions")
+            .field_with("align", |f| write!(f, "{:?}", self.get_align()))
+            .field("alternate", &self.get_alternate())
+            .field_with("debug_as_hex", |f| write!(f, "{:?}", self.get_debug_as_hex()))
+            .field("fill", &self.get_fill())
+            .field_with("precision", |f| write!(f, "{:?}", self.get_precision()))
+            .field_with("sign", |f| write!(f, "{:?}", self.get_sign()))
+            .field("sign_aware_zero_pad", &self.get_sign_aware_zero_pad())
+            .field_with("width", |f| write!(f, "{:?}", self.get_width()))
+            .field_with("specifier", |f| {
+                f.write_char('"')?;
+                self.write_fmt_specifier(f, true)?;
+                f.write_char('"')?;
+                Ok(())
+            })
+            .finish()
+    }
+}
+#[lang = "Formatter"] pub struct Formatter<'a> {
+    options: FormattingOptions,
+    buf: &'a mut (dyn Write + 'a),
+}
+impl<'a> Formatter<'a> {
+pub const fn new(write: &'a mut (dyn Write + 'a), options: FormattingOptions) -> Self {
+        Formatter { options, buf: write }
+    }
+pub const fn with_options<'b>(&'b mut self, options: FormattingOptions) -> Formatter<'b> {
+        Formatter { options, buf: self.buf }
+    }
+}
+#[lang = "format_arguments"]
+#[derive(Copy, Clone)]
+pub struct Arguments<'a> {
+    template: NonNull<u8>,
+    args: NonNull<rt::Argument<'a>>,
+}
+impl<'a> Arguments<'a> {
+#[inline]
+    pub unsafe fn new<const N: usize, const M: usize>(
+        template: &'a [u8; N],
+        args: &'a [rt::Argument<'a>; M],
+    ) -> Arguments<'a> {
+        unsafe { Arguments { template: mem::transmute(template), args: mem::transmute(args) } }
+    }
+#[inline]
+    pub fn from_str_nonconst(s: &'static str) -> Arguments<'a> {
+        Arguments::from_str(s)
+    }
+}
+impl<'a> Arguments<'a> {
+#[inline]
+    pub fn estimated_capacity(&self) -> usize {
+        if let Some(s) = self.as_str() {
+            return s.len();
+        }
+        let mut length = 0usize;
+        let mut starts_with_placeholder = false;
+        let mut template = self.template;
+        loop {
+            unsafe {
+                let n = template.read();
+                template = template.add(1);
+                if n == 0 {
+                    break;
+                } else if n < 128 {
+                    length += n as usize;
+                    template = template.add(n as usize);
+                } else if n == 128 {
+                    let len = usize::from(u16::from_le_bytes(template.cast_array().read()));
+                    length += len;
+                    template = template.add(2 + len);
+                } else {
+                    assert_unchecked(n >= 0xC0);
+                    if length == 0 {
+                        starts_with_placeholder = true;
+                    }
+                    let skip = (n & 1 != 0) as usize * 4
+                        + (n & 2 != 0) as usize * 2
+                        + (n & 4 != 0) as usize * 2
+                        + (n & 8 != 0) as usize * 2;
+                    template = template.add(skip as usize);
+                }
+            }
+        }
+        if starts_with_placeholder && length < 16 {
+            0
+        } else {
+            length.wrapping_mul(2)
+        }
+    }
+}
+impl<'a> Arguments<'a> {
+#[inline]
+    pub const fn from_str(s: &'static str) -> Arguments<'a> {
+        unsafe {
+            Arguments {
+                template: mem::transmute(s.as_ptr()),
+                args: mem::transmute(s.len() << 1 | 1),
+            }
+        }
+    }
+#[inline]
+    pub const fn as_str(&self) -> Option<&'static str> {
+        let bits: usize = unsafe { mem::transmute(self.args) };
+        if bits & 1 == 1 {
+            Some(unsafe {
+                str::from_utf8_unchecked(crate::slice::from_raw_parts(
+                    self.template.as_ptr(),
+                    bits >> 1,
+                ))
+            })
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub fn as_statically_known_str(&self) -> Option<&'static str> {
+        let s = self.as_str();
+        s
+    }
+}
+impl !Send for Arguments<'_> {
+
+}
+impl !Sync for Arguments<'_> {
+
+}
+impl Debug for Arguments<'_> {
+fn fmt(&self, fmt: &mut Formatter<'_>) -> Result {
+        Display::fmt(self, fmt)
+    }
+}
+impl Display for Arguments<'_> {
+fn fmt(&self, fmt: &mut Formatter<'_>) -> Result {
+        write(fmt.buf, *self)
+    }
+}
+#[lang = "debug"]
+#[lang = "Debug"] pub trait Debug: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "Display"] pub trait Display: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "Octal"] pub trait Octal: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "Binary"] pub trait Binary: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "LowerHex"] pub trait LowerHex: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "UpperHex"] pub trait UpperHex: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "Pointer"] pub trait Pointer: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "LowerExp"] pub trait LowerExp: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+#[lang = "UpperExp"] pub trait UpperExp: ?Sized {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result;
+}
+pub fn write(output: &mut dyn Write, fmt: Arguments<'_>) -> Result {
+    if let Some(s) = fmt.as_str() {
+        return output.write_str(s);
+    }
+    let mut template = fmt.template;
+    let args = fmt.args;
+    let mut arg_index = 0;
+    loop {
+        let n = unsafe {
+            let n = template.read();
+            template = template.add(1);
+            n
+        };
+        if n == 0 {
+            return Ok(());
+        } else if n < 0x80 {
+            let s = unsafe {
+                let s = crate::str::from_raw_parts(template.as_ptr(), n as usize);
+                template = template.add(n as usize);
+                s
+            };
+            output.write_str(s)?;
+        } else if n == 0x80 {
+            let s = unsafe {
+                let len = usize::from(u16::from_le_bytes(template.cast_array().read()));
+                template = template.add(2);
+                let s = crate::str::from_raw_parts(template.as_ptr(), len);
+                template = template.add(len);
+                s
+            };
+            output.write_str(s)?;
+        } else if n == 0xC0 {
+            unsafe {
+                args.add(arg_index)
+                    .as_ref()
+                    .fmt(&mut Formatter::new(output, FormattingOptions::new()))?;
+            }
+            arg_index += 1;
+        } else {
+            unsafe { assert_unchecked(n > 0xC0) };
+            let mut opt = FormattingOptions::new();
+            unsafe {
+                if n & 1 != 0 {
+                    opt.flags = u32::from_le_bytes(template.cast_array().read());
+                    template = template.add(4);
+                }
+                if n & 2 != 0 {
+                    opt.width = u16::from_le_bytes(template.cast_array().read());
+                    template = template.add(2);
+                }
+                if n & 4 != 0 {
+                    opt.precision = u16::from_le_bytes(template.cast_array().read());
+                    template = template.add(2);
+                }
+                if n & 8 != 0 {
+                    arg_index = usize::from(u16::from_le_bytes(template.cast_array().read()));
+                    template = template.add(2);
+                }
+            }
+            if n & 16 != 0 {
+                unsafe {
+                    opt.width = args.add(opt.width as usize).as_ref().as_u16().unwrap_unchecked();
+                }
+            }
+            if n & 32 != 0 {
+                unsafe {
+                    opt.precision =
+                        args.add(opt.precision as usize).as_ref().as_u16().unwrap_unchecked();
+                }
+            }
+            unsafe {
+                args.add(arg_index).as_ref().fmt(&mut Formatter::new(output, opt))?;
+            }
+            arg_index += 1;
+        }
+    }
+}
+pub(crate) struct PostPadding {
+    fill: char,
+    padding: u16,
+}
+impl PostPadding {
+fn new(fill: char, padding: u16) -> PostPadding {
+        PostPadding { fill, padding }
+    }
+pub(crate) fn write(self, f: &mut Formatter<'_>) -> Result {
+        for _ in 0..self.padding {
+            f.buf.write_char(self.fill)?;
+        }
+        Ok(())
+    }
+}
+impl<'a> Formatter<'a> {
+fn wrap_buf<'b, 'c, F>(&'b mut self, wrap: F) -> Formatter<'c>
+    where
+        'b: 'c,
+        F: FnOnce(&'b mut (dyn Write + 'b)) -> &'c mut (dyn Write + 'c),
+    {
+        Formatter {
+            buf: wrap(self.buf),
+            options: self.options,
+        }
+    }
+pub fn pad_integral(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> Result {
+        if is_nonnegative && self.options.width == 0 && !self.sign_plus() && !self.alternate() {
+            return self.buf.write_str(buf);
+        }
+        self.pad_integral_slow(is_nonnegative, prefix, buf)
+    }
+fn pad_integral_slow(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> Result {
+        let mut width = buf.len();
+        let mut sign = None;
+        if !is_nonnegative {
+            sign = Some('-');
+            width += 1;
+        } else if self.sign_plus() {
+            sign = Some('+');
+            width += 1;
+        }
+        let prefix = if self.alternate() {
+            width += prefix.chars().count();
+            Some(prefix)
+        } else {
+            None
+        };
+        fn write_prefix(f: &mut Formatter<'_>, sign: Option<char>, prefix: Option<&str>) -> Result {
+            if let Some(c) = sign {
+                f.buf.write_char(c)?;
+            }
+            if let Some(prefix) = prefix { f.buf.write_str(prefix) } else { Ok(()) }
+        }
+        let min = self.options.width;
+        if width >= usize::from(min) {
+            write_prefix(self, sign, prefix)?;
+            self.buf.write_str(buf)
+        } else if self.sign_aware_zero_pad() {
+            let old_options = self.options;
+            self.options.fill('0').align(Some(Alignment::Right));
+            write_prefix(self, sign, prefix)?;
+            let post_padding = self.padding(min - width as u16, Alignment::Right)?;
+            self.buf.write_str(buf)?;
+            post_padding.write(self)?;
+            self.options = old_options;
+            Ok(())
+        } else {
+            let post_padding = self.padding(min - width as u16, Alignment::Right)?;
+            write_prefix(self, sign, prefix)?;
+            self.buf.write_str(buf)?;
+            post_padding.write(self)
+        }
+    }
+pub fn pad(&mut self, s: &str) -> Result {
+        if self.options.flags & (flags::WIDTH_FLAG | flags::PRECISION_FLAG) == 0 {
+            return self.buf.write_str(s);
+        }
+        let (s, char_count) = if let Some(max_char_count) = self.options.get_precision() {
+            let mut iter = s.char_indices();
+            let mut remaining = usize::from(max_char_count);
+            while remaining > 0 && iter.next().is_some() { remaining -= 1; }
+            let truncated = unsafe { s.get_unchecked(..iter.offset()) };
+            (truncated, usize::from(max_char_count) - remaining)
+        } else {
+            (s, s.chars().count())
+        };
+        if char_count < usize::from(self.options.width) {
+            let post_padding =
+                self.padding(self.options.width - char_count as u16, Alignment::Left)?;
+            self.buf.write_str(s)?;
+            post_padding.write(self)
+        } else {
+            self.buf.write_str(s)
+        }
+    }
+pub(crate) fn padding(
+        &mut self,
+        padding: u16,
+        default: Alignment,
+    ) -> result::Result<PostPadding, Error> {
+        let align = self.options.get_align().unwrap_or(default);
+        let fill = self.options.get_fill();
+        let padding_left = match align {
+            Alignment::Left => 0,
+            Alignment::Right => padding,
+            Alignment::Center => padding / 2,
+        };
+        for _ in 0..padding_left {
+            self.buf.write_char(fill)?;
+        }
+        Ok(PostPadding::new(fill, padding - padding_left))
+    }
+unsafe fn pad_formatted_parts(&mut self, formatted: &numfmt::Formatted<'_>) -> Result {
+        if self.options.width == 0 {
+            unsafe { self.write_formatted_parts(formatted) }
+        } else {
+            let mut formatted = formatted.clone();
+            let mut width = self.options.width;
+            let old_options = self.options;
+            if self.sign_aware_zero_pad() {
+                let sign = formatted.sign;
+                self.buf.write_str(sign)?;
+                formatted.sign = "";
+                width = width.saturating_sub(sign.len() as u16);
+                self.options.fill('0').align(Some(Alignment::Right));
+            }
+            let len = formatted.len();
+            let ret = if usize::from(width) <= len {
+                unsafe { self.write_formatted_parts(&formatted) }
+            } else {
+                let len = match u16::try_from(len) {
+                    Ok(len) => len,
+                    Err(_) => unreachable!(),
+                };
+                let post_padding = self.padding(width - len, Alignment::Right)?;
+                unsafe {
+                    self.write_formatted_parts(&formatted)?;
+                }
+                post_padding.write(self)
+            };
+            self.options = old_options;
+            ret
+        }
+    }
+unsafe fn write_formatted_parts(&mut self, formatted: &numfmt::Formatted<'_>) -> Result {
+        unsafe fn write_bytes(buf: &mut dyn Write, s: &[u8]) -> Result {
+            buf.write_str(unsafe { str::from_utf8_unchecked(s) })
+        }
+        if !formatted.sign.is_empty() {
+            self.buf.write_str(formatted.sign)?;
+        }
+        for part in formatted.parts {
+            match *part {
+                numfmt::Part::Zero(mut nzeroes) => {
+                    const ZEROES: &str =
+                        "0000000000000000000000000000000000000000000000000000000000000000";
+                    while nzeroes > ZEROES.len() {
+                        self.buf.write_str(ZEROES)?;
+                        nzeroes -= ZEROES.len();
+                    }
+                    if nzeroes > 0 {
+                        self.buf.write_str(&ZEROES[..nzeroes])?;
+                    }
+                }
+                numfmt::Part::Num(mut v) => {
+                    let mut s = [0; 5];
+                    let len = part.len();
+                    for c in s[..len].iter_mut().rev() {
+                        *c = b'0' + (v % 10) as u8;
+                        v /= 10;
+                    }
+                    unsafe {
+                        write_bytes(self.buf, &s[..len])?;
+                    }
+                }
+                numfmt::Part::Copy(buf) => unsafe {
+                    write_bytes(self.buf, buf)?;
+                },
+            }
+        }
+        Ok(())
+    }
+pub fn write_str(&mut self, data: &str) -> Result {
+        self.buf.write_str(data)
+    }
+#[inline]
+    pub fn write_fmt(&mut self, fmt: Arguments<'_>) -> Result {
+        if let Some(s) = fmt.as_statically_known_str() {
+            self.buf.write_str(s)
+        } else {
+            write(self.buf, fmt)
+        }
+    }
+pub fn flags(&self) -> u32 {
+        self.options.flags >> 21 & 0x3F
+    }
+pub fn fill(&self) -> char {
+        self.options.get_fill()
+    }
+pub fn align(&self) -> Option<Alignment> {
+        self.options.get_align()
+    }
+pub fn width(&self) -> Option<usize> {
+        if self.options.flags & flags::WIDTH_FLAG == 0 {
+            None
+        } else {
+            Some(self.options.width as usize)
+        }
+    }
+pub fn precision(&self) -> Option<usize> {
+        if self.options.flags & flags::PRECISION_FLAG == 0 {
+            None
+        } else {
+            Some(self.options.precision as usize)
+        }
+    }
+pub fn sign_plus(&self) -> bool {
+        self.options.flags & flags::SIGN_PLUS_FLAG != 0
+    }
+pub fn sign_minus(&self) -> bool {
+        self.options.flags & flags::SIGN_MINUS_FLAG != 0
+    }
+pub fn alternate(&self) -> bool {
+        self.options.flags & flags::ALTERNATE_FLAG != 0
+    }
+pub fn sign_aware_zero_pad(&self) -> bool {
+        self.options.flags & flags::SIGN_AWARE_ZERO_PAD_FLAG != 0
+    }
+fn debug_lower_hex(&self) -> bool {
+        self.options.flags & flags::DEBUG_LOWER_HEX_FLAG != 0
+    }
+fn debug_upper_hex(&self) -> bool {
+        self.options.flags & flags::DEBUG_UPPER_HEX_FLAG != 0
+    }
+pub fn debug_struct<'b>(&'b mut self, name: &str) -> DebugStruct<'b, 'a> {
+        builders::debug_struct_new(self, name)
+    }
+pub fn debug_struct_field1_finish<'b>(&'b mut self, names: &str, value1: &dyn Debug) -> Result {
+        self.debug_struct_fields_finish(names, &[value1])
+    }
+pub fn debug_struct_field2_finish<'b>(
+        &'b mut self,
+        names: &str,
+        value1: &dyn Debug,
+        value2: &dyn Debug,
+    ) -> Result {
+        self.debug_struct_fields_finish(names, &[value1, value2])
+    }
+pub fn debug_struct_field3_finish<'b>(
+        &'b mut self,
+        names: &str,
+        value1: &dyn Debug,
+        value2: &dyn Debug,
+        value3: &dyn Debug,
+    ) -> Result {
+        self.debug_struct_fields_finish(names, &[value1, value2, value3])
+    }
+pub fn debug_struct_field4_finish<'b>(
+        &'b mut self,
+        names: &str,
+        value1: &dyn Debug,
+        value2: &dyn Debug,
+        value3: &dyn Debug,
+        value4: &dyn Debug,
+    ) -> Result {
+        self.debug_struct_fields_finish(names, &[value1, value2, value3, value4])
+    }
+pub fn debug_struct_field5_finish<'b>(
+        &'b mut self,
+        names: &str,
+        value1: &dyn Debug,
+        value2: &dyn Debug,
+        value3: &dyn Debug,
+        value4: &dyn Debug,
+        value5: &dyn Debug,
+    ) -> Result {
+        self.debug_struct_fields_finish(names, &[value1, value2, value3, value4, value5])
+    }
+pub fn debug_struct_fields_finish<'b>(
+        &'b mut self,
+        names: &str,
+        values: &[&dyn Debug],
+    ) -> Result {
+        let is_tuple = !names.as_bytes().contains(&b' ');
+        if is_tuple {
+            let mut builder = builders::debug_tuple_new(self, names);
+            for value in values {
+                builder.field(value);
+            }
+            builder.finish()
+        } else {
+            let mut names = split_str_by_space(names);
+            let mut builder = builders::debug_struct_new(self, names.next().unwrap());
+            for value in values.into_iter() {
+                let name = names.next().unwrap();
+                builder.field(name, value);
+            }
+            builder.finish()
+        }
+    }
+pub fn debug_c_like_enum_write_str<'b>(
+        &'b mut self,
+        names: &str,
+        start_index: usize,
+    ) -> Result {
+        self.write_str(split_str_by_space(names.get(start_index..).unwrap()).next().unwrap())
+    }
+pub fn debug_tuple<'b>(&'b mut self, name: &str) -> DebugTuple<'b, 'a> {
+        builders::debug_tuple_new(self, name)
+    }
+pub fn debug_list<'b>(&'b mut self) -> DebugList<'b, 'a> {
+        builders::debug_list_new(self)
+    }
+pub fn debug_set<'b>(&'b mut self) -> DebugSet<'b, 'a> {
+        builders::debug_set_new(self)
+    }
+pub fn debug_map<'b>(&'b mut self) -> DebugMap<'b, 'a> {
+        builders::debug_map_new(self)
+    }
+pub const fn sign(&self) -> Option<Sign> {
+        self.options.get_sign()
+    }
+pub const fn options(&self) -> FormattingOptions {
+        self.options
+    }
+}
+fn split_str_by_space(s: &str) -> impl Iterator<Item = &str> {
+    s.as_bytes()
+        .split(|&b| b == b' ')
+        .map(|bytes| unsafe { str::from_utf8_unchecked(bytes) })
+}
+impl Write for Formatter<'_> {
+fn write_str(&mut self, s: &str) -> Result {
+        self.buf.write_str(s)
+    }
+fn write_char(&mut self, c: char) -> Result {
+        self.buf.write_char(c)
+    }
+#[inline]
+    fn write_fmt(&mut self, args: Arguments<'_>) -> Result {
+        if let Some(s) = args.as_statically_known_str() {
+            self.buf.write_str(s)
+        } else {
+            write(self.buf, args)
+        }
+    }
+}
+impl Display for Error {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Display::fmt("an error occurred when formatting an argument", f)
+    }
+}
+macro_rules! fmt_refs {
+    ($($tr:ident),*) => {
+        $(
+        impl<T: ?Sized + $tr> $tr for &T {
+            fn fmt(&self, f: &mut Formatter<'_>) -> Result { $tr::fmt(&**self, f) }
+        }
+        impl<T: ?Sized + $tr> $tr for &mut T {
+            fn fmt(&self, f: &mut Formatter<'_>) -> Result { $tr::fmt(&**self, f) }
+        }
+        )*
+    }
+}
+fmt_refs! { Debug, Display, Octal, Binary, LowerHex, UpperHex, LowerExp, UpperExp }
+impl Debug for ! {
+#[inline]
+    fn fmt(&self, _: &mut Formatter<'_>) -> Result {
+        *self
+    }
+}
+impl Display for ! {
+#[inline]
+    fn fmt(&self, _: &mut Formatter<'_>) -> Result {
+        *self
+    }
+}
+impl Debug for bool {
+#[inline]
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Display::fmt(self, f)
+    }
+}
+impl Display for bool {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Display::fmt(if *self { "true" } else { "false" }, f)
+    }
+}
+impl Debug for str {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.write_char('"')?;
+        let mut printable_range = 0..0;
+        fn needs_escape(b: u8) -> bool {
+            b > 0x7E || b < 0x20 || b == b'\\' || b == b'"'
+        }
+        let mut rest = self;
+        while !rest.is_empty() {
+            let Some(non_printable_start) = rest.as_bytes().iter().position(|&b| needs_escape(b))
+            else {
+                printable_range.end += rest.len();
+                break;
+            };
+            printable_range.end += non_printable_start;
+            rest = unsafe { rest.get_unchecked(non_printable_start..) };
+            let mut chars = rest.chars();
+            if let Some(c) = chars.next() {
+                let esc = c.escape_debug_ext(EscapeDebugExtArgs {
+                    escape_single_quote: false,
+                    escape_double_quote: true,
+                });
+                if esc.len() != 1 {
+                    f.write_str(&self[printable_range.clone()])?;
+                    Display::fmt(&esc, f)?;
+                    printable_range.start = printable_range.end + c.len_utf8();
+                }
+                printable_range.end += c.len_utf8();
+            }
+            rest = chars.as_str();
+        }
+        f.write_str(&self[printable_range])?;
+        f.write_char('"')
+    }
+}
+impl Display for str {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.pad(self)
+    }
+}
+impl Debug for char {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.write_char('\'')?;
+        let esc = self.escape_debug_ext(EscapeDebugExtArgs {
+            escape_single_quote: true,
+            escape_double_quote: false,
+        });
+        Display::fmt(&esc, f)?;
+        f.write_char('\'')
+    }
+}
+impl Display for char {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        if f.options.flags & (flags::WIDTH_FLAG | flags::PRECISION_FLAG) == 0 {
+            f.write_char(*self)
+        } else {
+            f.pad(self.encode_utf8(&mut [0; char::MAX_LEN_UTF8]))
+        }
+    }
+}
+impl<T: ?Sized> Pointer for *const T {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let ptr: *const T = *self;
+        let ptr_addr = ptr.expose_provenance();
+        if size_of::<*const T>() == size_of::<usize>() {
+            pointer_fmt_inner(ptr_addr, f)
+        } else {
+            wide_pointer_fmt_inner(ptr_addr, unsafe { &(&raw const ptr).cast::<usize>().add(1).read() }, f)
+        }
+    }
+}
+pub(crate) fn pointer_fmt_inner(ptr_addr: usize, f: &mut Formatter<'_>) -> Result {
+    let old_options = f.options;
+    if f.options.get_alternate() {
+        f.options.sign_aware_zero_pad(true);
+        if f.options.get_width().is_none() {
+            f.options.width(Some((usize::BITS / 4) as u16 + 2));
+        }
+    }
+    f.options.alternate(true);
+    let ret = LowerHex::fmt(&ptr_addr, f);
+    f.options = old_options;
+    ret
+}
+fn wide_pointer_fmt_inner(ptr_addr: usize, metadata: &dyn Debug, f: &mut Formatter<'_>) -> Result {
+    f.debug_struct("Pointer")
+        .field_with("addr", move |f| pointer_fmt_inner(ptr_addr, f))
+        .field("metadata", metadata)
+        .finish()
+}
+impl<T: ?Sized> Pointer for *mut T {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Pointer::fmt(&(*self as *const T), f)
+    }
+}
+impl<T: ?Sized> Pointer for &T {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Pointer::fmt(&(*self as *const T), f)
+    }
+}
+impl<T: ?Sized> Pointer for &mut T {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Pointer::fmt(&(&**self as *const T), f)
+    }
+}
+impl<T: ?Sized> Debug for *const T {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Pointer::fmt(self, f)
+    }
+}
+impl<T: ?Sized> Debug for *mut T {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        Pointer::fmt(self, f)
+    }
+}
+macro_rules! peel {
+    ($name:ident, $($other:ident,)*) => (tuple! { $($other,)* })
+}
+macro_rules! tuple {
+    () => ();
+    ( $($name:ident,)+ ) => (
+        keep! {
+            impl<$($name:Debug),+> Debug for ($($name,)+) {
+                fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+                    let mut builder = f.debug_tuple("");
+                    let ($(ref $name,)+) = *self;
+                    $(
+                        builder.field(&$name);
+                    )+
+                    builder.finish()
+                }
+            }
+        }
+        peel! { $($name,)+ }
+    )
+}
+tuple! { E, D, C, B, A, Z, Y, X, W, V, U, T, }
+impl<T: Debug> Debug for [T] {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+impl Debug for () {
+#[inline]
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.pad("()")
+    }
+}
+impl<T: ?Sized> Debug for PhantomData<T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.write_str("PhantomData")
+    }
+}
+impl<T: ?Sized> Debug for UnsafeCell<T> {
+fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        f.debug_struct("UnsafeCell").finish_non_exhaustive()
+    }
+}
+use crate::{cell::{Cell, UnsafeCell}, char::EscapeDebugExtArgs};
+impl<T: Copy + Debug> Debug for Cell<T> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }
+mod builders {
+use crate::cell::Cell;
+use crate::fmt::{self, Debug, Formatter};
+struct PadAdapter<'buf, 'state> {
+    buf: &'buf mut (dyn fmt::Write + 'buf),
+    state: &'state mut PadAdapterState,
+}
+struct PadAdapterState {
+    on_newline: bool,
+}
+impl Default for PadAdapterState {
+fn default() -> Self {
+        PadAdapterState { on_newline: true }
+    }
+}
+impl<'buf, 'state> PadAdapter<'buf, 'state> {
+fn wrap<'slot, 'fmt: 'buf + 'slot>(
+        fmt: &'fmt mut fmt::Formatter<'_>,
+        slot: &'slot mut Option<Self>,
+        state: &'state mut PadAdapterState,
+    ) -> fmt::Formatter<'slot> {
+        fmt.wrap_buf(move |buf| slot.insert(PadAdapter { buf, state }))
+    }
+}
+impl fmt::Write for PadAdapter<'_, '_> {
+fn write_str(&mut self, s: &str) -> fmt::Result {
+        for s in s.split_inclusive('\n') {
+            if self.state.on_newline {
+                self.buf.write_str("    ")?;
+            }
+            self.state.on_newline = s.ends_with('\n');
+            self.buf.write_str(s)?;
+        }
+        Ok(())
+    }
+fn write_char(&mut self, c: char) -> fmt::Result {
+        if self.state.on_newline {
+            self.buf.write_str("    ")?;
+        }
+        self.state.on_newline = c == '\n';
+        self.buf.write_char(c)
+    }
+}
+struct DebugOnce<F>(Cell<Option<F>>);
+impl<F> fmt::Debug for DebugOnce<F>
+where
+    F: FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+{
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.take() {
+            Some(value_fmt) => value_fmt(f),
+            None => panic!("formatting closure called more than once"),
+        }
+    }
+}
+pub struct DebugStruct<'a, 'b: 'a> {
+    fmt: &'a mut fmt::Formatter<'b>,
+    result: fmt::Result,
+    has_fields: bool,
+}
+pub(super) fn debug_struct_new<'a, 'b>(
+    fmt: &'a mut fmt::Formatter<'b>,
+    name: &str,
+) -> DebugStruct<'a, 'b> {
+    let result = fmt.write_str(name);
+    DebugStruct { fmt, result, has_fields: false }
+}
+impl<'a, 'b: 'a> DebugStruct<'a, 'b> {
+pub fn field(&mut self, name: &str, value: &dyn fmt::Debug) -> &mut Self {
+        self.result = self.result.and_then(|_| {
+            if self.is_pretty() {
+                if !self.has_fields {
+                    self.fmt.write_str(" {\n")?;
+                }
+                let mut slot = None;
+                let mut state = Default::default();
+                let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut state);
+                writer.write_str(name)?;
+                writer.write_str(": ")?;
+                value.fmt(&mut writer)?;
+                writer.write_str(",\n")
+            } else {
+                let prefix = if self.has_fields { ", " } else { " { " };
+                self.fmt.write_str(prefix)?;
+                self.fmt.write_str(name)?;
+                self.fmt.write_str(": ")?;
+                value.fmt(self.fmt)
+            }
+        });
+        self.has_fields = true;
+        self
+    }
+pub fn field_with(
+        &mut self,
+        name: &str,
+        value_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> &mut Self {
+        self.field(name, &DebugOnce(Cell::new(Some(value_fmt))))
+    }
+pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+        self.result = self.result.and_then(|_| {
+            if self.has_fields {
+                if self.is_pretty() {
+                    let mut slot = None;
+                    let mut state = Default::default();
+                    let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut state);
+                    writer.write_str("..\n")?;
+                    self.fmt.write_str("}")
+                } else {
+                    self.fmt.write_str(", .. }")
+                }
+            } else {
+                self.fmt.write_str(" { .. }")
+            }
+        });
+        self.result
+    }
+pub fn finish(&mut self) -> fmt::Result {
+        if self.has_fields {
+            self.result = self.result.and_then(|_| {
+                if self.is_pretty() { self.fmt.write_str("}") } else { self.fmt.write_str(" }") }
+            });
+        }
+        self.result
+    }
+fn is_pretty(&self) -> bool {
+        self.fmt.alternate()
+    }
+}
+pub struct DebugTuple<'a, 'b: 'a> {
+    fmt: &'a mut fmt::Formatter<'b>,
+    result: fmt::Result,
+    fields: usize,
+    empty_name: bool,
+}
+pub(super) fn debug_tuple_new<'a, 'b>(
+    fmt: &'a mut fmt::Formatter<'b>,
+    name: &str,
+) -> DebugTuple<'a, 'b> {
+    let result = fmt.write_str(name);
+    DebugTuple { fmt, result, fields: 0, empty_name: name.is_empty() }
+}
+impl<'a, 'b: 'a> DebugTuple<'a, 'b> {
+pub fn field(&mut self, value: &dyn fmt::Debug) -> &mut Self {
+        self.result = self.result.and_then(|_| {
+            if self.is_pretty() {
+                if self.fields == 0 {
+                    self.fmt.write_str("(\n")?;
+                }
+                let mut slot = None;
+                let mut state = Default::default();
+                let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut state);
+                value.fmt(&mut writer)?;
+                writer.write_str(",\n")
+            } else {
+                let prefix = if self.fields == 0 { "(" } else { ", " };
+                self.fmt.write_str(prefix)?;
+                value.fmt(self.fmt)
+            }
+        });
+        self.fields += 1;
+        self
+    }
+pub fn field_with(
+        &mut self,
+        value_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> &mut Self {
+        self.field(&DebugOnce(Cell::new(Some(value_fmt))))
+    }
+pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+        self.result = self.result.and_then(|_| {
+            if self.fields > 0 {
+                if self.is_pretty() {
+                    let mut slot = None;
+                    let mut state = Default::default();
+                    let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut state);
+                    writer.write_str("..\n")?;
+                    self.fmt.write_str(")")
+                } else {
+                    self.fmt.write_str(", ..)")
+                }
+            } else {
+                self.fmt.write_str("(..)")
+            }
+        });
+        self.result
+    }
+pub fn finish(&mut self) -> fmt::Result {
+        if self.fields > 0 {
+            self.result = self.result.and_then(|_| {
+                if self.fields == 1 && self.empty_name && !self.is_pretty() {
+                    self.fmt.write_str(",")?;
+                }
+                self.fmt.write_str(")")
+            });
+        }
+        self.result
+    }
+fn is_pretty(&self) -> bool {
+        self.fmt.alternate()
+    }
+}
+struct DebugInner<'a, 'b: 'a> {
+    fmt: &'a mut fmt::Formatter<'b>,
+    result: fmt::Result,
+    has_fields: bool,
+}
+impl<'a, 'b: 'a> DebugInner<'a, 'b> {
+fn entry(&mut self, entry: &dyn fmt::Debug) {
+        self.result = self.result.and_then(|_| {
+            if self.is_pretty() {
+                if !self.has_fields {
+                    self.fmt.write_str("\n")?;
+                }
+                let mut slot = None;
+                let mut state = Default::default();
+                let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut state);
+                entry.fmt(&mut writer)?;
+                writer.write_str(",\n")
+            } else {
+                if self.has_fields {
+                    self.fmt.write_str(", ")?
+                }
+                entry.fmt(self.fmt)
+            }
+        });
+        self.has_fields = true;
+    }
+fn entry_with(&mut self, entry_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result) {
+        self.entry(&DebugOnce(Cell::new(Some(entry_fmt))));
+    }
+fn is_pretty(&self) -> bool {
+        self.fmt.alternate()
+    }
+}
+pub struct DebugSet<'a, 'b: 'a> {
+    inner: DebugInner<'a, 'b>,
+}
+pub(super) fn debug_set_new<'a, 'b>(fmt: &'a mut fmt::Formatter<'b>) -> DebugSet<'a, 'b> {
+    let result = fmt.write_str("{");
+    DebugSet { inner: DebugInner { fmt, result, has_fields: false } }
+}
+impl<'a, 'b: 'a> DebugSet<'a, 'b> {
+pub fn entry(&mut self, entry: &dyn fmt::Debug) -> &mut Self {
+        self.inner.entry(entry);
+        self
+    }
+pub fn entry_with(
+        &mut self,
+        entry_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> &mut Self {
+        self.inner.entry_with(entry_fmt);
+        self
+    }
+pub fn entries<D, I>(&mut self, entries: I) -> &mut Self
+    where
+        D: fmt::Debug,
+        I: IntoIterator<Item = D>,
+    {
+        for entry in entries {
+            self.entry(&entry);
+        }
+        self
+    }
+pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+        self.inner.result = self.inner.result.and_then(|_| {
+            if self.inner.has_fields {
+                if self.inner.is_pretty() {
+                    let mut slot = None;
+                    let mut state = Default::default();
+                    let mut writer = PadAdapter::wrap(self.inner.fmt, &mut slot, &mut state);
+                    writer.write_str("..\n")?;
+                    self.inner.fmt.write_str("}")
+                } else {
+                    self.inner.fmt.write_str(", ..}")
+                }
+            } else {
+                self.inner.fmt.write_str("..}")
+            }
+        });
+        self.inner.result
+    }
+pub fn finish(&mut self) -> fmt::Result {
+        self.inner.result = self.inner.result.and_then(|_| self.inner.fmt.write_str("}"));
+        self.inner.result
+    }
+}
+pub struct DebugList<'a, 'b: 'a> {
+    inner: DebugInner<'a, 'b>,
+}
+pub(super) fn debug_list_new<'a, 'b>(fmt: &'a mut fmt::Formatter<'b>) -> DebugList<'a, 'b> {
+    let result = fmt.write_str("[");
+    DebugList { inner: DebugInner { fmt, result, has_fields: false } }
+}
+impl<'a, 'b: 'a> DebugList<'a, 'b> {
+pub fn entry(&mut self, entry: &dyn fmt::Debug) -> &mut Self {
+        self.inner.entry(entry);
+        self
+    }
+pub fn entry_with(
+        &mut self,
+        entry_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> &mut Self {
+        self.inner.entry_with(entry_fmt);
+        self
+    }
+pub fn entries<D, I>(&mut self, entries: I) -> &mut Self
+    where
+        D: fmt::Debug,
+        I: IntoIterator<Item = D>,
+    {
+        for entry in entries {
+            self.entry(&entry);
+        }
+        self
+    }
+pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+        self.inner.result.and_then(|_| {
+            if self.inner.has_fields {
+                if self.inner.is_pretty() {
+                    let mut slot = None;
+                    let mut state = Default::default();
+                    let mut writer = PadAdapter::wrap(self.inner.fmt, &mut slot, &mut state);
+                    writer.write_str("..\n")?;
+                    self.inner.fmt.write_str("]")
+                } else {
+                    self.inner.fmt.write_str(", ..]")
+                }
+            } else {
+                self.inner.fmt.write_str("..]")
+            }
+        })
+    }
+pub fn finish(&mut self) -> fmt::Result {
+        self.inner.result = self.inner.result.and_then(|_| self.inner.fmt.write_str("]"));
+        self.inner.result
+    }
+}
+pub struct DebugMap<'a, 'b: 'a> {
+    fmt: &'a mut fmt::Formatter<'b>,
+    result: fmt::Result,
+    has_fields: bool,
+    has_key: bool,
+    state: PadAdapterState,
+}
+pub(super) fn debug_map_new<'a, 'b>(fmt: &'a mut fmt::Formatter<'b>) -> DebugMap<'a, 'b> {
+    let result = fmt.write_str("{");
+    DebugMap { fmt, result, has_fields: false, has_key: false, state: Default::default() }
+}
+impl<'a, 'b: 'a> DebugMap<'a, 'b> {
+pub fn entry(&mut self, key: &dyn fmt::Debug, value: &dyn fmt::Debug) -> &mut Self {
+        self.key(key).value(value)
+    }
+pub fn key(&mut self, key: &dyn fmt::Debug) -> &mut Self {
+        self.result = self.result.and_then(|_| {
+            assert!(
+                !self.has_key,
+                "attempted to begin a new map entry \
+                                    without completing the previous one"
+            );
+            if self.is_pretty() {
+                if !self.has_fields {
+                    self.fmt.write_str("\n")?;
+                }
+                let mut slot = None;
+                self.state = Default::default();
+                let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut self.state);
+                key.fmt(&mut writer)?;
+                writer.write_str(": ")?;
+            } else {
+                if self.has_fields {
+                    self.fmt.write_str(", ")?
+                }
+                key.fmt(self.fmt)?;
+                self.fmt.write_str(": ")?;
+            }
+            self.has_key = true;
+            Ok(())
+        });
+        self
+    }
+pub fn key_with(
+        &mut self,
+        key_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> &mut Self {
+        self.key(&DebugOnce(Cell::new(Some(key_fmt))))
+    }
+pub fn value(&mut self, value: &dyn fmt::Debug) -> &mut Self {
+        self.result = self.result.and_then(|_| {
+            assert!(self.has_key, "attempted to format a map value before its key");
+            if self.is_pretty() {
+                let mut slot = None;
+                let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut self.state);
+                value.fmt(&mut writer)?;
+                writer.write_str(",\n")?;
+            } else {
+                value.fmt(self.fmt)?;
+            }
+            self.has_key = false;
+            Ok(())
+        });
+        self.has_fields = true;
+        self
+    }
+pub fn value_with(
+        &mut self,
+        value_fmt: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> &mut Self {
+        self.value(&DebugOnce(Cell::new(Some(value_fmt))))
+    }
+pub fn entries<K, V, I>(&mut self, entries: I) -> &mut Self
+    where
+        K: fmt::Debug,
+        V: fmt::Debug,
+        I: IntoIterator<Item = (K, V)>,
+    {
+        for (k, v) in entries {
+            self.entry(&k, &v);
+        }
+        self
+    }
+pub fn finish_non_exhaustive(&mut self) -> fmt::Result {
+        self.result = self.result.and_then(|_| {
+            assert!(!self.has_key, "attempted to finish a map with a partial entry");
+            if self.has_fields {
+                if self.is_pretty() {
+                    let mut slot = None;
+                    let mut state = Default::default();
+                    let mut writer = PadAdapter::wrap(self.fmt, &mut slot, &mut state);
+                    writer.write_str("..\n")?;
+                    self.fmt.write_str("}")
+                } else {
+                    self.fmt.write_str(", ..}")
+                }
+            } else {
+                self.fmt.write_str("..}")
+            }
+        });
+        self.result
+    }
+pub fn finish(&mut self) -> fmt::Result {
+        self.result = self.result.and_then(|_| {
+            assert!(!self.has_key, "attempted to finish a map with a partial entry");
+            self.fmt.write_str("}")
+        });
+        self.result
+    }
+fn is_pretty(&self) -> bool {
+        self.fmt.alternate()
+    }
+}
+pub const fn from_fn<F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result>(f: F) -> FromFn<F> {
+    FromFn(f)
+}
+pub struct FromFn<F>(F);
+impl<F> fmt::Debug for FromFn<F>
+where
+    F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result,
+{
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (self.0)(f)
+    }
+}
+impl<F> fmt::Display for FromFn<F>
+where
+    F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result,
+{
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (self.0)(f)
+    }
+}
+}
+mod float {
+use crate::fmt::{Debug, Display, Formatter, LowerExp, Result, UpperExp};
+use crate::mem::MaybeUninit;
+use crate::num::imp::{flt2dec, fmt as numfmt};
+trait GeneralFormat: PartialOrd {
+    fn already_rounded_value_should_use_exponential(&self) -> bool;
+}
+macro_rules! impl_general_format {
+    ($($t:ident)*) => {
+        $(impl GeneralFormat for $t {
+            fn already_rounded_value_should_use_exponential(&self) -> bool {
+                let max_abs = 1e+16;
+                let abs = $t::abs(*self);
+                (abs != 0.0 && abs < 1e-4) || abs >= max_abs
+            }
+        })*
+    }
+}
+#[cfg(target_has_reliable_f16)]
+impl_general_format! { f16 }
+impl_general_format! { f32 f64 }
+fn float_to_decimal_common_exact<T>(
+    fmt: &mut Formatter<'_>,
+    num: &T,
+    sign: flt2dec::Sign,
+    precision: u16,
+) -> Result
+where
+    T: flt2dec::DecodableFloat,
+{
+    let mut buf: [MaybeUninit<u8>; 1024] = [MaybeUninit::uninit(); 1024];
+    let mut parts: [MaybeUninit<numfmt::Part<'_>>; 4] = [MaybeUninit::uninit(); 4];
+    let formatted = flt2dec::to_exact_fixed_str(
+        flt2dec::strategy::grisu::format_exact,
+        *num,
+        sign,
+        precision.into(),
+        &mut buf,
+        &mut parts,
+    );
+    unsafe { fmt.pad_formatted_parts(&formatted) }
+}
+fn float_to_decimal_common_shortest<T>(
+    fmt: &mut Formatter<'_>,
+    num: &T,
+    sign: flt2dec::Sign,
+    precision: u16,
+) -> Result
+where
+    T: flt2dec::DecodableFloat,
+{
+    let mut buf: [MaybeUninit<u8>; flt2dec::MAX_SIG_DIGITS] =
+        [MaybeUninit::uninit(); flt2dec::MAX_SIG_DIGITS];
+    let mut parts: [MaybeUninit<numfmt::Part<'_>>; 4] = [MaybeUninit::uninit(); 4];
+    let formatted = flt2dec::to_shortest_str(
+        flt2dec::strategy::grisu::format_shortest,
+        *num,
+        sign,
+        precision.into(),
+        &mut buf,
+        &mut parts,
+    );
+    unsafe { fmt.pad_formatted_parts(&formatted) }
+}
+fn float_to_decimal_display<T>(fmt: &mut Formatter<'_>, num: &T) -> Result
+where
+    T: flt2dec::DecodableFloat,
+{
+    let force_sign = fmt.sign_plus();
+    let sign = match force_sign {
+        false => flt2dec::Sign::Minus,
+        true => flt2dec::Sign::MinusPlus,
+    };
+    if let Some(precision) = fmt.options.get_precision() {
+        float_to_decimal_common_exact(fmt, num, sign, precision)
+    } else {
+        let min_precision = 0;
+        float_to_decimal_common_shortest(fmt, num, sign, min_precision)
+    }
+}
+fn float_to_exponential_common_exact<T>(
+    fmt: &mut Formatter<'_>,
+    num: &T,
+    sign: flt2dec::Sign,
+    precision: u16,
+    upper: bool,
+) -> Result
+where
+    T: flt2dec::DecodableFloat,
+{
+    let mut buf: [MaybeUninit<u8>; 1024] = [MaybeUninit::uninit(); 1024];
+    let mut parts: [MaybeUninit<numfmt::Part<'_>>; 6] = [MaybeUninit::uninit(); 6];
+    let formatted = flt2dec::to_exact_exp_str(
+        flt2dec::strategy::grisu::format_exact,
+        *num,
+        sign,
+        precision.into(),
+        upper,
+        &mut buf,
+        &mut parts,
+    );
+    unsafe { fmt.pad_formatted_parts(&formatted) }
+}
+fn float_to_exponential_common_shortest<T>(
+    fmt: &mut Formatter<'_>,
+    num: &T,
+    sign: flt2dec::Sign,
+    upper: bool,
+) -> Result
+where
+    T: flt2dec::DecodableFloat,
+{
+    let mut buf: [MaybeUninit<u8>; flt2dec::MAX_SIG_DIGITS] =
+        [MaybeUninit::uninit(); flt2dec::MAX_SIG_DIGITS];
+    let mut parts: [MaybeUninit<numfmt::Part<'_>>; 6] = [MaybeUninit::uninit(); 6];
+    let formatted = flt2dec::to_shortest_exp_str(
+        flt2dec::strategy::grisu::format_shortest,
+        *num,
+        sign,
+        (0, 0),
+        upper,
+        &mut buf,
+        &mut parts,
+    );
+    unsafe { fmt.pad_formatted_parts(&formatted) }
+}
+fn float_to_exponential_common<T>(fmt: &mut Formatter<'_>, num: &T, upper: bool) -> Result
+where
+    T: flt2dec::DecodableFloat,
+{
+    let force_sign = fmt.sign_plus();
+    let sign = match force_sign {
+        false => flt2dec::Sign::Minus,
+        true => flt2dec::Sign::MinusPlus,
+    };
+    if let Some(precision) = fmt.options.get_precision() {
+        float_to_exponential_common_exact(fmt, num, sign, precision, upper)
+    } else {
+        float_to_exponential_common_shortest(fmt, num, sign, upper)
+    }
+}
+fn float_to_general_debug<T>(fmt: &mut Formatter<'_>, num: &T) -> Result
+where
+    T: flt2dec::DecodableFloat + GeneralFormat,
+{
+    let force_sign = fmt.sign_plus();
+    let sign = match force_sign {
+        false => flt2dec::Sign::Minus,
+        true => flt2dec::Sign::MinusPlus,
+    };
+    if let Some(precision) = fmt.options.get_precision() {
+        float_to_decimal_common_exact(fmt, num, sign, precision)
+    } else {
+        if num.already_rounded_value_should_use_exponential() {
+            let upper = false;
+            float_to_exponential_common_shortest(fmt, num, sign, upper)
+        } else {
+            let min_precision = 1;
+            float_to_decimal_common_shortest(fmt, num, sign, min_precision)
+        }
+    }
+}
+macro_rules! floating {
+    ($($ty:ident)*) => {
+        $(
+            impl Debug for $ty {
+                fn fmt(&self, fmt: &mut Formatter<'_>) -> Result {
+                    float_to_general_debug(fmt, self)
+                }
+            }
+            impl Display for $ty {
+                fn fmt(&self, fmt: &mut Formatter<'_>) -> Result {
+                    float_to_decimal_display(fmt, self)
+                }
+            }
+            impl LowerExp for $ty {
+                fn fmt(&self, fmt: &mut Formatter<'_>) -> Result {
+                    float_to_exponential_common(fmt, self, false)
+                }
+            }
+            impl UpperExp for $ty {
+                fn fmt(&self, fmt: &mut Formatter<'_>) -> Result {
+                    float_to_exponential_common(fmt, self, true)
+                }
+            }
+        )*
+    };
+}
+floating! { f32 f64 }
+#[cfg(target_has_reliable_f16)]
+floating! { f16 }
+}
+mod num {
+use crate::fmt::NumBuffer;
+use crate::mem::MaybeUninit;
+use crate::num::imp::fmt as numfmt;
+use crate::{fmt, str};
+macro_rules! radix_integer {
+    (fmt::$Trait:ident for $Signed:ident and $Unsigned:ident, $prefix:literal, $dig_tab:literal) => {
+        impl fmt::$Trait for $Unsigned {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                const {
+                    assert!($Unsigned::MIN == 0, "need unsigned");
+                    assert!($dig_tab.is_ascii(), "need single-byte entries");
+                }
+                const DIG_TAB: &[u8] = $dig_tab;
+                const BASE: $Unsigned = DIG_TAB.len() as $Unsigned;
+                const MAX_DIG_N: usize = $Unsigned::MAX.ilog(BASE) as usize + 1;
+                let mut buf = [MaybeUninit::<u8>::uninit(); MAX_DIG_N];
+                let mut offset = buf.len();
+                let mut remain = *self;
+                loop {
+                    let digit = remain % BASE;
+                    remain /= BASE;
+                    offset -= 1;
+                    unsafe { core::hint::assert_unchecked(offset < buf.len()) }
+                    buf[offset].write(DIG_TAB[digit as usize]);
+                    if remain == 0 {
+                        break;
+                    }
+                }
+                let digits = unsafe { slice_buffer_to_str(&buf, offset) };
+                f.pad_integral(true, $prefix, digits)
+            }
+        }
+        impl fmt::$Trait for $Signed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::$Trait::fmt(&self.cast_unsigned(), f)
+            }
+        }
+    };
+}
+macro_rules! radix_integers {
+    ($Signed:ident, $Unsigned:ident) => {
+        radix_integer! { fmt::Binary   for $Signed and $Unsigned, "0b", b"01" }
+        radix_integer! { fmt::Octal    for $Signed and $Unsigned, "0o", b"01234567" }
+        radix_integer! { fmt::LowerHex for $Signed and $Unsigned, "0x", b"0123456789abcdef" }
+        radix_integer! { fmt::UpperHex for $Signed and $Unsigned, "0x", b"0123456789ABCDEF" }
+    };
+}
+radix_integers! { isize, usize }
+radix_integers! { i8, u8 }
+radix_integers! { i16, u16 }
+radix_integers! { i32, u32 }
+radix_integers! { i64, u64 }
+radix_integers! { i128, u128 }
+macro_rules! impl_Debug {
+    ($($T:ident)*) => {
+        $(
+            impl fmt::Debug for $T {
+                #[inline]
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    if f.debug_lower_hex() {
+                        fmt::LowerHex::fmt(self, f)
+                    } else if f.debug_upper_hex() {
+                        fmt::UpperHex::fmt(self, f)
+                    } else {
+                        fmt::Display::fmt(self, f)
+                    }
+                }
+            }
+        )*
+    };
+}
+static DECIMAL_PAIRS: &[u8; 200] = b"\
+      0001020304050607080910111213141516171819\
+      2021222324252627282930313233343536373839\
+      4041424344454647484950515253545556575859\
+      6061626364656667686970717273747576777879\
+      8081828384858687888990919293949596979899";
+unsafe fn slice_buffer_to_str(buf: &[MaybeUninit<u8>], offset: usize) -> &str {
+    let written = unsafe { buf.get_unchecked(offset..) };
+    unsafe { str::from_utf8_unchecked(written.assume_init_ref()) }
+}
+macro_rules! impl_Display {
+    ($($Signed:ident, $Unsigned:ident),* ; as $T:ident into $fmt_fn:ident) => {
+        $(
+        const _: () = {
+            assert!($Signed::MIN < 0, "need signed");
+            assert!($Unsigned::MIN == 0, "need unsigned");
+            assert!($Signed::BITS == $Unsigned::BITS, "need counterparts");
+            assert!($Signed::BITS <= $T::BITS, "need lossless conversion");
+            assert!($Unsigned::BITS <= $T::BITS, "need lossless conversion");
+        };
+        impl fmt::Display for $Unsigned {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                #[cfg(not(feature = "optimize_for_size"))]
+                {
+                    const MAX_DEC_N: usize = $Unsigned::MAX.ilog10() as usize + 1;
+                    let mut buf = [MaybeUninit::<u8>::uninit(); MAX_DEC_N];
+                    unsafe { f.pad_integral(true, "", self._fmt(&mut buf)) }
+                }
+                #[cfg(feature = "optimize_for_size")]
+                {
+                    ${concat($fmt_fn, _small)}(*self as $T, true, f)
+                }
+            }
+        }
+        impl fmt::Display for $Signed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                #[cfg(not(feature = "optimize_for_size"))]
+                {
+                    const MAX_DEC_N: usize = $Unsigned::MAX.ilog10() as usize + 1;
+                    let mut buf = [MaybeUninit::<u8>::uninit(); MAX_DEC_N];
+                    unsafe { f.pad_integral(*self >= 0, "", self.unsigned_abs()._fmt(&mut buf)) }
+                }
+                #[cfg(feature = "optimize_for_size")]
+                {
+                    return ${concat($fmt_fn, _small)}(self.unsigned_abs() as $T, *self >= 0, f);
+                }
+            }
+        }
+        #[cfg(not(feature = "optimize_for_size"))]
+        impl $Unsigned {
+            pub unsafe fn _fmt<'a>(self, buf: &'a mut [MaybeUninit::<u8>]) -> &'a str {
+                let offset = unsafe { self._fmt_inner(buf) };
+                unsafe { slice_buffer_to_str(buf, offset) }
+            }
+            unsafe fn _fmt_inner(self, buf: &mut [MaybeUninit::<u8>]) -> usize {
+                let mut offset = buf.len();
+                let mut remain = self;
+                while size_of::<Self>() > 1 && remain > 999.try_into().expect("branch is not hit for types that cannot fit 999 (u8)") {
+                    unsafe { core::hint::assert_unchecked(offset >= 4) }
+                    unsafe { core::hint::assert_unchecked(offset <= buf.len()) }
+                    offset -= 4;
+                    let scale: Self = 1_00_00.try_into().expect("branch is not hit for types that cannot fit 1E4 (u8)");
+                    let quad = remain % scale;
+                    remain /= scale;
+                    let pair1 = (quad / 100) as usize;
+                    let pair2 = (quad % 100) as usize;
+                    buf[offset + 0].write(DECIMAL_PAIRS[pair1 * 2 + 0]);
+                    buf[offset + 1].write(DECIMAL_PAIRS[pair1 * 2 + 1]);
+                    buf[offset + 2].write(DECIMAL_PAIRS[pair2 * 2 + 0]);
+                    buf[offset + 3].write(DECIMAL_PAIRS[pair2 * 2 + 1]);
+                }
+                if remain > 9 {
+                    unsafe { core::hint::assert_unchecked(offset >= 2) }
+                    unsafe { core::hint::assert_unchecked(offset <= buf.len()) }
+                    offset -= 2;
+                    let pair = (remain % 100) as usize;
+                    remain /= 100;
+                    buf[offset + 0].write(DECIMAL_PAIRS[pair * 2 + 0]);
+                    buf[offset + 1].write(DECIMAL_PAIRS[pair * 2 + 1]);
+                }
+                if remain != 0 || self == 0 {
+                    unsafe { core::hint::assert_unchecked(offset >= 1) }
+                    unsafe { core::hint::assert_unchecked(offset <= buf.len()) }
+                    offset -= 1;
+                    let last = (remain & 15) as usize;
+                    buf[offset].write(DECIMAL_PAIRS[last * 2 + 1]);
+                }
+                offset
+            }
+        }
+        impl $Signed {
+            pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str {
+                let mut offset;
+                #[cfg(not(feature = "optimize_for_size"))]
+                unsafe {
+                    offset = self.unsigned_abs()._fmt_inner(&mut buf.buf);
+                }
+                #[cfg(feature = "optimize_for_size")]
+                {
+                    offset = unsafe { ${concat($fmt_fn, _in_buf_small)}(self.unsigned_abs() as $T, &mut buf.buf) };
+                }
+                if self < 0 {
+                    offset -= 1;
+                    buf.buf[offset].write(b'-');
+                }
+                unsafe { slice_buffer_to_str(&buf.buf, offset) }
+            }
+        }
+        impl $Unsigned {
+            pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str {
+                let offset;
+                #[cfg(not(feature = "optimize_for_size"))]
+                unsafe {
+                    offset = self._fmt_inner(&mut buf.buf);
+                }
+                #[cfg(feature = "optimize_for_size")]
+                {
+                    offset = unsafe { ${concat($fmt_fn, _in_buf_small)}(self as $T, &mut buf.buf) };
+                }
+                unsafe { slice_buffer_to_str(&buf.buf, offset) }
+            }
+        }
+        )*
+        #[cfg(feature = "optimize_for_size")]
+        unsafe fn ${concat($fmt_fn, _in_buf_small)}(mut n: $T, buf: &mut [MaybeUninit::<u8>]) -> usize {
+            debug_assert!(n == 0 && buf.len() >= 1 || buf.len() >= n.ilog10() as usize + 1);
+            let mut curr = buf.len();
+            unsafe {
+                loop {
+                    curr -= 1;
+                    buf.get_unchecked_mut(curr).write((n % 10) as u8 + b'0');
+                    n /= 10;
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+            curr
+        }
+        #[cfg(feature = "optimize_for_size")]
+        fn ${concat($fmt_fn, _small)}(n: $T, is_nonnegative: bool, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            const MAX_DEC_N: usize = $T::MAX.ilog10() as usize + 1;
+            let mut buf = [MaybeUninit::<u8>::uninit(); MAX_DEC_N];
+            let offset = unsafe { ${concat($fmt_fn, _in_buf_small)}(n, &mut buf) };
+            let buf_slice = unsafe { slice_buffer_to_str(&buf, offset) };
+            f.pad_integral(is_nonnegative, "", buf_slice)
+        }
+    };
+}
+macro_rules! impl_Exp {
+    ($($Signed:ident, $Unsigned:ident),* ; as $T:ident into $fmt_fn:ident) => {
+        const _: () = assert!($T::MIN == 0, "need unsigned");
+        fn $fmt_fn(
+            f: &mut fmt::Formatter<'_>,
+            n: $T,
+            is_nonnegative: bool,
+            letter_e: u8
+        ) -> fmt::Result {
+            debug_assert!(letter_e.is_ascii_alphabetic(), "single-byte character");
+            let mut exp = n.checked_ilog10().unwrap_or(0) as usize;
+            debug_assert!(n / (10 as $T).pow(exp as u32) < 10);
+            let mut coef_prec = exp;
+            let mut coef = n;
+            let more_prec = match f.precision() {
+                None => {
+                    while coef_prec != 0 && coef % 10 == 0 {
+                        coef /= 10;
+                        coef_prec -= 1;
+                    }
+                    0
+                },
+                Some(fmt_prec) if fmt_prec >= coef_prec => {
+                    fmt_prec - coef_prec
+                },
+                Some(fmt_prec) => {
+                    let less_prec = coef_prec - fmt_prec;
+                    assert!(less_prec > 0);
+                    let scale = unsafe {
+                        (10 as $T).checked_pow(less_prec as u32).unwrap_unchecked()
+                    };
+                    let floor = coef / scale;
+                    let over = coef % scale;
+                    let half = scale / 2;
+                    let round_up = if over < half {
+                        0
+                    } else if over > half {
+                        1
+                    } else {
+                        floor & 1
+                    };
+                    coef = floor + round_up;
+                    coef_prec = fmt_prec;
+                    if round_up != 0 && coef.checked_ilog10().unwrap_or(0) as usize > coef_prec {
+                        debug_assert_eq!(coef, (10 as $T).pow(coef_prec as u32 + 1));
+                        coef /= 10;
+                        exp += 1;
+                    }
+                    0
+                },
+            };
+            const MAX_DEC_N: usize = $T::MAX.ilog10() as usize + 1;
+            const MAX_COEF_LEN: usize = MAX_DEC_N + ".".len();
+            const MAX_TEXT_LEN: usize = MAX_COEF_LEN + "e99".len();
+            let mut buf = [MaybeUninit::<u8>::uninit(); MAX_TEXT_LEN];
+            let (lead_dec, coef_len) = if coef_prec == 0 && more_prec == 0 {
+                (coef, 1_usize)
+            } else {
+                buf[1].write(b'.');
+                let fraction_range = 2..(2 + coef_prec);
+                let mut remain = coef;
+                #[cfg(feature = "optimize_for_size")] {
+                    for i in fraction_range.clone().rev() {
+                        let digit = (remain % 10) as usize;
+                        remain /= 10;
+                        buf[i].write(b'0' + digit as u8);
+                    }
+                }
+                #[cfg(not(feature = "optimize_for_size"))] {
+                    for i in fraction_range.clone().skip(1).rev().step_by(2) {
+                        let pair = (remain % 100) as usize;
+                        remain /= 100;
+                        buf[i - 1].write(DECIMAL_PAIRS[pair * 2 + 0]);
+                        buf[i - 0].write(DECIMAL_PAIRS[pair * 2 + 1]);
+                    }
+                    if coef_prec & 1 != 0 {
+                        let digit = (remain % 10) as usize;
+                        remain /= 10;
+                        buf[fraction_range.start].write(b'0' + digit as u8);
+                    }
+                }
+                (remain, fraction_range.end)
+            };
+            debug_assert!(lead_dec < 10);
+            debug_assert!(lead_dec != 0 || coef == 0, "significant digits only");
+            buf[0].write(b'0' + lead_dec as u8);
+            unsafe { core::hint::assert_unchecked(coef_len <= MAX_COEF_LEN) }
+            buf[coef_len].write(letter_e);
+            let text_len: usize = match exp {
+                ..10 => {
+                    buf[coef_len + 1].write(b'0' + exp as u8);
+                    coef_len + 2
+                },
+                10..100 => {
+                    #[cfg(feature = "optimize_for_size")] {
+                        buf[coef_len + 1].write(b'0' + (exp / 10) as u8);
+                        buf[coef_len + 2].write(b'0' + (exp % 10) as u8);
+                    }
+                    #[cfg(not(feature = "optimize_for_size"))] {
+                        buf[coef_len + 1].write(DECIMAL_PAIRS[exp * 2 + 0]);
+                        buf[coef_len + 2].write(DECIMAL_PAIRS[exp * 2 + 1]);
+                    }
+                    coef_len + 3
+                },
+                _ => {
+                    const { assert!($T::MAX.ilog10() < 100) };
+                    unsafe { core::hint::unreachable_unchecked() }
+                }
+            };
+            let text = unsafe { buf[..text_len].assume_init_ref() };
+            if more_prec == 0 {
+                let as_str = unsafe { str::from_utf8_unchecked(text) };
+                f.pad_integral(is_nonnegative, "", as_str)
+            } else {
+                let parts = &[
+                    numfmt::Part::Copy(&text[..coef_len]),
+                    numfmt::Part::Zero(more_prec),
+                    numfmt::Part::Copy(&text[coef_len..]),
+                ];
+                let sign = if !is_nonnegative {
+                    "-"
+                } else if f.sign_plus() {
+                    "+"
+                } else {
+                    ""
+                };
+                unsafe { f.pad_formatted_parts(&numfmt::Formatted { sign, parts }) }
+            }
+        }
+        $(
+        const _: () = {
+            assert!($Signed::MIN < 0, "need signed");
+            assert!($Unsigned::MIN == 0, "need unsigned");
+            assert!($Signed::BITS == $Unsigned::BITS, "need counterparts");
+            assert!($Signed::BITS <= $T::BITS, "need lossless conversion");
+            assert!($Unsigned::BITS <= $T::BITS, "need lossless conversion");
+        };
+        impl fmt::LowerExp for $Signed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                $fmt_fn(f, self.unsigned_abs() as $T, *self >= 0, b'e')
+            }
+        }
+        impl fmt::LowerExp for $Unsigned {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                $fmt_fn(f, *self as $T, true, b'e')
+            }
+        }
+        impl fmt::UpperExp for $Signed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                $fmt_fn(f, self.unsigned_abs() as $T, *self >= 0, b'E')
+            }
+        }
+        impl fmt::UpperExp for $Unsigned {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                $fmt_fn(f, *self as $T, true, b'E')
+            }
+        }
+        )*
+    };
+}
+impl_Debug! {
+    i8 i16 i32 i64 i128 isize
+    u8 u16 u32 u64 u128 usize
+}
+#[cfg(any(target_pointer_width = "64", target_arch = "wasm32"))]
+mod imp {
+    use super::*;
+    impl_Display!(i8, u8, i16, u16, i32, u32, i64, u64, isize, usize; as u64 into display_u64);
+    impl_Exp!(i8, u8, i16, u16, i32, u32, i64, u64, isize, usize; as u64 into exp_u64);
+}
+#[cfg(not(any(target_pointer_width = "64", target_arch = "wasm32")))]
+mod imp {
+    use super::*;
+    impl_Display!(i8, u8, i16, u16, i32, u32, isize, usize; as u32 into display_u32);
+    impl_Display!(i64, u64; as u64 into display_u64);
+    impl_Exp!(i8, u8, i16, u16, i32, u32, isize, usize; as u32 into exp_u32);
+    impl_Exp!(i64, u64; as u64 into exp_u64);
+}
+impl_Exp!(i128, u128; as u128 into exp_u128);
+const U128_MAX_DEC_N: usize = u128::MAX.ilog10() as usize + 1;
+impl fmt::Display for u128 {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut buf = [MaybeUninit::<u8>::uninit(); U128_MAX_DEC_N];
+        unsafe { f.pad_integral(true, "", self._fmt(&mut buf)) }
+    }
+}
+impl fmt::Display for i128 {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut buf = [MaybeUninit::<u8>::uninit(); U128_MAX_DEC_N];
+        let is_nonnegative = *self >= 0;
+        unsafe { f.pad_integral(is_nonnegative, "", self.unsigned_abs()._fmt(&mut buf)) }
+    }
+}
+impl u128 {
+pub unsafe fn _fmt<'a>(self, buf: &'a mut [MaybeUninit<u8>]) -> &'a str {
+        let offset = unsafe { self._fmt_inner(buf) };
+        unsafe { slice_buffer_to_str(buf, offset) }
+    }
+unsafe fn _fmt_inner(self, buf: &mut [MaybeUninit<u8>]) -> usize {
+        if self == 0 {
+            let offset = buf.len() - 1;
+            buf[offset].write(b'0');
+            return offset;
+        }
+        let (quot_1e16, mod_1e16) = div_rem_1e16(self);
+        let (mut remain, mut offset) = if quot_1e16 == 0 {
+            (mod_1e16, U128_MAX_DEC_N)
+        } else {
+            unsafe { enc_16lsd::<{ U128_MAX_DEC_N - 16 }>(buf, mod_1e16) };
+            let (quot2, mod2) = div_rem_1e16(quot_1e16);
+            if quot2 == 0 {
+                (mod2, U128_MAX_DEC_N - 16)
+            } else {
+                unsafe { enc_16lsd::<{ U128_MAX_DEC_N - 32 }>(buf, mod2) };
+                (quot2 as u64, U128_MAX_DEC_N - 32)
+            }
+        };
+        while remain > 999 {
+            unsafe { core::hint::assert_unchecked(offset >= 4) }
+            unsafe { core::hint::assert_unchecked(offset <= buf.len()) }
+            offset -= 4;
+            let quad = remain % 1_00_00;
+            remain /= 1_00_00;
+            unsafe {
+                write_quad(buf.get_unchecked_mut(offset..offset + 4), quad);
+            }
+        }
+        if remain > 9 {
+            unsafe { core::hint::assert_unchecked(offset >= 2) }
+            unsafe { core::hint::assert_unchecked(offset <= buf.len()) }
+            offset -= 2;
+            let pair = (remain % 100) as usize;
+            remain /= 100;
+            buf[offset + 0].write(DECIMAL_PAIRS[pair * 2 + 0]);
+            buf[offset + 1].write(DECIMAL_PAIRS[pair * 2 + 1]);
+        }
+        if remain != 0 {
+            unsafe { core::hint::assert_unchecked(offset >= 1) }
+            unsafe { core::hint::assert_unchecked(offset <= buf.len()) }
+            offset -= 1;
+            let last = (remain & 15) as usize;
+            buf[offset].write(DECIMAL_PAIRS[last * 2 + 1]);
+        }
+        offset
+    }
+pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str {
+        let diff = buf.buf.len() - U128_MAX_DEC_N;
+        unsafe { self._fmt(buf.buf.get_unchecked_mut(diff..)) }
+    }
+}
+impl i128 {
+pub fn format_into(self, buf: &mut NumBuffer<Self>) -> &str {
+        let diff = buf.buf.len() - U128_MAX_DEC_N;
+        let mut offset =
+            unsafe { self.unsigned_abs()._fmt_inner(buf.buf.get_unchecked_mut(diff..)) };
+        offset += diff;
+        if self < 0 {
+            offset -= 1;
+            unsafe {
+                buf.buf.get_unchecked_mut(offset).write(b'-');
+            }
+        }
+        unsafe { slice_buffer_to_str(&buf.buf, offset) }
+    }
+}
+#[inline]
+unsafe fn write_quad(buf: &mut [MaybeUninit<u8>], quad: u64) {
+    unsafe {
+        core::hint::assert_unchecked(quad < 10_000);
+        core::hint::assert_unchecked(buf.len() == 4);
+    }
+    let quad = quad as u32;
+    let high = (quad * const { (1 << 19) / 100 + 1 }) >> 19;
+    let low = quad - high * 100;
+    let high = high as usize;
+    let low = low as usize;
+    unsafe { core::hint::assert_unchecked(high < 100 && low < 100) }
+    buf[0..2].write_copy_of_slice(&DECIMAL_PAIRS[high * 2..high * 2 + 2]);
+    buf[2..4].write_copy_of_slice(&DECIMAL_PAIRS[low * 2..low * 2 + 2]);
+}
+unsafe fn enc_16lsd<const OFFSET: usize>(buf: &mut [MaybeUninit<u8>], n: u64) {
+    unsafe {
+        core::hint::assert_unchecked(n < 10_000_000_000_000_000);
+        core::hint::assert_unchecked(OFFSET + 16 <= buf.len());
+    }
+    let mut remain = n;
+    for quad_index in (1..4).rev() {
+        let quad = remain % 1_00_00;
+        remain /= 1_00_00;
+        unsafe {
+            write_quad(
+                buf.get_unchecked_mut(OFFSET + quad_index * 4..OFFSET + (quad_index + 1) * 4),
+                quad,
+            );
+        }
+    }
+    unsafe {
+        write_quad(buf.get_unchecked_mut(OFFSET..OFFSET + 4), remain);
+    }
+}
+#[inline]
+fn div_rem_1e16(n: u128) -> (u128, u64) {
+    const D: u128 = 1_0000_0000_0000_0000;
+    if n < D {
+        return (0, n as u64);
+    }
+    const M_HIGH: u128 = 76624777043294442917917351357515459181;
+    const SH_POST: u8 = 51;
+    let quot = n.carrying_mul(M_HIGH, 0).1 >> SH_POST;
+    let rem = n - quot * D;
+    (quot, rem as u64)
+}
+}
+mod num_buffer {
+use crate::mem::MaybeUninit;
+pub trait NumBufferTrait {
+    const DEFAULT: Self::Buf;
+    type Buf: AsRef<[MaybeUninit<u8>]> + AsMut<[MaybeUninit<u8>]>;
+}
+macro_rules! impl_NumBufferTrait {
+    ($($signed:ident, $unsigned:ident,)*) => {
+        $(
+            impl NumBufferTrait for $signed {
+                const DEFAULT: Self::Buf = [MaybeUninit::<u8>::uninit(); $signed::MAX.ilog10() as usize + 2];
+                type Buf = [MaybeUninit<u8>; $signed::MAX.ilog10() as usize + 2];
+            }
+            impl NumBufferTrait for $unsigned {
+                const DEFAULT: Self::Buf = [MaybeUninit::<u8>::uninit(); $unsigned::MAX.ilog10() as usize + 1];
+                type Buf = [MaybeUninit<u8>; $unsigned::MAX.ilog10() as usize + 1];
+            }
+        )*
+    }
+}
+impl_NumBufferTrait! {
+    i8, u8,
+    i16, u16,
+    i32, u32,
+    i64, u64,
+    isize, usize,
+    i128, u128,
+}
+pub struct NumBuffer<T: NumBufferTrait> {
+    pub(crate) buf: T::Buf,
+    phantom: core::marker::PhantomData<T>,
+}
+impl<T: NumBufferTrait> core::fmt::Debug for NumBuffer<T> {
+fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NumBuffer").finish()
+    }
+}
+impl<T: NumBufferTrait> NumBuffer<T> {
+pub const fn new() -> Self {
+        NumBuffer { buf: T::DEFAULT, phantom: core::marker::PhantomData }
+    }
+}
+impl<T: NumBufferTrait> Default for NumBuffer<T> {
+fn default() -> Self {
+        Self::new()
+    }
+}
+}
+pub mod rt {
+use super::*;
+use crate::hint::unreachable_unchecked;
+use crate::ptr::NonNull;
+#[derive(Copy, Clone)]
+enum ArgumentType<'a> {
+    Placeholder {
+        value: NonNull<()>,
+        formatter: unsafe fn(*mut (), &mut Formatter<'_>) -> Result,
+        _lifetime: PhantomData<&'a ()>,
+    },
+    Count(u16),
+}
+#[lang = "format_argument"]
+#[derive(Copy, Clone)]
+#[repr(align(2))]
+pub struct Argument<'a> {
+    ty: ArgumentType<'a>,
+}
+macro_rules! argument_new {
+    ($t:ty, $x:expr, $f:expr) => {
+        Argument {
+            ty: ArgumentType::Placeholder {
+                value: NonNull::<$t>::from_ref($x).cast(),
+                #[cfg(not(any(sanitize = "cfi", sanitize = "kcfi")))]
+                formatter: {
+                    let f: fn(&$t, &mut Formatter<'_>) -> Result = $f;
+                    unsafe { core::mem::transmute(f) }
+                },
+                #[cfg(any(sanitize = "cfi", sanitize = "kcfi"))]
+                formatter: |ptr: NonNull<()>, fmt: &mut Formatter<'_>| {
+                    let func = $f;
+                    let r = unsafe { ptr.cast::<$t>().as_ref() };
+                    (func)(r, fmt)
+                },
+                _lifetime: PhantomData,
+            },
+        }
+    };
+}
+impl Argument<'_> {
+#[inline]
+    pub const fn new_display<T: Display>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as Display>::fmt)
+    }
+#[inline]
+    pub const fn new_debug<T: Debug>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as Debug>::fmt)
+    }
+#[inline]
+    pub const fn new_debug_noop<T: Debug>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, |_: &T, _| Ok(()))
+    }
+#[inline]
+    pub const fn new_octal<T: Octal>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as Octal>::fmt)
+    }
+#[inline]
+    pub const fn new_lower_hex<T: LowerHex>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as LowerHex>::fmt)
+    }
+#[inline]
+    pub const fn new_upper_hex<T: UpperHex>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as UpperHex>::fmt)
+    }
+#[inline]
+    pub const fn new_pointer<T: Pointer>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as Pointer>::fmt)
+    }
+#[inline]
+    pub const fn new_binary<T: Binary>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as Binary>::fmt)
+    }
+#[inline]
+    pub const fn new_lower_exp<T: LowerExp>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as LowerExp>::fmt)
+    }
+#[inline]
+    pub const fn new_upper_exp<T: UpperExp>(x: &T) -> Argument<'_> {
+        argument_new!(T, x, <T as UpperExp>::fmt)
+    }
+#[inline]
+    pub const fn from_usize(x: &usize) -> Argument<'_> {
+        if *x > u16::MAX as usize {
+            panic!("Formatting argument out of range");
+        }
+        Argument { ty: ArgumentType::Count(*x as u16) }
+    }
+#[inline]
+    pub(super) unsafe fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        match self.ty {
+            ArgumentType::Placeholder { formatter, value, .. } => unsafe { formatter(value.as_ptr(), f) },
+            ArgumentType::Count(_) => unsafe { unreachable_unchecked() },
+        }
+    }
+#[inline]
+    pub(super) const fn as_u16(&self) -> Option<u16> {
+        match self.ty {
+            ArgumentType::Count(count) => Some(count),
+            ArgumentType::Placeholder { .. } => None,
+        }
+    }
+}
+}
+}
+pub(crate) mod imp_ {
+pub(crate) use self::traits::{Float, FloatExt, Int, CastInto};
+pub mod fmt {
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Part<'a> {
+    Zero(usize),
+    Num(u16),
+    Copy(&'a [u8]),
+}
+impl<'a> Part<'a> {
+pub fn len(&self) -> usize {
+        match *self {
+            Part::Zero(nzeroes) => nzeroes,
+            Part::Num(v) => v.checked_ilog10().unwrap_or_default() as usize + 1,
+            Part::Copy(buf) => buf.len(),
+        }
+    }
+pub fn write(&self, out: &mut [u8]) -> Option<usize> {
+        let len = self.len();
+        if out.len() >= len {
+            match *self {
+                Part::Zero(nzeroes) => {
+                    for c in &mut out[..nzeroes] {
+                        *c = b'0';
+                    }
+                }
+                Part::Num(mut v) => {
+                    for c in out[..len].iter_mut().rev() {
+                        *c = b'0' + (v % 10) as u8;
+                        v /= 10;
+                    }
+                }
+                Part::Copy(buf) => {
+                    out[..buf.len()].copy_from_slice(buf);
+                }
+            }
+            Some(len)
+        } else {
+            None
+        }
+    }
+}
+#[derive(Clone)]
+pub struct Formatted<'a> {
+    pub sign: &'static str,
+    pub parts: &'a [Part<'a>],
+}
+impl<'a> Formatted<'a> {
+pub fn len(&self) -> usize {
+        self.parts.iter().fold(self.sign.len(), |len, part| len.saturating_add(part.len()))
+    }
+pub fn write(&self, out: &mut [u8]) -> Option<usize> {
+        out.get_mut(..self.sign.len())?.copy_from_slice(self.sign.as_bytes());
+        let mut written = self.sign.len();
+        for part in self.parts {
+            let len = part.write(&mut out[written..])?;
+            written += len;
+        }
+        Some(written)
+    }
+}
+}
+pub mod bignum {
+#![macro_use]
+pub trait FullOps: Sized {
+    fn full_mul_add(self, other: Self, other2: Self, carry: Self) -> (Self , Self);
+    fn full_div_rem(self, other: Self, borrow: Self)
+    -> (Self , Self );
+}
+macro_rules! impl_full_ops {
+    ($($ty:ty: add($addfn:path), mul/div($bigty:ident);)*) => (
+        $(
+            impl FullOps for $ty {
+                fn full_mul_add(self, other: $ty, other2: $ty, carry: $ty) -> ($ty, $ty) {
+                    let (lo, hi) = self.carrying_mul_add(other, other2, carry);
+                    (hi, lo)
+                }
+                fn full_div_rem(self, other: $ty, borrow: $ty) -> ($ty, $ty) {
+                    debug_assert!(borrow < other);
+                    let lhs = ((borrow as $bigty) << <$ty>::BITS) | (self as $bigty);
+                    let rhs = other as $bigty;
+                    ((lhs / rhs) as $ty, (lhs % rhs) as $ty)
+                }
+            }
+        )*
+    )
+}
+impl_full_ops! {
+    u8:  add(intrinsics::u8_add_with_overflow),  mul/div(u16);
+    u16: add(intrinsics::u16_add_with_overflow), mul/div(u32);
+    u32: add(intrinsics::u32_add_with_overflow), mul/div(u64);
+    u64: add(intrinsics::u64_add_with_overflow), mul/div(u128);
+}
+const SMALL_POW5: [(u64, usize); 4] =
+    [(125, 3), (15625, 6), (1_220_703_125, 13), (7_450_580_596_923_828_125, 27)];
+macro_rules! define_bignum {
+    ($name:ident: type=$ty:ty, n=$n:expr) => {
+        pub struct $name {
+            size: usize,
+            base: [$ty; $n],
+        }
+        impl $name {
+            pub fn from_small(v: $ty) -> $name {
+                let mut base = [0; $n];
+                base[0] = v;
+                $name { size: 1, base }
+            }
+            pub fn from_u64(mut v: u64) -> $name {
+                let mut base = [0; $n];
+                let mut sz = 0;
+                while v > 0 {
+                    base[sz] = v as $ty;
+                    v = v.unbounded_shr(<$ty>::BITS);
+                    sz += 1;
+                }
+                $name { size: sz, base }
+            }
+            pub fn digits(&self) -> &[$ty] {
+                &self.base[..self.size]
+            }
+            pub fn get_bit(&self, i: usize) -> u8 {
+                let digitbits = <$ty>::BITS as usize;
+                let d = i / digitbits;
+                let b = i % digitbits;
+                ((self.base[d] >> b) & 1) as u8
+            }
+            pub fn is_zero(&self) -> bool {
+                self.digits().iter().all(|&v| v == 0)
+            }
+            pub fn bit_length(&self) -> usize {
+                let digitbits = <$ty>::BITS as usize;
+                let digits = self.digits();
+                let msd = digits.iter().rposition(|&x| x != 0);
+                match msd {
+                    Some(msd) => msd * digitbits + digits[msd].ilog2() as usize + 1,
+                    _ => 0,
+                }
+            }
+            pub fn add<'a>(&'a mut self, other: &$name) -> &'a mut $name {
+                use crate::{cmp, iter};
+                let mut sz = cmp::max(self.size, other.size);
+                let mut carry = false;
+                for (a, b) in iter::zip(&mut self.base[..sz], &other.base[..sz]) {
+                    let (v, c) = (*a).carrying_add(*b, carry);
+                    *a = v;
+                    carry = c;
+                }
+                if carry {
+                    self.base[sz] = 1;
+                    sz += 1;
+                }
+                self.size = sz;
+                self
+            }
+            pub fn add_small(&mut self, other: $ty) -> &mut $name {
+                let (v, mut carry) = self.base[0].carrying_add(other, false);
+                self.base[0] = v;
+                let mut i = 1;
+                while carry {
+                    let (v, c) = self.base[i].carrying_add(0, carry);
+                    self.base[i] = v;
+                    carry = c;
+                    i += 1;
+                }
+                if i > self.size {
+                    self.size = i;
+                }
+                self
+            }
+            pub fn sub<'a>(&'a mut self, other: &$name) -> &'a mut $name {
+                use crate::{cmp, iter};
+                let sz = cmp::max(self.size, other.size);
+                let mut noborrow = true;
+                for (a, b) in iter::zip(&mut self.base[..sz], &other.base[..sz]) {
+                    let (v, c) = (*a).carrying_add(!*b, noborrow);
+                    *a = v;
+                    noborrow = c;
+                }
+                assert!(noborrow);
+                self.size = sz;
+                self
+            }
+            pub fn mul_small(&mut self, other: $ty) -> &mut $name {
+                let mut sz = self.size;
+                let mut carry = 0;
+                for a in &mut self.base[..sz] {
+                    let (v, c) = (*a).carrying_mul(other, carry);
+                    *a = v;
+                    carry = c;
+                }
+                if carry > 0 {
+                    self.base[sz] = carry;
+                    sz += 1;
+                }
+                self.size = sz;
+                self
+            }
+            pub fn mul_pow2(&mut self, bits: usize) -> &mut $name {
+                let digitbits = <$ty>::BITS as usize;
+                let digits = bits / digitbits;
+                let bits = bits % digitbits;
+                assert!(digits < $n);
+                debug_assert!(self.base[$n - digits..].iter().all(|&v| v == 0));
+                debug_assert!(bits == 0 || (self.base[$n - digits - 1] >> (digitbits - bits)) == 0);
+                for i in (0..self.size).rev() {
+                    self.base[i + digits] = self.base[i];
+                }
+                for i in 0..digits {
+                    self.base[i] = 0;
+                }
+                let mut sz = self.size + digits;
+                if bits > 0 {
+                    let last = sz;
+                    let overflow = self.base[last - 1] >> (digitbits - bits);
+                    if overflow > 0 {
+                        self.base[last] = overflow;
+                        sz += 1;
+                    }
+                    for i in (digits + 1..last).rev() {
+                        self.base[i] =
+                            (self.base[i] << bits) | (self.base[i - 1] >> (digitbits - bits));
+                    }
+                    self.base[digits] <<= bits;
+                }
+                self.size = sz;
+                self
+            }
+            pub fn mul_pow5(&mut self, mut e: usize) -> &mut $name {
+                use crate::num::imp::bignum::SMALL_POW5;
+                let table_index = size_of::<$ty>().trailing_zeros() as usize;
+                let (small_power, small_e) = SMALL_POW5[table_index];
+                let small_power = small_power as $ty;
+                while e >= small_e {
+                    self.mul_small(small_power);
+                    e -= small_e;
+                }
+                let mut rest_power = 1;
+                for _ in 0..e {
+                    rest_power *= 5;
+                }
+                self.mul_small(rest_power);
+                self
+            }
+            pub fn mul_digits<'a>(&'a mut self, other: &[$ty]) -> &'a mut $name {
+                fn mul_inner(ret: &mut [$ty; $n], aa: &[$ty], bb: &[$ty]) -> usize {
+                    use crate::num::imp::bignum::FullOps;
+                    let mut retsz = 0;
+                    for (i, &a) in aa.iter().enumerate() {
+                        if a == 0 {
+                            continue;
+                        }
+                        let mut sz = bb.len();
+                        let mut carry = 0;
+                        for (j, &b) in bb.iter().enumerate() {
+                            let (c, v) = a.full_mul_add(b, ret[i + j], carry);
+                            ret[i + j] = v;
+                            carry = c;
+                        }
+                        if carry > 0 {
+                            ret[i + sz] = carry;
+                            sz += 1;
+                        }
+                        if retsz < i + sz {
+                            retsz = i + sz;
+                        }
+                    }
+                    retsz
+                }
+                let mut ret = [0; $n];
+                let retsz = if self.size < other.len() {
+                    mul_inner(&mut ret, &self.digits(), other)
+                } else {
+                    mul_inner(&mut ret, other, &self.digits())
+                };
+                self.base = ret;
+                self.size = retsz;
+                self
+            }
+            pub fn div_rem_small(&mut self, other: $ty) -> (&mut $name, $ty) {
+                use crate::num::imp::bignum::FullOps;
+                assert!(other > 0);
+                let sz = self.size;
+                let mut borrow = 0;
+                for a in self.base[..sz].iter_mut().rev() {
+                    let (q, r) = (*a).full_div_rem(other, borrow);
+                    *a = q;
+                    borrow = r;
+                }
+                (self, borrow)
+            }
+        }
+        impl crate::cmp::PartialEq for $name {
+            fn eq(&self, other: &$name) -> bool {
+                self.base[..] == other.base[..]
+            }
+        }
+        impl crate::cmp::Eq for $name {}
+        impl crate::cmp::PartialOrd for $name {
+            fn partial_cmp(&self, other: &$name) -> crate::option::Option<crate::cmp::Ordering> {
+                crate::option::Option::Some(self.cmp(other))
+            }
+        }
+        impl crate::cmp::Ord for $name {
+            fn cmp(&self, other: &$name) -> crate::cmp::Ordering {
+                use crate::cmp::max;
+                let sz = max(self.size, other.size);
+                let lhs = self.base[..sz].iter().cloned().rev();
+                let rhs = other.base[..sz].iter().cloned().rev();
+                lhs.cmp(rhs)
+            }
+        }
+        impl crate::clone::Clone for $name {
+            fn clone(&self) -> Self {
+                Self { size: self.size, base: self.base }
+            }
+        }
+        impl crate::fmt::Debug for $name {
+            fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                let sz = if self.size < 1 { 1 } else { self.size };
+                let digitlen = <$ty>::BITS as usize / 4;
+                write!(f, "{:#x}", self.base[sz - 1])?;
+                for &v in self.base[..sz - 1].iter().rev() {
+                    write!(f, "_{:01$x}", v, digitlen)?;
+                }
+                crate::result::Result::Ok(())
+            }
+        }
+    };
+}
+pub type Digit32 = u32;
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+define_bignum!(Big32x40: type=Digit32, n=40);
+pub type Digit64 = u64;
+#[cfg(target_pointer_width = "64")]
+define_bignum!(Big64x20: type=Digit64, n=20);
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+pub type Big = Big32x40;
+#[cfg(target_pointer_width = "64")]
+pub type Big = Big64x20;
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+pub type Digit = Digit32;
+#[cfg(target_pointer_width = "64")]
+pub type Digit = Digit64;
+}
+pub mod diy_float {
+#[derive(Copy, Clone, Debug)]
+pub struct Fp {
+    pub f: u64,
+    pub e: i16,
+}
+impl Fp {
+pub fn mul(self, other: Self) -> Self {
+        let (lo, hi) = self.f.carrying_mul(other.f, 0);
+        let f = hi + (lo >> 63) ;
+        let e = self.e + other.e + 64;
+        Self { f, e }
+    }
+pub fn normalize(self) -> Self {
+        let lz = self.f.leading_zeros();
+        let f = self.f << lz;
+        let e = self.e - lz as i16;
+        debug_assert!(f >= (1 << 63));
+        Self { f, e }
+    }
+pub fn normalize_to(self, e: i16) -> Self {
+        let edelta = self.e - e;
+        assert!(edelta >= 0);
+        let edelta = edelta as usize;
+        assert_eq!(self.f << edelta >> edelta, self.f);
+        Self { f: self.f << edelta, e }
+    }
+}
+}
+pub mod traits {
+use crate::num::FpCategory;
+use crate::{f64, fmt, ops};
+pub trait CastInto<T: Copy>: Copy {
+    fn cast(self) -> T;
+}
+pub trait Int:
+    Sized
+    + Clone
+    + Copy
+    + fmt::Debug
+    + ops::Shr<u32, Output = Self>
+    + ops::Shl<u32, Output = Self>
+    + ops::BitAnd<Output = Self>
+    + ops::BitOr<Output = Self>
+    + PartialEq
+    + CastInto<i16>
+{
+    const ZERO: Self;
+    const ONE: Self;
+}
+macro_rules! int {
+    ($($ty:ty),+) => {
+        $(
+            impl CastInto<i16> for $ty {
+                fn cast(self) -> i16 {
+                    self as i16
+                }
+            }
+            impl Int for $ty {
+                const ZERO: Self = 0;
+                const ONE: Self = 1;
+            }
+        )+
+    }
+}
+int!(u16, u32, u64);
+pub trait Float:
+    Sized
+    + ops::Div<Output = Self>
+    + ops::Neg<Output = Self>
+    + ops::Mul<Output = Self>
+    + ops::Add<Output = Self>
+    + fmt::Debug
+    + PartialEq
+    + PartialOrd
+    + Default
+    + Clone
+    + Copy
+{
+    type Int: Int + Into<u64>;
+    const INFINITY: Self;
+    const NEG_INFINITY: Self;
+    const NAN: Self;
+    const NEG_NAN: Self;
+    const BITS: u32;
+    const SIG_TOTAL_BITS: u32;
+    const EXP_MASK: Self::Int;
+    const SIG_MASK: Self::Int;
+    const SIG_BITS: u32 = Self::SIG_TOTAL_BITS - 1;
+    const EXP_BITS: u32 = Self::BITS - Self::SIG_BITS - 1;
+    const EXP_SAT: u32 = (1 << Self::EXP_BITS) - 1;
+    const INFINITE_POWER: i32 = Self::EXP_SAT as i32;
+    const EXP_BIAS: u32 = Self::EXP_SAT >> 1;
+    const EXP_MIN: i32 = -(Self::EXP_BIAS as i32 - 1);
+    const MIN_EXPONENT_ROUND_TO_EVEN: i32;
+    const MAX_EXPONENT_ROUND_TO_EVEN: i32;
+    const LARGEST_POWER_OF_TEN: i32 = {
+        let largest_pow2 = Self::EXP_BIAS + 1;
+        pow2_to_pow10(largest_pow2 as i64) as i32
+    };
+    const SMALLEST_POWER_OF_TEN: i32;
+    fn classify(self) -> FpCategory;
+    fn to_bits(self) -> Self::Int;
+}
+pub trait FloatExt: Float {
+    fn from_u64_bits(v: u64) -> Self;
+    fn integer_decode(self) -> (u64, i16, i8) {
+        let bits = self.to_bits();
+        let sign: i8 = if bits >> (Self::BITS - 1) == Self::Int::ZERO { 1 } else { -1 };
+        let mut exponent: i16 = ((bits & Self::EXP_MASK) >> Self::SIG_BITS).cast();
+        let mantissa = if exponent == 0 {
+            (bits & Self::SIG_MASK) << 1
+        } else {
+            (bits & Self::SIG_MASK) | (Self::Int::ONE << Self::SIG_BITS)
+        };
+        exponent -= (Self::EXP_BIAS + Self::SIG_BITS) as i16;
+        (mantissa.into(), exponent, sign)
+    }
+}
+const fn pow2_to_pow10(a: i64) -> i64 {
+    let res = (a as f64) / f64::consts::LOG2_10;
+    res as i64
+}
+impl Float for f32 {
+type Int = u32;
+const INFINITY: Self = f32::INFINITY;
+const NEG_INFINITY: Self = f32::NEG_INFINITY;
+const NAN: Self = f32::NAN;
+const NEG_NAN: Self = -f32::NAN;
+const BITS: u32 = 32;
+const SIG_TOTAL_BITS: u32 = Self::MANTISSA_DIGITS;
+const EXP_MASK: Self::Int = Self::EXPONENT_MASK;
+const SIG_MASK: Self::Int = Self::MANTISSA_MASK;
+const MIN_EXPONENT_ROUND_TO_EVEN: i32 = -17;
+const MAX_EXPONENT_ROUND_TO_EVEN: i32 = 10;
+const SMALLEST_POWER_OF_TEN: i32 = -65;
+fn to_bits(self) -> Self::Int {
+        self.to_bits()
+    }
+fn classify(self) -> FpCategory {
+        self.classify()
+    }
+}
+impl FloatExt for f32 {
+#[inline]
+    fn from_u64_bits(v: u64) -> Self {
+        f32::from_bits((v & 0xFFFFFFFF) as u32)
+    }
+}
+impl Float for f64 {
+type Int = u64;
+const INFINITY: Self = Self::INFINITY;
+const NEG_INFINITY: Self = Self::NEG_INFINITY;
+const NAN: Self = Self::NAN;
+const NEG_NAN: Self = -Self::NAN;
+const BITS: u32 = 64;
+const SIG_TOTAL_BITS: u32 = Self::MANTISSA_DIGITS;
+const EXP_MASK: Self::Int = Self::EXPONENT_MASK;
+const SIG_MASK: Self::Int = Self::MANTISSA_MASK;
+const MIN_EXPONENT_ROUND_TO_EVEN: i32 = -4;
+const MAX_EXPONENT_ROUND_TO_EVEN: i32 = 23;
+const SMALLEST_POWER_OF_TEN: i32 = -342;
+fn to_bits(self) -> Self::Int {
+        self.to_bits()
+    }
+fn classify(self) -> FpCategory {
+        self.classify()
+    }
+}
+impl FloatExt for f64 {
+#[inline]
+    fn from_u64_bits(v: u64) -> Self {
+        f64::from_bits(v)
+    }
+}
+}
+pub mod flt2dec {
+pub use self::decoder::{DecodableFloat, Decoded, FullDecoded, decode};
+use super::fmt::{Formatted, Part};
+use crate::mem::MaybeUninit;
+pub const MAX_SIG_DIGITS: usize = 17;
+pub fn round_up(d: &mut [u8]) -> Option<u8> {
+    match d.iter().rposition(|&c| c != b'9') {
+        Some(i) => {
+            d[i] += 1;
+            d[i + 1..].fill(b'0');
+            None
+        }
+        None if d.is_empty() => {
+            Some(b'1')
+        }
+        None => {
+            d[0] = b'1';
+            d[1..].fill(b'0');
+            Some(b'0')
+        }
+    }
+}
+fn digits_to_dec_str<'a>(
+    buf: &'a [u8],
+    exp: i16,
+    frac_digits: usize,
+    parts: &'a mut [MaybeUninit<Part<'a>>],
+) -> &'a [Part<'a>] {
+    assert!(!buf.is_empty());
+    assert!(buf[0] > b'0');
+    assert!(parts.len() >= 4);
+    if exp <= 0 {
+        let minus_exp = -(exp as i32) as usize;
+        parts[0] = MaybeUninit::new(Part::Copy(b"0."));
+        parts[1] = MaybeUninit::new(Part::Zero(minus_exp));
+        parts[2] = MaybeUninit::new(Part::Copy(buf));
+        if frac_digits > buf.len() && frac_digits - buf.len() > minus_exp {
+            parts[3] = MaybeUninit::new(Part::Zero((frac_digits - buf.len()) - minus_exp));
+            unsafe { parts[..4].assume_init_ref() }
+        } else {
+            unsafe { parts[..3].assume_init_ref() }
+        }
+    } else {
+        let exp = exp as usize;
+        if exp < buf.len() {
+            parts[0] = MaybeUninit::new(Part::Copy(&buf[..exp]));
+            parts[1] = MaybeUninit::new(Part::Copy(b"."));
+            parts[2] = MaybeUninit::new(Part::Copy(&buf[exp..]));
+            if frac_digits > buf.len() - exp {
+                parts[3] = MaybeUninit::new(Part::Zero(frac_digits - (buf.len() - exp)));
+                unsafe { parts[..4].assume_init_ref() }
+            } else {
+                unsafe { parts[..3].assume_init_ref() }
+            }
+        } else {
+            parts[0] = MaybeUninit::new(Part::Copy(buf));
+            parts[1] = MaybeUninit::new(Part::Zero(exp - buf.len()));
+            if frac_digits > 0 {
+                parts[2] = MaybeUninit::new(Part::Copy(b"."));
+                parts[3] = MaybeUninit::new(Part::Zero(frac_digits));
+                unsafe { parts[..4].assume_init_ref() }
+            } else {
+                unsafe { parts[..2].assume_init_ref() }
+            }
+        }
+    }
+}
+fn digits_to_exp_str<'a>(
+    buf: &'a [u8],
+    exp: i16,
+    frac_digits: usize,
+    upper: bool,
+    parts: &'a mut [MaybeUninit<Part<'a>>],
+) -> &'a [Part<'a>] {
+    assert!(!buf.is_empty());
+    assert!(buf[0] > b'0');
+    assert!(parts.len() >= 6);
+    let mut n = 0;
+    parts[n] = MaybeUninit::new(Part::Copy(&buf[..1]));
+    n += 1;
+    let actual_frac_digits = buf.len() - 1;
+    if actual_frac_digits > 0 || frac_digits > 0 {
+        parts[n] = MaybeUninit::new(Part::Copy(b"."));
+        n += 1;
+        if actual_frac_digits > 0 {
+            parts[n] = MaybeUninit::new(Part::Copy(&buf[1..]));
+            n += 1;
+        }
+        if frac_digits > actual_frac_digits {
+            parts[n] = MaybeUninit::new(Part::Zero(frac_digits - actual_frac_digits));
+            n += 1;
+        }
+    }
+    let exp = exp as i32 - 1;
+    if exp < 0 {
+        parts[n] = MaybeUninit::new(Part::Copy(if upper { b"E-" } else { b"e-" }));
+        parts[n + 1] = MaybeUninit::new(Part::Num(-exp as u16));
+    } else {
+        parts[n] = MaybeUninit::new(Part::Copy(if upper { b"E" } else { b"e" }));
+        parts[n + 1] = MaybeUninit::new(Part::Num(exp as u16));
+    }
+    unsafe { parts[..n + 2].assume_init_ref() }
+}
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Sign {
+    Minus,
+    MinusPlus,
+}
+fn determine_sign(sign: Sign, decoded: &FullDecoded, negative: bool) -> &'static str {
+    match (*decoded, sign) {
+        (FullDecoded::Nan, _) => "",
+        (_, Sign::Minus) => {
+            if negative {
+                "-"
+            } else {
+                ""
+            }
+        }
+        (_, Sign::MinusPlus) => {
+            if negative {
+                "-"
+            } else {
+                "+"
+            }
+        }
+    }
+}
+pub fn to_shortest_str<'a, T, F>(
+    mut format_shortest: F,
+    v: T,
+    sign: Sign,
+    frac_digits: usize,
+    buf: &'a mut [MaybeUninit<u8>],
+    parts: &'a mut [MaybeUninit<Part<'a>>],
+) -> Formatted<'a>
+where
+    T: DecodableFloat,
+    F: FnMut(&Decoded, &'a mut [MaybeUninit<u8>]) -> (&'a [u8], i16),
+{
+    assert!(parts.len() >= 4);
+    assert!(buf.len() >= MAX_SIG_DIGITS);
+    let (negative, full_decoded) = decode(v);
+    let sign = determine_sign(sign, &full_decoded, negative);
+    match full_decoded {
+        FullDecoded::Nan => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"NaN"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Infinite => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"inf"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Zero => {
+            if frac_digits > 0 {
+                parts[0] = MaybeUninit::new(Part::Copy(b"0."));
+                parts[1] = MaybeUninit::new(Part::Zero(frac_digits));
+                Formatted {
+                    sign,
+                    parts: unsafe { parts[..2].assume_init_ref() },
+                }
+            } else {
+                parts[0] = MaybeUninit::new(Part::Copy(b"0"));
+                Formatted {
+                    sign,
+                    parts: unsafe { parts[..1].assume_init_ref() },
+                }
+            }
+        }
+        FullDecoded::Finite(ref decoded) => {
+            let (buf, exp) = format_shortest(decoded, buf);
+            Formatted { sign, parts: digits_to_dec_str(buf, exp, frac_digits, parts) }
+        }
+    }
+}
+pub fn to_shortest_exp_str<'a, T, F>(
+    mut format_shortest: F,
+    v: T,
+    sign: Sign,
+    dec_bounds: (i16, i16),
+    upper: bool,
+    buf: &'a mut [MaybeUninit<u8>],
+    parts: &'a mut [MaybeUninit<Part<'a>>],
+) -> Formatted<'a>
+where
+    T: DecodableFloat,
+    F: FnMut(&Decoded, &'a mut [MaybeUninit<u8>]) -> (&'a [u8], i16),
+{
+    assert!(parts.len() >= 6);
+    assert!(buf.len() >= MAX_SIG_DIGITS);
+    assert!(dec_bounds.0 <= dec_bounds.1);
+    let (negative, full_decoded) = decode(v);
+    let sign = determine_sign(sign, &full_decoded, negative);
+    match full_decoded {
+        FullDecoded::Nan => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"NaN"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Infinite => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"inf"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Zero => {
+            parts[0] = if dec_bounds.0 <= 0 && 0 < dec_bounds.1 {
+                MaybeUninit::new(Part::Copy(b"0"))
+            } else {
+                MaybeUninit::new(Part::Copy(if upper { b"0E0" } else { b"0e0" }))
+            };
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Finite(ref decoded) => {
+            let (buf, exp) = format_shortest(decoded, buf);
+            let vis_exp = exp as i32 - 1;
+            let parts = if dec_bounds.0 as i32 <= vis_exp && vis_exp < dec_bounds.1 as i32 {
+                digits_to_dec_str(buf, exp, 0, parts)
+            } else {
+                digits_to_exp_str(buf, exp, 0, upper, parts)
+            };
+            Formatted { sign, parts }
+        }
+    }
+}
+fn estimate_max_buf_len(exp: i16) -> usize {
+    21 + ((if exp < 0 { -12 } else { 5 } * exp as i32) as usize >> 4)
+}
+pub fn to_exact_exp_str<'a, T, F>(
+    mut format_exact: F,
+    v: T,
+    sign: Sign,
+    frac_digits: usize,
+    upper: bool,
+    buf: &'a mut [MaybeUninit<u8>],
+    parts: &'a mut [MaybeUninit<Part<'a>>],
+) -> Formatted<'a>
+where
+    T: DecodableFloat,
+    F: FnMut(&Decoded, &'a mut [MaybeUninit<u8>], i16) -> (&'a [u8], i16),
+{
+    assert!(parts.len() >= 6);
+    let (negative, full_decoded) = decode(v);
+    let sign = determine_sign(sign, &full_decoded, negative);
+    match full_decoded {
+        FullDecoded::Nan => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"NaN"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Infinite => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"inf"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Zero => {
+            if frac_digits > 0 {
+                parts[0] = MaybeUninit::new(Part::Copy(b"0."));
+                parts[1] = MaybeUninit::new(Part::Zero(frac_digits));
+                parts[2] = MaybeUninit::new(Part::Copy(if upper { b"E0" } else { b"e0" }));
+                Formatted {
+                    sign,
+                    parts: unsafe { parts[..3].assume_init_ref() },
+                }
+            } else {
+                parts[0] = MaybeUninit::new(Part::Copy(if upper { b"0E0" } else { b"0e0" }));
+                Formatted {
+                    sign,
+                    parts: unsafe { parts[..1].assume_init_ref() },
+                }
+            }
+        }
+        FullDecoded::Finite(ref decoded) => {
+            let maxlen = estimate_max_buf_len(decoded.exp);
+            let sig_digits = if frac_digits < maxlen { frac_digits + 1 } else { maxlen };
+            assert!(buf.len() >= sig_digits);
+            let (buf, exp) = format_exact(decoded, &mut buf[..sig_digits], i16::MIN);
+            Formatted { sign, parts: digits_to_exp_str(buf, exp, frac_digits, upper, parts) }
+        }
+    }
+}
+pub fn to_exact_fixed_str<'a, T, F>(
+    mut format_exact: F,
+    v: T,
+    sign: Sign,
+    frac_digits: usize,
+    buf: &'a mut [MaybeUninit<u8>],
+    parts: &'a mut [MaybeUninit<Part<'a>>],
+) -> Formatted<'a>
+where
+    T: DecodableFloat,
+    F: FnMut(&Decoded, &'a mut [MaybeUninit<u8>], i16) -> (&'a [u8], i16),
+{
+    assert!(parts.len() >= 4);
+    let (negative, full_decoded) = decode(v);
+    let sign = determine_sign(sign, &full_decoded, negative);
+    match full_decoded {
+        FullDecoded::Nan => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"NaN"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Infinite => {
+            parts[0] = MaybeUninit::new(Part::Copy(b"inf"));
+            Formatted { sign, parts: unsafe { parts[..1].assume_init_ref() } }
+        }
+        FullDecoded::Zero => {
+            if frac_digits > 0 {
+                parts[0] = MaybeUninit::new(Part::Copy(b"0."));
+                parts[1] = MaybeUninit::new(Part::Zero(frac_digits));
+                Formatted {
+                    sign,
+                    parts: unsafe { parts[..2].assume_init_ref() },
+                }
+            } else {
+                parts[0] = MaybeUninit::new(Part::Copy(b"0"));
+                Formatted {
+                    sign,
+                    parts: unsafe { parts[..1].assume_init_ref() },
+                }
+            }
+        }
+        FullDecoded::Finite(ref decoded) => {
+            let maxlen = estimate_max_buf_len(decoded.exp);
+            assert!(buf.len() >= maxlen);
+            let limit = if frac_digits < 0x8000 { -(frac_digits as i16) } else { i16::MIN };
+            let (buf, exp) = format_exact(decoded, &mut buf[..maxlen], limit);
+            if exp <= limit {
+                debug_assert_eq!(buf.len(), 0);
+                if frac_digits > 0 {
+                    parts[0] = MaybeUninit::new(Part::Copy(b"0."));
+                    parts[1] = MaybeUninit::new(Part::Zero(frac_digits));
+                    Formatted {
+                        sign,
+                        parts: unsafe { parts[..2].assume_init_ref() },
+                    }
+                } else {
+                    parts[0] = MaybeUninit::new(Part::Copy(b"0"));
+                    Formatted {
+                        sign,
+                        parts: unsafe { parts[..1].assume_init_ref() },
+                    }
+                }
+            } else {
+                Formatted { sign, parts: digits_to_dec_str(buf, exp, frac_digits, parts) }
+            }
+        }
+    }
+}
+pub mod decoder {
+use crate::num::FpCategory;
+use crate::num::imp::FloatExt;
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Decoded {
+    pub mant: u64,
+    pub minus: u64,
+    pub plus: u64,
+    pub exp: i16,
+    pub inclusive: bool,
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FullDecoded {
+    Nan,
+    Infinite,
+    Zero,
+    Finite(Decoded),
+}
+pub trait DecodableFloat: FloatExt + Copy {
+    fn min_pos_norm_value() -> Self;
+}
+impl DecodableFloat for f32 {
+fn min_pos_norm_value() -> Self {
+        f32::MIN_POSITIVE
+    }
+}
+impl DecodableFloat for f64 {
+fn min_pos_norm_value() -> Self {
+        f64::MIN_POSITIVE
+    }
+}
+pub fn decode<T: DecodableFloat>(v: T) -> ( bool, FullDecoded) {
+    let (mant, exp, sign) = v.integer_decode();
+    let even = (mant & 1) == 0;
+    let decoded = match v.classify() {
+        FpCategory::Nan => FullDecoded::Nan,
+        FpCategory::Infinite => FullDecoded::Infinite,
+        FpCategory::Zero => FullDecoded::Zero,
+        FpCategory::Subnormal => {
+            FullDecoded::Finite(Decoded { mant, minus: 1, plus: 1, exp, inclusive: even })
+        }
+        FpCategory::Normal => {
+            let minnorm = <T as DecodableFloat>::min_pos_norm_value().integer_decode();
+            if mant == minnorm.0 {
+                FullDecoded::Finite(Decoded {
+                    mant: mant << 2,
+                    minus: 1,
+                    plus: 2,
+                    exp: exp - 2,
+                    inclusive: even,
+                })
+            } else {
+                FullDecoded::Finite(Decoded {
+                    mant: mant << 1,
+                    minus: 1,
+                    plus: 1,
+                    exp: exp - 1,
+                    inclusive: even,
+                })
+            }
+        }
+    };
+    (sign < 0, decoded)
+}
+}
+pub mod estimator {
+pub fn estimate_scaling_factor(mant: u64, exp: i16) -> i16 {
+    let nbits = 64 - (mant - 1).leading_zeros() as i64;
+    (((nbits + exp as i64) * 1292913986) >> 32) as i16
+}
+}
+pub mod strategy {
+pub mod dragon {
+use flt2dec::estimator::estimate_scaling_factor;
+use flt2dec::{Decoded, MAX_SIG_DIGITS, round_up};
+use crate::cmp::Ordering;
+use crate::mem::MaybeUninit;
+use crate::num::imp::bignum::{Big, Digit};
+use crate::num::imp::flt2dec;
+static POW10: [Digit; 10] =
+    [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000];
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+static POW5TO16: [Digit; 2] = [0x86f26fc1, 0x23];
+#[cfg(target_pointer_width = "64")]
+static POW5TO16: [Digit; 1] = [0x2386f26fc1];
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+static POW5TO32: [Digit; 3] = [0x85acef81, 0x2d6d415b, 0x4ee];
+#[cfg(target_pointer_width = "64")]
+static POW5TO32: [Digit; 2] = [0x2d6d415b85acef81, 0x4ee];
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+static POW5TO64: [Digit; 5] = [0xbf6a1f01, 0x6e38ed64, 0xdaa797ed, 0xe93ff9f4, 0x184f03];
+#[cfg(target_pointer_width = "64")]
+static POW5TO64: [Digit; 3] = [0x6e38ed64bf6a1f01, 0xe93ff9f4daa797ed, 0x184f03];
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+static POW5TO128: [Digit; 10] = [
+    0x2e953e01, 0x3df9909, 0xf1538fd, 0x2374e42f, 0xd3cff5ec, 0xc404dc08, 0xbccdb0da, 0xa6337f19,
+    0xe91f2603, 0x24e,
+];
+#[cfg(target_pointer_width = "64")]
+static POW5TO128: [Digit; 5] =
+    [0x3df99092e953e01, 0x2374e42f0f1538fd, 0xc404dc08d3cff5ec, 0xa6337f19bccdb0da, 0x24ee91f2603];
+#[cfg(any(target_pointer_width = "16", target_pointer_width = "32"))]
+static POW5TO256: [Digit; 19] = [
+    0x982e7c01, 0xbed3875b, 0xd8d99f72, 0x12152f87, 0x6bde50c6, 0xcf4a6e70, 0xd595d80f, 0x26b2716e,
+    0xadc666b0, 0x1d153624, 0x3c42d35a, 0x63ff540e, 0xcc5573c0, 0x65f9ef17, 0x55bc28f2, 0x80dcc7f7,
+    0xf46eeddc, 0x5fdcefce, 0x553f7,
+];
+#[cfg(target_pointer_width = "64")]
+static POW5TO256: [Digit; 10] = [
+    0xbed3875b982e7c01,
+    0x12152f87d8d99f72,
+    0xcf4a6e706bde50c6,
+    0x26b2716ed595d80f,
+    0x1d153624adc666b0,
+    0x63ff540e3c42d35a,
+    0x65f9ef17cc5573c0,
+    0x80dcc7f755bc28f2,
+    0x5fdcefcef46eeddc,
+    0x553f7,
+];
+pub fn mul_pow10(x: &mut Big, n: usize) -> &mut Big {
+    debug_assert!(n < 512);
+    if n < 8 {
+        return x.mul_small(POW10[n & 7]);
+    }
+    if n & 7 != 0 {
+        x.mul_small(POW10[n & 7] >> (n & 7));
+    }
+    if n & 8 != 0 {
+        x.mul_small(POW10[8] >> 8);
+    }
+    if n & 16 != 0 {
+        x.mul_digits(&POW5TO16);
+    }
+    if n & 32 != 0 {
+        x.mul_digits(&POW5TO32);
+    }
+    if n & 64 != 0 {
+        x.mul_digits(&POW5TO64);
+    }
+    if n & 128 != 0 {
+        x.mul_digits(&POW5TO128);
+    }
+    if n & 256 != 0 {
+        x.mul_digits(&POW5TO256);
+    }
+    x.mul_pow2(n)
+}
+fn div_2pow10(x: &mut Big, mut n: usize) -> &mut Big {
+    let largest = POW10.len() - 1;
+    while n > largest {
+        x.div_rem_small(POW10[largest]);
+        n -= largest;
+    }
+    x.div_rem_small(POW10[n] << 1);
+    x
+}
+fn div_rem_upto_16<'a>(
+    x: &'a mut Big,
+    scale: &Big,
+    scale2: &Big,
+    scale4: &Big,
+    scale8: &Big,
+) -> (u8, &'a mut Big) {
+    let mut d = 0;
+    if *x >= *scale8 {
+        x.sub(scale8);
+        d += 8;
+    }
+    if *x >= *scale4 {
+        x.sub(scale4);
+        d += 4;
+    }
+    if *x >= *scale2 {
+        x.sub(scale2);
+        d += 2;
+    }
+    if *x >= *scale {
+        x.sub(scale);
+        d += 1;
+    }
+    debug_assert!(*x < *scale);
+    (d, x)
+}
+pub fn format_shortest<'a>(
+    d: &Decoded,
+    buf: &'a mut [MaybeUninit<u8>],
+) -> ( &'a [u8],  i16) {
+    assert!(d.mant > 0);
+    assert!(d.minus > 0);
+    assert!(d.plus > 0);
+    assert!(d.mant.checked_add(d.plus).is_some());
+    assert!(d.mant.checked_sub(d.minus).is_some());
+    assert!(buf.len() >= MAX_SIG_DIGITS);
+    let rounding = if d.inclusive { Ordering::Greater } else { Ordering::Equal };
+    let mut k = estimate_scaling_factor(d.mant + d.plus, d.exp);
+    let mut mant = Big::from_u64(d.mant);
+    let mut minus = Big::from_u64(d.minus);
+    let mut plus = Big::from_u64(d.plus);
+    let mut scale = Big::from_small(1);
+    if d.exp < 0 {
+        scale.mul_pow2(-d.exp as usize);
+    } else {
+        mant.mul_pow2(d.exp as usize);
+        minus.mul_pow2(d.exp as usize);
+        plus.mul_pow2(d.exp as usize);
+    }
+    if k >= 0 {
+        mul_pow10(&mut scale, k as usize);
+    } else {
+        mul_pow10(&mut mant, -k as usize);
+        mul_pow10(&mut minus, -k as usize);
+        mul_pow10(&mut plus, -k as usize);
+    }
+    if scale.cmp(mant.clone().add(&plus)) < rounding {
+        k += 1;
+    } else {
+        mant.mul_small(10);
+        minus.mul_small(10);
+        plus.mul_small(10);
+    }
+    let mut scale2 = scale.clone();
+    scale2.mul_pow2(1);
+    let mut scale4 = scale.clone();
+    scale4.mul_pow2(2);
+    let mut scale8 = scale.clone();
+    scale8.mul_pow2(3);
+    let mut down;
+    let mut up;
+    let mut i = 0;
+    loop {
+        let (d, _) = div_rem_upto_16(&mut mant, &scale, &scale2, &scale4, &scale8);
+        debug_assert!(d < 10);
+        buf[i] = MaybeUninit::new(b'0' + d);
+        i += 1;
+        down = mant.cmp(&minus) < rounding;
+        up = scale.cmp(mant.clone().add(&plus)) < rounding;
+        if down || up {
+            break;
+        }
+        mant.mul_small(10);
+        minus.mul_small(10);
+        plus.mul_small(10);
+    }
+    if up && (!down || *mant.mul_pow2(1) >= scale) {
+        if let Some(c) = round_up(unsafe { buf[..i].assume_init_mut() }) {
+            buf[i] = MaybeUninit::new(c);
+            i += 1;
+            k += 1;
+        }
+    }
+    (unsafe { buf[..i].assume_init_ref() }, k)
+}
+pub fn format_exact<'a>(
+    d: &Decoded,
+    buf: &'a mut [MaybeUninit<u8>],
+    limit: i16,
+) -> ( &'a [u8],  i16) {
+    assert!(d.mant > 0);
+    assert!(d.minus > 0);
+    assert!(d.plus > 0);
+    assert!(d.mant.checked_add(d.plus).is_some());
+    assert!(d.mant.checked_sub(d.minus).is_some());
+    let mut k = estimate_scaling_factor(d.mant, d.exp);
+    let mut mant = Big::from_u64(d.mant);
+    let mut scale = Big::from_small(1);
+    if d.exp < 0 {
+        scale.mul_pow2(-d.exp as usize);
+    } else {
+        mant.mul_pow2(d.exp as usize);
+    }
+    if k >= 0 {
+        mul_pow10(&mut scale, k as usize);
+    } else {
+        mul_pow10(&mut mant, -k as usize);
+    }
+    if *div_2pow10(&mut scale.clone(), buf.len()).add(&mant) >= scale {
+        k += 1;
+    } else {
+        mant.mul_small(10);
+    }
+    let mut len = if k < limit {
+        0
+    } else if ((k as i32 - limit as i32) as usize) < buf.len() {
+        (k - limit) as usize
+    } else {
+        buf.len()
+    };
+    if len > 0 {
+        let mut scale2 = scale.clone();
+        scale2.mul_pow2(1);
+        let mut scale4 = scale.clone();
+        scale4.mul_pow2(2);
+        let mut scale8 = scale.clone();
+        scale8.mul_pow2(3);
+        for i in 0..len {
+            if mant.is_zero() {
+                for c in &mut buf[i..len] {
+                    *c = MaybeUninit::new(b'0');
+                }
+                return (unsafe { buf[..len].assume_init_ref() }, k);
+            }
+            let mut d = 0;
+            if mant >= scale8 {
+                mant.sub(&scale8);
+                d += 8;
+            }
+            if mant >= scale4 {
+                mant.sub(&scale4);
+                d += 4;
+            }
+            if mant >= scale2 {
+                mant.sub(&scale2);
+                d += 2;
+            }
+            if mant >= scale {
+                mant.sub(&scale);
+                d += 1;
+            }
+            debug_assert!(mant < scale);
+            debug_assert!(d < 10);
+            buf[i] = MaybeUninit::new(b'0' + d);
+            mant.mul_small(10);
+        }
+    }
+    let order = mant.cmp(scale.mul_small(5));
+    if order == Ordering::Greater
+        || (order == Ordering::Equal
+            && len > 0 && unsafe { buf[len - 1].assume_init() } & 1 == 1)
+    {
+        if let Some(c) = round_up(unsafe { buf[..len].assume_init_mut() }) {
+            k += 1;
+            if k > limit && len < buf.len() {
+                buf[len] = MaybeUninit::new(c);
+                len += 1;
+            }
+        }
+    }
+    (unsafe { buf[..len].assume_init_ref() }, k)
+}
+}
+pub mod grisu {
+use flt2dec::{Decoded, MAX_SIG_DIGITS, round_up};
+use crate::mem::MaybeUninit;
+use crate::num::imp::diy_float::Fp;
+use crate::num::imp::flt2dec;
+pub const ALPHA: i16 = -60;
+pub const GAMMA: i16 = -32;
+pub static CACHED_POW10: [(u64, i16, i16); 81] = [
+    (0xe61acf033d1a45df, -1087, -308),
+    (0xab70fe17c79ac6ca, -1060, -300),
+    (0xff77b1fcbebcdc4f, -1034, -292),
+    (0xbe5691ef416bd60c, -1007, -284),
+    (0x8dd01fad907ffc3c, -980, -276),
+    (0xd3515c2831559a83, -954, -268),
+    (0x9d71ac8fada6c9b5, -927, -260),
+    (0xea9c227723ee8bcb, -901, -252),
+    (0xaecc49914078536d, -874, -244),
+    (0x823c12795db6ce57, -847, -236),
+    (0xc21094364dfb5637, -821, -228),
+    (0x9096ea6f3848984f, -794, -220),
+    (0xd77485cb25823ac7, -768, -212),
+    (0xa086cfcd97bf97f4, -741, -204),
+    (0xef340a98172aace5, -715, -196),
+    (0xb23867fb2a35b28e, -688, -188),
+    (0x84c8d4dfd2c63f3b, -661, -180),
+    (0xc5dd44271ad3cdba, -635, -172),
+    (0x936b9fcebb25c996, -608, -164),
+    (0xdbac6c247d62a584, -582, -156),
+    (0xa3ab66580d5fdaf6, -555, -148),
+    (0xf3e2f893dec3f126, -529, -140),
+    (0xb5b5ada8aaff80b8, -502, -132),
+    (0x87625f056c7c4a8b, -475, -124),
+    (0xc9bcff6034c13053, -449, -116),
+    (0x964e858c91ba2655, -422, -108),
+    (0xdff9772470297ebd, -396, -100),
+    (0xa6dfbd9fb8e5b88f, -369, -92),
+    (0xf8a95fcf88747d94, -343, -84),
+    (0xb94470938fa89bcf, -316, -76),
+    (0x8a08f0f8bf0f156b, -289, -68),
+    (0xcdb02555653131b6, -263, -60),
+    (0x993fe2c6d07b7fac, -236, -52),
+    (0xe45c10c42a2b3b06, -210, -44),
+    (0xaa242499697392d3, -183, -36),
+    (0xfd87b5f28300ca0e, -157, -28),
+    (0xbce5086492111aeb, -130, -20),
+    (0x8cbccc096f5088cc, -103, -12),
+    (0xd1b71758e219652c, -77, -4),
+    (0x9c40000000000000, -50, 4),
+    (0xe8d4a51000000000, -24, 12),
+    (0xad78ebc5ac620000, 3, 20),
+    (0x813f3978f8940984, 30, 28),
+    (0xc097ce7bc90715b3, 56, 36),
+    (0x8f7e32ce7bea5c70, 83, 44),
+    (0xd5d238a4abe98068, 109, 52),
+    (0x9f4f2726179a2245, 136, 60),
+    (0xed63a231d4c4fb27, 162, 68),
+    (0xb0de65388cc8ada8, 189, 76),
+    (0x83c7088e1aab65db, 216, 84),
+    (0xc45d1df942711d9a, 242, 92),
+    (0x924d692ca61be758, 269, 100),
+    (0xda01ee641a708dea, 295, 108),
+    (0xa26da3999aef774a, 322, 116),
+    (0xf209787bb47d6b85, 348, 124),
+    (0xb454e4a179dd1877, 375, 132),
+    (0x865b86925b9bc5c2, 402, 140),
+    (0xc83553c5c8965d3d, 428, 148),
+    (0x952ab45cfa97a0b3, 455, 156),
+    (0xde469fbd99a05fe3, 481, 164),
+    (0xa59bc234db398c25, 508, 172),
+    (0xf6c69a72a3989f5c, 534, 180),
+    (0xb7dcbf5354e9bece, 561, 188),
+    (0x88fcf317f22241e2, 588, 196),
+    (0xcc20ce9bd35c78a5, 614, 204),
+    (0x98165af37b2153df, 641, 212),
+    (0xe2a0b5dc971f303a, 667, 220),
+    (0xa8d9d1535ce3b396, 694, 228),
+    (0xfb9b7cd9a4a7443c, 720, 236),
+    (0xbb764c4ca7a44410, 747, 244),
+    (0x8bab8eefb6409c1a, 774, 252),
+    (0xd01fef10a657842c, 800, 260),
+    (0x9b10a4e5e9913129, 827, 268),
+    (0xe7109bfba19c0c9d, 853, 276),
+    (0xac2820d9623bf429, 880, 284),
+    (0x80444b5e7aa7cf85, 907, 292),
+    (0xbf21e44003acdd2d, 933, 300),
+    (0x8e679c2f5e44ff8f, 960, 308),
+    (0xd433179d9c8cb841, 986, 316),
+    (0x9e19db92b4e31ba9, 1013, 324),
+    (0xeb96bf6ebadf77d9, 1039, 332),
+];
+pub const CACHED_POW10_FIRST_E: i16 = -1087;
+pub const CACHED_POW10_LAST_E: i16 = 1039;
+pub fn cached_power(alpha: i16, gamma: i16) -> (i16, Fp) {
+    let offset = CACHED_POW10_FIRST_E as i32;
+    let range = (CACHED_POW10.len() as i32) - 1;
+    let domain = (CACHED_POW10_LAST_E - CACHED_POW10_FIRST_E) as i32;
+    let idx = ((gamma as i32) - offset) * range / domain;
+    let (f, e, k) = CACHED_POW10[idx as usize];
+    debug_assert!(alpha <= e && e <= gamma);
+    (k, Fp { f, e })
+}
+pub fn max_pow10_no_more_than(x: u32) -> (u8, u32) {
+    debug_assert!(x > 0);
+    const X9: u32 = 10_0000_0000;
+    const X8: u32 = 1_0000_0000;
+    const X7: u32 = 1000_0000;
+    const X6: u32 = 100_0000;
+    const X5: u32 = 10_0000;
+    const X4: u32 = 1_0000;
+    const X3: u32 = 1000;
+    const X2: u32 = 100;
+    const X1: u32 = 10;
+    if x < X4 {
+        if x < X2 {
+            if x < X1 { (0, 1) } else { (1, X1) }
+        } else {
+            if x < X3 { (2, X2) } else { (3, X3) }
+        }
+    } else {
+        if x < X6 {
+            if x < X5 { (4, X4) } else { (5, X5) }
+        } else if x < X8 {
+            if x < X7 { (6, X6) } else { (7, X7) }
+        } else {
+            if x < X9 { (8, X8) } else { (9, X9) }
+        }
+    }
+}
+pub fn format_shortest_opt<'a>(
+    d: &Decoded,
+    buf: &'a mut [MaybeUninit<u8>],
+) -> Option<( &'a [u8],  i16)> {
+    assert!(d.mant > 0);
+    assert!(d.minus > 0);
+    assert!(d.plus > 0);
+    assert!(d.mant.checked_add(d.plus).is_some());
+    assert!(d.mant.checked_sub(d.minus).is_some());
+    assert!(buf.len() >= MAX_SIG_DIGITS);
+    assert!(d.mant + d.plus < (1 << 61));
+    let plus = Fp { f: d.mant + d.plus, e: d.exp }.normalize();
+    let minus = Fp { f: d.mant - d.minus, e: d.exp }.normalize_to(plus.e);
+    let v = Fp { f: d.mant, e: d.exp }.normalize_to(plus.e);
+    let (minusk, cached) = cached_power(ALPHA - plus.e - 64, GAMMA - plus.e - 64);
+    let plus = plus.mul(cached);
+    let minus = minus.mul(cached);
+    let v = v.mul(cached);
+    debug_assert_eq!(plus.e, minus.e);
+    debug_assert_eq!(plus.e, v.e);
+    let plus1 = plus.f + 1;
+    let minus1 = minus.f - 1;
+    let e = -plus.e as usize;
+    let plus1int = (plus1 >> e) as u32;
+    let plus1frac = plus1 & ((1 << e) - 1);
+    let (max_kappa, max_ten_kappa) = max_pow10_no_more_than(plus1int);
+    let mut i = 0;
+    let exp = max_kappa as i16 - minusk + 1;
+    let delta1 = plus1 - minus1;
+    let delta1frac = delta1 & ((1 << e) - 1);
+    let mut ten_kappa = max_ten_kappa;
+    let mut remainder = plus1int;
+    loop {
+        let q = remainder / ten_kappa;
+        let r = remainder % ten_kappa;
+        debug_assert!(q < 10);
+        buf[i] = MaybeUninit::new(b'0' + q as u8);
+        i += 1;
+        let plus1rem = ((r as u64) << e) + plus1frac;
+        if plus1rem < delta1 {
+            let ten_kappa = (ten_kappa as u64) << e;
+            return round_and_weed(
+                unsafe { buf[..i].assume_init_mut() },
+                exp,
+                plus1rem,
+                delta1,
+                plus1 - v.f,
+                ten_kappa,
+                1,
+            );
+        }
+        if i > max_kappa as usize {
+            debug_assert_eq!(ten_kappa, 1);
+            break;
+        }
+        ten_kappa /= 10;
+        remainder = r;
+    }
+    let mut remainder = plus1frac;
+    let mut threshold = delta1frac;
+    let mut ulp = 1;
+    loop {
+        remainder *= 10;
+        threshold *= 10;
+        ulp *= 10;
+        let q = remainder >> e;
+        let r = remainder & ((1 << e) - 1);
+        debug_assert!(q < 10);
+        buf[i] = MaybeUninit::new(b'0' + q as u8);
+        i += 1;
+        if r < threshold {
+            let ten_kappa = 1 << e;
+            return round_and_weed(
+                unsafe { buf[..i].assume_init_mut() },
+                exp,
+                r,
+                threshold,
+                (plus1 - v.f) * ulp,
+                ten_kappa,
+                ulp,
+            );
+        }
+        remainder = r;
+    }
+    fn round_and_weed(
+        buf: &mut [u8],
+        exp: i16,
+        remainder: u64,
+        threshold: u64,
+        plus1v: u64,
+        ten_kappa: u64,
+        ulp: u64,
+    ) -> Option<(&[u8], i16)> {
+        assert!(!buf.is_empty());
+        let plus1v_down = plus1v + ulp;
+        let plus1v_up = plus1v - ulp;
+        let mut plus1w = remainder;
+        {
+            let last = buf.last_mut().unwrap();
+            while plus1w < plus1v_up
+                && threshold - plus1w >= ten_kappa
+                && (plus1w + ten_kappa < plus1v_up
+                    || plus1v_up - plus1w >= plus1w + ten_kappa - plus1v_up)
+            {
+                *last -= 1;
+                debug_assert!(*last > b'0');
+                plus1w += ten_kappa;
+            }
+        }
+        if plus1w < plus1v_down
+            && threshold - plus1w >= ten_kappa
+            && (plus1w + ten_kappa < plus1v_down
+                || plus1v_down - plus1w >= plus1w + ten_kappa - plus1v_down)
+        {
+            return None;
+        }
+        if 2 * ulp <= plus1w && plus1w <= threshold - 4 * ulp { Some((buf, exp)) } else { None }
+    }
+}
+pub fn format_shortest<'a>(
+    d: &Decoded,
+    buf: &'a mut [MaybeUninit<u8>],
+) -> ( &'a [u8],  i16) {
+    use flt2dec::strategy::dragon::format_shortest as fallback;
+    match format_shortest_opt(d, unsafe { &mut *(buf as *mut _) }) {
+        Some(ret) => ret,
+        None => fallback(d, buf),
+    }
+}
+pub fn format_exact_opt<'a>(
+    d: &Decoded,
+    buf: &'a mut [MaybeUninit<u8>],
+    limit: i16,
+) -> Option<( &'a [u8],  i16)> {
+    assert!(d.mant > 0);
+    assert!(d.mant < (1 << 61));
+    assert!(!buf.is_empty());
+    let v = Fp { f: d.mant, e: d.exp }.normalize();
+    let (minusk, cached) = cached_power(ALPHA - v.e - 64, GAMMA - v.e - 64);
+    let v = v.mul(cached);
+    let e = -v.e as usize;
+    let vint = (v.f >> e) as u32;
+    let vfrac = v.f & ((1 << e) - 1);
+    let requested_digits = buf.len();
+    const POW10_UP_TO_9: [u32; 10] =
+        [1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000];
+    if (vfrac == 0) && ((requested_digits >= 11) || (vint < POW10_UP_TO_9[requested_digits - 1])) {
+        return None;
+    }
+    let mut err = 1;
+    let (max_kappa, max_ten_kappa) = max_pow10_no_more_than(vint);
+    let mut i = 0;
+    let exp = max_kappa as i16 - minusk + 1;
+    let len = if exp <= limit {
+        return unsafe {
+            possibly_round(buf, 0, exp, limit, v.f / 10, (max_ten_kappa as u64) << e, err << e)
+        };
+    } else if ((exp as i32 - limit as i32) as usize) < buf.len() {
+        (exp - limit) as usize
+    } else {
+        buf.len()
+    };
+    debug_assert!(len > 0);
+    let mut kappa = max_kappa as i16;
+    let mut ten_kappa = max_ten_kappa;
+    let mut remainder = vint;
+    loop {
+        let q = remainder / ten_kappa;
+        let r = remainder % ten_kappa;
+        debug_assert!(q < 10);
+        buf[i] = MaybeUninit::new(b'0' + q as u8);
+        i += 1;
+        if i == len {
+            let vrem = ((r as u64) << e) + vfrac;
+            return unsafe {
+                possibly_round(buf, len, exp, limit, vrem, (ten_kappa as u64) << e, err << e)
+            };
+        }
+        if i > max_kappa as usize {
+            debug_assert_eq!(ten_kappa, 1);
+            debug_assert_eq!(kappa, 0);
+            break;
+        }
+        kappa -= 1;
+        ten_kappa /= 10;
+        remainder = r;
+    }
+    let mut remainder = vfrac;
+    let maxerr = 1 << (e - 1);
+    while err < maxerr {
+        remainder *= 10;
+        err *= 10;
+        let q = remainder >> e;
+        let r = remainder & ((1 << e) - 1);
+        debug_assert!(q < 10);
+        buf[i] = MaybeUninit::new(b'0' + q as u8);
+        i += 1;
+        if i == len {
+            return unsafe { possibly_round(buf, len, exp, limit, r, 1 << e, err) };
+        }
+        remainder = r;
+    }
+    return None;
+    unsafe fn possibly_round(
+        buf: &mut [MaybeUninit<u8>],
+        mut len: usize,
+        mut exp: i16,
+        limit: i16,
+        remainder: u64,
+        ten_kappa: u64,
+        ulp: u64,
+    ) -> Option<(&[u8], i16)> {
+        debug_assert!(remainder < ten_kappa);
+        if ulp >= ten_kappa {
+            return None;
+        }
+        if ten_kappa - ulp <= ulp {
+            return None;
+        }
+        if ten_kappa - remainder > remainder && ten_kappa - 2 * remainder >= 2 * ulp {
+            return Some((unsafe { buf[..len].assume_init_ref() }, exp));
+        }
+        if remainder > ulp && ten_kappa - (remainder - ulp) <= remainder - ulp {
+            if let Some(c) =
+                round_up(unsafe { buf[..len].assume_init_mut() })
+            {
+                exp += 1;
+                if exp > limit && len < buf.len() {
+                    buf[len] = MaybeUninit::new(c);
+                    len += 1;
+                }
+            }
+            return Some((unsafe { buf[..len].assume_init_ref() }, exp));
+        }
+        None
+    }
+}
+pub fn format_exact<'a>(
+    d: &Decoded,
+    buf: &'a mut [MaybeUninit<u8>],
+    limit: i16,
+) -> ( &'a [u8],  i16) {
+    use flt2dec::strategy::dragon::format_exact as fallback;
+    match format_exact_opt(d, unsafe { &mut *(buf as *mut _) }, limit) {
+        Some(ret) => ret,
+        None => fallback(d, buf, limit),
+    }
+}
+}
+}
+}
+}
+pub mod ascii {
+use crate::escape::{AlwaysEscaped, EscapeIterInner};
+use crate::fmt;
+use crate::iter::FusedIterator;
+use crate::num::NonZero;
+pub use ascii_char::AsciiChar as Char;
+#[derive(Clone)]
+pub struct EscapeDefault(EscapeIterInner<4, AlwaysEscaped>);
+pub fn escape_default(c: u8) -> EscapeDefault {
+    EscapeDefault::new(c)
+}
+impl EscapeDefault {
+#[inline]
+    pub(crate) const fn new(c: u8) -> Self {
+        Self(EscapeIterInner::ascii(c))
+    }
+#[inline]
+    pub(crate) fn empty() -> Self {
+        Self(EscapeIterInner::empty())
+    }
+}
+impl Iterator for EscapeDefault {
+type Item = u8;
+#[inline]
+    fn next(&mut self) -> Option<u8> {
+        self.0.next()
+    }
+#[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.0.len();
+        (n, Some(n))
+    }
+#[inline]
+    fn count(self) -> usize {
+        self.0.len()
+    }
+#[inline]
+    fn last(mut self) -> Option<u8> {
+        self.0.next_back()
+    }
+}
+impl DoubleEndedIterator for EscapeDefault {
+#[inline]
+    fn next_back(&mut self) -> Option<u8> {
+        self.0.next_back()
+    }
+}
+impl ExactSizeIterator for EscapeDefault {
+#[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+impl FusedIterator for EscapeDefault {
+
+}
+impl fmt::Display for EscapeDefault {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+impl fmt::Debug for EscapeDefault {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EscapeDefault").finish_non_exhaustive()
+    }
+}
+mod ascii_char {
+use crate::fmt;
+use crate::mem::transmute;
+#[derive(Copy, Hash)]
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[repr(u8)]
+pub enum AsciiChar {
+    Null = 0,
+    StartOfHeading = 1,
+    StartOfText = 2,
+    EndOfText = 3,
+    EndOfTransmission = 4,
+    Enquiry = 5,
+    Acknowledge = 6,
+    Bell = 7,
+    Backspace = 8,
+    CharacterTabulation = 9,
+    LineFeed = 10,
+    LineTabulation = 11,
+    FormFeed = 12,
+    CarriageReturn = 13,
+    ShiftOut = 14,
+    ShiftIn = 15,
+    DataLinkEscape = 16,
+    DeviceControlOne = 17,
+    DeviceControlTwo = 18,
+    DeviceControlThree = 19,
+    DeviceControlFour = 20,
+    NegativeAcknowledge = 21,
+    SynchronousIdle = 22,
+    EndOfTransmissionBlock = 23,
+    Cancel = 24,
+    EndOfMedium = 25,
+    Substitute = 26,
+    Escape = 27,
+    InformationSeparatorFour = 28,
+    InformationSeparatorThree = 29,
+    InformationSeparatorTwo = 30,
+    InformationSeparatorOne = 31,
+    Space = 32,
+    ExclamationMark = 33,
+    QuotationMark = 34,
+    NumberSign = 35,
+    DollarSign = 36,
+    PercentSign = 37,
+    Ampersand = 38,
+    Apostrophe = 39,
+    LeftParenthesis = 40,
+    RightParenthesis = 41,
+    Asterisk = 42,
+    PlusSign = 43,
+    Comma = 44,
+    HyphenMinus = 45,
+    FullStop = 46,
+    Solidus = 47,
+    Digit0 = 48,
+    Digit1 = 49,
+    Digit2 = 50,
+    Digit3 = 51,
+    Digit4 = 52,
+    Digit5 = 53,
+    Digit6 = 54,
+    Digit7 = 55,
+    Digit8 = 56,
+    Digit9 = 57,
+    Colon = 58,
+    Semicolon = 59,
+    LessThanSign = 60,
+    EqualsSign = 61,
+    GreaterThanSign = 62,
+    QuestionMark = 63,
+    CommercialAt = 64,
+    CapitalA = 65,
+    CapitalB = 66,
+    CapitalC = 67,
+    CapitalD = 68,
+    CapitalE = 69,
+    CapitalF = 70,
+    CapitalG = 71,
+    CapitalH = 72,
+    CapitalI = 73,
+    CapitalJ = 74,
+    CapitalK = 75,
+    CapitalL = 76,
+    CapitalM = 77,
+    CapitalN = 78,
+    CapitalO = 79,
+    CapitalP = 80,
+    CapitalQ = 81,
+    CapitalR = 82,
+    CapitalS = 83,
+    CapitalT = 84,
+    CapitalU = 85,
+    CapitalV = 86,
+    CapitalW = 87,
+    CapitalX = 88,
+    CapitalY = 89,
+    CapitalZ = 90,
+    LeftSquareBracket = 91,
+    ReverseSolidus = 92,
+    RightSquareBracket = 93,
+    CircumflexAccent = 94,
+    LowLine = 95,
+    GraveAccent = 96,
+    SmallA = 97,
+    SmallB = 98,
+    SmallC = 99,
+    SmallD = 100,
+    SmallE = 101,
+    SmallF = 102,
+    SmallG = 103,
+    SmallH = 104,
+    SmallI = 105,
+    SmallJ = 106,
+    SmallK = 107,
+    SmallL = 108,
+    SmallM = 109,
+    SmallN = 110,
+    SmallO = 111,
+    SmallP = 112,
+    SmallQ = 113,
+    SmallR = 114,
+    SmallS = 115,
+    SmallT = 116,
+    SmallU = 117,
+    SmallV = 118,
+    SmallW = 119,
+    SmallX = 120,
+    SmallY = 121,
+    SmallZ = 122,
+    LeftCurlyBracket = 123,
+    VerticalLine = 124,
+    RightCurlyBracket = 125,
+    Tilde = 126,
+    Delete = 127,
+}
+impl AsciiChar {
+pub const MIN: Self = Self::Null;
+pub const MAX: Self = Self::Delete;
+#[inline]
+    pub const fn from_u8(b: u8) -> Option<Self> {
+        if b <= 127 {
+            Some(unsafe { Self::from_u8_unchecked(b) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub const unsafe fn from_u8_unchecked(b: u8) -> Self {
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "`ascii::Char::from_u8_unchecked` input cannot exceed 127.",
+            (b: u8 = b) => b <= 127,
+        );
+        unsafe { transmute(b) }
+    }
+#[inline]
+    pub const fn digit(d: u8) -> Option<Self> {
+        if d < 10 {
+            Some(unsafe { Self::digit_unchecked(d) })
+        } else {
+            None
+        }
+    }
+#[inline]
+    pub const unsafe fn digit_unchecked(d: u8) -> Self {
+        assert_unsafe_precondition!(
+            check_library_ub,
+            "`ascii::Char::digit_unchecked` input cannot exceed 9.",
+            (d: u8 = d) => d < 10
+        );
+        unsafe {
+            let byte = b'0'.unchecked_add(d);
+            Self::from_u8_unchecked(byte)
+        }
+    }
+#[inline]
+    pub const fn to_u8(self) -> u8 {
+        self as u8
+    }
+#[inline]
+    pub const fn to_char(self) -> char {
+        self as u8 as char
+    }
+#[inline]
+    pub const fn as_str(&self) -> &str {
+        crate::slice::from_ref(self).as_str()
+    }
+#[inline]
+    pub const fn to_uppercase(self) -> Self {
+        let uppercase_byte = self.to_u8().to_ascii_uppercase();
+        unsafe { Self::from_u8_unchecked(uppercase_byte) }
+    }
+#[inline]
+    pub const fn to_lowercase(self) -> Self {
+        let lowercase_byte = self.to_u8().to_ascii_lowercase();
+        unsafe { Self::from_u8_unchecked(lowercase_byte) }
+    }
+#[inline]
+    pub const fn eq_ignore_case(self, other: Self) -> bool {
+        self.to_u8().eq_ignore_ascii_case(&other.to_u8())
+    }
+#[inline]
+    pub const fn make_uppercase(&mut self) {
+        *self = self.to_uppercase();
+    }
+#[inline]
+    pub const fn make_lowercase(&mut self) {
+        *self = self.to_lowercase();
+    }
+#[inline]
+    pub const fn is_alphabetic(self) -> bool {
+        self.to_u8().is_ascii_alphabetic()
+    }
+#[inline]
+    pub const fn is_uppercase(self) -> bool {
+        self.to_u8().is_ascii_uppercase()
+    }
+#[inline]
+    pub const fn is_lowercase(self) -> bool {
+        self.to_u8().is_ascii_lowercase()
+    }
+#[inline]
+    pub const fn is_alphanumeric(self) -> bool {
+        self.to_u8().is_ascii_alphanumeric()
+    }
+#[inline]
+    pub const fn is_digit(self) -> bool {
+        self.to_u8().is_ascii_digit()
+    }
+#[inline]
+    pub const fn is_octdigit(self) -> bool {
+        self.to_u8().is_ascii_octdigit()
+    }
+#[inline]
+    pub const fn is_hexdigit(self) -> bool {
+        self.to_u8().is_ascii_hexdigit()
+    }
+#[inline]
+    pub const fn is_punctuation(self) -> bool {
+        self.to_u8().is_ascii_punctuation()
+    }
+#[inline]
+    pub const fn is_graphic(self) -> bool {
+        self.to_u8().is_ascii_graphic()
+    }
+#[inline]
+    pub const fn is_whitespace(self) -> bool {
+        self.to_u8().is_ascii_whitespace()
+    }
+#[inline]
+    pub const fn is_control(self) -> bool {
+        self.to_u8().is_ascii_control()
+    }
+#[inline]
+    pub fn escape_ascii(self) -> super::EscapeDefault {
+        super::escape_default(self.to_u8())
+    }
+}
+macro_rules! into_int_impl {
+    ($($ty:ty)*) => {
+        $(
+            impl From<AsciiChar> for $ty {
+                #[inline]
+                fn from(chr: AsciiChar) -> $ty {
+                    chr as u8 as $ty
+                }
+            }
+        )*
+    }
+}
+into_int_impl!(u8 u16 u32 u64 u128 char);
+impl [AsciiChar] {
+#[inline]
+    pub const fn as_str(&self) -> &str {
+        let ascii_ptr: *const Self = self;
+        let str_ptr = ascii_ptr as *const str;
+        unsafe { &*str_ptr }
+    }
+#[inline]
+    pub const fn as_bytes(&self) -> &[u8] {
+        self.as_str().as_bytes()
+    }
+}
+impl fmt::Display for AsciiChar {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        <str as fmt::Display>::fmt(self.as_str(), f)
+    }
+}
+impl fmt::Debug for AsciiChar {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use AsciiChar::{Apostrophe, Null, ReverseSolidus as Backslash};
+        fn backslash(a: AsciiChar) -> ([AsciiChar; 6], usize) {
+            ([Apostrophe, Backslash, a, Apostrophe, Null, Null], 4)
+        }
+        let (buf, len) = match self {
+            AsciiChar::Null => backslash(AsciiChar::Digit0),
+            AsciiChar::CharacterTabulation => backslash(AsciiChar::SmallT),
+            AsciiChar::CarriageReturn => backslash(AsciiChar::SmallR),
+            AsciiChar::LineFeed => backslash(AsciiChar::SmallN),
+            AsciiChar::ReverseSolidus => backslash(AsciiChar::ReverseSolidus),
+            AsciiChar::Apostrophe => backslash(AsciiChar::Apostrophe),
+            _ if self.to_u8().is_ascii_control() => {
+                const HEX_DIGITS: [AsciiChar; 16] = unsafe { transmute(*b"0123456789abcdef") };
+                let byte = self.to_u8();
+                let hi = HEX_DIGITS[usize::from(byte >> 4)];
+                let lo = HEX_DIGITS[usize::from(byte & 0xf)];
+                ([Apostrophe, Backslash, AsciiChar::SmallX, hi, lo, Apostrophe], 6)
+            }
+            _ => ([Apostrophe, *self, Apostrophe, Null, Null, Null], 3),
+        };
+        f.write_str(buf[..len].as_str())
+    }
+}
+}
+}
+pub(crate) mod escape {
+use crate::ascii;
+use crate::fmt::{self, Write};
+use crate::marker::PhantomData;
+use crate::num::NonZero;
+use crate::ops::Range;
+const HEX_DIGITS: [ascii::Char; 16] = unsafe { crate::mem::transmute(*b"0123456789abcdef") };
+#[inline]
+const fn backslash<const N: usize>(a: ascii::Char) -> ([ascii::Char; N], Range<u8>) {
+    const { assert!(N >= 2) };
+    let mut output = [ascii::Char::Null; N];
+    output[0] = ascii::Char::ReverseSolidus;
+    output[1] = a;
+    (output, 0..2)
+}
+#[inline]
+const fn hex_escape<const N: usize>(byte: u8) -> ([ascii::Char; N], Range<u8>) {
+    const { assert!(N >= 4) };
+    let mut output = [ascii::Char::Null; N];
+    let hi = HEX_DIGITS[(byte >> 4) as usize];
+    let lo = HEX_DIGITS[(byte & 0xf) as usize];
+    output[0] = ascii::Char::ReverseSolidus;
+    output[1] = ascii::Char::SmallX;
+    output[2] = hi;
+    output[3] = lo;
+    (output, 0..4)
+}
+#[inline]
+const fn verbatim<const N: usize>(a: ascii::Char) -> ([ascii::Char; N], Range<u8>) {
+    const { assert!(N >= 1) };
+    let mut output = [ascii::Char::Null; N];
+    output[0] = a;
+    (output, 0..1)
+}
+const fn escape_ascii<const N: usize>(byte: u8) -> ([ascii::Char; N], Range<u8>) {
+    const { assert!(N >= 4) };
+    #[cfg(feature = "optimize_for_size")]
+    {
+        match byte {
+            b'\t' => backslash(ascii::Char::SmallT),
+            b'\r' => backslash(ascii::Char::SmallR),
+            b'\n' => backslash(ascii::Char::SmallN),
+            b'\\' => backslash(ascii::Char::ReverseSolidus),
+            b'\'' => backslash(ascii::Char::Apostrophe),
+            b'"' => backslash(ascii::Char::QuotationMark),
+            0x00..=0x1F | 0x7F => hex_escape(byte),
+            _ => match ascii::Char::from_u8(byte) {
+                Some(a) => verbatim(a),
+                None => hex_escape(byte),
+            },
+        }
+    }
+    #[cfg(not(feature = "optimize_for_size"))]
+    {
+        const LOOKUP: [u8; 256] = {
+            let mut arr = [0; 256];
+            let mut idx = 0;
+            while idx <= 255 {
+                arr[idx] = match idx as u8 {
+                    b'\t' => 0x80 | b't',
+                    b'\r' => 0x80 | b'r',
+                    b'\n' => 0x80 | b'n',
+                    b'\\' => 0x80 | b'\\',
+                    b'\'' => 0x80 | b'\'',
+                    b'"' => 0x80 | b'"',
+                    0x00..=0x1F | 0x7F..=0xFF => 0x80 | b'\0',
+                    idx => idx,
+                };
+                idx += 1;
+            }
+            arr
+        };
+        let lookup = LOOKUP[byte as usize];
+        let lookup_escaped = lookup & 0x80 != 0;
+        let lookup_ascii = unsafe { ascii::Char::from_u8_unchecked(lookup & 0x7F) };
+        if lookup_escaped {
+            if matches!(lookup_ascii, ascii::Char::Null) {
+                hex_escape(byte)
+            } else {
+                backslash(lookup_ascii)
+            }
+        } else {
+            verbatim(lookup_ascii)
+        }
+    }
+}
+const fn escape_unicode<const N: usize>(c: char) -> ([ascii::Char; N], Range<u8>) {
+    const { assert!(N >= 10 && N < u8::MAX as usize) };
+    let c = c as u32;
+    let start = (c | 1).leading_zeros() as usize / 4 - 2;
+    let mut output = [ascii::Char::Null; N];
+    output[3] = HEX_DIGITS[((c >> 20) & 15) as usize];
+    output[4] = HEX_DIGITS[((c >> 16) & 15) as usize];
+    output[5] = HEX_DIGITS[((c >> 12) & 15) as usize];
+    output[6] = HEX_DIGITS[((c >> 8) & 15) as usize];
+    output[7] = HEX_DIGITS[((c >> 4) & 15) as usize];
+    output[8] = HEX_DIGITS[((c >> 0) & 15) as usize];
+    output[9] = ascii::Char::RightCurlyBracket;
+    output[start + 0] = ascii::Char::ReverseSolidus;
+    output[start + 1] = ascii::Char::SmallU;
+    output[start + 2] = ascii::Char::LeftCurlyBracket;
+    (output, (start as u8)..(N as u8))
+}
+#[derive(Clone, Copy)]
+union MaybeEscapedCharacter<const N: usize> {
+    pub escape_seq: [ascii::Char; N],
+    pub literal: char,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct AlwaysEscaped;
+#[derive(Clone, Copy)]
+pub(crate) struct MaybeEscaped;
+#[derive(Clone)]
+pub(crate) struct EscapeIterInner<const N: usize, ESCAPING> {
+    data: MaybeEscapedCharacter<N>,
+    alive: Range<u8>,
+    escaping: PhantomData<ESCAPING>,
+}
+impl<const N: usize, ESCAPING> EscapeIterInner<N, ESCAPING> {
+const LITERAL_ESCAPE_START: u8 = 128;
+#[inline]
+    const unsafe fn new(data: MaybeEscapedCharacter<N>, alive: Range<u8>) -> Self {
+        const { assert!(N < Self::LITERAL_ESCAPE_START as usize) };
+        debug_assert!(alive.end <= (N + 1) as u8);
+        Self { data, alive, escaping: PhantomData }
+    }
+pub(crate) const fn backslash(c: ascii::Char) -> Self {
+        let (escape_seq, alive) = backslash(c);
+        unsafe { Self::new(MaybeEscapedCharacter { escape_seq }, alive) }
+    }
+pub(crate) const fn ascii(c: u8) -> Self {
+        let (escape_seq, alive) = escape_ascii(c);
+        unsafe { Self::new(MaybeEscapedCharacter { escape_seq }, alive) }
+    }
+pub(crate) const fn unicode(c: char) -> Self {
+        let (escape_seq, alive) = escape_unicode(c);
+        unsafe { Self::new(MaybeEscapedCharacter { escape_seq }, alive) }
+    }
+#[inline]
+    pub(crate) const fn empty() -> Self {
+        unsafe { Self::new(MaybeEscapedCharacter { escape_seq: [ascii::Char::Null; N] }, 0..0) }
+    }
+#[inline]
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.alive.end - self.alive.start)
+    }
+#[inline]
+    const fn to_char(&self) -> Option<char> {
+        if self.alive.end > Self::LITERAL_ESCAPE_START {
+            return Some(unsafe { self.data.literal });
+        }
+        None
+    }
+#[inline]
+    unsafe fn to_str_unchecked(&self) -> &str {
+        debug_assert!(self.alive.end <= Self::LITERAL_ESCAPE_START);
+        unsafe {
+            self.data
+                .escape_seq
+                .get_unchecked(usize::from(self.alive.start)..usize::from(self.alive.end))
+                .as_str()
+        }
+    }
+}
+impl<const N: usize> EscapeIterInner<N, AlwaysEscaped> {
+pub(crate) fn next(&mut self) -> Option<u8> {
+        let i = self.alive.next()?;
+        unsafe { Some(self.data.escape_seq.get_unchecked(usize::from(i)).to_u8()) }
+    }
+pub(crate) fn next_back(&mut self) -> Option<u8> {
+        let i = self.alive.next_back()?;
+        unsafe { Some(self.data.escape_seq.get_unchecked(usize::from(i)).to_u8()) }
+    }
+}
+impl<const N: usize> EscapeIterInner<N, MaybeEscaped> {
+pub(crate) const fn printable(c: char) -> Self {
+        Self {
+            data: MaybeEscapedCharacter { literal: c },
+            alive: Self::LITERAL_ESCAPE_START..(Self::LITERAL_ESCAPE_START + 1),
+            escaping: PhantomData,
+        }
+    }
+pub(crate) fn next(&mut self) -> Option<char> {
+        let i = self.alive.next()?;
+        if let Some(c) = self.to_char() {
+            return Some(c);
+        }
+        Some(char::from(unsafe { self.data.escape_seq.get_unchecked(usize::from(i)).to_u8() }))
+    }
+}
+impl<const N: usize> fmt::Display for EscapeIterInner<N, AlwaysEscaped> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(unsafe { self.to_str_unchecked() })
+    }
+}
+impl<const N: usize> fmt::Display for EscapeIterInner<N, MaybeEscaped> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(c) = self.to_char() {
+            return if self.alive.is_empty() { Ok(()) } else { f.write_char(c) };
+        }
+        f.write_str(unsafe { self.to_str_unchecked() })
+    }
+}
+impl<const N: usize> fmt::Debug for EscapeIterInner<N, AlwaysEscaped> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("EscapeIterInner").field(&format_args!("'{}'", self)).finish()
+    }
+}
+impl<const N: usize> fmt::Debug for EscapeIterInner<N, MaybeEscaped> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("EscapeIterInner").field(&format_args!("'{}'", self)).finish()
+    }
 }
 }
 pub mod slice {
@@ -8558,6 +13474,15 @@ pub enum GetDisjointMutError {
     IndexOutOfBounds,
     OverlappingIndices,
 }
+impl fmt::Display for GetDisjointMutError {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let msg = match self {
+            GetDisjointMutError::IndexOutOfBounds => "an index is out of bounds",
+            GetDisjointMutError::OverlappingIndices => "there were overlapping indices",
+        };
+        fmt::Display::fmt(msg, f)
+    }
+}
 pub unsafe trait GetDisjointMutIndex: Clone {
     fn is_in_bounds(&self, len: usize) -> bool;
     fn is_overlapping(&self, other: &Self) -> bool;
@@ -8592,7 +13517,7 @@ unsafe impl GetDisjointMutIndex for RangeInclusive<usize> {
         (self.start <= other.end) & (other.start <= self.end)
     }
 }
-use crate::{hint, ops as range, ptr, slice};
+use crate::{fmt, hint, ops as range, ptr, slice};
 pub(crate) mod index {
 use crate::slice_::slice_get_unchecked;
 use crate::ops;
@@ -9210,7 +14135,7 @@ const fn const_min(left: usize, right: usize) -> usize {
 }
 mod ascii {
 use crate::{iter::{self, Filter, FusedIterator}, ops, slice::Split, str::{BytesIsNotEmpty, IsAsciiWhitespace}};
-use crate::fmt;
+use crate::fmt::{self, Write};
 impl [u8] {
 #[inline]
     pub const fn is_ascii(&self) -> bool {
@@ -9672,10 +14597,14 @@ use crate::num::NonZero;
 use crate::ptr::{NonNull, without_provenance, without_provenance_mut};
 use crate::{cmp, fmt};
 impl<T: fmt::Debug> fmt::Debug for Iter<'_, T> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Iter").field(&self.as_slice()).finish()
+    }
 }
 impl<T: fmt::Debug> fmt::Debug for IterMut<'_, T> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("IterMut").field(&self.rest()).finish()
+    }
 }
 pub(super) trait SplitIter: DoubleEndedIterator {
     fn finish(&mut self) -> Option<Self::Item>;
@@ -9701,7 +14630,9 @@ impl<T: fmt::Debug, P> fmt::Debug for Split<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Split").field("v", &self.v).field("finished", &self.finished).finish()
+    }
 }
 impl<T, P> Clone for Split<'_, T, P>
 where
@@ -9798,7 +14729,12 @@ impl<T: fmt::Debug, P> fmt::Debug for SplitInclusive<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitInclusive")
+            .field("v", &self.v)
+            .field("finished", &self.finished)
+            .finish()
+    }
 }
 impl<T, P> Clone for SplitInclusive<'_, T, P>
 where
@@ -9876,7 +14812,9 @@ impl<T: fmt::Debug, P> fmt::Debug for SplitMut<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitMut").field("v", &self.v).field("finished", &self.finished).finish()
+    }
 }
 impl<'a, T, P> SplitIter for SplitMut<'a, T, P>
 where
@@ -9967,7 +14905,12 @@ impl<T: fmt::Debug, P> fmt::Debug for SplitInclusiveMut<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitInclusiveMut")
+            .field("v", &self.v)
+            .field("finished", &self.finished)
+            .finish()
+    }
 }
 impl<'a, T, P> Iterator for SplitInclusiveMut<'a, T, P>
 where
@@ -10046,7 +14989,12 @@ impl<T: fmt::Debug, P> fmt::Debug for RSplit<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RSplit")
+            .field("v", &self.inner.v)
+            .field("finished", &self.inner.finished)
+            .finish()
+    }
 }
 impl<T, P> Clone for RSplit<'_, T, P>
 where
@@ -10107,7 +15055,12 @@ impl<T: fmt::Debug, P> fmt::Debug for RSplitMut<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RSplitMut")
+            .field("v", &self.inner.v)
+            .field("finished", &self.inner.finished)
+            .finish()
+    }
 }
 impl<'a, T, P> SplitIter for RSplitMut<'a, T, P>
 where
@@ -10190,7 +15143,9 @@ impl<T: fmt::Debug, P> fmt::Debug for SplitN<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitN").field("inner", &self.inner).finish()
+    }
 }
 pub struct RSplitN<'a, T: 'a, P>
 where
@@ -10208,7 +15163,9 @@ impl<T: fmt::Debug, P> fmt::Debug for RSplitN<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RSplitN").field("inner", &self.inner).finish()
+    }
 }
 pub struct SplitNMut<'a, T: 'a, P>
 where
@@ -10226,7 +15183,9 @@ impl<T: fmt::Debug, P> fmt::Debug for SplitNMut<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitNMut").field("inner", &self.inner).finish()
+    }
 }
 pub struct RSplitNMut<'a, T: 'a, P>
 where
@@ -10244,7 +15203,9 @@ impl<T: fmt::Debug, P> fmt::Debug for RSplitNMut<'_, T, P>
 where
     P: FnMut(&T) -> bool,
 {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RSplitNMut").field("inner", &self.inner).finish()
+    }
 }
 forward_iterator! { SplitN: T, &'a [T] }
 forward_iterator! { RSplitN: T, &'a [T] }
@@ -11281,7 +16242,9 @@ fn clone(&self) -> Self {
     }
 }
 impl<'a, T: 'a + fmt::Debug, P> fmt::Debug for ChunkBy<'a, T, P> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChunkBy").field("slice", &self.slice).finish()
+    }
 }
 pub struct ChunkByMut<'a, T: 'a, P> {
     slice: &'a mut [T],
@@ -11347,7 +16310,9 @@ impl<'a, T: 'a, P> FusedIterator for ChunkByMut<'a, T, P> where P: FnMut(&T, &T)
 
 }
 impl<'a, T: 'a + fmt::Debug, P> fmt::Debug for ChunkByMut<'a, T, P> {
-
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChunkByMut").field("slice", &self.slice).finish()
+    }
 }
 }
 }

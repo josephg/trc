@@ -444,6 +444,7 @@ impl<'g> Fx<'g> {
             });
             return self.ret_(Self::unit());
         }
+        if is(La::DEBUG) { let (a, am) = one(self, 0); return self.debug(&ad, ty, a, am, E::new(ptys[1], pls[1])); }
         let ((a, am), (b, bm)) = (one(self, 0), one(self, 1));
         if is(La::EQ) {
             let no = self.label();
@@ -506,7 +507,7 @@ impl<'g> Fx<'g> {
         if !self.dead { give(self, z); }
     }
     /// The place of a field for what is derived: of a copy, if the type is packed.
-    fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
+    pub(super) fn part_at(&mut self, ty: Ty, p: Ref, off: u32, fi: u32, m: Ref) -> (Ty, V) {
         let (ft, q, o) = self.fplace(ty, p, off, fi);
         if !self.pk || self.g.adts[self.adt_of(ty).unwrap() as usize].repr & crate::attr::PACKED == 0 { return (ft, self.part_v(ty, ft, q, o, m)); }
         let d = self.memlocal(ft);

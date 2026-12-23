@@ -12,6 +12,8 @@ mod drops;
 mod assign;
 #[path = "fxmac.rs"]
 mod fxmac;
+#[path = "fmtc.rs"]
+mod fmtc;
 #[path = "wide.rs"]
 pub mod wide;
 use wide::is_wide;
@@ -2199,6 +2201,7 @@ impl<'g> Fx<'g> {
         let ok = if fp && tp {
             let (kf, i_f) = self.der(from); let (kt, it) = self.der(to);
             if self.is_open_ptr(from) && !self.is_open_ptr(to) && self.cls(to) == Cls::Scalar && kf >= CPTR && kt >= CPTR { let F(a, _) = self.unpack(e).v() else { unreachable!() }; return E::new(to, S(a)); }
+            if self.cls(from) == Cls::Fat && kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && self.is_var(it) && self.unify(it, i_f) { return e.typed(to); }
             if self.cls(from) == Cls::Fat && self.cls(to) != Cls::Fat { if let (true, F(a, _)) = (kf >= CPTR && kt >= CPTR, e.v()) { return E::new(to, S(a)); } return self.bad_cast(from, to); }
             if self.cls(to) == Cls::Fat && self.cls(from) != Cls::Fat { return self.cast_fn(e, from, to); }
             kf >= CPTR && kt >= CPTR || kf <= MUTREF && kt >= CPTR && (kf == MUTREF || kt == CPTR) && (self.unify(i_f, it) || self.array_ptr(i_f, it)) || kf == kt && self.unify(i_f, it)
@@ -2738,6 +2741,8 @@ impl<'g> Fx<'g> {
             if matches!(self.t() & 63, k::RP | k::RB | k::RC | k::COMMA) { self.err("expected something after this attribute"); }
             if r & crate::collect::OFF == 0 { return; }
             loop {
+                // The parameters of a closure.
+                if self.t() == k::OR && (matches!(self.g.tok(self.p - 1) & 63, k::COLON | k::RB | k::LP | k::COMMA | k::EQ) || self.g.tok(self.p - 1) == kw(s::MOVE)) { self.p += 1; while self.t() != k::OR && self.t() & 63 != k::EOF { self.p += if matches!(self.t() & 63, k::LP | k::LB | k::LC | k::NTO) { (self.t() >> 6) + 1 } else { 1 }; } }
                 match self.t() & 63 { k::RP | k::RB | k::RC | k::EOF => return, k::COMMA => { self.p += 1; break; } k::LP | k::LB | k::LC | k::NTO => self.p += (self.t() >> 6) + 1, k::PATH if self.at_lt(1) => self.p = self.g.skip_angles(self.p + 1), _ => self.p += 1 }
             }
         }
