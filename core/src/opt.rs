@@ -18,9 +18,11 @@ pub const CSE: u32 = 64;
 pub const JUMPS: u32 = 128;
 /// What is the same in every round of a loop is loaded or computed before it.
 pub const LOOPS: u32 = 256;
+/// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all` does not mean it.
+pub const LIB: u32 = 1 << 30;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
-const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, WRAP]));
+const _: () = assert!(crate::attr::apart(&[FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, LIB, WRAP]));
 
 #[derive(Clone, Copy)]
 pub struct Opt { pub on: u32, /// How many instructions a fn may have to be taken in.
@@ -28,13 +30,13 @@ pub struct Opt { pub on: u32, /// How many instructions a fn may have to be take
 impl Opt {
     #[inline(always)]
     pub fn has(self, x: u32) -> bool { self.on & x != 0 }
-    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum(), limit: 16 } }
+    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum::<u32>() | LIB, limit: 16 } }
     /// `+div,-floats`, one after the other; `+all` and `-all` for every one.
     pub fn change(&mut self, l: &str) -> Result<(), String> {
         for x in l.split(',').filter(|x| !x.is_empty()) {
             let n = x.trim_start_matches(['+', '-']);
             if let Some(v) = n.strip_prefix("inline=") { self.limit = v.parse().map_err(|_| format!("`{n}` needs a number"))?; self.on |= INLINE; continue; }
-            let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None => return Err(format!("unknown optimisation `{n}`; known: all, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
+            let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None if n == "lib" => LIB, None => return Err(format!("unknown optimisation `{n}`; known: all, lib, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
             if x.starts_with('-') { self.on &= !m; } else { self.on |= m; }
         }
         Ok(())

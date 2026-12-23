@@ -288,6 +288,7 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
         let mut own = ir::Own::default();
         let mut fx: Option<fx::Fx> = None;
         let mut inl: Option<inline::Inl> = None;
+        let lib = g.libopt && g.opt.has(opt::LIB);
         show(true);
         loop {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
@@ -305,8 +306,10 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                         let mut r = link::Batch { worker: (w + g.old.parts.len()) as u32, start: c.code().n as u32, r0: c.relocs().len() as u32, u0: c.unw().frs.len() as u32, p0: c.sites().count(), ..Default::default() };
                         let e = guard(|| {
                             if ins.f < NBF { c.depth(ins.depth); return if (FSIZE..FRT).contains(&ins.f) { let fx = fx.get_or_insert_with(|| fx::Fx::new(g)); let l = g.tuple_of(ins.args); let t = l[0]; if ins.f == FCORO { fx.drop_coro(t); } else if ins.f > FCORO { fx.lent_shim(ins.f, t); } else if ins.f == FSPREAD { fx.spread(l); } else if ins.f >= FSHIM { fx.shim(ins.f == FONCE, l); } else { fx.with_meta(ins.f, t); } if *DUMP { fx.b.ir().dump(g, &format!("builtin {}", ins.f)); } c.func(g, &fx.b.ir(), false); } else if ins.f >= FRT { c.routine(g, ins.f - FRT) } else if ins.f == FDROP { c.glue(g, ins.args) } else if ins.f == FADDR { c.same(g, ins.args) } else if ins.f == FMOVED { c.moved(g, ins.args) } else { c.clone_glue(g, ins.args) }; }
+                            // Bodies of the library always have all optimisations, those in the image and those that the program makes the code of.
+                            let whose = |f: u32| if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].own } else { f };
                             // Bodies of the library in the image always have all optimisations.
-                            let better = g.opt.has(opt::INLINE) || g.of_image(i as u32);
+                            let better = g.opt.has(opt::INLINE) || g.of_image(i as u32) || lib && { let f = whose(ins.f); f != NOWN && g.in_lib(g.fns[f as usize].module) };
                             if better { inl.get_or_insert_with(|| inline::Inl::new(g)); }
                             let mut inl = inl.as_mut().filter(|_| better); if let Some(x) = &mut inl { x.inst = i as u32; }
                             let depends = |lib: u8| if g.old.making && lib & pre::DEPENDS != 0 { g.note_inst(i as u32, pre::CHECKS); };
