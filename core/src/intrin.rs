@@ -34,6 +34,7 @@ impl Fx<'_> {
             // `fn<T>(b: Box<MaybeUninit<T>>, x: T)` as `fn<B, T>(b: B, x: T)`: core does not know a box.
             intr::TWIN => { let v = self.ltl[gv as usize]; let gv = self.ltl.len() as u32; self.ltl.extend([ret, v]); return Some(self.call_end((fun.import & !crate::attr::OWN) as usize, base, ND, gv, NONE)); }
             intr::CONSTS => { let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0); return Some(E::new(ret, S(r))); }
+            intr::LANES => { let ty = self.sh(self.ltl[gv as usize]); let r = self.raw(op::SIZEOF, 0, ty, intr::LANES as u32, 0); return Some(E::new(ret, S(r))); }
             intr::NUMBER => { let ty = self.sh(self.ltl[gv as usize]); let (p, t0) = self.args[base]; self.hz(p, t0); self.args.truncate(base); let r = self.e1(op::DISC, ty, p, 0); return Some(E::new(ret, S(r))); }
             intr::WORD..=intr::WORDEQ => return self.word(fun, ret, base, gv),
             _ => {}
@@ -241,6 +242,7 @@ impl Fx<'_> {
     }
     /// wasm has no threads: there core says what they do, as also where a loop is needed.
     fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
+        if !self.of_lib() && (ty == t::BOOL || ty == t::CHAR || mods(ty) != 0 && self.is_fat(ty) || mods(ty) == 0 && ty & LOCAL == 0 && !self.is_param(ty) && matches!(self.g.tys[ty as usize], Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Array(..) | Tk::Tuple(..) | Tk::Closure(..))) { let m = format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{}`", self.tn(ty)); self.err(m); }
         let arch = self.g.target.arch;
         if !self.g.in_core(self.module) && self.conc(ty) && !(is_int(ty) || mods(ty) != 0 && matches!(self.g.deref(ty).0, CPTR | MPTR)) { let n = self.tn(ty); self.err(format!("invalid monomorphization of an atomic intrinsic: expected basic integer or pointer type, found `{n}`")); }
         if arch == Arch::Wasm32 || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what) || !self.conc(ty) || self.cls(ty) != Cls::Scalar { return None; }

@@ -1,0 +1,96 @@
+//! `#[target_feature]`, `-C target-feature` and `-C target-cpu`: which there are, and who may call whom. The code that we make depends on none of them.
+use crate::{glob::*, lex::*, target::Arch};
+
+/// A letter for the processor, the name, `-` or the feature of the language that it needs, and those that come with it.
+static TABLE: &str = include_str!("features.txt");
+/// Some processors with what they have.
+const CPUS: &[(&str, &str)] = &[("x x86-64", ""), ("x x86-64-v2", "cmpxchg16b popcnt sse4.2 lahfsahf"), ("x x86-64-v3", "cmpxchg16b popcnt lahfsahf avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave"),
+    ("x x86-64-v4", "cmpxchg16b popcnt lahfsahf avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave avx512bw avx512cd avx512dq avx512vl"), ("a generic", ""), ("x generic", ""), ("w generic", ""), ("w mvp", ""),
+    ("a apple-m1", "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh")];
+
+fn letter(a: Arch) -> &'static str { match a { Arch::Arm64 => "a ", Arch::X64 => "x ", Arch::Wasm32 => "w " } }
+/// What `name` needs and what comes with it.
+fn find(a: Arch, name: &str) -> Option<(&'static str, &'static str)> {
+    TABLE.lines().find_map(|l| { let l = l.strip_prefix(letter(a))?.strip_prefix(name)?.strip_prefix(' ')?; Some(l.split_once(' ').unwrap_or((l, ""))) })
+}
+/// Adds `name` and all that come with it.
+fn add(a: Arch, name: &str, l: &mut Vec<String>) {
+    if l.iter().any(|x| x == name) { return; }
+    l.push(name.into());
+    for n in find(a, name).map_or("", |x| x.1).split_whitespace() { add(a, n, l); }
+}
+/// What `-C target-cpu=CPU` and the `-C target-feature`s in `l` make of the features `base` of a target.
+pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>, String> {
+    let mut r: Vec<String> = base.split(' ').map(|x| x.to_string()).collect();
+    if cpu == "native" { for n in host() { add(a, n, &mut r); } }
+    else if !cpu.is_empty() { let Some(c) = CPUS.iter().find(|c| c.0.strip_prefix(letter(a)) == Some(cpu)) else { return Err(format!("unsupported: `-C target-cpu={cpu}`")) }; for n in c.1.split_whitespace() { add(a, n, &mut r); } }
+    for x in l.iter().flat_map(|x| x.split(',')).filter(|x| !x.is_empty()) {
+        let (on, n) = match x.split_at(1) { ("+", n) => (true, n), ("-", n) => (false, n), _ => return Err(format!("unknown feature specified for `-Ctarget-feature`: `{x}`: features must begin with a `+` to enable or `-` to disable it")) };
+        // This one says how to link.
+        if n != "crt-static" && find(a, n).is_none() { return Err(format!("unknown feature specified for `-Ctarget-feature`: `{n}`")); }
+        if on { add(a, n, &mut r); } else { r.retain(|x| { let mut w = vec![]; add(a, x, &mut w); !w.iter().any(|y| y == n) }); }
+    }
+    r.sort();
+    Ok(r)
+}
+/// What the processor has on which the compiler runs.
+fn host() -> Vec<&'static str> {
+    macro_rules! list { ($m:ident $($n:tt)*) => { [$(($n, std::arch::$m!($n))),*].into_iter().filter(|x| x.1).map(|x| x.0).collect() } }
+    #[cfg(target_arch = "aarch64")] { list!(is_aarch64_feature_detected "aes" "bf16" "bti" "crc" "dit" "dotprod" "dpb" "dpb2" "fcma" "fhm" "flagm" "fp16" "frintts" "i8mm" "jsconv" "lse" "neon" "paca" "pacg" "rcpc" "rcpc2" "rdm" "sb" "sha2" "sha3" "ssbs") }
+    #[cfg(target_arch = "x86_64")] { list!(is_x86_feature_detected "adx" "aes" "avx" "avx2" "avx512bf16" "avx512bitalg" "avx512bw" "avx512cd" "avx512dq" "avx512f" "avx512ifma" "avx512vbmi" "avx512vbmi2" "avx512vl" "avx512vnni" "avx512vpopcntdq" "bmi1" "bmi2" "cmpxchg16b" "f16c" "fma" "fxsr" "gfni" "lzcnt" "movbe" "pclmulqdq" "popcnt" "rdrand" "rdseed" "sha" "sse" "sse2" "sse3" "sse4.1" "sse4.2" "sse4a" "ssse3" "vaes" "vpclmulqdq" "xsave" "xsavec" "xsaveopt" "xsaves") }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))] { vec![] }
+}
+/// Calls `f` with each name in `#[target_feature(enable = "a,b", ..)]` at `p`.
+fn names(g: &G, p: u32, end: u32, f: &mut dyn FnMut(u32, &str)) {
+    let mut q = p + 2;
+    while q + 1 < end {
+        if g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "enable" || g.tok(q + 1) != k::EQ || g.tok(q + 2) & 63 != k::STR { return crate::attr::malformed(g, p, end); }
+        let s = str_bytes(g.lit(g.tok(q + 2) >> 6), 0);
+        for n in String::from_utf8_lossy(&s).split(',') { f(q + 2, n); }
+        q += 4;
+    }
+}
+/// Are those of the attribute at `p` known?
+#[cold]
+pub fn check(g: &G, p: u32, end: u32) {
+    let a = g.target.arch;
+    names(g, p, end, &mut |q, n| match find(a, n) {
+        None => crate::attr::refuse(g, end, q, format!("the feature named `{n}` is not valid for this target")),
+        Some(("!", _)) if !crate::inside() => crate::attr::refuse(g, end, q, format!("target feature `{n}` cannot be enabled with `#[target_feature]`")),
+        // Those features change nothing else, so they are not in `mac::FEATS`: who names one somewhere has it.
+        Some((x, _)) if x != "-" && !crate::inside() && g.syms.find(x).is_none() => crate::attr::refuse(g, end, q, format!("the target feature `{n}` is currently unstable")),
+        _ => {}
+    });
+}
+impl G {
+    /// See `Fx::level`.
+    #[cold]
+    pub fn level(&self, f: u32) -> u32 {
+        let mut l: Vec<String> = self.features.clone();
+        if f != u32::MAX { self.features_of(self.fns[f as usize].sig, &mut l); }
+        let has = |n: &str| l.iter().any(|x| x == n);
+        ["avx2", "avx", "sse4.2", "sse4.1", "ssse3"].iter().position(|n| has(n)).map_or(0, |i| 5 - i as u32) | (has("fma") as u32) << 3
+    }
+    /// The features that the fn with parameters at `sig` says it has.
+    fn features_of(&self, sig: u32, l: &mut Vec<String>) {
+        // Back over the attributes, to where the item before ends.
+        let mut p = self.fn_start(sig);
+        while p > 1 && self.tok(p - 1) & 63 == k::RB {
+            let (mut q, mut d) = (p - 1, 1);
+            while d != 0 && q > 0 { q -= 1; match self.tok(q) & 63 { k::RB => d += 1, k::LB => d -= 1, _ => {} } }
+            if q == 0 || self.tok(q - 1) != k::HASH { break; }
+            p = q - 1;
+        }
+        crate::attr::each(self, p, sig, &mut |p, end| if self.name(self.tok(p) >> 6) == "target_feature" { names(self, p, end, &mut |_, n| add(self.target.arch, n, l)); });
+    }
+    /// May fn `to`, a safe one with features, be called from `from` without `unsafe`? If that has all of them itself; what the target has does not count. On wasm always.
+    #[cold]
+    #[inline(never)]
+    pub fn has_features(&self, to: u32, from: u32) -> bool {
+        if self.target.arch == Arch::Wasm32 { return true; }
+        let (mut l, mut have) = (vec![], vec![]);
+        self.features_of(self.fns[to as usize].sig, &mut l);
+        if from != u32::MAX { self.features_of(self.fns[from as usize].sig, &mut have); }
+        l.iter().all(|x| have.contains(x))
+    }
+}

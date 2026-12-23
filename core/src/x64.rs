@@ -36,7 +36,7 @@ const XA: u32 = 32; const XB: u32 = 33;
 impl Cg<X64> {
     /// Appends the low `n` bytes of `x`.
     #[inline(always)]
-    fn e(&mut self, x: u64, n: usize) { unsafe { (self.code.p.add(self.code.n) as *mut u64).write_unaligned(x); } self.code.n += n; }
+    pub fn e(&mut self, x: u64, n: usize) { unsafe { (self.code.p.add(self.code.n) as *mut u64).write_unaligned(x); } self.code.n += n; }
     /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
     #[inline(always)]
     fn head(&mut self, f: u32, op: u32, m: u32, r: u32, x: u32, b: u32) {
@@ -58,7 +58,7 @@ impl Cg<X64> {
         self.e(off as u32 as u64, n);
     }
     #[inline]
-    fn rm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) { self.rmx(f, op, r, b, RSP, 0, off) }
+    pub fn rm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) { self.rmx(f, op, r, b, RSP, 0, off) }
     /// ALU operation `o` (0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp) on `d`, for kind `k`; in 8 and 16 bits only if `narrow`.
     fn alu(&mut self, o: u32, k: u8, narrow: bool, d: u32, s: Src) {
         let (f, byte) = if !narrow || k & 3 > 1 { (wd(k), 0) } else if k & 3 == 1 { (P16, 0) } else { (P8, 1) };
@@ -637,6 +637,8 @@ impl Emit for Cg<X64> {
             else { let (n, off) = self.base(b, a, d); self.addi(d, n, off as i64); }
         }
     }
+    fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn call_to(&mut self, g: &G, target: u32) {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
         if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none

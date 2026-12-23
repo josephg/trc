@@ -130,7 +130,7 @@ pub const SIZED: u8 = 1; pub const OPEN_TAIL: u8 = 2; pub const LEN_TAIL: u8 = 3
 pub struct Variant { pub name: u32, pub adt: u32, pub disc: i64 /* see `G::disc` */, pub fields: u32, pub nfields: u32, pub tok: u32 /* after the `=`, or 0 */, pub kind: u8, pub state: u8 /* of `disc`: 0 not known, 1 being evaluated, 2 known */, pub dflt: bool /* that of `derive(Default)` */ }
 #[derive(Clone, Copy)]
 pub struct Func { pub name: u32, pub module: u32, pub self_ty: Ty, pub sig: u32, pub body: u32 /* 0 = extern */, pub params: u32, pub nparams: u32, pub ret: Ty, pub import: u32, pub igt: u32, pub gt: u32 /* generics of the impl and of the fn: token of `<`, or 0 */,
-    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
+    pub tr: u32 /* fn of a trait: its id + 1; of a trait impl: IMPLF | impl; else 0 */, pub b0: u32, pub nb: u16 /* bounds: the impl's, then its own */, pub nig: u16, pub np: u16 /* parameters: of the impl, in total */, pub has_self: bool, pub sized: bool /* `where Self: Sized` */, pub cabi: bool /* `extern "C"` */, pub vari: bool /* `...` after its parameters */, pub unsaf: bool, pub feat: bool /* safe, but with features: a call needs these, or `unsafe` */, pub asyn: bool, pub inner: bool /* there are items in its body */, pub konst: bool, pub track: bool /* `#[track_caller]` */, pub anon: bool /* the last of its parameters are `impl Trait` */, pub opaques: u32 /* the last opaque type in its result, + 1 */, pub intr: u8 /* in `INTRINSICS`, + 1; else 0 */, pub gives: bool /* of core: one who calls it may get a value that needs drop, see `names_that_drop` */,
     pub vis: u32 /* of an inherent impl: where it is visible; else 0; `LEAK` */ }
 /// A `#[test]` fn; its attribute is at `at`. `flags`: 1 for `#[ignore]`, 2 for `#[should_panic]`.
 pub struct TestFn { pub f: u32, pub at: u32, pub name: String, pub flags: u32, pub why: Vec<u8>, pub expected: Vec<u8>, pub place: String }
@@ -199,7 +199,7 @@ pub mod intr { pub const SIZE: u8 = 1; pub const ALIGN: u8 = 2; pub const NEEDS_
     pub const ALOAD: u8 = 29; pub const ASTORE: u8 = 30; pub const AXCHG: u8 = 31; pub const AADD: u8 = 32; pub const AAND: u8 = 33; pub const AMAX: u8 = 36; pub const AUMAX: u8 = 38; pub const AUMIN: u8 = 39; pub const ACAS: u8 = 40; pub const ACASW: u8 = 41; pub const FENCE: u8 = 42; pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44; pub const WMUL: u8 = 46; pub const UADD: u8 = 47; pub const UMUL: u8 = 49; pub const OFFSET: u8 = 50; pub const ELEM: u8 = 51; pub const READ: u8 = 52; pub const TYPE_NAME: u8 = 53; pub const DISCR: u8 = 54; pub const OFLOW: u8 = 55; pub const UB: u8 = 56; /* `Location::caller`; `panic::locate`, which the linker makes; `panic::stop`: the end */ pub const CALLER: u8 = 245; pub const LOCATE: u8 = 246; pub const STOP: u8 = 247; pub const PANICF: u8 = 253; /** `unwind_::attempt`, which the linker makes. The number of `NAME`, which no fn has. */ pub const TRY: u8 = 236; pub const BEGIN: u8 = 235; pub const ENDS: u8 = 234;
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
-    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237;
+    pub const CONSTS: u8 = 239; pub const NUMBER: u8 = 238; /* what the lanes of a vector are */ pub const LANES: u8 = 233; /* `write_box_via_move`: `import` is the fn with its body */ pub const TWIN: u8 = 237;
     // `NonNull` and `Unique` of the real core, structs of one word: the word passes on, is read behind a reference, moves by so many elements, is compared.
     pub const WORD: u8 = 60; pub const WORDAT: u8 = 61; pub const WORDADD: u8 = 62; pub const WORDEQ: u8 = 63;
     // Not known, but looked at: `ord_lint`, those of `core::intrinsics` that only programs with a feature may name.
@@ -286,6 +286,8 @@ pub struct NameSlot { pub key: u64, pub ty: Def, pub tvis: u32, pub val: Def, pu
 pub struct G {
     pub opt: crate::opt::Opt,
     pub target: &'static crate::target::Target,
+    /// What the target has, or the options say.
+    pub features: Vec<String>,
     /// Of the target: size of a pointer, scalar kind of `usize` and thin pointers.
     pub pw: u32,
     pub pk: u8,
@@ -380,7 +382,7 @@ pub struct G {
     pub hc: Phase<bool>,
     /// Traits and the aliases that stand for them.
     pub stands: Phase<Vec<(u32, u32)>>,
-    /// Per type: `nd` + 1, or 0 if not known yet. One atomic byte; workers that race write the same.
+    /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue` and `cells`. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// The same for `inner`.
     pub inners: VArr<u32>,
@@ -413,7 +415,7 @@ pub struct G {
     pub arena: VArr<u64>,
     pub clos: VArr<Clo>,
     /// Objects that stand for the code of a fn: (object, `Reloc::target`).
-    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32>)>, // object and target; the way back
+    pub fnobjs: Mutex<(Vec<(u32, u32)>, HashMap<u32, u32, Bh>)>, // object and target; the way back
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that static.
     pub cells: Mutex<Vec<(u32, u32)>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`, and whether there were some.
@@ -421,7 +423,7 @@ pub struct G {
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// The static that is the `#[global_allocator]`, or 0, known when code is generated; and the fns that call it, in the order of `La::RALLOC` and those behind it, made when needed.
-    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
+    pub galloc: std::sync::atomic::AtomicU32, /** `#[define_opaque(..)]` of std: where what is in the brackets begins. */ pub definers: Mutex<Vec<u32>>, /** Where the bodies of naked fns begin. */ pub nakeds: Mutex<Vec<u32>>, /** `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its name, or null. */ pub weaks: Mutex<Vec<u32>>, /** Types with a value of an opaque type in them that a fn defines: laid out after the bodies. */ pub later: Mutex<Vec<Ty>>, pub gallocs: [std::sync::OnceLock<u32>; 4],
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
     /// Are there static libraries, which may call fns of ours?
@@ -833,9 +835,10 @@ impl G {
     #[inline(never)]
     fn exploding(&self, n: usize) {
         if self.mac.limit.load(Relaxed) > 128 { return; }
-        let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
         let at = self.base.insts as usize;
-        for i in (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        let all = || (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0).map(|i| &self.insts[i]).filter(|x| x.f >= NBF);
+        let mut by: HashMap<u32, usize, Bh> = Default::default();
+        for x in all() { *by.entry(x.f).or_default() += 1; }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
             let t = t & BASE;
             if t < t::NPRIM || t & LOCAL != 0 { return 0; }
@@ -849,10 +852,10 @@ impl G {
             memo.insert(t, r);
             r
         }
-        let mut by: Vec<_> = by.into_iter().collect();
-        by.sort_unstable_by_key(|x| x.0);
-        for (f, l) in by {
-            if l.len() < n / 16 { continue; }
+        let mut by: Vec<_> = by.into_iter().filter(|x| x.1 >= n / 16).map(|x| x.0).collect();
+        by.sort_unstable();
+        for f in by {
+            let l: Vec<Ty> = all().filter(|x| x.f == f).map(|x| x.args).collect();
             let on: HashSet<Ty> = l.iter().flat_map(|a| self.tuple_of(*a).iter().map(|t| t & BASE)).filter(|t| *t >= t::NPRIM).collect();
             let mut memo = HashMap::new();
             if l.iter().any(|a| levels(self, *a, &on, &mut memo) >= 8) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
@@ -893,6 +896,9 @@ impl G {
             b"Rust" if !un => return (p + 1, false),
             // The arguments behind `self` are one tuple, passed like any other.
             b"rust-call" if !un => { self.needs(p, crate::mac::UNBOXED); return (p + 1, false); }
+            // Of fns with a `link_name` that begins with `llvm.`, see `attr::llvm`.
+            b"llvm-intrinsic" if !un => self.needs(p, crate::mac::LLVMI),
+            b"unadjusted" if !un => self.needs(p, crate::mac::UNADJ),
             _ => fail(p, "invalid or unsupported ABI"),
         }
         (p + 1, true)
@@ -933,6 +939,20 @@ impl G {
     pub fn rust_call(&self, mut q: u32) -> bool {
         while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; }
         q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0) == b"rust-call"[..] }
+    }
+    /// `#[rustc_legacy_const_generics(..)]` of the fn with signature `q`: which arguments of a call are its constants.
+    #[cold]
+    #[inline(never)]
+    pub fn legacy(&self, mut q: u32) -> Option<Vec<usize>> {
+        while !matches!(self.tok(q) & 63, k::RC | k::SEMI) && q > 0 {
+            if self.tok(q) & 63 == k::IDENT && self.name(self.tok(q) >> 6) == "rustc_legacy_const_generics" {
+                let mut l = vec![];
+                for q in q + 2..q + 1 + (self.tok(q + 1) >> 6) { if self.tok(q) != k::COMMA { l.push((self.tok(q) >> 6) as usize); } }
+                return Some(l);
+            }
+            q -= 1;
+        }
+        None
     }
     /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {
@@ -993,7 +1013,7 @@ impl G {
     #[inline]
     pub fn nd(&self, t: Ty) -> u8 {
         if mods(t) != 0 || t < t::NPRIM { return 0; }
-        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } { 0 => self.find_nd(t), x => x - 1 }
+        match unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).load(Relaxed) } & 3 { 0 => self.find_nd(t), x => x - 1 }
     }
     #[inline]
     pub fn needs_drop(&self, t: Ty) -> bool { self.nd(t) == 2 }
@@ -1014,7 +1034,15 @@ impl G {
         } };
         DEPTH.set(DEPTH.get() - 1);
         // A closure may hold an opaque type, which is known only later.
-        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).store(r + 1, Relaxed); } }
+        if r != 1 || self.hasp(t) { unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)).fetch_or(r + 1, Relaxed); } }
+        r
+    }
+    /// `f()`, which says something about type `t`, kept in the two bits of `nds` from `at` on; not while impls are read, nor what a closure or a parameter may change.
+    fn once(&self, t: Ty, at: u8, f: impl FnOnce() -> bool) -> bool {
+        let x = unsafe { AtomicU8::from_ptr(self.nds.raw().add(t as usize)) };
+        match x.load(Relaxed) >> at & 3 { 0 => {} n => return n == 2 }
+        let r = f();
+        if *self.ready >= 3 && !self.hasp(t) && !self.hasc(t) { x.fetch_or((1 + r as u8) << at, Relaxed); }
         r
     }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
@@ -1027,11 +1055,28 @@ impl G {
             intr::UPCAST => { let l = self.tuple_of(t); self.up_slot(l[0], l[1]) as i64 * self.pw as i64 }
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
+            intr::LANES => self.lanes(t),
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => (if *self.dr { self.needs_drop(t) } else { self.has_glue(t) }) as i64,
             intr::SAME => { let l = self.tuple_of(t); if self.layout(l[0]).size != self.layout(l[1]).size { fail(0, self.unlike(l[0], l[1])); } 0 }
             _ => if mods(t) == 0 && matches!(self.tys[t as usize], Tk::Array(..)) { self.big_size(t) as i64 } else { self.layout(t).size as i64 },
         }
+    }
+    /// The element of a vector, a type with `repr(simd)`, and how many it has.
+    #[cold]
+    pub fn vector(&self, t: Ty) -> Option<(Ty, u32)> {
+        let a = self.adt(t).filter(|a| a.repr & attr::SIMD != 0 && a.kind != 3 && a.nfields != 0)?;
+        let l = if let Tk::App(_, s, n) = self.tys[t as usize] { self.tylist.slice(s as usize, n as usize) } else { &[] };
+        let f = self.subst(self.fields[a.f0 as usize].ty, l);
+        if let Tk::Array(e, n) = self.tys[(f & BASE) as usize] { Some((e, self.count(n) as u32)) } else { None }
+    }
+    /// What `lanes_of` in lib/simd.rs says of `t`.
+    #[cold]
+    fn lanes(&self, t: Ty) -> i64 {
+        let (e, n) = self.vector(t).unwrap_or((t, 1));
+        let k = self.layout(e).kind;
+        let to = if mods(e) != 0 { self.layout(self.deref(e).1).size } else { 0 };
+        ((k & 7) | if k & FL != 0 { 8 } else { 0 }) as i64 | (n as i64) << 8 | (to as i64) << 32
     }
     /// The size of array `t`, which may be too big for `Layout`: then only its size may be asked for.
     #[cold]
@@ -1045,7 +1090,7 @@ impl G {
     pub fn unlike(&self, a: Ty, b: Ty) -> String { format!("cannot transmute between types of different sizes, or dependently-sized types: `{}` and `{}`", self.tyname(a), self.tyname(b)) }
     /// `needs_drop` in a program where no drop does anything, see `drop_impl`.
     #[cold]
-    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || !self.parts(t, |t| self.has_glue(t)).is_empty() } }
+    pub fn has_glue(&self, t: Ty) -> bool { mods(t) == 0 && t >= t::NPRIM && match self.tys[t as usize] { Tk::Array(e, n) => n != 0 && self.has_glue(e), Tk::App(a, ..) if a == self.lang[La::MANUALLY as usize] || a == self.lang[La::MAYBE_UNINIT as usize] => false, _ => self.adt(t).is_some_and(|a| a.drop != 0) || self.once(t, 2, || !self.parts(t, |t| self.has_glue(t)).is_empty()) } }
     /// How the inherent method `f` takes `self`: 0 by value, else the kind of reference.
     #[inline]
     pub fn by(&self, f: &Func) -> u32 { let t = self.tylist[f.params as usize]; if mods(t) == 0 || t == f.self_ty { 0 } else { self.deref(t).0 } }
@@ -1064,7 +1109,7 @@ impl G {
             Tk::Param(_) | Tk::Proj(..) => true,
             Tk::Array(e, n) => n != 0 && self.cells(e),
             Tk::App(a, ..) if a == self.lang[La::UNSAFE_CELL as usize] => true,
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => !self.parts(t, |t| self.cells(t)).is_empty(),
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) | Tk::Tuple(..) | Tk::Closure(..) => self.once(t, 4, || !self.parts(t, |t| self.cells(t)).is_empty()),
             _ => false,
         }
     }
@@ -1972,6 +2017,19 @@ impl G {
         }
     }
     fn lay_ok(&self, size: u64, lg: u8) -> Layout { if size >= TOO_LARGE { if !GENERIC.get() { fail(0, if size >= 1 << 61 { "values of this type are too big for the target architecture" } else { "unsupported: a type of 2 GiB or more" }); } return Layout { size: TOO_LARGE as u32, lg, kind: 0 }; } Layout { size: size as u32, lg, kind: 0 } }
+    /// May `ty`, with one field of that size, be a vector?
+    #[cold]
+    fn lay_vector(&self, ad: &Adt, ty: Ty, size: u64) {
+        let name = || self.tyname(ty);
+        if ad.nfields == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
+        let Some((e, n)) = self.vector(ty) else { fail(ad.tok, format!("SIMD vector's only field must be an array: `{}`", name())) };
+        if n == 0 { fail(ad.tok, "SIMD vector cannot be empty"); }
+        // `#[rustc_simd_monomorphize_lane_limit = "8"]` in front of it.
+        let most = self.syms.find("rustc_simd_monomorphize_lane_limit").and_then(|s| (1..64u32.min(ad.tok)).map(|i| ad.tok - i).take_while(|q| self.tok(*q) != k::SEMI).find(|q| self.tok(*q) == tok(k::IDENT, s)).and_then(|q| str_bytes(self.lit(self.tok(q + 2) >> 6), 0).iter().try_fold(0, |v, c| c.is_ascii_digit().then(|| v * 10 + (c - b'0') as u32)))).unwrap_or(1 << 15);
+        if n > most { fail(ad.tok, format!("the SIMD type `{}` has more elements than the limit {most}", name())); }
+        if self.layout(e).kind == 0 || e == t::BOOL || e == t::CHAR || self.adt(e).is_some() || is_wide(e) { fail(ad.tok, "SIMD vector element type should be a primitive scalar (integer/float/pointer) type"); }
+        if size > 128 && !crate::inside() && self.own(ad.tok) { fail(ad.tok, format!("unsupported: `{}`, a vector of more than 128 bytes", name())); }
+    }
     /// A struct or enum with these fields, those of all variants one after the other.
     fn lay_adt(&self, a: u32, p: &[Part], of: &mut Vec<u32>, ty: Ty) -> (Layout, Lx) {
         let ad = &self.adts[a as usize];
@@ -1979,6 +2037,7 @@ impl G {
         if ad.kind != 3 {
             // The order is the same for all arguments, so that one with a size can be seen as one without.
             let mut l = layout::fields(p, ad.repr, if ad.tail == t::UNIT { Shape::Sized } else { Shape::Tail }, of);
+            if ad.repr & attr::SIMD != 0 && !GENERIC.get() { let n = p.first().map_or(0, |p| p.size); self.lay_vector(ad, ty, n); l.size = if ad.repr & attr::PACKED != 0 { n } else { n.next_power_of_two() }; l.lg = l.size.trailing_zeros().min(7) as u8; }
             // Without a size: where the elements of its last field begin.
             if self.no_size(ty) { l.size = of[of.len() - 1] as u64 + p[p.len() - 1].size; }
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
@@ -2262,7 +2321,7 @@ impl G {
             let (fields, n, name) = if dk(x) == d::VARIANT { let v = &self.variants[di(x)]; (v.fields, v.nfields, v.name) } else { (a.fields, a.nfields, a.name) };
             let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
             let ret = if a.np == 0 { a.ty } else { self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>()) };
-            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 })
+            self.fns.push(Func { name, module: a.module, self_ty: ret, sig: a.tok, body: a.tok, params: self.tylist.extend(&ps), nparams: n, ret, import: 2, igt: x, gt: 0, tr: 0, b0: a.b0, nb: a.nb as u16, nig: 0, np: a.np as u16, has_self: false, sized: false, cabi: false, vari: false, asyn: false, unsaf: false, feat: false, inner: false, konst: true, track: false, anon: false, opaques: 0, gives: false, intr: 0, vis: 0 })
         })
     }
     /// The code of fn `f`, which has no parameters: `Reloc::target`. Those of other crates and derived ones are compiled when something refers to them, like instances.

@@ -43,7 +43,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
 fn special(g: &G, t: Ty) {
     if mods(t) != 0 { return; }
     let Some(a) = g.adt(t) else { return };
-    if g.inside(t, attr::ALIGNED | attr::PACKED) { fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t))); }
+    if g.inside(t, attr::ALIGNED | attr::PACKED | attr::SIMD) { fail(a.tok, format!("unsupported: type `{}` with this `repr` in a call from or to C", g.tyname(t))); }
 }
 pub fn classify(g: &G, params: &[Ty], ret: Ty) -> CSig { classify_v(g, params, ret, NONE) }
 /// With `fixed` parameters before `...`. For wasm only those may be given.
@@ -114,8 +114,12 @@ pub fn check(g: &G) {
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
         // One that is only declared may never be called; a call fails in `classify`.
-        if !f.cabi || f.body == 0 { continue; }
+        if !f.cabi { continue; }
         let l = g.tylist.slice(f.params as usize, f.nparams as usize);
+        if f.body == 0 {
+            if l.iter().chain([&f.ret]).any(|t| g.vector(*t).is_some()) && g.syms.find("simd_ffi").is_none() { fail(f.sig, "use of a SIMD type in FFI is highly experimental and may result in invalid code"); }
+            continue;
+        }
         for t in l.iter().chain([&f.ret]) { if !g.hasp(*t) && g.is_fat(g.c_inner(*t)) { fail(f.sig, format!("unsupported: `{}` in the signature of an extern fn", g.tyname(*t))); } }
     }
 }

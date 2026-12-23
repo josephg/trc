@@ -14,12 +14,10 @@ const CRATES: &[(&str, &str, &str, &str)] = &[
     ("alloc", "2024", "alloc", ""),
     ("cfg_if", "2018", "vendor/cfg-if-", ""),
     ("libc", "2021", "vendor/libc-0.2", "feature=\"extra_traits\""),
-    // `miri`: its groups without core::arch, which we do not have yet.
-    ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\" miri"),
+    ("hashbrown", "2024", "vendor/hashbrown-", "feature=\"nightly\" feature=\"rustc-internal-api\" feature=\"core\" feature=\"alloc\""),
     ("rustc_demangle", "2018", "vendor/rustc-demangle-", ""),
     ("unwind", "2024", "unwind", ""),
-    // That has no core::arch, and says that the CPU has nothing special.
-    ("std_detect", "2024", "std_detect", "miri"),
+    ("std_detect", "2024", "std_detect", ""),
     ("panic_abort", "2024", "panic_abort", ""),
     // Which of the two a program gets is told by its `-C panic`.
     ("panic_unwind", "2024", "panic_unwind", ""),
@@ -76,7 +74,7 @@ pub fn sum(src: &Path) -> Option<u64> {
     let lib = src.join("library");
     let mut l = vec![];
     let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| Some(root(&lib, c.2)?.parent()?.to_path_buf())).collect::<Option<_>>()?;
-    dirs.push(lib.join("backtrace/src"));
+    dirs.extend(["backtrace/src", "stdarch/crates/core_arch/src", "portable-simd/crates/core_simd/src", "portable-simd/crates/std_float/src"].map(|d| lib.join(d)));
     while let Some(d) = dirs.pop() { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { dirs.push(p); } else if p.extension().is_some_and(|x| x == "rs") { l.push(p); } } }
     l.sort();
     let mut b = vec![];

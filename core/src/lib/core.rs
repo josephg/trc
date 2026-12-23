@@ -306,6 +306,8 @@ pub mod hash {
 /// What rustc compiles to instructions, under its names. The bodies are for backends that do not know them.
 pub mod intrinsics {
     pub use super::{mem::transmute, process::abort as abort_immediate, ptr::{copy, copy_nonoverlapping, write_bytes}};
+    /// The code of `asm!`, and the block with what goes in and what comes out.
+    #[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);
     /// Integers. Up to 64 bits the calls in here are instructions.
     pub trait Bits: Copy { fn ctpop(self) -> u32; fn ctlz(self) -> u32; fn cttz(self) -> u32; fn bswap(self) -> Self; fn bitreverse(self) -> Self; fn rol(self, n: u32) -> Self; fn ror(self, n: u32) -> Self;
         fn add_with_overflow(self, y: Self) -> (Self, bool); fn sub_with_overflow(self, y: Self) -> (Self, bool); fn mul_with_overflow(self, y: Self) -> (Self, bool);
@@ -638,9 +640,12 @@ pub mod mem {
         pub const fn write_copy_of_slice(&mut self, src: &[T]) -> &mut [T] where T: Copy { unsafe { self.copy_from_slice(&*(src as *const [T] as *const [MaybeUninit<T>])); self.assume_init_mut() } }
     }
 }
+#[macro_export] macro_rules! __asm { ($($t:tt)*) => { builtin # asm($($t)*) } }
+#[macro_export] macro_rules! __naked_asm { ($($t:tt)*) => { builtin # naked_asm($($t)*) } }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
+pub mod arch { pub use super::{__asm as asm, __naked_asm as naked_asm}; }
 pub mod ptr {
     use super::{cmp::Ordering, intrinsics, ops::FnPtr};
     impl<F: FnPtr> super::fmt::Debug for F { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { super::fmt::pointer_fmt_inner(self.addr(), f) } }
