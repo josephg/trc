@@ -1088,7 +1088,6 @@ impl Inl {
     }
     /// Forward once more: parts of locals in memory become locals, and what is known takes the place of what is read.
     fn values(&mut self) {
-        let g = self.g;
         let s = &mut *self.s;
         std::mem::swap(&mut s.ins, &mut s.old); std::mem::swap(&mut s.to, &mut s.left); std::mem::swap(&mut s.at, &mut s.at0);
         s.at.clear(); (s.ac, s.moved) = (0, false);
