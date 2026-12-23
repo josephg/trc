@@ -30,9 +30,8 @@ pub const HDR: usize = 0x400;
 const TELL: usize = 256;
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
 /// `fnpos[f]` holds (batch, offset) for compiled functions.
-pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
-    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
-    let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
+pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+    let fnobjs = std::mem::take(&mut o.fnobjs);
     let mut ext = externs(g, &o, false);
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
@@ -40,7 +39,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
-    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let ob = |i: usize| g.ob(i);
     let mut libs = W(vec![]);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
     // Without other libraries there is room for all in front of the code where that is made.

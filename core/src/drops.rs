@@ -170,7 +170,7 @@ impl Fx<'_> {
         }
         // A pointer of two words is two numbers.
         if rk(p) == LOC && !self.d.boxes.contains(&p) { let l = &self.b.locals[ri(p)]; ptr = l.ty != NONE && mods(l.ty) != 0 || l.ty == t::USIZE && l.flags & OWNED == 0; }
-        let fixed = rk(p) == OBJ && unsafe { !(*self.g.objs[ri(p)]).cst };
+        let fixed = rk(p) == OBJ && !self.g.ob(ri(p)).cst;
         if !(ptr | elem | fixed) || self.builtin(COPY, ty) != 0 || self.sh(ty) == t::NEVER { return; }
         let t = self.tn(ty);
         if elem { self.err(format!("cannot move out of type `[{t}]`, a non-copy array or slice")); }

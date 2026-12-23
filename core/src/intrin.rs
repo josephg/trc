@@ -39,7 +39,7 @@ impl Fx<'_> {
         }
         if fun.intr == intr::OTHER { return None; }
         // What the program is made with, also in the library. Assertions for debugging are always on.
-        if matches!(fun.intr, intr::OFLOW | intr::UB) { let v = self.imm((fun.intr == intr::UB || !self.g.opt.has(crate::opt::WRAP)) as i64); return Some(E::new(ret, S(v))); }
+        if matches!(fun.intr, intr::OFLOW | intr::UB) { self.b.lib |= crate::pre::DEPENDS; let v = self.imm((fun.intr == intr::UB || !self.g.opt.has(crate::opt::WRAP)) as i64); return Some(E::new(ret, S(v))); }
         if (intr::WADD..=intr::READ).contains(&fun.intr) { return self.simple(fun, ret, base, gv); }
         // A program can declare one wrongly.
         let (tys, args) = match fun.intr {

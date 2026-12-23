@@ -250,7 +250,7 @@ pub struct Fx<'g> {
     fatv: Vec<(u32, bool)>, // type variables that an earlier reading of this body found to stand for `str` or a slice, or (true) for a parameter in `openp`
     /// This is the second reading of a generic body, for instances with arguments that have no size. Pointers to the parameters in `openp` are
     /// then thin or fat by instance, as values of the type of a parameter are of a class that only the instance knows: such pointers are kept in memory too.
-    pub wide: bool,
+    pub wide: bool, /** A `const fn`, for constants. */ pub cread: bool,
     pub thunk: bool, // not the body of the fn of a trait, but one that calls it, for an object
     pub cur: u32, // the fn that is read, or `u32::MAX`
     openp: u64,
@@ -348,7 +348,7 @@ const PREC: [u8; 64] = { let mut p = [0u8; 64];
 impl<'g> Fx<'g> {
     pub fn new(g: &'g G) -> Self {
         Fx { g, cut: (0, NOREF), low: crate::par::low(0), tail: 0, p: 0, st: 0, macs: !g.side.is_null(), sited: if *g.mac.decls { crate::load::X0 } else { NONE }, home: NONE, up: Default::default(), x: Box::new(X::new(g)), hy: Default::default(), module: 0, self_ty: NONE, b: Body::default(), ret: 0, lt: Default::default(), ltps: Default::default(), kept: vec![], ltl: vec![], vars: vec![], scope: vec![0; *g.nsym + 1], undo: vec![], pls: vec![], loopstack: vec![], cx: vec![], args: vec![],
-            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
+            cur: u32::MAX, asked: Default::default(), fatv: vec![], rems: (vec![], false), wide: false, cread: false, thunk: false, relaxes: false, openp: 0, mrlx: None, pk: false, jl: vec![(0, 0)], astuple: false, unal: vec![], argof: 0, argat: 0, kpath: (0, 0), reps: vec![], cargs: false,
             impls: 0, hid: vec![], hidt: vec![], hiding: false, bare: false, opqs: false, chain: (0, 0), apb: vec![],
             iconsts: vec![], early: vec![], roots: vec![], cpin: vec![], cmut: false, marks: vec![], cold: NONE, pn: vec![], pfi: 0,
             chk: vec![], eqp: NONE, uns: false, rawp: NONE, uasg: 0, ltat: 0, lits: vec![], neg: NONE, own: NONE, owna: 0,
@@ -1342,6 +1342,8 @@ impl<'g> Fx<'g> {
     pub fn no_code(&mut self) { if !self.b.locals.is_empty() || !self.b.insts.is_empty() { self.b.clear(); self.marks.clear(); if self.dr { self.reset_drops(); } } }
     pub fn enter_const(&mut self, c: &Konst) {
         self.reset(); self.inbody = true;
+        // As for fns of an image: the same code whatever the program has.
+        if crate::pre::Reading::of() != NONE { self.drops_on(); }
         (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
         if c.np | c.tr == 0 { return; }
         let tr = c.tr != 0 && c.tr & IMPLF == 0;
@@ -2364,13 +2366,13 @@ impl<'g> Fx<'g> {
         let fat = matches!(e.v(), F(..));
         if fat && mods(self.sh(e.ty())) != 0 { return e; }
         loop { if rk(p) == LOC { let Some(x) = self.kept.iter().find(|x| x.0 == ri(p) as u32) else { break }; p = x.1; continue; } if rk(p) != TMP { break; } let i = &self.b.insts[ri(p)]; match i.op { op::ELEM | op::PADD | op::FIELD => p = i.a, op::ACADDR | op::PICK => return if fat { self.fat_copy(e, p) } else { self.new_copy(e) }, op::CALL | op::CALLG if self.on() => { p = self.mutably(ri(p)); if p == NOREF { return e; } } _ => return e } }
-        if rk(p) == OBJ && unsafe { (*self.g.objs[ri(p)]).cst } { if fat { self.fat_copy(e, p) } else { self.new_copy(e) } } else { e }
+        if rk(p) == OBJ && self.g.ob(ri(p)).cst { if fat { self.fat_copy(e, p) } else { self.new_copy(e) } } else { e }
     }
     /// The slice `e` of what is in the constant at `root`: the same of a copy of all of it.
     #[cold]
     fn fat_copy(&mut self, e: E, root: Ref) -> E {
         let F(p, n) = e.v() else { return e };
-        let ty = if rk(root) == OBJ { let o = unsafe { &*self.g.objs[ri(root)] }; let (el, z) = if !o.relocs.is_empty() { (t::USIZE, self.g.pw as usize) } else if o.align > 8 { (t::U128, 16) } else if o.bytes.len() % 8 == 0 { (t::U64, 8) } else { (t::U8, 1) }; self.intern(Tk::Array(el, (o.bytes.len() / z) as u32)) }
+        let ty = if rk(root) == OBJ { let o = self.g.ob(ri(root)); let (el, z) = if !o.relocs.is_empty() { (t::USIZE, self.g.pw as usize) } else if o.align > 8 { (t::U128, 16) } else if o.bytes.len() % 8 == 0 { (t::U64, 8) } else { (t::U8, 1) }; self.intern(Tk::Array(el, (o.bytes.len() / z) as u32)) }
             else { let i = self.b.insts[ri(root)]; let a = if i.op == op::PICK { i.a } else { root }; self.roots.iter().rev().find(|x| x.0 == a).unwrap().1 };
         let S(q) = ({ let c = self.new_copy(E::new(ty, L(root, 0))); self.addr_of(c) }) else { unreachable!() };
         let d = self.e2(op::WSUB, t::USIZE, p, root);
@@ -5736,7 +5738,10 @@ impl<'g> Fx<'g> {
         self.sigb.extend(l);
     }
     /// Compiles a body to IR in `self.b`.
-    pub fn func(&mut self, f: usize) { self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) }) }
+    pub fn func(&mut self, f: usize) {
+        let _reading = if f < self.g.base.fns as usize { Some(crate::pre::Reading::body(f as u32, if self.thunk { 4 } else { self.wide as u32 | (self.cread as u32) << 1 })) } else { None };
+        self.retry(|s| if s.g.fns[f].opaques == 0 { s.func_(f) } else { s.uncover(f) })
+    }
     pub(super) fn func_(&mut self, f: usize) {
         self.strict = false;
         self.safe = false;
@@ -5810,7 +5815,7 @@ impl<'g> Fx<'g> {
         (self.inner, self.kctx) = (fun.inner, fun.konst);
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, fun.self_ty, fret);
         if fun.opaques != 0 { self.ret = self.hide(f); }
-        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if g.in_core(fun.module) { self.b.wrap = self.unmarked(fun.sig); }
+        self.b.ret = fret; self.b.cabi = fun.cabi; self.b.track = fun.track; if g.in_core(fun.module) { use crate::pre::*; self.b.lib = g.libopt as u8 * OPT | if self.unmarked(fun.sig) { NOCHK } else { DEPENDS }; }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk { return self.pass_on(f, ptys, pls); }
         if fun.derived() { let l: Vec<Ty> = ptys.to_vec(); if fun.import == 2 { self.ctor_body(fun.igt, fret, &l, &pls); } else if fun.import == 3 { self.start(); } else if fun.import == 4 { self.galloc_body(fun.igt, &l, &pls); } else { self.derived(f, &l, &pls); } self.pls = pls; return self.finish(); }

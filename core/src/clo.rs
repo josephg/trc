@@ -633,7 +633,7 @@ impl Fx<'_> {
         let old_coro = if coro { None } else { Some(replace(&mut self.coro, NO_CORO)) };
         let env = self.newlocal(t::USIZE, 0);
         let outer_d = if self.bdr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
-        self.b.ret = ret; self.b.wrap = outer.wrap && self.unmarked_closure(tk);
+        self.b.ret = ret; self.b.lib = if outer.lib & crate::pre::NOCHK != 0 && !self.unmarked_closure(tk) { outer.lib & !crate::pre::NOCHK | crate::pre::DEPENDS } else { outer.lib };
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
         let mut vals = Vec::with_capacity(tys.len());
         for &ty in tys {
@@ -651,7 +651,7 @@ impl Fx<'_> {
         if let J(..) = e.v() { e = self.rv(e); }
         if !self.dead { self.ret_(e); } else { self.coerce(e, ret); }
         self.pop_scope(mark);
-        let id = g.clos.extend(&[Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 }]);
+        let id = g.new_clo(Clo { tok: tk, st: 0, inner: (0, 0), at: 0, caps: 0, real: 0, ncaps: 0, kind: if coro { CORO } else { 0 }, params: 0, ret: 0, kept: std::ptr::null(), own: NOWN, nth: 0 });
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| t::PARAM0 + i).collect();
         let ty = g.intern(Tk::Closure(id, self.intern_tuple(&l)));
         let lent = if coro { self.lent() } else { vec![] };
@@ -1133,7 +1133,9 @@ impl Fx<'_> {
         let mut l = std::mem::take(&mut self.pclos);
         let known = |s: &Self, t: Ty, tk: u32| { let t = s.norm(t, true); if t & LOCAL != 0 { fail(tk, "type annotations needed"); } t };
         for (n, c) in l.iter().enumerate() {
-            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } else { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, n as u32); }
+            // One of an image is as it was: others may be looking at it.
+            if c.id < g.base.clos { if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } continue; }
+            if self.wide { g.wclos.lock().unwrap().insert((self.cur, n as u32), c.id); } else { let x = g.clos.at(c.id as usize); (x.own, x.nth) = (self.cur, if self.cur == NOWN { crate::pre::Reading::of() } else { n as u32 }); }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
             let caps0 = g.tylist.extend(&caps);

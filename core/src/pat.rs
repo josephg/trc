@@ -592,7 +592,7 @@ impl Fx<'_> {
         if crate::par::here() < self.low { fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply"); }
         let g = self.g;
         if ty <= t::NEVER { return; }
-        let obj = |o: u32| unsafe { &*g.objs[o as usize] };
+        let obj = |o: u32| g.ob(o as usize);
         let num = |c: Cv, k: u8| match c { Cv::Num(v) => v as i64, Cv::At(o, off) => { let mut x = [0; 8]; let n = 1 << (k & 3); x[..n].copy_from_slice(&obj(o).bytes[off as usize..off as usize + n]); wrap(i64::from_le_bytes(x), k) } };
         if mods(ty) != 0 {
             let (kd, to) = g.deref(ty);
@@ -648,7 +648,7 @@ impl Fx<'_> {
                 if a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0) { fail(tk, format!("constant of non-structural type `{}` in a pattern: `PartialEq` must be derived", g.tyname(ty))); }
                 let (mut f0, mut n, mut pl, nd) = (a.fields, a.nfields, (NOREF, 0), self.pn.len());
                 if a.kind == 3 {
-                    let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if unsafe { &*g.objs[q as usize] }.relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();
+                    let x = if self.is_cenum(ty) { let v = num(c, l.kind); (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v) } else { g.variant_of(ty, |o, k| { let Cv::At(q, off) = c else { return Some(0) }; if g.ob(q as usize).relocs.iter().any(|r| r.0 == off + o) { None } else { Some(num(Cv::At(q, off + o), k)) } }) }.unwrap();
                     self.pnote(pn::VAR, ty, x as i128, 0);
                     pl = self.is_a(e, ty, x, fl);
                     (f0, n) = (g.variants[x as usize].fields, g.variants[x as usize].nfields);
@@ -661,7 +661,7 @@ impl Fx<'_> {
     }
     fn wide_cv(&self, c: Cv) -> Cv {
         let Cv::At(o, off) = c else { return c };
-        let o = unsafe { &*self.g.objs[o as usize] };
+        let o = self.g.ob(o as usize);
         let mut x = [0; 16]; x.copy_from_slice(&o.bytes[off as usize..off as usize + 16]);
         Cv::Num(i128::from_le_bytes(x))
     }
@@ -669,7 +669,7 @@ impl Fx<'_> {
     fn cpat_ref(&mut self, e: E, ty: Ty, c: Cv, r: (u32, u32), fl: u32, tk: u32) {
         let g = self.g;
         let (Cv::At(o, off), to) = (c, g.deref(ty).1) else { unreachable!() };
-        let obj = |o: u32| unsafe { &*g.objs[o as usize] };
+        let obj = |o: u32| g.ob(o as usize);
         if !g.is_fat(ty) { let e = self.deref(e); return self.cpat(e.typed(to), to, Cv::At(r.0, r.1), fl, tk); }
         let n = { let mut x = [0; 8]; let k = g.pw as usize; x[..k].copy_from_slice(&obj(o).bytes[off as usize + k..off as usize + 2 * k]); u64::from_le_bytes(x) as u32 };
         if to == t::STR { return self.bytes_pat(e, &obj(r.0).bytes[r.1 as usize..(r.1 + n) as usize], true, fl); }

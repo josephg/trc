@@ -17,6 +17,8 @@ impl Code {
     /// Room for the header in front lets the linker build the image around the code (see `macho::link`).
     /// `sure`: bytes of code to expect at least.
     pub fn new(cap: usize, sure: usize) -> Self { Code { p: unsafe { crate::util::reserve_sure(crate::macho::HDR + cap, sure).add(crate::macho::HDR) }, n: 0, cap, hi: 0 } }
+    /// That of an image: nobody adds to it.
+    pub fn old(b: &'static [u8]) -> Self { Code { p: b.as_ptr() as *mut u8, n: b.len(), cap: 0, hi: 0 } }
     pub fn bytes(&self) -> usize { self.cap }
     /// Erases what abandoned attempts left after the end.
     pub fn clear_tail(&self) { if self.hi > self.n { unsafe { std::ptr::write_bytes(self.p.add(self.n), 0, self.hi - self.n) } } }
@@ -30,6 +32,10 @@ pub fn wraps(o: u8) -> u8 { match o { op::ADD => op::WADD, op::SUB => op::WSUB, 
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
+    /// Stands for what is compiled in an image.
+    fn old(g: &G, r: &crate::pre::Raw) -> Self;
+    /// What `Raw` has for wasm.
+    fn raw_sigs(&self) -> (&[u8], &[u8]) { (&[], &[]) }
     fn code(&self) -> &Code;
     fn relocs(&self) -> &Vec<Reloc>;
     fn sites(&self) -> &Sites;
@@ -48,7 +54,7 @@ pub trait Gen: Send + Sync + Sized {
     /// The signature of the fn at `at`, where the code needs it.
     fn sig_at(&self, _at: u32) -> u64 { 0 }
     /// Writes the program.
-    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize);
 }
 #[derive(Clone, Copy)]
 pub struct Reloc { pub at: u32, pub target: u32 } // target: kind in the top 2 bits
@@ -81,7 +87,7 @@ pub trait Emit: Sized {
     const HAS_ZR: bool; const ZR: u32; const SP: u32;
     /// Operand scratch registers, never allocated; the address of an aggregate result; results; registers that glue may keep.
     const A: u32; const B: u32; const SRET: u32; const R0: u32; const R1: u32; const KEEP: [u32; 3];
-    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize);
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize);
     fn arg(i: usize) -> u32;
     fn temps(&self) -> u64;
     fn movi(&mut self, r: u32, v: i64);
@@ -194,7 +200,8 @@ impl<I: Send + Sync> Gen for Cg<I> where Cg<I>: Emit {
     fn new(cap: usize, sure: usize) -> Self {
         Cg { aligns: 0, code: Code::new(cap, sure), relocs: vec![], home: vec![], kinds: vec![], loc: vec![], free: 0, owner: [0; 64], labpos: vec![], fix: vec![], cold: vec![], cur: 0, opnds: (Opnd::No, Opnd::No), sites: Default::default(), nat: 0, keys: vec![], rets: vec![], frame: 0, spill_base: 0, spill_cap: 0, nspill: 0, slots_free: vec![], lazy: 0, saved: 0, overflow: false, leaf: false, start: 0, tracks: false, uses: vec![], live_lazy: vec![], stats: Stats::default(), fl: vec![], icache: vec![(0, 0, 0); 1024], busy: 0, depth: 0, out: 0, csig: None, vregs: None, isa: std::marker::PhantomData }
     }
-    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[Batch], fnpos: &VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { <Self as Emit>::link(g, cgs, batches, fnpos, o, threads) }
+    fn old(g: &G, r: &crate::pre::Raw) -> Self { let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites) = (Code::old(r.code), crate::pre::lent(crate::pre::list(r.relocs)), Sites::lent(g, r)); x }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &Sites { &self.sites }
@@ -562,7 +569,7 @@ impl<I> Cg<I> where Cg<I>: Emit {
                 op::COPY => { let x = [b.extra[ins.a as usize], b.extra[ins.a as usize + 1], b.extra[ins.a as usize + 2], b.extra[ins.a as usize + 3]]; let l = g.layout(res(g, b.ltres, ins.ty)); let (s, so) = self.base(b, x[2], Self::B); let (d, d0) = self.base(b, x[0], Self::A); self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size); }
                 op::FILL => { // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
                     let v = b.extra[ins.a as usize + 2];
-                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = unsafe { &*g.objs[o as usize] }; o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
+                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && { let k = b.insts[ri(v)]; let o = crate::ceval::obj(g, crate::ceval::inst(g, k.a, res(g, b.ltres, k.b))); let o = g.ob(o as usize); o.unset.first().is_some_and(|r| *r == (0, o.bytes.len() as u32)) } { self.drop1(b, b.extra[ins.a as usize]); self.drop1(b, v); }
                     else { self.fill(g, b, i); }
                 }
                 op::NOP | op::INITP | op::MOVEP | op::VARP => {}

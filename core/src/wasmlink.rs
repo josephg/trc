@@ -20,11 +20,10 @@ fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v
 fn cons(o: &mut Vec<u8>, v: usize) { o.push(0x41); let mut v = v as i64; while !(-64..64).contains(&v) { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8 & 127); }
 fn section(o: &mut Vec<u8>, id: u8, n: usize, body: &[u8]) { let mut c = vec![]; leb(&mut c, n); o.push(id); leb(o, c.len() + body.len()); o.extend(&c); o.extend(body); }
 fn str(o: &mut Vec<u8>, s: &str) { leb(o, s.len()); o.extend(s.as_bytes()); }
-pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
+pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mut o: Order, threads: usize) -> (*mut u8, usize) {
     let (start, lit) = (g.base.objs as usize, *g.nstr1 as usize);
-    let fnobjs = g.fnobjs.lock().unwrap(); let fnobjs = &fnobjs.0;
+    let fnobjs = std::mem::take(&mut o.fnobjs);
     if let Some(f) = natives(g, &|_| None).1.first() { fail(0, format!("unsupported: linking the static library `{f}` for wasm")); }
-    let o = order(g, cgs, batches, fnpos, insts, &fnobjs);
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
     if let Some(x) = cells(g, cgs, &o, &mut vec![]).first() { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; let k = &g.consts[c as usize]; fail(k.tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", g.link_name_of(k))); }
@@ -92,7 +91,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
         }
     }
     // Data.
-    let ob = |i: usize| unsafe { &*g.objs[i] };
+    let ob = |i: usize| g.ob(i);
     let mut at = STACK;
     let mut zeros = vec![];
     for i in (start..lit).chain(lits.iter().copied()) {

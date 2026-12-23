@@ -69,7 +69,7 @@ impl Sites {
             (line, at) = (l as i64, s.at);
             match kind {
                 pn::INDEX..=pn::NE => { if kind >= pn::EQ { self.rec.push(res(g, b.ltres, ins.ty) as u8); } opnd(&mut self.rec, s.x); opnd(&mut self.rec, s.y); }
-                pn::TEXT => { let t = unsafe { &(*g.objs[ins.a as usize]).bytes }; var(&mut self.rec, t.len() as u64); self.rec.extend(t); }
+                pn::TEXT => { let t = &g.ob(ins.a as usize).bytes; var(&mut self.rec, t.len() as u64); self.rec.extend(t); }
                 pn::COND => { let mut t = String::new(); g.write_text(ins.a, ins.b, &mut t); var(&mut self.rec, t.len() as u64); self.rec.extend(t.as_bytes()); }
                 _ => {}
             }
@@ -83,6 +83,9 @@ impl Sites {
     pub fn none(&mut self, at: u32) { if self.parts.last().is_some_and(|p| p.flags & TRACK != 0) { self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE }); } }
     /// `up` of the fn that starts at `at`.
     pub fn up_of(&self, at: u32) -> u32 { let Some(p) = self.parts.iter().find(|p| p.at == at) else { return 0 }; if p.flags & TRACK == 0 { return 0; } if p.flags & LEAF != 0 { return NONE; } let (mut v, mut s) = (0, 0); for b in &self.rec[p.rec as usize..] { v |= (*b as u32 & 127) << s; s += 7; if *b < 128 { break; } } v }
+    /// For an image, and from one.
+    pub fn raw(&self) -> (&[u8], &[u8], Vec<u32>) { (crate::pre::bytes(&self.parts), &self.rec, self.files.iter().map(|f| f.1).collect()) }
+    pub fn lent(g: &G, r: &crate::pre::Raw) -> Sites { use crate::pre::{lent, list}; Sites { raw: vec![], rec: lent(r.rec), parts: lent(list(r.parts)), files: r.files.iter().map(|q| (g.cut(*q).unwrap().file, *q)).collect() } }
     /// The code of routine `n` starts at `at`.
     pub fn routine(&mut self, n: u32, at: u32, up: u32) {
         self.parts.push(Part { at, rec: self.rec.len() as u32, file: 0, flags: BARE | TRACK | ROUTINE | if up == NONE { LEAF } else { 0 } | if matches!(n, crate::routines::PANIC | crate::routines::REMI) { OVER } else { 0 } });
@@ -93,10 +96,10 @@ impl Sites {
 /// A `panic::Location`: that of the token at `q`; and the object with the name of its file, which it begins with a pointer to.
 pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
     let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
-        let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| text(g, g.shown_path(&c.file.path, q).into_bytes()));
+        let o = *g.paths.lock().unwrap().entry(c.file.s as u64).or_insert_with(|| if let Some(o) = g.made([crate::pre::PATH, 0, c.file.s as u32, 0]) { o } else { text(g, g.shown_path(&c.file.path, q).into_bytes()) });
         let (l, n) = g.place(q); (o, l as u32, n as u32)
     });
-    let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
+    let n = g.ob(file as usize).bytes.len() as u64;
     let mut b = vec![0; g.pw as usize];
     b.extend(&n.to_le_bytes()[..g.pw as usize]);
     b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
@@ -105,7 +108,7 @@ pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
 /// What `Location::caller` returns for that at `q`.
 #[cold]
 pub fn caller(g: &G, q: u32) -> u32 { let (bytes, file) = location(g, q); g.obj(Obj { unset: vec![], bytes, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }) }
-fn text(g: &G, bytes: Vec<u8>) -> u32 { g.obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
+fn text(g: &G, bytes: Vec<u8>) -> u32 { g.new_obj(Obj { unset: vec![], bytes, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) }
 /// What wasm has in place of the table, where no program sees its return address: an object with the place of instruction `i`, and unless that is a call what it says when
 /// it panics: the text, its length, and the type of the operands in it, 0 if there are none. A routine that is called for the instruction has two such messages: also
 /// that for overflow. `zero`: it is the check for that. Nothing for the runtime.
@@ -118,6 +121,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     let ty = if kind >= pn::EQ && kind <= pn::NE { res(g, b.ltres, ins.ty) } else if (pn::INDEX..=pn::ORDER).contains(&kind) { t::USIZE } else { 0 };
     let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
     if let Some(o) = g.recs.lock().unwrap().get(&(q, kind << 8 | ty, own)) { return Some(*o); }
+    if let Some(o) = g.made([crate::pre::REC, q, kind << 8 | ty, own]) { return Some(o); }
     let (mut l, file) = location(g, q);
     let mut rel = vec![(0, file, 0)];
     if !call {
@@ -128,14 +132,14 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
             let o = match *k {
                 pn::TEXT => ins.a,
                 pn::COND => { let mut t = TEXTS[pn::COND as usize].to_string(); g.write_text(ins.a, ins.b, &mut t); text(g, t.into_bytes()) }
-                k => *g.paths.lock().unwrap().entry(2 << 40 | k as usize).or_insert_with(|| text(g, TEXTS[k as usize].as_bytes().to_vec())),
+                k => *g.paths.lock().unwrap().entry(2 << 40 | k as u64).or_insert_with(|| if let Some(o) = g.made([crate::pre::PATH, 2 << 8, k, 0]) { o } else { text(g, TEXTS[k as usize].as_bytes().to_vec()) }),
             };
             rel.push((l.len() as u32, o, 0));
-            l.extend(0u32.to_le_bytes()); l.extend((unsafe { (*g.objs[o as usize]).bytes.len() } as u32).to_le_bytes()); l.extend(ty.to_le_bytes());
+            l.extend(0u32.to_le_bytes()); l.extend((g.ob(o as usize).bytes.len() as u32).to_le_bytes()); l.extend(ty.to_le_bytes());
         }
     }
     let mut m = g.recs.lock().unwrap();
-    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false })))
+    Some(*m.entry((q, kind << 8 | ty, own)).or_insert_with(|| g.new_obj(Obj { unset: vec![], bytes: l, relocs: rel, align: g.pw, cst: false, own: NONE, var: false })))
 }
 /// What the operator does when it fails.
 fn op_kind(o: u8) -> u32 { match o { op::ADD => pn::ADD, op::SUB => pn::SUB, op::MUL => pn::MUL, op::NEG => pn::NEG, op::SHL => pn::SHL, op::SHR => pn::SHR, o => pn::DIV + (o == op::REM) as u32 } }

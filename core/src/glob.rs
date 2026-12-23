@@ -294,6 +294,10 @@ pub struct G {
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
     pub lxi: VArr<u32>, pub lxs: VArr<Lx>,
     pub insts: VArr<Instance>,
+    /// The code of each instance, by its number.
+    pub pbatch: VArr<crate::link::Batch>,
+    /// See pre.rs.
+    pub old: Phase<crate::pre::Old>,
     pub instmap: Ids<16>,
     pub cands: VArr<Cand>,
     pub traits: VArr<Trait>,
@@ -428,7 +432,7 @@ pub struct G {
     /// From here on a reference to a fn is one to its code: it is of this crate, and not declared in an `extern` block for another one of the program.
     pub direct: Phase<u32>,
     /// `Opts::loud`, and the objects with the paths of files for it.
-    pub loud: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<usize, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
+    pub loud: bool, /** Is the library made with the optimisations of `-O`? */ pub libopt: bool, /** The instance of `routines::REPORT`, if any code may need it. */ pub report: AtomicU32, pub paths: Mutex<HashMap<u64, u32>>, /** See `places::record`. */ pub recs: Mutex<HashMap<(u32, u32, u32), u32>>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// Do crates before this one declare fns in `extern` blocks?
@@ -752,15 +756,18 @@ impl G {
     }
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: u32, args: Ty, depth: u32) -> u32 {
-        self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || {
+        let i = self.instmap.get(mix((f as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| { let x = &self.insts[i as usize]; (x.f, x.args) == (f, args) }, || self.push_inst(f, args, depth));
+        if i < self.base.insts && self.unfit(i) { self.again(i, depth) } else { i }
+    }
+    pub fn push_inst(&self, f: u32, args: Ty, depth: u32) -> u32 {
             if depth > 128.max(self.mac.limit.load(Relaxed)) { self.halt.store(true, Relaxed); fail(self.ftok(f), "reached the recursion limit while instantiating a generic function"); }
             let x = self.insts.alloc(1);
             // `depth` is left alone until the end: another worker may be waiting for it.
             let i = unsafe { (&raw mut (*x).f).write(f); (&raw mut (*x).args).write(args); x.offset_from(self.insts.raw()) };
             self.inst_depth(i as usize).store(depth + 1, Release);
-            if i >= 1 << 14 && (i as usize).is_power_of_two() { self.exploding(i as usize); }
+            let n = i as usize - self.base.insts as usize;
+            if n >= 1 << 14 && n.is_power_of_two() { self.exploding(n); }
             i as u32
-        })
     }
     /// Endless recursion that branches fills the memory long before it is deep. It is there if one fn makes up much of the instances and its
     /// arguments are in each other, level after level.
@@ -769,7 +776,8 @@ impl G {
     fn exploding(&self, n: usize) {
         if self.mac.limit.load(Relaxed) > 128 { return; }
         let mut by: HashMap<u32, Vec<Ty>> = HashMap::new();
-        for i in (0..n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
+        let at = self.base.insts as usize;
+        for i in (at..at + n).filter(|i| self.inst_depth(*i).load(Acquire) != 0) { let x = &self.insts[i]; if x.f >= NBF { by.entry(x.f).or_default().push(x.args); } }
         fn levels(g: &G, t: Ty, on: &HashSet<Ty>, memo: &mut HashMap<Ty, u32>) -> u32 {
             let t = t & BASE;
             if t < t::NPRIM || t & LOCAL != 0 { return 0; }
@@ -869,12 +877,14 @@ impl G {
     }
     /// The object that stands for the code `target`.
     pub fn fn_obj(&self, target: u32) -> u32 {
+        let target = self.as_named(target);
+        if self.base.objs > 1 { if let Some(o) = self.made([crate::pre::CODE, target, 0, 0]) { return o; } }
         let mut l = self.fnobjs.lock().unwrap();
         let (l, m) = &mut *l;
         // Those from an image are not in the map yet.
         if m.len() != l.len() { m.extend(l.iter().map(|x| (x.1, x.0))); }
         if let Some(x) = m.get(&target) { return *x; }
-        let o = self.obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
+        let o = self.new_obj(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: self.pw, cst: false, own: NONE, var: false });
         l.push((o, target)); m.insert(target, o);
         o
     }
@@ -2019,15 +2029,14 @@ impl G {
     }
     /// With a global allocator: what stands for `f` if that is one of the fns that `Global` calls.
     #[cold]
-    fn to_galloc(&self, f: u32) -> u32 {
+    pub fn to_galloc(&self, f: u32) -> u32 {
         let Some(i) = (0..4).find(|i| self.lang[La::RALLOC as usize + i] == f) else { return f };
         *self.gallocs[i].get_or_init(|| self.fns.push(Func { import: 4, igt: self.lang[La::GALLOC as usize + i], ..self.fns[f as usize] }))
     }
-    pub fn obj(&self, o: Obj) -> u32 { let _g = self.objlock.lock().unwrap(); self.objs.push(Box::into_raw(Box::new(o))) }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
         let mut m = self.strs.lock().unwrap();
-        let o = *m.entry((sym, true)).or_insert_with(|| { let mut b = str_bytes(self.lit(sym), 0); if is_cstr(self.lit(sym)) { b.push(0); } self.obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
-        (o, unsafe { (*self.objs[o as usize]).bytes.len() as u32 })
+        let o = *m.entry((sym, true)).or_insert_with(|| { if let Some(o) = self.made([crate::pre::STR, sym, 1, 0]) { return o; } let mut b = str_bytes(self.lit(sym), 0); if is_cstr(self.lit(sym)) { b.push(0); } self.new_obj(Obj { unset: vec![], bytes: b, relocs: vec![], align: 1, cst: false, own: NONE, var: false }) });
+        (o, self.ob(o as usize).bytes.len() as u32)
     }
 }
 pub fn prim(sym: u32) -> Def {

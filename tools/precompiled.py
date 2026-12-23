@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""precompiled.py [--target T] [-j N] [--run] COMPILER FILE.. [-- FLAG..]: compiles every program twice, with the code of the library that is in its image and without
+(--no-precompiled), and compares the bytes; and that with it one thread makes the same as eight. A program that is wrong must be so both ways, with the same message.
+A test may be a directory with a main.rs, and may say `// flags: ..`. Design: docs/design/precompiled.md."""
+import os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+a = sys.argv[1:]; extra = []
+if '--' in a: i = a.index('--'); a, extra = a[:i], a[i + 1:]
+def opt(n, d):
+    if n not in a: return d
+    i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
+target, jobs = opt('--target', None), int(opt('-j', 4))
+cc, files = a[0], a[1:]
+if target: extra += ['--target', target]
+tmp = tempfile.TemporaryDirectory()
+def one(f):
+    src = os.path.join(f, 'main.rs') if os.path.isdir(f) else f
+    m = re.search(r'^// flags: (.*)', open(src, errors='replace').read(), re.M)
+    flags = (m[1].split() if m else []) + extra
+    out, res = os.path.join(tmp.name, re.sub(r'\W', '_', f)), []
+    for more in (['-j8'], ['--no-precompiled', '-j8'], ['-j1']):
+        try: r = subprocess.run([cc, src, '-o', out] + flags + more, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired: res.append(('endless', b'')); continue
+        if r.returncode: res.append((r.returncode, r.stderr))
+        else: res.append((0, open(out, 'rb').read())); os.unlink(out)
+    if res[0] == res[1] == res[2]: return 'same' if res[0][0] == 0 else 'same error', f, ''
+    if res[1] != res[0]:
+        what = [r[1].decode(errors='replace')[:300] if r[0] else f'{len(r[1])} bytes' for r in res[:2]]
+        return 'DIFFERENT', f, f'with: {what[0]}; without: {what[1]}'
+    return 'DIFFERENT', f, '-j1 and -j8'
+n = {}
+with ThreadPoolExecutor(jobs) as p:
+    for k, f, why in p.map(one, files):
+        n[k] = n.get(k, 0) + 1
+        if k == 'DIFFERENT': print(f'{k} {f}: {why}', flush=True)
+print(', '.join(f'{v} {k}' for k, v in sorted(n.items())))
+sys.exit('DIFFERENT' in n)
