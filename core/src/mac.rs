@@ -1844,10 +1844,12 @@ impl G {
             l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
         })
     }
-    /// Is `offset` right for all tokens?
+    /// Is `offset` right for all tokens? For those of the library in the image only with `DERUST_PLACES`: they are the same for every program, and there are thousands of times as many.
     #[cfg(debug_assertions)]
     pub fn check_places(&self) {
+        let all = std::env::var_os("DERUST_PLACES").is_some();
         for c in self.files.all() {
+            if c.base < self.base.tok && !all { continue; }
             let mut l = vec![];
             self.positions(c, c.s, c.e, &mut l);
             for i in (0..c.n).step_by(7).chain(0..c.n) { assert_eq!(self.place(c.base + i), self.line(c.file, l[i as usize] as usize), "line of token {i} of {}", c.file.path); }
