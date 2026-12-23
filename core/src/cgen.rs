@@ -74,18 +74,20 @@ impl Fx<'_> {
     fn adt_const(&self, ty: Ty) -> bool {
         let g = self.g;
         let lib = g.in_core(self.module) || !g.own(self.p);
-        ty & LOCAL == 0 && (lib || g.feat(crate::mac::ADTC)) && (mods(ty) == 0 && g.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP)))
+        ty & LOCAL == 0 && (lib || g.feat(crate::mac::ADTC)) && (mods(ty) == 0 && g.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP), &mut vec![]))
     }
     /// The same where a parameter of this type is given.
-    fn as_tree(&self, ty: Ty) -> bool { mods(ty) == 0 && self.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, true) }
-    fn in_tree(&self, ty: Ty, refs: bool) -> bool {
+    fn as_tree(&self, ty: Ty) -> bool { mods(ty) == 0 && self.is_cenum(ty) || self.conc(ty) && self.in_tree(ty, true, &mut vec![]) }
+    /// `seen`: the structs and enums around, one may refer to itself.
+    fn in_tree(&self, ty: Ty, refs: bool, seen: &mut Vec<Ty>) -> bool {
         let g = self.g;
-        if mods(ty) != 0 { let (k, to) = g.deref(ty); return k == REF && refs && (to == t::STR || self.in_tree(match g.tys[(to & BASE) as usize] { Tk::Slice(e) if mods(to) == 0 => e, _ => to }, refs)); }
+        if mods(ty) != 0 { let (k, to) = g.deref(ty); return k == REF && refs && (to == t::STR || self.in_tree(match g.tys[(to & BASE) as usize] { Tk::Slice(e) if mods(to) == 0 => e, _ => to }, refs, seen)); }
         if ty == t::UNIT || (t::BOOL..t::STR).contains(&ty) { return true; }
         match g.tys[ty as usize] {
-            Tk::Array(e, _) => self.in_tree(e, refs),
-            Tk::Tuple(..) => g.all_fields(ty).iter().all(|f| self.in_tree(f.2, refs)),
-            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => !g.is_union(ty) && g.adts[a as usize].drop == 0 && g.adts[a as usize].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0 && g.all_fields(ty).iter().all(|f| self.in_tree(f.2, refs)),
+            Tk::Array(e, _) => self.in_tree(e, refs, seen),
+            Tk::Tuple(..) => g.all_fields(ty).iter().all(|f| self.in_tree(f.2, refs, seen)),
+            _ if seen.contains(&ty) => true,
+            Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => !g.is_union(ty) && g.adts[a as usize].drop == 0 && g.adts[a as usize].der & 1 << DERIVES.iter().position(|d| d.1 == La::EQ).unwrap() != 0 && { seen.push(ty); g.all_fields(ty) }.iter().all(|f| self.in_tree(f.2, refs, seen)),
             _ => false,
         }
     }

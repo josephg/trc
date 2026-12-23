@@ -1741,7 +1741,7 @@ fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
     loop {
         let t = g.tok(q);
         if t & 63 == k::IDENT && t != tok(k::IDENT, s::AUTO) && t != UNI { return g.scribe(q); }
-        if t == kw(s::USE) { let w = g.scribe(q)?; while g.tok(q) != k::SEMI { q += 1; if g.scribe(q) != Some(w) { return None; } } return Some(w); }
+        if t == kw(s::USE) { let w = g.scribe(q)?; while g.tok(q) != k::SEMI { q += 1; if g.scribe(q) != Some(w) || g.tok(q) == kw(s::UNDERSCORE) { return None; } } return Some(w); }
         if t == kw(s::UNDERSCORE) || t != UNI && t != tok(k::IDENT, s::AUTO) && t & 63 != k::STR && (t & 63 != k::KW || matches!(t >> 6, s::IMPL | s::MACRO | s::CRATE)) { return None; }
         q += 1;
     }

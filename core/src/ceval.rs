@@ -360,12 +360,13 @@ fn anon_obj(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool, num: boo
 #[cold]
 pub fn anon_tree(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> Ty {
     let o = anon_obj(g, p, module, self_ty, ty, one, false).2;
-    tree(g, ty, g.ob(o as usize), 0)
+    tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
 /// The value of an `i128` or `u128` that is a constant argument.
 pub fn wide_of(g: &G, v: Ty) -> u128 { let Tk::Val(_, a, b) = g.tys[v as usize] else { unreachable!() }; g.num(a) as u64 as u128 | (g.num(b) as u64 as u128) << 64 }
 /// The value of type `ty` at `off` as a constant argument.
-fn tree(g: &G, ty: Ty, ob: &Obj, off: u32) -> Ty {
+fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
+    if deep > 200 { fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply"); }
     let word = |off: u32, n: usize| { let mut x = [0; 8]; x[..n].copy_from_slice(&ob.bytes[off as usize..off as usize + n]); i64::from_le_bytes(x) };
     let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l), 0));
     if mods(ty) != 0 {
@@ -373,17 +374,17 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32) -> Ty {
         let el = if to == t::STR { t::U8 } else if let (0, Tk::Slice(e)) = (mods(to), g.tys[(to & BASE) as usize]) { e } else { NONE };
         let none = Obj { bytes: vec![], unset: vec![], relocs: vec![], align: 1, cst: true, own: NONE, var: false };
         let (o, at) = match ob.reloc(off as usize) { Some(&(_, x, at)) => (g.ob(x as usize), at), None => (&none, 0) };
-        if el == NONE { return list(vec![tree(g, to, o, at)]); }
+        if el == NONE { return list(vec![tree(g, to, o, at, tk, deep + 1)]); }
         let z = g.layout(el).size;
-        return list((0..word(off + g.pw, g.pw as usize) as u32).map(|i| tree(g, el, o, at + i * z)).collect());
+        return list((0..word(off + g.pw, g.pw as usize) as u32).map(|i| tree(g, el, o, at + i * z, tk, deep + 1)).collect());
     }
     if wide::is_wide(ty) { return g.val128(ty, word(off, 8) as u64 as u128 | (word(off + 8, 8) as u64 as u128) << 64); }
     let kd = g.layout(ty).kind;
     if (t::BOOL..t::STR).contains(&ty) || g.is_cenum(ty) && kd != 0 { return g.val(ty, wrap(word(off, 1 << (kd & 3)), kd)); }
-    if let Tk::Array(e, n) = g.tys[ty as usize] { let z = g.layout(e).size; return list((0..n).map(|i| tree(g, e, ob, off + i * z)).collect()); }
+    if let Tk::Array(e, n) = g.tys[ty as usize] { let z = g.layout(e).size; return list((0..n).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect()); }
     let a = g.adt(ty).filter(|a| a.kind == 3);
     let is = a.map_or(NONE, |a| if a.nvariants == 1 { a.variants } else { variant(g, ty, ob, off).unwrap() });
-    list(a.map(|_| g.val(t::U32, is as i64)).into_iter().chain(g.all_fields(ty).into_iter().filter(|f| f.0 == is).map(|(_, f, t)| tree(g, t, ob, off + g.field_off(ty, f) as u32))).collect())
+    list(a.map(|_| g.val(t::U32, is as i64)).into_iter().chain(g.all_fields(ty).into_iter().filter(|f| f.0 == is).map(|(_, f, t)| tree(g, t, ob, off + g.field_off(ty, f) as u32, tk, deep + 1))).collect())
 }
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]
