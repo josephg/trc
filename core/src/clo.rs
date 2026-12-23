@@ -1186,7 +1186,9 @@ impl Fx<'_> {
             let f = field(self);
             self.store(t::USIZE, f, 0, r);
             let t = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
-            return (m << 24, self.ptr_to(t, m));
+            // Those of an `async` closure's future into the closure, for `lent_body`: `&!`, which nobody else has.
+            let own = matches!(self.g.tys[clo as usize], Tk::Closure(c, _) if self.g.clos[c as usize].asy) && path.iter().all(|n| !matches!(nodes[*n as usize].step, Step::Deref(..)));
+            return (m << 24 | if own { t::NEVER } else { 0 }, self.ptr_to(t, m));
         }
         let ty = self.sh(if it.at.ty == NONE { e.ty() } else { it.at.ty });
         let v = if chain.is_empty() { shift(v, it.at.off) } else { v };
