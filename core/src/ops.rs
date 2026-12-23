@@ -83,17 +83,26 @@ impl<'g> Fx<'g> {
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
     #[cold]
     #[inline(never)]
-    pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
+    /// `l` was read from `place`: again, if calls or stores have come since `t0`.
+    pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
+        if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
+        let l = self.rv(place);
+        if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
+    }
+    pub(super) fn over_cmp(&mut self, tk: u32, l: E, late: bool) -> E {
         self.gated("this comparison");
         let o = (tk - k::EQEQ) as u8 + op::EQ;
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
-        let l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
+        let place = l;
+        let mut l = if tag || mods(lt) != 0 { self.rv(l) } else { match self.addr_of(l) { S(p) => E::new(lt, L(p, 0)), v => E::new(lt, v) } };
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
         let r = self.binary(4, if own { lt } else { NONE }, ND);
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        // Only of raw pointers does `==` alone take the values; all others are borrowed.
+        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         if tag && self.unify(lt, r.ty()) { let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)

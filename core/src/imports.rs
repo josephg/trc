@@ -165,8 +165,10 @@ impl Imports {
     }
     /// Rejects those that name neither anything nor a macro.
     pub fn check(&self, g: &G) {
+        let cp = g.syms.find("ConstParamTy_");
         if let Some(n) = g.syms.find("intrinsics") { for i in 0..g.imports.len() {
             let im = &g.imports[i];
+            if Some(im.sym) == cp { g.needs(im.tok, crate::mac::CPTT); }
             if im.up == 0 || im.sym != n && g.steps[im.up as usize - 1].sym != n || g.in_core(im.module) { continue; }
             let x = path(g, im.module, im.up, false);
             let y = if dk(x) == d::MOD && im.sym == n { member(g, x, n, 0, false, im.module).0 } else { 0 };

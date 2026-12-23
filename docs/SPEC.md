@@ -529,7 +529,7 @@ pointer access and so on).
 
 **Panic action**: control goes to a cold `noreturn` runtime routine that calls libc `exit(101)`. This flushes stdio, so
 all output before the panic is observable, which a bare `brk`/`udf` trap would lose. No unwinding; no destructors. A
-message on stderr is optional. Each check site should pass a reason and a source position (say, a 32-bit packed value),
+message on stderr is optional. Temporaries of a failing `assert_eq!` or `assert_ne!` are not dropped either (with unwinding, rustc drops them after the message); those of `assert!` are gone by then, as in rustc. Each check site should pass a reason and a source position (say, a 32-bit packed value),
 because rustc also materialises a location per site, and it keeps code size honest. Sites with identical arguments may
 be merged.
 
