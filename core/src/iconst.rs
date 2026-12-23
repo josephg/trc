@@ -319,6 +319,7 @@ impl Fx<'_> {
         match t & 63 {
             k::INT..=k::BYTE => { self.pt = match t & 63 { k::FLOAT => t::F64, k::CHAR => t::CHAR, _ => t::I32 }; Some(q + 1) }
             k::LC => self.prom_block(q),
+            k::KW if t >> 6 == s::SUPER && g.tok(q + 1) != k::PATH => None, // `super let`
             k::KW if t >> 6 == s::UNSAFE && g.tok(q + 1) & 63 == k::LC => self.prom_block(q + 1),
             // Whatever is in it. What type it has is not known yet, but what the borrow depends on is seen later.
             k::KW if t >> 6 == s::CONST && g.tok(q + 1) & 63 == k::LC => {

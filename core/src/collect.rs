@@ -472,7 +472,7 @@ impl<'g> Collect<'g> {
             s::TRAIT => {
                 let name = self.ident(); let lt = self.lt(); let (gt, n) = self.skip_generics();
                 let id = self.o.traits.len() as u32;
-                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3) as u8 };
+                let mut a = Trait { lang: (flags >> 16) as u8, name, module: self.m, gt, lt, tok: self.p, np: n + 1, f0: self.o.fns.len() as u32, nf: 0, c0: self.o.consts.len() as u32, nc: 0, t0: self.o.atys.len() as u32, nt: 0, b0: 0, ns: 0, na: 0, nb: 0, state: 0, sized: false, auto: auto || flags >> 16 == La::FNPTR as u32 + 1, uns, konst: ctr, spec: (flags / attr::MARK & 3 | (flags & attr::OVERLAP) >> 29) as u8 };
                 if auto && ctr { fail(at, "auto traits cannot be const"); }
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
@@ -492,7 +492,7 @@ impl<'g> Collect<'g> {
                 if ctr { for f in &mut self.o.fns[a.f0 as usize..] { f.tr |= KONST; } }
                 a.nf = self.o.fns.len() as u32 - a.f0; a.nc = self.o.consts.len() as u32 - a.c0; a.nt = self.o.atys.len() as u32 - a.t0;
                 if auto && a.nf + a.nc + a.nt != 0 { fail(at, "auto traits cannot have associated items"); }
-                if a.spec == 1 && a.nf + a.nc + a.nt != 0 { fail(at, "marker traits cannot have associated items"); }
+                if (a.spec & 3 == 1 || a.spec & 4 != 0) && a.nf + a.nc + a.nt != 0 { fail(at, "marker traits cannot have associated items"); }
                 self.o.traits.push(a);
                 self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
             }
@@ -791,6 +791,8 @@ impl<'g> Collect<'g> {
             q += 1;
         }
         q = start;
+        // What is in the arguments of a call may be cut out, by `cfg_select!` say: in the end nothing waits for that.
+        let mut args = 0;
         while q < end {
             if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
@@ -800,11 +802,12 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) && !(q < args && g.mac.last.load(Relaxed)) { return true; }
             }
             // It may define macros by the names that it is given.
             else if opens(g.tok(open)) && g.tok(q - 1) != k::PATH && local.contains(&sym) { for q in open..open + (g.tok(open) >> 6) { if g.tok(q) & 63 == k::IDENT { local.push(g.tok(q) >> 6); } } }
             // There may be more of them in the arguments.
+            if opens(g.tok(open)) { args = args.max(open + (g.tok(open) >> 6)); }
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
         }
         false
@@ -889,10 +892,22 @@ impl<'g> Collect<'g> {
             }
             if l.next().unwrap().2 == 2 { self.made(at); continue; }
             self.p = at;
+            let mut m = NONE;
+            if exp && *g.mac.decls && open.is_empty() { if let Some(w) = scribe_of(g, at) { m = self.m; self.m = self.veiled(w); } }
             self.item();
             // The items in a module that has begun.
             if g.tok(self.p) & 63 != k::EOF { let mut a = at; while g.tok(a) == k::HASH { a += (g.tok(a + 1) >> 6) + 2; } while self.p < g.skip_item(a) { let e = g.skip_item(a); self.items(e); } }
+            if m != NONE { self.m = m; }
         }
+    }
+    /// The module for items of a block that a `macro` has named itself, which wrote the context `w`: only what it wrote there sees them.
+    #[cold]
+    fn veiled(&mut self, w: u32) -> u32 {
+        let key = BLOCK | w & !CTX;
+        if let Some(n) = self.o.names.iter().rev().find(|n| n.m == AT && n.sym == key) { return di(n.ty) as u32; }
+        let id = self.g.modules.extend(&[Module { block: true, parent: self.m, ..Default::default() }]);
+        self.o.names.push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: 0, vis: AT, tok: w & !CTX });
+        id
     }
     /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
     fn note_uses(&mut self, b: u32, l: &[(u32, u32, u8)]) {
@@ -1425,6 +1440,21 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
         if opens(g.tok(p)) { for q in p + 1..p + (g.tok(p) >> 6) { if g.tok(q) == tok(k::MACID, s::MACRO_RULES) { let o = call_group(g, q); if g.tok(q + 2) & 63 == k::IDENT && opens(g.tok(o)) { local.push((g.tok(q + 2) >> 6, o, o + (g.tok(o) >> 6))); } } else if decl_macro && g.tok(q) == kw(s::MACRO) && g.tok(q + 1) & 63 == k::IDENT { local.push((g.tok(q + 1) >> 6, q + 2, g.skip_item(q))); } } p += g.tok(p) >> 6; }
         p += 1;
     } } }
+    // Calls between items, and impls that are holes, wait anyway.
+    let mut holes: Vec<(u32, u32)> = vec![];
+    for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
+        let mut q = h.p;
+        while g.tok(q) == k::HASH { q += (g.tok(q + 1) >> 6) + 2; }
+        holes.push((h.p, if at_mac(g, q) { while g.tok(q) & 63 != k::MACID { q += 1; } let o = call_group(g, q); o + (g.tok(o) >> 6) } else { g.skip_item(q) }));
+    }
+    holes.sort_unstable();
+    // The arguments of one have `mod a;`: the macros in that file are not known yet. Any that is called and not known may be one of them.
+    if holes.iter().any(|h| (h.0..h.1).any(|q| g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT && g.tok(q + 2) == k::SEMI)) {
+        let mut known = vec![false; names.len()];
+        for n in (0..g.base.macs as usize).map(|i| g.mac.defs[i].name).chain(local.iter().map(|l| l.0)).chain(chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m.name) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| m.0.name))))) { known[n as usize] = true; }
+        known[s::MACRO_RULES as usize] = true;
+        for q in chunks.iter().filter_map(|c| Some(c.from.0..c.args?.0)).flatten() { let t = g.tok(q); if t & 63 == k::MACID && !known[(t >> 6) as usize] { names[(t >> 6) as usize] = true; any = true; } }
+    }
     loop {
         let mut more = false;
         for m in chunks.iter().flat_map(|c| c.marks.iter().filter_map(|m| if let Mark::Macro(m, _) = m { Some(m) } else { None }).chain(c.pieces.iter().flat_map(|p| p.macros.iter().map(|m| &m.0)))) { if !names[m.name as usize] && m.makes_items(&names) { names[m.name as usize] = true; more = true; } }
@@ -1440,14 +1470,6 @@ fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     let calls = chunks.iter().any(|c| !c.calls.is_empty());
     if !any && !calls { return; }
     *g.mac.items.get_mut() = names;
-    // Calls between items, and impls that are holes, wait anyway.
-    let mut holes: Vec<(u32, u32)> = vec![];
-    for h in chunks.iter().flat_map(|c| &c.pieces).filter_map(|p| p.hole.as_ref()) {
-        let mut q = h.p;
-        while g.tok(q) == k::HASH { q += (g.tok(q + 1) >> 6) + 2; }
-        holes.push((h.p, if at_mac(g, q) { while g.tok(q) & 63 != k::MACID { q += 1; } let o = call_group(g, q); o + (g.tok(o) >> 6) } else { g.skip_item(q) }));
-    }
-    holes.sort_unstable();
     for i in 0..chunks.len() {
         let Some(a) = &chunks[i].args else { continue };
         let p = chunks[i].from.0;
@@ -1706,6 +1728,19 @@ impl Base {
         Name { m, ty, val, vis: mods.get(g, x.vis, m), ..*x }
     }
 }
+/// What `G::scribe` says of the name of the item at `q`, if it defines one that is no macro. A `use` counts if all of it is of one context.
+#[cold]
+fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
+    while g.tok(q) == k::HASH { q += (g.tok(q + 1) >> 6) + 2; }
+    if g.tok(q) == kw(s::PUB) { q += 1; if g.tok(q) & 63 == k::LP { q += (g.tok(q) >> 6) + 1; } }
+    loop {
+        let t = g.tok(q);
+        if t & 63 == k::IDENT && t != tok(k::IDENT, s::AUTO) && t != UNI { return g.scribe(q); }
+        if t == kw(s::USE) { let w = g.scribe(q)?; while g.tok(q) != k::SEMI { q += 1; if g.scribe(q) != Some(w) { return None; } } return Some(w); }
+        if t == kw(s::UNDERSCORE) || t != UNI && t != tok(k::IDENT, s::AUTO) && t & 63 != k::STR && (t & 63 != k::KW || matches!(t >> 6, s::IMPL | s::MACRO | s::CRATE)) { return None; }
+        q += 1;
+    }
+}
 /// Reports the first of the names in `bad` that is defined twice. Which of its definitions came first is not known: that depended on the threads.
 #[cold]
 fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(u32, u32)]) -> ! {
@@ -1730,6 +1765,6 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             if let Some(x) = l.get(1 - old as usize) { let q = g.srcpos(x.2); worst = worst.min((g.order(q), format!("`{}` is defined multiple times", g.name(sym)), q)); }
         }
     }
-    if worst.1.is_empty() { for &(o, sym) in bad { eprintln!("TWICE {o:x} {} {sym:x} {:?} {:?}", g.name(sym), all.iter().filter(|x| x.0.0 == o).count(), all.iter().filter(|x| x.0.1 == sym).map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>()); } }
+    if worst.1.is_empty() { let (o, sym) = bad[0]; let q = all.iter().find(|x| (x.0.0, x.0.1) == (o, sym)).map_or(0, |x| g.srcpos(x.2)); fail(q, format!("`{}` is defined multiple times", g.name(sym))) }
     fail(worst.2, worst.1)
 }
