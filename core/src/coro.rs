@@ -59,7 +59,7 @@ impl Fx<'_> {
         let cx = self.context(tk);
         let poll = self.g.adts[self.lang(La::POLL) as usize].ty;
         let ret = self.apply(tk, poll, &[out]);
-        let old = std::mem::replace(&mut self.coro, Coro { out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![] });
+        let old = std::mem::replace(&mut self.coro, Coro { tk, out, cx: NOREF, env: 0, end: 0, held: vec![], ends: vec![] });
         self.is_coro = true;
         let e = self.closure_with(tk, mv, &[me, cx], ret, dst, |s, vals| {
             // The first parameter, `Pin<&mut Self>`, says where the captures are.
@@ -370,6 +370,7 @@ impl Fx<'_> {
             }
         }
         // ---- the new body
+        const NEW: u32 = 1 << 31;
         let env = mk(LOC, 0);
         let old = std::mem::take(&mut b.insts);
         let mut out: Vec<Inst> = Vec::with_capacity(len + len / 4 + 16 * yields.len() + 16);
@@ -398,7 +399,11 @@ impl Fx<'_> {
             out.push(ins(op::BRT, 0, 0, 0, c, l));
         }
         b.locals[sl as usize].end = out.len() as u32;
-        out.push(ins(op::TRAP, 0, 0, 0, 0, 0));
+        if self.g.loud {
+            let text = self.g.obj(Obj { unset: vec![], bytes: b"`async fn` resumed after completion".to_vec(), relocs: vec![], align: 1, cst: false, own: NONE, var: false });
+            b.at.insert(b.at.partition_point(|a| a.i < head), At { i: out.len() as u32 | NEW, tok: self.g.srcpos(self.coro.tk), kind: crate::places::pn::TEXT });
+            out.push(ins(op::TRAP, 0, 0, 0, text, 0));
+        } else { out.push(ins(op::TRAP, 0, 0, 0, 0, 0)); }
         for (k, &y) in yields.iter().enumerate() {
             out.push(ins(op::LABEL, 0, 0, 0, stubs[k], 0));
             let to = label(&b, old[y].a);
@@ -498,6 +503,7 @@ impl Fx<'_> {
             if l.end != 0 && l.end != u32::MAX { l.end = to(l.end); }
         }
         for l in b.loops.iter_mut().skip(1) { (l.start, l.end) = (to(l.start), to(l.end)); }
+        b.at.retain_mut(|a| { let i = a.i as usize; if a.i & NEW != 0 { a.i &= !NEW; return true; } a.i = map[i]; !gone[i] });
         for c in &mut b.bigcross { c.0 = map[c.0 as usize]; }
         for h in &mut b.hops { *h = (to(h.0), to(h.1)); }
         for x in &mut b.shared { if rk(x.1) == TMP { x.1 = map[ri(x.1)]; } }

@@ -26,6 +26,8 @@ fn id(b: &[u8]) -> Option<String> {
 /// Room for the Mach-O header in front of the code.
 pub const HDR: usize = 0x400;
 
+/// Size of the code that calls `rt_report`: for a panic, and for `panic::locate`.
+const TELL: usize = 256;
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length).
 /// `fnpos[f]` holds (batch, offset) for compiled functions.
 pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)>, insts: *const Batch, threads: usize) -> (*mut u8, usize) {
@@ -35,6 +37,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut imp_names);
+    let mut pan = Panics::new(g, cgs, &o, &mut imp_names);
     let (natives, archives) = natives(g, &id);
     let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| unsafe { &*g.objs[i] };
@@ -43,9 +46,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     // Without other libraries there is room for all in front of the code where that is made.
     let hdr = a(HDR + libs.0.len(), HDR);
     let ni = imp_names.len();
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { ni * 12 + 8 } else { ni * 12 + 8 + c.align + c.text }, dhead: a(ni * 8, c.align) + c.data, page: PAGE });
+    // The stubs, then the panic routine; the pointers, then its state.
+    let (code_n, ptrs) = (ni * 12 + pan.as_ref().map_or(8, |p| p.size(TELL)), ni * 8 + pan.is_some() as usize * 8);
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { code_n } else { code_n + c.align + c.text }, dhead: a(ptrs, c.align) + c.data, page: PAGE });
     if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
-    (c.tb, c.db) = (a(stubs + ni * 12 + 8, c.align), text + a(ni * 8, c.align));
+    (c.tb, c.db) = (a(stubs + code_n, c.align), text + a(ptrs, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
     let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
@@ -126,7 +131,28 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let adr = |pc: usize, t: u64, r: u32| { let d = (t as i64 >> 12) - (pc as i64 >> 12); 0x90000000 | r | (d as u32 & 3) << 29 | ((d >> 2) as u32 & 0x7ffff) << 5 };
     for i in 0..imp_names.len() { let pc = stubs + i * 12; let t = (got + i * 8) as u64; for (j, w) in [adr(pc, t, 16), 0xf9400210 | ((t as u32 & 4095) / 8) << 10, 0xd61f0200].iter().enumerate() { put(pc + j * 4, &w.to_le_bytes()); } }
     let d = (stubs + exit * 12) as i64 - (panic + 4) as i64;
+    if let Some(p) = &mut pan {
+        let table = panic + TELL;
+        p.t.place(bases, table);
+        put(table, &p.t.b);
+        let (write, state) = ((got + p.write * 8) as u64, (got + ni * 8) as u64);
+        for (at, asks) in [(panic, 0), (panic + TELL / 2, 1)] {
+            // Room for the registers and 31, which is 0; then `rt_report(registers, x30, sp, table, write, state)`.
+            let mut w: Vec<u32> = vec![0xd10443ff];
+            for i in (0..30).step_by(2) { w.push(0xa90003e0 | i << 15 | (i + 1) << 10 | i); }
+            w.extend([0xa90f7ffe, 0x910003e0, 0xaa1e03e1, 0x910443e2]);
+            let d = (table - at - w.len() * 4) as u32; w.push(0x10000003 | (d & 3) << 29 | (d >> 2) << 5);
+            let pc = at + w.len() * 4; w.extend([adr(pc, write, 4), 0xf9400084 | ((write as u32 & 4095) / 8) << 10, adr(pc + 8, state, 5), 0x910000a5 | ((state as u32 & 4095) + asks) << 10]);
+            let bl = |w: &mut Vec<u32>, to: usize| { let d = to as i64 - (at + w.len() * 4) as i64; w.push(0x94000000 | (d / 4) as u32 & 0x3ffffff); };
+            bl(&mut w, code(p.report));
+            if asks == 0 { w.extend([0x35000060, 0x52800ca0]); bl(&mut w, stubs + exit * 12); } else { w.extend([0x35000080, 0xf9407bfe, 0x910443ff, 0xd65f03c0]); }
+            bl(&mut w, stubs + p.abort * 12);
+            debug_assert!(w.len() * 4 <= TELL / 2);
+            for (i, x) in w.iter().enumerate() { put(at + i * 4, &x.to_le_bytes()); }
+        }
+    } else {
     put(panic, &0x52800ca0u32.to_le_bytes()); put(panic + 4, &(0x94000000 | (d / 4) as u32 & 0x3ffffff).to_le_bytes());
+    }
     for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
     c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
@@ -149,7 +175,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
                     0 => { let t = code(r.target); *p |= ((t as i64 - pc as i64) / 4) as u32 & 0x3ffffff; }
                     3 => { let t = code(r.target & 0x3fff_ffff) as u64; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
                     1 => { let t = oaddr[(r.target & 0x3fff_ffff) as usize]; *p |= adr(pc, t, 0); *p.add(1) |= (t as u32 & 4095) << 10; }
-                    _ => *p |= ((panic as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
+                    _ => *p |= (((if r.target == RPANIC { panic } else { panic + TELL / 2 }) as i64 - pc as i64) / 4) as u32 & 0x3ffffff,
                 }
             }
         }

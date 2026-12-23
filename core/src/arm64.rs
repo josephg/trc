@@ -1,5 +1,5 @@
 //! arm64: how the walker's steps in `cg.rs` are encoded.
-use crate::{cg::*, glob::*, ir::*, opt::{magic, smagic}};
+use crate::{cg::*, glob::*, ir::*, opt::{magic, smagic}, places::*};
 
 pub struct Arm64;
 const ZR: u32 = 31;
@@ -39,7 +39,7 @@ impl Cg<Arm64> {
     fn w(&mut self, x: u32) { self.code.w(x) }
     /// The address `x` in a register, for instructions without an offset.
     fn plain_at(&mut self, b: &Ir, x: Ref) -> u32 { let (n, off) = self.base(b, x, A); if off == 0 { return n; } self.addi(A, n, off as i64); A }
-    fn trap_if(&mut self, cc: u32) { self.cold.push(self.code.n as u32); self.w(0x54000000 | cc); }
+    fn trap_if(&mut self, cc: u32) { self.cold_at(self.code.n as u32); self.w(0x54000000 | cc); }
     fn cmp(&mut self, b: &Ir, k: u8, x: Ref, y: Ref) {
         let n = self.reg(b, x, A);
         if let Some(v) = b.cval(y) { if (0..4096).contains(&v) { return self.w(0x7100001f | sf(k) | n << 5 | (v as u32) << 10); } if (-4095..0).contains(&v) { return self.w(0x3100001f | sf(k) | n << 5 | ((-v) as u32) << 10); } }
@@ -215,10 +215,14 @@ impl Emit for Cg<Arm64> {
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
-    fn jump_cold(&mut self) { self.cold.push(self.code.n as u32); self.w(0x14000000); }
-    fn trap(&mut self) -> u32 { let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); at }
+    fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
+    fn up(&self) -> Option<u32> { (self.save() != 0).then_some(0) }
+    fn trap(&mut self) -> u32 { let t = self.code.n as u32; if self.tracks && self.save() == 0 { self.w(0xf81f0ffe); } let at = self.code.n as u32; self.relocs.push(Reloc { at, target: RPANIC }); self.w(0x94000000); t }
     fn fence(&mut self, loads: bool) { self.w(if loads { 0xd50339bf } else { 0xd5033bbf }); } // dmb ishld, dmb ish
-    fn check(&mut self, b: &Ir, ins: Inst) { self.cmp(b, 15, ins.a, ins.b); self.trap_if(if ins.op == op::CHKIDX { HS } else { HI }); }
+    fn check(&mut self, b: &Ir, ins: Inst, k: u8) {
+        let n = self.reg(b, ins.a, A);
+        let y = match b.cval(ins.b) { Some(v) if (0..4096).contains(&v) => { self.w(0x7100001f | sf(k) | n << 5 | (v as u32) << 10); Opnd::Imm(v) } _ => { let m = self.reg(b, ins.b, B); self.w(rrr(0x6b00001f | sf(k), 0, n, m)); Opnd::Reg(m) } };
+        self.opnds = (Opnd::Reg(n), y); self.trap_if(match ins.op { op::CHKIDX => HS, op::CHKLE => HI, op::CHKEQ => NE, _ => EQ }); }
     fn enter(&mut self) {
         let save = self.save();
         if save != 0 {
@@ -401,7 +405,7 @@ impl Emit for Cg<Arm64> {
                 } }
                 if let (Some(v), true) = (cy, g.opt.has(crate::opt::DIV)) { if self.div_by(b, i, k, v) { return; } }
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B);
-                if cy.is_none() || cy == Some(0) { self.cold.push(self.code.n as u32); self.w(0x34000000 | s | m); }
+                if cy.is_none() || cy == Some(0) { self.cur |= BY0; self.cold_at(self.code.n as u32); self.cur &= !BY0; self.w(0x34000000 | s | m); }
                 if sg && (cy.is_none() || cy == Some(-1)) {
                     // Overflow iff m == -1 and n == MIN: cmn m,#1; ccmp n,#1,#0,eq ; b.vs (n - 1 overflows only for MIN)
                     if small { self.movi(X8, wrap(1 << ((8 << (k & 3)) - 1), k)); self.w(0x3100041f | m << 5); self.w(0x7a400000 | n << 5 | X8 << 16); self.trap_if(EQ); }

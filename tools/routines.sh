@@ -13,11 +13,12 @@ print("//! Made by tools/routines.sh from core/rt/routines.rs: the runtime that 
 for i, n in enumerate(names): print(f"pub const {n[3:].upper()}: u32 = {i};")
 print(f"pub const N: u32 = {len(names)};")
 print("pub const NAMES: [&str; N as usize] = [" + ", ".join(f"\"{n[3:]}\"" for n in names) + "];")
+print(f"/// Where the address behind the call is while it calls another, see `Emit::up`.\npub static UP: [[u32; N as usize]; {len(code)}] = [" + ", ".join("[" + ", ".join("NONE" if r[4] == "4294967295" else r[4] for r in a) + "]" for a in code) + "];")
 print("type Routine = (&\x27static [u8], u64, &\x27static [(u32, u32)]);")
 print(f"pub static CODE: [[Routine; {len(names)}]; {len(code)}] = [")
 for a in code:
     print("  [")
-    for n, h, s, r in a:
+    for n, h, s, r, _ in a:
         r = ", ".join("(%s, %s)" % (x.split(":")[0], "NONE" if x.split(":")[1] == "4294967295" else x.split(":")[1]) for x in r.split(",") if x)
         b = "".join("\\x" + h[j:j + 2] for j in range(0, len(h), 2))
         print(f"    (b\"{b}\", {s}, &[{r}]), // {n}")

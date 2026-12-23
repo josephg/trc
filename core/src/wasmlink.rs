@@ -11,9 +11,9 @@ pub fn runtime(t: &crate::target::Target) -> &'static str {
     if t.arch != crate::target::Arch::Wasm32 { return ""; }
     if t.name == "wasm32-wasip1" { RT } else { RT.split_once("//---").unwrap().0 }
 }
-const OWN: [&str; 7] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill"];
+const OWN: [&str; 8] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over"];
 
-const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3];
+const OWNSIG: [Sig; OWN.len()] = [0, 0, 1 | 1 << 3, 1, 1, 3 << 3, 3 << 3, 0];
 
 fn leb(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
 /// A constant expression or operand: `i32.const v`.
@@ -66,7 +66,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
         if x.cabi && imported(g, f as u32) != imported(g, y) { fail(x.sig, format!("`{}` has another signature elsewhere: not possible on wasm", g.link_name(x))); }
         fidx[f] = fidx[y as usize];
     } } }
-    let help = [base, find(HELP[1]).map_or(0, |f| fidx[f]), find(HELP[2]).map_or(0, |f| fidx[f])];
+    let help = HELP.map(|h| OWN.iter().position(|o| *o == h).map_or_else(|| find(h).map_or(0, |f| fidx[f]), |i| base + i as u32));
     let func = |t: u32| if t & RINST != 0 { first[ipos[(t & (RINST - 1)) as usize] as usize] } else { fidx[t as usize] };
     // Fns whose address is taken, in the order of the code; 0 is not a fn.
     let mut table: Vec<u32> = vec![];
@@ -116,7 +116,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     section(&mut o, 3, OWN.len() + sigs.len(), &sec_fn);
     if !table.is_empty() { s.clear(); s.extend([0x70, 1]); for _ in 0..2 { leb(&mut s, table.len() + 1); } section(&mut o, 4, 1, &s); }
     s.clear(); s.push(0); leb(&mut s, heap.div_ceil(65536)); section(&mut o, 5, 1, &s);
-    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); section(&mut o, 6, 1, &s);
+    s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if g.loud { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if g.loud { 3 } else { 1 }, &s);
     s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
     let (main, out) = (*g.main != u32::MAX, g.exported());
     if main || wasi { str(&mut s, match (wasi, main) { (true, true) => "_start", (true, _) => "_initialize", _ => "main" }); s.push(0); leb(&mut s, base as usize + 1); }
@@ -129,7 +129,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, in
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
         let mut f = vec![0];
-        match i { 0 => { call(&mut f, find("__panic")); f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
+        match i { 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();

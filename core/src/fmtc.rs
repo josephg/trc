@@ -1,6 +1,7 @@
 //! Format strings: `format_args!` in bodies, the messages of panics, and `derive(Debug)`. The form is that of rustc: `fmt::Arguments` is a template (`fmt/mod.rs` of
 //! the library says how it is encoded) and an array of `fmt::rt::Argument`, both of which are made here.
 use super::*;
+use crate::load::X0;
 
 /// The traits, by their place in `KINDS`; then what is not a value to print but a width or a precision.
 const KINDS: [La; 9] = [La::DISPLAY, La::DEBUG, La::LOWER_HEX, La::UPPER_HEX, La::OCTAL, La::BINARY, La::LOWER_EXP, La::UPPER_EXP, La::POINTER];
@@ -9,6 +10,10 @@ const COUNT: u8 = KINDS.len() as u8;
 const PLAIN: u32 = 0x6000_0020;
 #[derive(Clone, Copy, PartialEq)]
 enum Count { No, Is(u16), Arg(usize) }
+/// A parsed format string; type and address of each argument, and the text of those that are a string.
+type Pieces = (Vec<Piece>, Vec<(Ty, Ref)>, Vec<Option<u32>>);
+/// What `panic!`, `unreachable!`, `todo!` and `unimplemented!` say before the message.
+const WHAT: [&str; 4] = ["", "internal error: entered unreachable code", "not yet implemented", "not implemented"];
 enum Piece { Text(Vec<u8>), Arg { arg: usize, kind: u8, flags: u32, width: Count, prec: Count } }
 
 /// A format string and the names it may use: those of its arguments and then those it takes from around it.
@@ -84,28 +89,69 @@ impl Parse<'_> {
 }
 
 impl Fx<'_> {
-    /// `~(message, arguments)`: evaluates the arguments and stops. Nothing is printed. `~[message, arguments]` is `format_args!`, with another `~` in front of the message `format_args_nl!`.
+    /// `~n (message, arguments)`: evaluates the arguments and stops. `n` is a place in `WHAT`, 4 for `assert!`, whose condition is in the brackets, or 5 or 6 for `assert_eq!`
+    /// and `assert_ne!`, see `asserted`. `~[message, arguments]` is `format_args!`, with another `~` in front of the message `format_args_nl!`.
     pub(super) fn trap(&mut self) -> E {
+        let at = self.p;
         self.p += 1;
-        let u = self.t() & 63;
-        if u == k::LB { return self.format_args(); }
-        if u != k::LP { self.err("expected `(`"); }
+        if self.t() & 63 == k::LB { return self.format_args(); }
+        if self.t() & 63 != k::INT || self.peek(1) & 63 != k::LP { self.err("expected `(`"); }
+        let what = self.t() >> 6;
+        self.p += 1;
         let end = self.p + (self.t() >> 6);
         self.p += 1;
         let tk = self.p;
-        // Without the option only what the arguments do matters. With it the texts of `assert!` and others that say what failed are still missing, and those of panics that no macro makes.
-        if self.p < end || self.g.loud {
-            let e = if self.p < end { let e = if self.g.edition_of(tk) < "2021" { self.any_message(tk, end) } else { None }; e.unwrap_or_else(|| self.format(end, false, self.g.loud)) } else { let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty); self.fmt_text(d, b"explicit panic".to_vec()) };
-            if self.g.loud && !self.dead && !self.cmode { self.fmt_panic(e, tk - 2); }
+        let make = self.g.loud && !self.cmode && !self.dead;
+        let shown = self.d.shown.take();
+        let (mut a, mut b, mut kind) = (0, 0, pn::EXPLICIT);
+        if what == 4 {
+            self.p = end;
+            if make {
+                // Where it was written: the copies in macros do not last until the text is made. If it comes from several places that is done now.
+                let g = self.g;
+                let (mut s, mut e) = (tk, end);
+                while g.tok(s) & 63 == k::NTO && s + (g.tok(s) >> 6) + 1 == e { s += 1; e -= 1; }
+                let from = |q: u32| if q < X0 { q } else { g.sidew(q) };
+                (a, b, kind) = (from(s), from(s).wrapping_add(e - s), pn::COND);
+                if a >= X0 || b > X0 || (s..e).any(|q| from(q) != a + (q - s)) {
+                    let mut t = "assertion failed: ".to_string(); g.write_text(s, e, &mut t);
+                    (a, b, kind) = (g.obj(Obj { unset: vec![], bytes: t.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }), 0, pn::TEXT);
+                }
+            }
+        }
+        else if self.p < end || make && what != 0 {
+            let old = if self.p < end && what < 2 && self.g.edition_of(tk) < "2021" { self.any_message(tk, end, what, make) } else { None };
+            let given = self.p < end || old.is_some();
+            let (mut out, mut args, mut lits) = old.unwrap_or_else(|| if self.p < end { self.format(end, false, make) } else { Default::default() });
+            if make && !self.dead {
+                let eq = ["", "assertion `left == right` failed", "assertion `left != right` failed"];
+                let s = if what < 4 { WHAT[what as usize] } else { eq[what as usize - 4] };
+                if !s.is_empty() { out.insert(0, Piece::Text(format!("{s}{}", if given { ": " } else { "" }).into_bytes())); }
+                if let Some((l, r)) = shown { for (s, e) in [("\n  left: ", l), ("\n right: ", r)] {
+                    let S(p) = self.addr_of(e) else { let ty = self.ptr_to(self.sh(e.ty()), REF); let v = self.addr_of(e); let e = self.temp(E::new(ty, v)); let L(p, _) = e.v() else { unreachable!() }; out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No }); args.push((ty, p)); lits.push(None); continue };
+                    out.push(Piece::Text(s.into())); out.push(Piece::Arg { arg: args.len(), kind: 1, flags: PLAIN, width: Count::No, prec: Count::No });
+                    args.push((self.sh(e.ty()), p)); lits.push(None);
+                } }
+                match self.template(&out, &args, &lits) {
+                    Ok(e) => { 
+                        let ty = self.g.adts[self.lang(La::LOCATION) as usize].ty;
+                        let base = self.args.len();
+                        if let L(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); }
+                        self.st = at;
+                        self.core_fn(ty, "panic_fmt", base, ND);
+                    }
+                    Err(text) => { a = self.g.obj(Obj { unset: vec![], bytes: text, relocs: vec![], align: 1, cst: false, own: NONE, var: false }); kind = pn::TEXT; }
+                }
+            }
         }
         self.p += 1;
-        if !self.dead { self.raw(op::TRAP, 0, 0, 0, 0); self.dead = true; }
+        if !self.dead { let loud = self.g.loud; self.raw(op::TRAP, 0, 0, if loud { a } else { 0 }, if loud { b } else { 0 }); let st = std::mem::replace(&mut self.st, at); self.tell(kind); self.st = st; self.dead = true; }
         self.div = true;
         Self::never()
     }
-    /// Until 2018, one argument alone is a value of any type, not a format string.
+    /// Until 2018, one argument alone is a value of any type, not a format string. For `unreachable!` it is printed.
     #[cold]
-    fn any_message(&mut self, tk: u32, end: u32) -> Option<E> {
+    fn any_message(&mut self, tk: u32, end: u32, what: u32, make: bool) -> Option<Pieces> {
         let mut text = vec![];
         if self.texts(tk) {
             self.x.module = self.module; self.x.live = self.scope[*self.g.nsym];
@@ -113,16 +159,19 @@ impl Fx<'_> {
             if q != end && (self.g.tok(q) != k::COMMA || q + 1 != end) { return None; }
             self.p = end;
         } else {
-            let e = self.expr(NONE, ND);
-            let e = self.rv(e);
-            if self.cmode && self.sh(e.ty()) != t::STR | REF << 24 { fail(tk, "argument to `panic!()` in a const context must have type `&str`"); }
+            let a = if what != 0 { self.fmt_arg(false, make) } else {
+                let e = self.expr(NONE, ND);
+                let e = self.rv(e);
+                let ty = self.sh(e.ty());
+                if self.cmode && ty != t::STR | REF << 24 { fail(tk, "argument to `panic!()` in a const context must have type `&str`"); }
+                if ty != t::STR | REF << 24 { text.extend(b"Box<dyn Any>"); (ty, NOREF) } else if !make || self.dead { (ty, NOREF) } else { let L(p, _) = self.temp(e).v() else { unreachable!() }; (ty, p) }
+            };
             if self.t() == k::COMMA { self.p += 1; }
             if self.p != end { fail(tk, "format argument must be a string literal"); }
-            text.extend(b"Box<dyn Any>");
+            if what != 0 { self.oblige(self.lang(La::DISPLAY), a.0, tk); }
+            if text.is_empty() { return Some((vec![Piece::Arg { arg: 0, kind: 0, flags: PLAIN, width: Count::No, prec: Count::No }], vec![a], vec![None])); }
         }
-        if !self.g.loud || self.dead { return Some(Self::never()); }
-        let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty);
-        Some(self.fmt_text(d, text))
+        Some((vec![Piece::Text(text)], vec![], vec![]))
     }
     /// Is what starts at `q` a string literal, or a macro that gives one?
     fn texts(&self, mut q: u32) -> bool {
@@ -137,14 +186,15 @@ impl Fx<'_> {
         let line = self.eat(odd::TRAP);
         if self.p == end && !line { self.err("requires at least a format string argument"); }
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let e = self.format(end, line, true);
+        let (out, args, lits) = self.format(end, line, true);
         self.nostruct = ns;
         self.p += 1;
-        e
+        if self.dead { let ty = self.g.adts[self.lang(La::ARGUMENTS) as usize].ty; let v = self.poison(ty); return E::new(ty, v); }
+        match self.template(&out, &args, &lits) { Ok(e) => e, Err(text) => { let d = self.memlocal(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty); self.fmt_text(d, text) } }
     }
-    /// The message and the arguments from the cursor to `end`. `line`: with a line feed at the end, and there may be no message. `make`: gives `fmt::Arguments`; else it is only checked.
+    /// The message and the arguments from the cursor to `end`. `line`: with a line feed at the end, and there may be no message. Gives what `template` wants if `make`; else it is only checked.
     #[inline(never)]
-    fn format(&mut self, end: u32, line: bool, make: bool) -> E {
+    fn format(&mut self, end: u32, line: bool, make: bool) -> Pieces {
         let g = self.g;
         let tk = self.p;
         let ext = std::mem::take(&mut self.d.ext);
@@ -180,7 +230,12 @@ impl Fx<'_> {
             self.oblige(self.lang(KINDS[*kind as usize]), args[*arg].0, tk);
             for c in [width, prec] { if let Count::Arg(a) = c { self.must(t::USIZE, args[*a].0); } }
         } }
-        if !make || self.dead { return if make { let ty = g.adts[self.lang(La::ARGUMENTS) as usize].ty; let v = self.poison(ty); E::new(ty, v) } else { Self::unit() }; }
+        (out, args, lits)
+    }
+    /// `fmt::Arguments`, or the text if there is nothing else in it.
+    #[inline(never)]
+    fn template(&mut self, out: &[Piece], args: &[(Ty, Ref)], lits: &[Option<u32>]) -> Result<E, Vec<u8>> {
+        let g = self.g;
         // Templates and the arguments that they name in order.
         let (mut code, mut text, mut slots) = (vec![], vec![], vec![]);
         let mut slot = |x: (usize, u8)| slots.iter().position(|y| *y == x).unwrap_or_else(|| { slots.push(x); slots.len() - 1 });
@@ -196,7 +251,7 @@ impl Fx<'_> {
             text.clear();
         };
         let mut next = 0;
-        for x in &out {
+        for x in out {
             match x {
                 Piece::Text(s) => text.extend(s),
                 Piece::Arg { arg, kind: 0, flags: PLAIN, .. } if lits[*arg].is_some() => text.extend(str_bytes(g.lit(lits[*arg].unwrap()), 0)),
@@ -216,15 +271,15 @@ impl Fx<'_> {
             }
         }
         let ty = g.adts[self.lang(La::ARGUMENTS) as usize].ty;
+        if code.is_empty() { return Err(text); }
         let d = self.memlocal(ty);
-        if code.is_empty() { return self.fmt_text(d, text); }
         flush(&mut code, &mut text);
         code.push(0);
         let o = mk(OBJ, g.obj(Obj { unset: vec![], bytes: code, relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
         self.store(t::USIZE, d.p, 0, o);
-        let a = self.fmt_slots(&slots, &args);
+        let a = self.fmt_slots(&slots, args);
         self.store(t::USIZE, d.p, g.pw, a);
-        E::new(ty, L(d.p, 0))
+        Ok(E::new(ty, L(d.p, 0)))
     }
     /// `fmt::Arguments` at `d` of a text only.
     fn fmt_text(&mut self, d: Dst, text: Vec<u8>) -> E {
@@ -233,26 +288,6 @@ impl Fx<'_> {
         self.store(t::USIZE, d.p, 0, o);
         self.store(t::USIZE, d.p, self.g.pw, n);
         E::new(self.g.adts[self.lang(La::ARGUMENTS) as usize].ty, L(d.p, 0))
-    }
-    /// Calls `Location::panic_fmt` with the message `e`, for the macro called at `tk`.
-    fn fmt_panic(&mut self, e: E, tk: u32) {
-        let g = self.g;
-        let q = g.srcpos(tk);
-        let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
-            let o = *g.paths.lock().unwrap().entry(c.file as *const _ as usize).or_insert_with(|| g.obj(Obj { unset: vec![], bytes: g.shown_path(&c.file.path, q).into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false }));
-            let (l, n) = g.place(q); (o, l as u32, n as u32)
-        });
-        let n = unsafe { (*g.objs[file as usize]).bytes.len() as u64 };
-        let mut b = vec![0; g.pw as usize];
-        b.extend(&n.to_le_bytes()[..g.pw as usize]);
-        b.extend(line.to_le_bytes()); b.extend(col.to_le_bytes());
-        let at = mk(OBJ, g.obj(Obj { unset: vec![], bytes: b, relocs: vec![(0, file, 0)], align: g.pw, cst: false, own: NONE, var: false }));
-        let ty = g.adts[self.lang(La::LOCATION) as usize].ty;
-        let base = self.args.len();
-        let e = self.rv(e);
-        if let L(p, o) | M(p, o) = e.v() { let p = self.addr(p, o); self.push_mem(p, e.ty()); }
-        self.push_arg(E::new(ty | REF << 24, S(at)));
-        self.core_fn(ty, "panic_fmt", base, ND);
     }
     /// The argument at the cursor, as if behind `&`.
     fn fmt_arg(&mut self, ext: bool, make: bool) -> (Ty, Ref) { let r = self.fmt_arg1(ext, make); self.d.extm = false; r }
