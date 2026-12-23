@@ -126,6 +126,9 @@ pub mod boxed {
     impl<T: ?Sized, A: Allocator> fmt::Pointer for Box<T, A> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let ptr: *const T = &**self; fmt::Pointer::fmt(&ptr, f) } }
     /// Of `str`.
     pub unsafe fn from_boxed_utf8_unchecked(v: Box<[u8]>) -> Box<str> { Box::from_raw(Box::into_raw(v) as *mut str) }
+    impl<T: ?Sized, A: Allocator> crate::borrow::Borrow<T> for Box<T, A> { fn borrow(&self) -> &T { &**self } }
+    impl<T: ?Sized, A: Allocator> crate::borrow::BorrowMut<T> for Box<T, A> { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
+    impl<T: ?Sized> Default for crate::pin::Pin<Box<T>> where Box<T>: Default { fn default() -> Self { Box::into_pin(Box::<T>::default()) } }
     impl<T: ?Sized, A: Allocator> AsRef<T> for Box<T, A> { fn as_ref(&self) -> &T { &**self } }
     impl<T: ?Sized, A: Allocator> AsMut<T> for Box<T, A> { fn as_mut(&mut self) -> &mut T { &mut **self } }
 }

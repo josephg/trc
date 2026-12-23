@@ -126,8 +126,26 @@ impl<'g> Fx<'g> {
         let t0 = self.pos();
         // What is on the right need not be the same type.
         let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() && !self.is_param(lt) || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
-        let r = self.binary(4, if own { lt } else { NONE }, ND);
+        let (mut want, mut open, mut var) = (if own { lt } else { NONE }, false, NONE);
+        // Of a type that has impls of its own, these tell: `impl<A, B> PartialEq<U<B>> for U<A>`. Several say nothing: `String` is equal to a `str` too.
+        let mut base = lt;
+        while mods(base) != 0 && self.der(base).0 <= MUTREF { base = self.der(base).1; base = self.sh(base); }
+        let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
+        // A derived impl heads the list of them.
+        if own && self.adt_of(base).is_some_and(|a| { let a = &self.g.adts[a as usize]; a.der & if o <= op::NE { 1 } else { 4 } == 0 || self.g.names.get(TROWN | tr, HEAD | a.ty).val != 0 && self.g.timpls[self.g.names.get(TROWN | tr, HEAD | a.ty).val as usize - 1].next != 0 }) {
+            let v = self.newvar(false);
+            let a = self.tuple(&[base, v]);
+            self.fuel = FUEL;
+            open = self.may(tr, a, 1) && self.prove(tr, a, self.p - 1);
+            if self.is_var(v) && open { var = v; open = false; }
+            want = if self.is_var(v) { NONE } else { let v = self.sh(v); self.rebase(lt, base, v) };
+        }
+        let own = want != NONE;
+        let r = self.binary(4, want, ND);
         self.st = st;
+        let r = if open { self.coerce(r, want) } else { r };
+        // The impl is for any type here: it is told which.
+        if var != NONE { let (mut t, mut b) = (self.sh(r.ty()), lt); while b != base && mods(t) != 0 { t = self.der(t).1; t = self.sh(t); b = self.der(b).1; b = self.sh(b); } if b == base { self.unify(var, t); } }
         let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
         // `assert_eq!` would print them.
         if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
@@ -140,6 +158,9 @@ impl<'g> Fx<'g> {
         self.hzv(l.v(), t0);
         self.cmp_places(o, l, r)
     }
+    /// `t`, which is `base` behind references, with `to` in place of that.
+    #[cold]
+    fn rebase(&mut self, t: Ty, base: Ty, to: Ty) -> Ty { if t == base { return to; } let (k, i) = self.der(t); let i = self.sh(i); let i = self.rebase(i, base, to); self.ptr_to(i, k) }
     /// `l` and `r`, about to be compared, are what `assert_eq!` or the like prints if it comes to that. `how`: see `mac::PRELUDE`. Plain integers with no message
     /// are compared by the check itself, whose result is then known (`Err`).
     pub(super) fn asserted(&mut self, how: u32, l: E, r: E, t0: u32) -> Result<(E, E), E> {

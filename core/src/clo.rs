@@ -361,7 +361,7 @@ impl Fx<'_> {
         let mut vari = false;
         if let Lt::FnPtr(l) = self.lk_any(ty) { let m = marks(&self.elems(l)).1; vari = m & 4 != 0; if m & 2 != 0 { self.risky("call to unsafe function", tk); } }
         if let Lt::FnDef(f, a) = self.lk_any(ty) { let gv = self.ltl.len() as u32; let l = self.elems(a); self.ltl.extend(l); return self.call(f as usize, base, 0, ND, gv, NONE); }
-        let Some((kind, ps, ret)) = self.callable(ty) else { fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
+        let Some((kind, ps, ret)) = self.callable(ty) else { if mods(ty) == 0 { if let Some(f) = self.over_deref(e) { return self.call_val(f); } } fail(tk, format!("expected function, found `{}`", self.tn(ty))) };
         let (mut once, mut me) = (false, NOREF);
         let f = if let Lt::FnPtr(_) = self.lk_any(ty) { let e = self.rv(e); self.push_arg(e); FPTR } else {
             once = self.dr && kind == 1 && self.nd(ty);

@@ -1172,7 +1172,7 @@ impl<'g> Fx<'g> {
         self.reset(); self.used = true; self.inbody = true; self.spec = true; self.coh = true; self.fuel = FUEL; self.p = a.tok;
         let (x, y) = (self.fresh(a.np), self.fresh(b.np));
         let (s, t) = (self.inst(a.args, x), self.inst(b.args, y));
-        self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))
+        self.unify(s, t) && ![(a, x), (b, y)].iter().any(|(m, gv)| (0..m.np).any(|i| { let t = self.ltl[(gv + i) as usize]; (i > 63 || m.rlx >> i & 1 == 0) && self.unsized_(t) || self.endless(t, 0) })) && [false, true].iter().all(|auto| [(a, x), (b, y)].iter().all(|(m, gv)| self.g.bounds.slice(m.b0 as usize, m.nb as usize).iter().all(|b| self.g.is_auto(b.tr) != *auto || { let a = self.inst(b.args, *gv); self.may(b.tr, a, 1) }))) // auto traits last: they look into types that the other bounds may rule out
     }
     /// Is each type that impl `a` is for also one of impl `b`?
     #[cold]
@@ -1403,11 +1403,14 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let me = self.trself(tr, args);
         if self.is_var(me) { return Pick::Maybe; }
-        if self.opqs && matches!(self.lk_any(me), Lt::Opq(..)) { self.know(me); }
+        let opq = self.opqs && matches!(self.lk_any(me), Lt::Opq(..));
+        if opq { self.know(me); }
         if self.dynamic(me) { self.know_dyn(me); }
         let (mut n, mut hit) = (0, Pick::No);
         for i in 0..self.env.len() {
             if self.env[i].tr == tr { match self.same(self.env[i].args, args) { 0 => {} 2 => return Pick::Env(i),
+                // What is known of an opaque type is not known of the same fn's with other arguments.
+                1 if opq && self.same(self.trself(tr, self.env[i].args), me) != 2 => {}
                 // The same opaque type may be there twice, once with a variable that was solved since.
                 _ => if !matches!(hit, Pick::Env(j) if self.same(self.env[j].args, self.env[i].args) == 2) { n += 1; hit = Pick::Env(i); }
             } }
@@ -1465,6 +1468,8 @@ impl<'g> Fx<'g> {
                     for i in gv..gv + im.np { if self.ltl[i as usize] == NONE { let v = self.newvar(false); self.ltl[i as usize] = v; } }
                     let old = std::mem::replace(&mut self.spec, true);
                     ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| { let a = self.inst(b.args, gv); self.may(b.tr, a, depth + 1) });
+                    // `mat` takes `<T as Tr>::A` in the header for anything.
+                    if ok && g.hasj(im.args) { let a = self.inst(im.args, gv); ok = self.same(a, args) != 0; }
                     self.spec = old;
                 }
                 if ok && n != 0 {
@@ -1836,7 +1841,10 @@ impl<'g> Fx<'g> {
             let s = (gv + i) as usize;
             if self.unsized_(t) && self.mrlx.is_none_or(|r| i > 63 || r >> i & 1 == 0) { return 0; }
             if self.ltl[s] == NONE { self.ltl[s] = t; return 2; }
-            return self.same(self.ltl[s], t);
+            let r = self.same(self.ltl[s], t);
+            // Both must be one type: the bounds are asked of the one that is known.
+            if r == 1 && self.is_var(self.ltl[s]) { self.ltl[s] = t; }
+            return r;
         }
         if let Tk::Proj(..) = self.g.tys[p as usize] { return 1; }
         if mods(t) != 0 { return 0; }
@@ -2048,7 +2056,7 @@ impl<'g> Fx<'g> {
         // What follows the signature, up to the body.
         let wh = if fun.sig != 0 { fun.sig + (g.tok(fun.sig) >> 6) + 1 } else { 0 };
         let own = fun.of_trait().map_or(0, |t| g.traits[t as usize].tok);
-        self.relaxed_in(&l, &[(head, 0), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
+        self.relaxed_in(&l, &[(head, 0), (if head != 0 { g.skip_angles(head) } else { 0 }, u32::MAX), (own, u32::MAX), (fun.gt & !GC, 0), (wh, u32::MAX)], &mut r, &mut szd);
         if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
         r & !szd
     }
@@ -5518,6 +5526,7 @@ impl<'g> Fx<'g> {
         let ty = self.alias_ty(a);
         let np = { let x = &self.g.aliases[a]; if x.lt != 0 { self.lf |= 1; } x.np };
         if np == 0 && l.is_empty() { if self.inbody && *self.g.adtb { self.wf(ty, tk); } return ty; }
+        if l.len() < np as usize && !(open && l.is_empty()) { let x = self.g.aliases.at(a); self.defaults(x.gt, x.module, None, &mut l); }
         if l.len() != np as usize && !(open && l.is_empty()) { fail(tk, format!("this type alias takes {np} generic arguments but {} were supplied", l.len())); }
         if self.deferred { return t::UNIT; }
         let (gt, m) = { let x = &self.g.aliases[a]; (x.gt, x.module) };
