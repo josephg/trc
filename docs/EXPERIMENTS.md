@@ -1364,9 +1364,9 @@ and `elab` from which node on the state of a path has. ms on an M1 (plain build,
 | `let b = Box::new(..); let v = Vec::new(); drop((b, v));` | 4000 | 2603 | 14 | 8 (61 before) |
 | `let a = g();`, all alive at the end | 4000 | 210 | 4 | 4 |
 | `let a = match h() { Some(s) => s, None => return };` (the code itself is quadratic) | 500 | 840 | 39 | 9 |
-| the first in an `async fn` | 2000 | 70 | 12 | 2.5 |
+| the second in an `async fn` | 2000 | 70 | 2.7 | 2.5 |
 
-On `n100l`, whose fns are small, unwinding costs 65 instead of 80 of 1,060 million instructions. The rest is spread: larger code, tables, linking. In a long `async fn` `Fx::states` still walks the list for each instruction (`asks`).
+On `n100l`, whose fns are small, unwinding costs 65 instead of 80 of 1,060 million instructions. The rest is spread: larger code, tables, linking.
 
 **Constants per type** (`ceval::depends`). With the real library a program evaluates `SizedTypeProperties::LAYOUT` for each type that it puts in a `Box` or `Vec`: 690 times 18 us on `n100l`. Its value depends on the size and alignment alone.
 Constants whose parameters reach them only through such numbers are now looked up by these. 12,000 types with a `Layout` each: 204 -> 26 ms for bodies; `n100l` with `--image` 200 -> 188 ms in all (M1, plain build, `-j 1`).
