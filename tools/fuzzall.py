@@ -126,7 +126,7 @@ def main():
                 with Json(a.state) as d:
                     x = d.setdefault(m[0], {'all': 0, 'good': 0, 'bad': 0, 'odd': 0, 'time': 0, 'from': s, 'to': 0, 'note': {}})
                     x['all'] += r[0]; x['good'] += r[1]; x['bad'] += r[2]; x['odd'] += odd; x['time'] += t; x['to'] = s + n
-                    for k, v in [*r[3].items()] + [('with -O:', r[0])] * opt: x['note'][k] = x['note'].get(k, 0) + v
+                    for k, v in [*r[3].items()] + ([(f'with {FL[opt]}:', r[0])] if opt else []): x['note'][k] = x['note'].get(k, 0) + v
                     x['next'] = max(1, min(int(n * 12 / max(t, .1)), 4 * n))
                 if r[2] or odd: print(f'{m[0]}, seeds {s}..{s + n - 1}: {f"{r[2]} differences" if r[2] else "broken"}{" with " + FL[opt] if opt else ""}', flush=True)
     os.makedirs(tmp, exist_ok=True); rustc = shutil.which('rustc') or 'rustc'; W_ = WASMCC.replace('$CC', a.cc); sh = {'wasmcc': W_, 'w/rustc': WASMCC.replace('$CC', rustc), 'r/rustc': f'#!/bin/sh\nexec "{rustc}" "$@" {OFF}\n', 'rw/rustc': WASMCC.replace('$CC', rustc).replace(' -o "$out.wasm"', f' {OFF} -o "$out.wasm"')}
