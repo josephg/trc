@@ -26,6 +26,8 @@ fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
 #[rustc_intrinsic] pub fn rustc_peek<T>(x: T) -> T { x }
 #[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = MD::new(value); }
+/// Of alloc: `B` is the box.
+#[rustc_intrinsic] pub fn write_box_via_move<B, T>(b: B, x: T) -> B { unsafe { write_via_move(cut::<B, *mut T>(&b), x); } b }
 #[rustc_intrinsic] pub const unsafe fn volatile_load<T>(src: *const T) -> T { read_via_copy(src) }
 #[rustc_intrinsic] pub const unsafe fn volatile_store<T>(dst: *mut T, val: T) { write_via_move(dst, val) }
 #[rustc_intrinsic] pub unsafe fn unaligned_volatile_load<T>(src: *const T) -> T { read_via_copy(src) }
