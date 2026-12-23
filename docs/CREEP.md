@@ -6,3 +6,5 @@ Kept by `tools/creep.sh --note "WHAT LANDED"`: milliseconds on simbox (minimum, 
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-23 | 39236ef9 | all of 22 and 23 December, and the first portion of the branch lean | 0.77 (+51.0%) | 0.88 (+31.3%) | +51.0% | 51.56 (+31.1%) | 12.70 (-9.0%) | +23.9% | 38.63 (+29.3%) | 9.47 (-2.4%) | +22.5% | 551.95 (+32.0%) | 121.91 (+9.2%) | +23.7% | 376.04 (+26.3%) | 78.44 (+5.1%) | +22.7% |
 | 2026-12-23 | e6653438 | Panic messages, String/Rc/Any, Error, --test, unwinding steps 1 and 2 (not used), precompiled library | 0.68 (+100.0%) | 0.85 (+70.0%) | +81.3% | 42.98 (+50.9%) | 10.56 (+47.9%) | +42.7% | 32.25 (+45.1%) | 7.60 (+42.9%) | +43.7% | 473.89 (+47.6%) | 94.40 (+42.2%) | +42.8% | 324.15 (+42.3%) | 59.35 (+39.9%) | +44.1% |
+
+c4f961ff took back about half of what the evening of 23 December cost in instructions: private names of the test harness in core, `T` and `text`, made every program with such a name track moves (`names_that_drop`). Look at `DERUST_DROPS=1` when all programs get slower at once. Seven upstream tests were rejected only thanks to that mistake, see HANDOVER.
