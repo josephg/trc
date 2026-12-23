@@ -6,7 +6,7 @@
 //! know nothing. An image holds one crate and names the image it stands on, by path and the sum of its content, and so on down to our core; of these it
 //! has only what its crate changed there. So a compilation stands on a row of images: if its dependencies are in several rows, `stand` makes one that has
 //! them all, from the text that is in the others.
-use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac, par, target::{self, Target}, util::*};
+use crate::{glob::*, lex::Syms, load::{Cut, File, PAD, X0}, mac::{self, MDef}, par, target::{self, Target}, util::*};
 use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering::*}, sync::{Arc, Mutex}};
 
 /// Which compiler this is.
@@ -172,6 +172,38 @@ fn plain(l: &mut [Tk]) {
         unsafe { std::ptr::write_bytes((t as *mut Tk as *mut u32).add(n), 0, 4 - n); }
     }
 }
+/// Writes zeros where rows of the tables have no field: anything may be there, which differs from run to run.
+fn no_holes(g: &G) {
+    trait Row { fn fields(at: &mut dyn FnMut(usize, usize)); }
+    // A field that is not listed does not compile.
+    macro_rules! rows { ($($t:ident { $($f:ident)* })*) => { $(impl Row for $t { fn fields(at: &mut dyn FnMut(usize, usize)) {
+        fn size<T, F>(_: fn(&T) -> &F) -> usize { std::mem::size_of::<F>() }
+        let _ = |x: $t| { let $t { $($f: _),* } = x; };
+        $(at(std::mem::offset_of!($t, $f), size(|x: &$t| &x.$f));)*
+    } })* } }
+    rows! {
+        Module { block bare name parent globs open }
+        Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh b0 nb drop vis }
+        Variant { name adt disc fields nfields tok kind state dflt }
+        Func { name module self_ty sig body params nparams ret import igt gt tr b0 nb nig np has_self sized cabi vari unsaf asyn inner konst track anon opaques intr gives vis }
+        Clo { tok st caps inner at real ncaps kind params ret kept up asy own nth lends }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt tr np b0 nb vis import }
+        Alias { module tok ty state gt lt np }
+        Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+        AType { name tr tok b0 nb hid gt np w0 nw rlx sized }
+        TImpl { tr args np b0 nb items next tok neg konst rlx dfl par }
+        MDef { name open at depth exported inner items native }
+    }
+    fn clear<T: Row + Copy>(v: &VArr<T>, base: u32) {
+        let mut hole = vec![true; std::mem::size_of::<T>()];
+        T::fields(&mut |at, n| hole[at..at + n].fill(false));
+        let hole: Vec<usize> = (0..hole.len()).filter(|i| hole[*i]).collect();
+        for i in base as usize..v.len() { for h in &hole { unsafe { *(v.raw().add(i) as *mut u8).add(*h) = 0; } } }
+    }
+    let b = &*g.base;
+    clear(&g.fns, b.fns); clear(&g.consts, b.consts); clear(&g.adts, b.adts); clear(&g.aliases, b.aliases); clear(&g.traits, b.traits); clear(&g.timpls, b.timpls); clear(&g.atys, b.atys);
+    clear(&g.modules, 0); clear(&g.variants, 0); clear(&g.clos, 0); clear(&g.mac.defs, 0);
+}
 /// What of `l` is in no section of the images `below`, and what is there but differs.
 fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) -> (Vec<(u32, usize, &'a [u8])>, Vec<(u32, usize, &'a [u8])>) {
     let mut old: Vec<(Sec, &[u8])> = below.iter().flat_map(|m| m.secs().iter().map(|s| (*s, cut(m.map, (s.off, s.len))))).collect();
@@ -202,12 +234,13 @@ fn news<'a>(below: &[&Image], l: Vec<(u32, usize, &'a [u8])>, threads: usize) ->
     });
     (new, diff.into_iter().flatten().collect())
 }
-/// The image of the crate just read, which stands on `base`. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
-pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize) -> &'static mut [u8] {
+/// The image of the crate just read, which stands on `base`. `exact`: its bytes depend on nothing but what it is made from. Its bodies need not have been checked yet. Changes `G`, but nothing the rest of a compilation would notice.
+pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool) -> &'static mut [u8] {
     close(g);
     let nsym = g.syms.count();
     for i in g.mac.defs.len()..g.mac.list.len() { let mut d = unsafe { (*g.mac.list.read(i as u32)).def() }; d.items |= g.mac.items.get(d.name as usize) == Some(&true); g.mac.defs.push(d); }
     plain(unsafe { std::slice::from_raw_parts_mut(g.tys.raw().add(g.base.tys as usize) as *mut Tk, g.tys.len() - g.base.tys as usize) });
+    if exact { no_holes(g); }
     let below = base.map_or(vec![], |b| b.row());
     let info = {
         let (mut files, mut cuts): (Vec<(&'static File, (String, u64, u64, u32))>, Vec<[u64; 5]>) = (vec![], vec![]);
