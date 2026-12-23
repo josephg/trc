@@ -946,6 +946,7 @@ impl<'g> Fx<'g> {
     fn scan_bounds(&mut self, q: u32, me: Ty, sym: u32, l: &mut Vec<(u32, Ty)>) {
         (self.p, self.half, self.halfo) = (q, false, false);
         loop {
+            if self.t() == odd::QUEST { self.p += 1; }
             self.for_lifetimes(); self.const_mark();
             let (t, start) = (self.t(), self.p);
             match t & 63 {
