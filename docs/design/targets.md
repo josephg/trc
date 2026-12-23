@@ -111,7 +111,9 @@ loader (`call [rip+..]`). A panic aligns the stack and calls `exit(101)`.
 - macOS: else `/usr/lib/libX.dylib` or `/System/Library/Frameworks/X.framework/X`, which the loader knows without a file. No SDK is read; on a Mac `dlopen_preflight` tells if there is such a library, elsewhere nobody does.
   With other libraries than libSystem all symbols are looked up in all of them (flat), as nothing tells here which has what.
 - Linux, FreeBSD: else the directories of the system, only when compiling there. A text file for a linker in place of a library is an error.
-- Static libraries need a linker for the object files of C compilers, for each format. Not done; an error, but only when a program is linked.
+- Static libraries (`kind = "static"`, or `-l x` with only a `libx.a`): `objs.rs` reads the object files of C compilers (ELF x86-64, Mach-O arm64), of which only those are taken that something asks for, weak symbols and commons as linkers do.
+  Their sections that are not written go behind our code, the others in front of our data. A symbol that they define stays an "import" of ours, whose pointer the loader sets to a place in the program; the reverse, C code that uses our `#[no_mangle]` items, makes all of these roots.
+  Not done, each an error: thread-local data, code that runs before `main`, code without `-fPIC`, wasm. An `.rlib` does not hold the files: the program needs the same `-L`, which cargo passes on.
 
 ### FreeBSD
 Same code generator, C ABI, runtime routines (chosen by `Arch`) and `elf.rs` as Linux; what differs is in `Os` there and behind `bsd`. Facts from FreeBSD's sources (releng/13.0, 14.0, 15.0) and the libraries of 12.0, 13.0, 14.4 and 15.2; [M] is on 15.1.

@@ -21,21 +21,28 @@ pub fn own_libs(g: &G) -> Vec<(String, u64)> {
     for (_, n, k) in l { if !o.contains(&(n.clone(), k)) { o.push((n, k)); } }
     o
 }
-/// The names by which the loader finds the libraries of the program, without those of C, which are there anyway. `soname`: what a file says that its name is, or `None` if it is no library.
-pub fn natives(g: &G, soname: fn(&[u8]) -> Option<String>) -> Vec<String> {
+/// The names by which the loader finds the dynamic libraries of the program, without those of C, which are there anyway, and the files of the static ones.
+/// `soname`: what a file says that its name is, or `None` if it is no library.
+pub fn natives(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> (Vec<String>, Vec<String>) {
     let mut l: Vec<(String, u64)> = vec![];
     for x in g.crates.iter().rev().skip(1).flat_map(|c| c.libs.iter().cloned()).chain(own_libs(g)) { if !l.contains(&x) { l.push(x); } }
+    let (mut out, mut stat) = (vec![], vec![]);
+    if l.is_empty() { return (out, stat); }
     let mac = g.target.os == "macos";
     let dirs = crate::image::DIRS.lock().unwrap().clone();
-    let mut out = vec![];
+    // Where the system has its own: known on a Mac, where they are no files; else only to be found if this is such a system.
+    let system: &[&str] = if mac || g.target.name != crate::target::host().name { &[] } else { &["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] };
+    let find = |file: &str| dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).map(|d| format!("{d}/{file}")).find(|p| std::path::Path::new(p).is_file());
     for (n, k) in l {
         if k != FRAMEWORK && matches!(&n[..], "c" | "m" | "pthread" | "dl" | "rt" | "util" | "System") { continue; }
-        if k == STATIC { fail(0, format!("unsupported: linking the static library `{n}`")); }
         if k == FRAMEWORK && !mac { fail(0, "link kind `framework` is only supported on Apple targets"); }
         let file = if k == FRAMEWORK { format!("{n}.framework/{n}") } else if mac { format!("lib{n}.dylib") } else { format!("lib{n}.so") };
-        // Where the system has its own: known on a Mac, where they are no files; else only to be found if this is such a system.
-        let system: &[&str] = if mac || g.target.name != crate::target::host().name { &[] } else { &["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib", "/usr/local/lib"] };
-        let found = dirs.iter().map(|d| &d[..]).chain(system.iter().copied()).find_map(|d| { let f = std::fs::read(format!("{d}/{file}")).ok()?; Some(soname(&f).unwrap_or_else(|| fail(0, format!("unsupported: `{d}/{file}` is no library for this target")))) });
+        let ar = || find(&format!("lib{n}.a"));
+        if k == STATIC { stat.push(ar().unwrap_or_else(|| fail(0, format!("could not find native static library `{n}`: `lib{n}.a` is not in a directory given by `-L`")))); continue; }
+        // As a linker, takes a static one if there is no other.
+        let path = find(&file);
+        if path.is_none() { if let Some(p) = ar() { stat.push(p); continue; } }
+        let found = path.map(|p| std::fs::read(&p).ok().and_then(|f| soname(&f)).unwrap_or_else(|| fail(0, format!("unsupported: `{p}` is no library for this target"))));
         let s = found.unwrap_or_else(|| if !mac { fail(0, format!("cannot find the library `{n}`: `{file}` is not in a directory given by `-L`")) } else if k == FRAMEWORK { format!("/System/Library/Frameworks/{file}") } else { format!("/usr/lib/{file}") });
         #[cfg(target_os = "macos")]
         if mac && s.starts_with('/') {
@@ -46,7 +53,13 @@ pub fn natives(g: &G, soname: fn(&[u8]) -> Option<String>) -> Vec<String> {
         let s = if s.is_empty() { file } else { s };
         if !out.contains(&s) { out.push(s); }
     }
-    out
+    (out, stat)
+}
+/// Where fn or static `f` of ours is that a C library asks for.
+pub fn owned(g: &G, f: u32, fnpos: &VArr<(u32, u32)>, code: &dyn Fn(u32) -> usize, oaddr: &[u64]) -> i64 {
+    let at = if f & OWN != 0 { oaddr[g.consts[(f & !OWN) as usize].obj as usize] as usize } else if f < g.base.fns && fnpos[f as usize].0 != LATE { 0 } else { code(f) };
+    if at == 0 { fail(0, format!("unsupported: a C library uses `{}` of another crate, which nothing else does", g.exported_name(f))); }
+    at as i64
 }
 /// The fns from `extern` blocks: those of this crate that `o` refers to, or `all`, in the order of their declaration, those of other crates that `o` refers to in the order of the references.
 pub fn externs<C: Gen>(g: &G, cgs: &[C], o: &Order, fnobjs: &[(u32, u32)], all: bool) -> Vec<u32> {
@@ -163,6 +176,7 @@ pub fn order<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32
     for f in lates { add(RINST | fnpos[f as usize].1, &mut all); }
     for x in fnobjs.iter().filter(|x| (x.0 as usize) < lit) { add(x.1, &mut all); }
     let code: crate::HashMap<u32, u32> = fnobjs.iter().copied().collect();
+    if *g.has_static { for f in g.far_exports() { if f & OWN != 0 { reach(g, g.consts[(f & !OWN) as usize].obj as usize, lit, &mut seen, &mut lits); } } for o in &lits { if let Some(x) = code.get(&(*o as u32)) { add(*x, &mut all); } } }
     let mut i = 0;
     while i < all.len() {
         let b = all[i];

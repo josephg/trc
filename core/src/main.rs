@@ -1,4 +1,4 @@
-mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod opts; mod par; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
+mod arm64; mod attr; mod cabi; mod ceval; mod cfg; mod cg; mod collect; mod elf; mod fx; mod glob; mod heap; mod image; mod imports; mod ir; mod layout; mod lex; mod life; mod link; mod load; mod mac; mod macho; mod objs; mod opts; mod par; mod routines; mod sha; mod target; mod unicode; mod util; mod wasm; mod wasmlink; mod x64;
 use cg::Gen;
 use glob::*;
 use image::{Crate, Image};
@@ -426,7 +426,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
     let cap = at.text + len + nsym + (1 << 24); // a token has at least a byte; macros make more than there is in the source
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     let g = G {
-        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
+        target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
         imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
@@ -482,6 +482,7 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         // Files that macros name may have added some.
         *g.nsym.get_mut() = g.syms.count();
         *g.files.known.get_mut() = assets; g.assets();
+        if !o.lib { *g.has_static.get_mut() = !link::natives(g, &|_| Some(String::new())).1.is_empty(); }
         *g.nsym.get_mut() = g.syms.count();
         if *g.main == u32::MAX && !o.lib && !o.cdylib { fail(0, "`main` function not found in crate"); }
         *g.dfn0.get_mut() = g.fns.len() as u32;
@@ -558,6 +559,10 @@ fn compile<C: Gen>(Job { o, base, externs, given, assets }: Job) -> i32 {
         cgs.lock().unwrap().push((w, c));
     });
     subt("batches");
+    // What a C library may ask for of other crates.
+    if *g.has_static && !check && errs.lock().unwrap().is_empty() { if let Err(e) = guard(|| for f in g.far_exports() {
+        if f & attr::OWN != 0 { ceval::need(g, (f & !attr::OWN) as usize); } else { fnpos.set(f as usize, (link::LATE, g.instance(f, t::UNIT, 0))); g.lates.lock().unwrap().push(f); }
+    }) { errs.lock().unwrap().push(e); } }
     if let Err(mut e) = guard(|| life::bodies(g)) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); }
     if errs.lock().unwrap().is_empty() && g.atys.len() > g.base.atys as usize { if let Err(mut e) = guard(|| g.endless()) { e.tok = g.srcpos(e.tok); errs.lock().unwrap().push(e); } }
     show(true);

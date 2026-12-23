@@ -1,5 +1,5 @@
 //! Direct Mach-O executable writer (arm64 macOS), including the ad-hoc signature. No linker.
-use crate::{cg::*, glob::*, link::*, par::par, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, par::par, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;
@@ -35,14 +35,17 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     live(g, cgs, &o, fnpos, &fnobjs, &mut ext);
     let (mut imp_names, exit) = imports(g, &ext);
     let cells = cells(g, cgs, &o, &mut imp_names);
+    let (natives, archives) = natives(g, &id);
+    let mut c = Objects::load(g, &archives, &mut imp_names, &|_| true);
     let ob = |i: usize| unsafe { &*g.objs[i] };
     let mut libs = W(vec![]);
-    let natives = natives(g, id);
     for l in &natives { let n = a(l.len() + 1, 8); for v in [0xC, 24 + n as u32, 24, 2, 0x10000, 0x10000] { libs.u32(v); } libs.0.extend(l.as_bytes()); libs.0.resize(libs.0.len() + n - l.len(), 0); }
     // Without other libraries there is room for all in front of the code where that is made.
     let hdr = a(HDR + libs.0.len(), HDR);
     let ni = imp_names.len();
-    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: ni * 12 + 8, dhead: ni * 8, page: PAGE });
+    let Place { batches, bases, ipos, extra: stubs, cstart, at, text, dat, dend, vend, mut oaddr } = place(g, o, &fnobjs, fnpos, Shape { hdr, stub: 12, extra: if c.text == 0 { ni * 12 + 8 } else { ni * 12 + 8 + c.align + c.text }, dhead: a(ni * 8, c.align) + c.data, page: PAGE });
+    if c.align > PAGE { fail(0, "unsupported: section of a C library with an alignment of more than a page"); }
+    (c.tb, c.db) = (a(stubs + ni * 12 + 8, c.align), text + a(ni * 8, c.align));
     for &(o, i) in &cells { oaddr[o] = (text + i * 8) as u64; }
     let (batches, bases, panic, got, nobj) = (&batches[..], &bases[..], stubs + ni * 12, text, g.objs.len());
     if text > 120 << 20 { fail(0, "program too large for direct branches"); }
@@ -50,17 +53,26 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     // Linkedit: chained fixups.
     let npages = (dend - text) / PAGE;
     let mut names = vec![0u8];
-    let noff: Vec<u32> = imp_names.iter().map(|n| { let o = names.len() as u32; names.push(b'_'); names.extend(n.as_bytes()); names.push(0); o }).collect();
+    // The loader looks for all of them, used or not: in place of those that are in the program a name that there is.
+    if !c.local.is_empty() { names.extend(b"_exit\0"); }
+    let noff: Vec<u32> = imp_names.iter().enumerate().map(|(i, n)| { if c.local.contains_key(&i) { return 1; } let o = names.len() as u32; names.push(b'_'); names.extend(n.as_bytes()); names.push(0); o }).collect();
     let mut fx = W(vec![]);
     let segsz = 22 + 2 * npages;
     let imp_off = a(56 + segsz, 4);
     for v in [0, 32, imp_off as u32, (imp_off + 4 * noff.len()) as u32, noff.len() as u32, 1, 0, 0, 4, 0, 0, 24, 0, 0] { fx.u32(v); }
     debug_assert_eq!(fx.0.len(), 56);
-    let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, 1 << 63 | i as u64)).collect();
+    // An import, or what is in the program under its name.
+    let own = |f: u32| owned(g, f, fnpos, &code, &oaddr);
+    let bind = |i: usize, add: i64| -> u64 { match c.local.get(&i) {
+        Some(l) => match l { Spot::Sec(s, o) => (c.at(*s, *o) + add) as u64, Spot::Own(f) => (own(*f) + add) as u64, Spot::Zero => fail(0, "unsupported: symbol with a fixed address in a C library") },
+        None => { if !(0..256).contains(&add) { fail(0, "unsupported: address far inside a static from an `extern` block in a constant"); } 1 << 63 | (add as u64) << 24 | i as u64 }
+    } };
+    let mut slots: Vec<(usize, u64)> = (0..imp_names.len()).map(|i| (got + i * 8, bind(i, 0))).collect();
+    for r in c.rels.iter().filter(|r| r.kind == K::Abs) { let at = c.at(r.sec, r.at as i64) as usize; if at % 4 != 0 { fail(0, "unsupported: pointer in a C library that is not aligned"); }
+        slots.push((at, match r.to { To::Import(i) => bind(i, r.add), To::At(Spot::Sec(s, o)) => (c.at(s, o) + r.add) as u64, To::At(Spot::Own(f)) => (own(f) + r.add) as u64, To::At(Spot::Zero) => fail(0, "unsupported: symbol with a fixed address in a C library") })); }
     for i in 0..nobj { if oaddr[i] == 0 { continue; } for &(o, t, add) in &ob(i).relocs {
         if let Some(c) = cells.iter().find(|c| c.0 == t as usize) {
-            if add > 255 { fail(0, "unsupported: address far inside a static from an `extern` block in a constant"); }
-            slots.push((oaddr[i] as usize + o as usize, 1 << 63 | (add as u64) << 24 | c.1 as u64)); continue;
+            slots.push((oaddr[i] as usize + o as usize, bind(c.1, add as i64))); continue;
         }
         slots.push((oaddr[i] as usize + o as usize, oaddr[t as usize] + add as u64)); } }
     slots.sort_unstable();
@@ -116,6 +128,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], batches: &[Batch], fnpos: &VArr<(u32, u32)
     let d = (stubs + exit * 12) as i64 - (panic + 4) as i64;
     put(panic, &0x52800ca0u32.to_le_bytes()); put(panic + 4, &(0x94000000 | (d / 4) as u32 & 0x3ffffff).to_le_bytes());
     for i in 0..nobj { if oaddr[i] != 0 && oaddr[i] < dend as u64 { put(oaddr[i] as usize, &ob(i).bytes); } }
+    c.put(img.0, &own, &|i| (stubs + i * 12) as i64, &|i| (got + i * 8) as i64);
     for (p, v) in &slots { put(*p, &v.to_le_bytes()); }
     put(le, &fx.0);
     // Code: copy and relocate per batch.

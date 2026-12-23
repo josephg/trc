@@ -382,15 +382,19 @@ impl G {
         // `\x01` says that nothing may be put in front, as `_` on macOS.
         Box::leak(String::from_utf8_lossy(b.strip_prefix(b"\x01_").unwrap_or(&b)).into_owned().into_boxed_str())
     }
-    /// The fns that can be called from outside: `main` and, of a wasm program, those with a name for the linker.
+    /// The fns that can be called from outside: `main` and, of a wasm program or one with static libraries, those with a name for the linker.
     pub fn roots(&self) -> Vec<u32> { let mut l = self.exported(); if *self.main != u32::MAX { l.push(*self.main); } l }
     pub fn exported(&self) -> Vec<u32> {
-        if self.target.arch != crate::target::Arch::Wasm32 { return vec![]; }
+        if self.target.arch != crate::target::Arch::Wasm32 && !*self.has_static { return vec![]; }
         let rt = |f: u32| f < self.base.fns && self.in_core(self.fns[f as usize].module) || self.modules[self.fns[f as usize].module as usize].parent == *self.files.rt;
         self.exports.lock().unwrap().iter().filter(|x| x.0 & OWN == 0 && self.fns[x.0 as usize].body != 0 && !rt(x.0)).map(|x| x.0).collect()
     }
+    /// Fns and statics of other crates with a name for the linker.
+    pub fn far_exports(&self) -> Vec<u32> { self.exports.lock().unwrap().iter().map(|x| x.0).filter(|f| if f & OWN != 0 { f & !OWN < self.base.consts && self.consts[(f & !OWN) as usize].import == 0 } else { *f < self.base.fns && self.fns[*f as usize].body != 0 && !self.in_core(self.fns[*f as usize].module) }).collect() }
     /// The name of exported fn `f`.
     pub fn export_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(self.fns[f as usize].name, n) }
+    /// What the linker calls something in `G::exports`.
+    pub fn exported_name(&self, f: u32) -> &str { let l = self.exports.lock().unwrap(); let n = l.iter().find(|x| x.0 == f).unwrap().1; self.linked(if f & OWN != 0 { self.consts[(f & !OWN) as usize].name } else { self.fns[f as usize].name }, n) }
     /// Connects declarations in `extern` blocks with fns of this program that have a name for the linker.
     /// Returns whether there may be some.
     pub fn connect(&self) -> bool {

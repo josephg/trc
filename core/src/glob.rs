@@ -350,6 +350,8 @@ pub struct G {
     pub exports: Mutex<Vec<(u32, u32)>>,
     /// Libraries that `#[link]` names, see `link::LIB`, and where.
     pub libs: Mutex<Vec<(u32, String, u64)>>,
+    /// Are there static libraries, which may call fns of ours?
+    pub has_static: Phase<bool>,
     /// See `ctor_fn`.
     pub ctors: Mutex<HashMap<Def, u32>>,
     pub modules: VArr<Module>,
