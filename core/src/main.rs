@@ -309,7 +309,9 @@ fn instances<C: Gen>(g: &'static G, cgs: &Mutex<Vec<(usize, C)>>, out: &VArr<lin
                             // Bodies of the library always have all optimisations, those in the image and those that the program makes the code of.
                             let whose = |f: u32| if f & CLOF != 0 { g.clos[(f & !CLOF) as usize].own } else { f };
                             // Bodies of the library in the image always have all optimisations.
-                            let better = g.opt.has(opt::INLINE) || g.of_image(i as u32) || lib && { let f = whose(ins.f); f != NOWN && g.in_lib(g.fns[f as usize].module) };
+                            let all = g.opt.has(opt::INLINE) || g.of_image(i as u32);
+                            let better = all || lib && { let f = whose(ins.f); f != NOWN && g.in_lib(g.fns[f as usize].module) };
+                            let better = better && (all || inl.get_or_insert_with(|| inline::Inl::new(g)).gains(ins.f));
                             if better { inl.get_or_insert_with(|| inline::Inl::new(g)); }
                             let mut inl = inl.as_mut().filter(|_| better); if let Some(x) = &mut inl { x.inst = i as u32; }
                             let depends = |lib: u8| if g.old.making && lib & pre::DEPENDS != 0 { g.note_inst(i as u32, pre::CHECKS); };

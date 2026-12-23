@@ -107,13 +107,13 @@ impl Default for Fact { fn default() -> Self { Fact { r: NOREF, v: 0, not: false
 struct Alias { t: u32, slot: u32, next: u32 }
 
 impl Sub { fn at(self, l: &mut Loc, depth: u8) -> Sub { l.depth = depth; self } }
-pub struct Inl { pub g: &'static G, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
+pub struct Inl { pub g: &'static G, /** What `gains` found. */ gain: std::collections::HashMap<(u32, Ty), bool, std::hash::BuildHasherDefault<Mix>>, /** See `flat.rs`. */ pub flats: bool, pub flatter: Option<crate::flat::Flat>, /** Those of the program, or if it has the usual ones those of the library, which are the same with `-O`. */ opt: crate::opt::Opt, s: Box<State>, pool: Vec<Box<State>>, /// The parts of types that are copied: where they are in `leafs`, and how many; `NONE`: it has none.
     leaf: std::collections::HashMap<Ty, (u32, u32), std::hash::BuildHasherDefault<Mix>>, leafs: Vec<(u32, u32, Ty)>, own: Vec<Own>, /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the order, 2: none, else a body.
     seen: Vec<(u32, Ty, usize, (u32, u32))>, volatile: [u32; 2], /** The instance that is made, while the image is; nothing once it has `CHECKS`. */ pub inst: u32, /** How many callees are being made. */ nest: u32, limit: usize, empty: Ty, /// Makes the IR of a fn of another crate.
     first: Option<crate::fx::Fx<'static>> }
 
 impl Inl {
-    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, flats: g.libopt, flatter: None, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
+    pub fn new(g: &'static G) -> Self { let opt = if g.libopt { crate::opt::Opt::level(true) } else { g.opt }; Inl { g, gain: Default::default(), flats: g.libopt, flatter: None, opt, s: Default::default(), pool: vec![], leaf: Default::default(), leafs: vec![], own: vec![], seen: vec![(0, 0, 0, (0, 0)); 4096], volatile: ["read_volatile", "write_volatile"].map(|n| g.syms.find(n).unwrap_or(NONE)), inst: NONE, nest: 0, limit: opt.limit as usize, empty: g.intern_tuple(&[]), first: None } }
 
     // ------------------------------------------------------------ the callee
     /// The first body of fn or closure `f`, if it has one and may be taken in at all.
@@ -188,6 +188,16 @@ impl Inl {
             1 => std::thread::yield_now(),
             p => return Ok(p),
         } }
+    }
+    /// May the pass gain more by body `f` of the library, an instance of which the program needs, than it takes? With a loop, or with a call of something that may be small.
+    pub fn gains(&mut self, f: u32) -> bool {
+        if let Some(r) = self.gain.get(&(f, 0)) { return *r; }
+        let g = self.g;
+        let r = self.first(f).is_none_or(|k| k.loops.len() > 1 || k.insts.iter().any(|i| matches!(i.op, op::CALL | op::CALLG) && {
+            let c = if i.a & GENF != 0 { k.gcalls[(i.a & !GENF) as usize].0 } else { i.a };
+            c == FCALL || c == FCLONE || c >= NBF && (c & CLOF != 0 || g.fns[c as usize].of_trait().is_some() || self.first(c).is_some_and(|x| x.insts.len() <= 4 * self.limit(c)))
+        }));
+        self.gain.insert((f, 0), r); r
     }
     /// The body for code of its own, where a call of it is left.
     pub fn alone(&mut self, f: u32, t: Ty) -> Option<&'static Kept> { self.s.rank = (u32::MAX, 0); self.nest = 0; self.callee(f, t) }
