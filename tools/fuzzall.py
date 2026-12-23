@@ -102,7 +102,7 @@ def main():
             for x, _, l in os.walk(d):
                 for y in l:
                     y = os.path.join(x, y)
-                    if y.endswith(('.rs', '.want', '.got')) and os.path.getsize(y) < 1 << 20 and k < 200: k += 1; z = os.path.join(f, os.path.relpath(y, d)); os.makedirs(os.path.dirname(z), exist_ok=True); shutil.copy(y, z)
+                    if (y.endswith(('.rs', '.want', '.got')) or name.startswith('filefuzz') and not os.access(y, os.X_OK)) and os.path.getsize(y) < 1 << 20 and k < 200: k += 1; z = os.path.join(f, os.path.relpath(y, d)); os.makedirs(os.path.dirname(z), exist_ok=True); shutil.copy(y, z)
         shutil.rmtree(d, ignore_errors=True); os.unlink(d + '.log'); return r, odd, time.time() - t0
     def work():
         while True:
