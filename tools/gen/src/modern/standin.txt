@@ -1,0 +1,533 @@
+/// Stand-ins for what `alloc` has, with its names: `--with alloc` puts the real ones here.
+#[macro_use]
+pub mod alloc {
+    use std::cmp::Ordering;
+    use std::fmt::{self, Debug, Display, Write};
+    use std::hash::{Hash, Hasher};
+    use std::mem;
+    use std::ops::{Deref, DerefMut, Index, IndexMut};
+    use std::ptr;
+    use std::slice::{self, SliceIndex};
+    use std::str;
+
+    extern "C" {
+        fn malloc(size: usize) -> *mut u8;
+        fn realloc(old: *mut u8, size: usize) -> *mut u8;
+        fn free(p: *mut u8);
+    }
+
+    #[macro_export]
+    macro_rules! vec {
+        () => { $crate::alloc::Vec::new() };
+        ($value:expr; $n:expr) => { $crate::alloc::repeat($value, $n) };
+        ($($x:expr),+ $(,)?) => { $crate::alloc::Vec::from([$($x),+]) };
+    }
+
+    #[macro_export]
+    macro_rules! format {
+        ($($arg:tt)*) => { $crate::alloc::format(std::format_args!($($arg)*)) };
+    }
+
+    pub fn format(args: fmt::Arguments<'_>) -> String {
+        let mut s = String::new();
+        let _ = s.write_fmt(args);
+        s
+    }
+
+    pub struct Vec<T> {
+        ptr: *mut T,
+        cap: usize,
+        len: usize,
+    }
+
+    pub fn repeat<T: Clone>(value: T, n: usize) -> Vec<T> {
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            v.push(value.clone());
+        }
+        v
+    }
+
+    impl<T> Vec<T> {
+        pub const fn new() -> Self {
+            Vec { ptr: mem::align_of::<T>() as *mut T, cap: 0, len: 0 }
+        }
+
+        pub fn with_capacity(cap: usize) -> Self {
+            let mut v = Vec::new();
+            v.reserve(cap);
+            v
+        }
+
+        pub fn reserve(&mut self, more: usize) {
+            let need = self.len + more;
+            if need <= self.cap || mem::size_of::<T>() == 0 {
+                return;
+            }
+            let cap = need.max(self.cap * 2).max(4);
+            let size = cap * mem::size_of::<T>();
+            unsafe {
+                self.ptr = if self.cap == 0 { malloc(size) } else { realloc(self.ptr as *mut u8, size) } as *mut T;
+            }
+            self.cap = cap;
+        }
+
+        #[inline]
+        pub fn push(&mut self, value: T) {
+            if self.len == self.cap {
+                self.reserve(1);
+            }
+            unsafe { self.ptr.add(self.len).write(value) }
+            self.len += 1;
+        }
+
+        pub fn pop(&mut self) -> Option<T> {
+            if self.len == 0 {
+                return None;
+            }
+            self.len -= 1;
+            unsafe { Some(self.ptr.add(self.len).read()) }
+        }
+
+        pub fn insert(&mut self, at: usize, value: T) {
+            assert!(at <= self.len);
+            self.reserve(1);
+            unsafe {
+                ptr::copy(self.ptr.add(at) as *const T, self.ptr.add(at + 1), self.len - at);
+                self.ptr.add(at).write(value);
+            }
+            self.len += 1;
+        }
+
+        pub fn remove(&mut self, at: usize) -> T {
+            assert!(at < self.len);
+            unsafe {
+                let value = self.ptr.add(at).read();
+                ptr::copy(self.ptr.add(at + 1) as *const T, self.ptr.add(at), self.len - at - 1);
+                self.len -= 1;
+                value
+            }
+        }
+
+        pub fn truncate(&mut self, len: usize) {
+            while self.len > len {
+                self.pop();
+            }
+        }
+
+        pub fn clear(&mut self) {
+            self.truncate(0);
+        }
+
+        pub fn as_slice(&self) -> &[T] {
+            self
+        }
+
+        pub fn extend_from_slice(&mut self, more: &[T])
+        where
+            T: Clone,
+        {
+            for x in more {
+                self.push(x.clone());
+            }
+        }
+    }
+
+    impl<T> Drop for Vec<T> {
+        fn drop(&mut self) {
+            self.clear();
+            if self.cap != 0 {
+                unsafe { free(self.ptr as *mut u8) }
+            }
+        }
+    }
+
+    impl<T> Deref for Vec<T> {
+        type Target = [T];
+
+        #[inline]
+        fn deref(&self) -> &[T] {
+            unsafe { slice::from_raw_parts(self.ptr as *const T, self.len) }
+        }
+    }
+
+    impl<T> DerefMut for Vec<T> {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut [T] {
+            unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+    }
+
+    impl<T, I: SliceIndex<[T]>> Index<I> for Vec<T> {
+        type Output = I::Output;
+
+        #[inline]
+        fn index(&self, i: I) -> &I::Output {
+            Index::index(&**self, i)
+        }
+    }
+
+    impl<T, I: SliceIndex<[T]>> IndexMut<I> for Vec<T> {
+        #[inline]
+        fn index_mut(&mut self, i: I) -> &mut I::Output {
+            IndexMut::index_mut(&mut **self, i)
+        }
+    }
+
+    impl<T: Clone> Clone for Vec<T> {
+        fn clone(&self) -> Self {
+            let mut v = Vec::with_capacity(self.len);
+            v.extend_from_slice(self);
+            v
+        }
+    }
+
+    impl<T> Default for Vec<T> {
+        fn default() -> Self {
+            Vec::new()
+        }
+    }
+
+    impl<T: PartialEq> PartialEq for Vec<T> {
+        fn eq(&self, other: &Self) -> bool {
+            self[..] == other[..]
+        }
+    }
+
+    impl<T: Eq> Eq for Vec<T> {}
+
+    impl<T: PartialOrd> PartialOrd for Vec<T> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            self[..].partial_cmp(&other[..])
+        }
+    }
+
+    impl<T: Ord> Ord for Vec<T> {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self[..].cmp(&other[..])
+        }
+    }
+
+    impl<T: Hash> Hash for Vec<T> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self[..].hash(state)
+        }
+    }
+
+    impl<T, const N: usize> From<[T; N]> for Vec<T> {
+        fn from(items: [T; N]) -> Self {
+            let mut v = Vec::with_capacity(N);
+            v.extend(items);
+            v
+        }
+    }
+
+    impl<T: Clone> From<&[T]> for Vec<T> {
+        fn from(items: &[T]) -> Self {
+            let mut v = Vec::with_capacity(items.len());
+            v.extend_from_slice(items);
+            v
+        }
+    }
+
+    impl<T> Extend<T> for Vec<T> {
+        fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+            for x in iter {
+                self.push(x);
+            }
+        }
+    }
+
+    impl<T> FromIterator<T> for Vec<T> {
+        fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+            let iter = iter.into_iter();
+            let mut v = Vec::with_capacity(iter.size_hint().0);
+            v.extend(iter);
+            v
+        }
+    }
+
+    pub struct IntoIter<T> {
+        rest: Vec<T>,
+        at: usize,
+    }
+
+    impl<T> Iterator for IntoIter<T> {
+        type Item = T;
+
+        #[inline]
+        fn next(&mut self) -> Option<T> {
+            if self.at == self.rest.len {
+                return None;
+            }
+            self.at += 1;
+            unsafe { Some(self.rest.ptr.add(self.at - 1).read()) }
+        }
+
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.rest.len - self.at, Some(self.rest.len - self.at))
+        }
+    }
+
+    impl<T> Drop for IntoIter<T> {
+        fn drop(&mut self) {
+            while let Some(_) = self.next() {}
+            self.rest.len = 0;
+        }
+    }
+
+    impl<T> IntoIterator for Vec<T> {
+        type Item = T;
+        type IntoIter = IntoIter<T>;
+
+        fn into_iter(self) -> IntoIter<T> {
+            IntoIter { rest: self, at: 0 }
+        }
+    }
+
+    impl<'a, T> IntoIterator for &'a Vec<T> {
+        type Item = &'a T;
+        type IntoIter = slice::Iter<'a, T>;
+
+        fn into_iter(self) -> slice::Iter<'a, T> {
+            self.iter()
+        }
+    }
+
+    impl<'a, T> IntoIterator for &'a mut Vec<T> {
+        type Item = &'a mut T;
+        type IntoIter = slice::IterMut<'a, T>;
+
+        fn into_iter(self) -> slice::IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+    pub struct String {
+        bytes: Vec<u8>,
+    }
+
+    impl String {
+        pub const fn new() -> Self {
+            String { bytes: Vec::new() }
+        }
+
+        pub fn as_str(&self) -> &str {
+            self
+        }
+
+        pub fn push_str(&mut self, text: &str) {
+            self.bytes.extend_from_slice(text.as_bytes());
+        }
+
+        pub fn push(&mut self, c: char) {
+            self.push_str(c.encode_utf8(&mut [0; 4]));
+        }
+
+        pub fn clear(&mut self) {
+            self.bytes.clear();
+        }
+    }
+
+    impl Deref for String {
+        type Target = str;
+
+        fn deref(&self) -> &str {
+            unsafe { str::from_utf8_unchecked(&self.bytes) }
+        }
+    }
+
+    impl From<&str> for String {
+        fn from(text: &str) -> Self {
+            let mut s = String::new();
+            s.push_str(text);
+            s
+        }
+    }
+
+    impl PartialEq<str> for String {
+        fn eq(&self, other: &str) -> bool {
+            **self == *other
+        }
+    }
+
+    impl PartialEq<&str> for String {
+        fn eq(&self, other: &&str) -> bool {
+            **self == **other
+        }
+    }
+
+    /// In place of `ToString`, whose method the prelude of rustc has too.
+    pub trait ToText {
+        fn to_text(&self) -> String;
+    }
+
+    impl<T: Display + ?Sized> ToText for T {
+        fn to_text(&self) -> String {
+            crate::format!("{self}")
+        }
+    }
+
+    impl Write for String {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.push_str(text);
+            Ok(())
+        }
+    }
+
+    impl Debug for String {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Debug::fmt(&**self, f)
+        }
+    }
+
+    impl Display for String {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Display::fmt(&**self, f)
+        }
+    }
+
+    impl<T: Debug> Debug for Vec<T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_list().entries(self.iter()).finish()
+        }
+    }
+
+    impl<K: Debug, V: Debug> Debug for BTreeMap<K, V> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_map().entries(self.iter()).finish()
+        }
+    }
+
+    impl<T: Display> Display for Rc<T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Display::fmt(&**self, f)
+        }
+    }
+
+    impl<T: Debug> Debug for Rc<T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Debug::fmt(&**self, f)
+        }
+    }
+
+    /// A sorted list; the real one is a tree.
+    #[derive(Clone)]
+    pub struct BTreeMap<K, V> {
+        items: Vec<(K, V)>,
+    }
+
+    impl<K, V> Default for BTreeMap<K, V> {
+        fn default() -> Self {
+            BTreeMap::new()
+        }
+    }
+
+    pub type Values<'a, K, V> = std::iter::Map<std::slice::Iter<'a, (K, V)>, fn(&'a (K, V)) -> &'a V>;
+    pub type Pairs<'a, K, V> = std::iter::Map<std::slice::Iter<'a, (K, V)>, fn(&'a (K, V)) -> (&'a K, &'a V)>;
+
+    pub struct Entry<'a, K, V> {
+        map: &'a mut BTreeMap<K, V>,
+        key: K,
+    }
+
+    impl<'a, K: Ord, V> Entry<'a, K, V> {
+        pub fn or_insert(self, value: V) -> &'a mut V {
+            let at = match self.map.find(&self.key) {
+                Ok(at) => at,
+                Err(at) => {
+                    self.map.items.insert(at, (self.key, value));
+                    at
+                }
+            };
+            &mut self.map.items[at].1
+        }
+    }
+
+    impl<K, V> BTreeMap<K, V> {
+        pub const fn new() -> Self {
+            BTreeMap { items: Vec::new() }
+        }
+
+        pub fn len(&self) -> usize {
+            self.items.len()
+        }
+
+        pub fn values(&self) -> Values<'_, K, V> {
+            self.items.iter().map(|x| &x.1)
+        }
+
+        pub fn iter(&self) -> Pairs<'_, K, V> {
+            self.items.iter().map(|x| (&x.0, &x.1))
+        }
+    }
+
+    impl<K: Ord, V> BTreeMap<K, V> {
+        fn find(&self, key: &K) -> Result<usize, usize> {
+            self.items.binary_search_by(|x| x.0.cmp(key))
+        }
+
+        pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+            match self.find(&key) {
+                Ok(at) => Some(mem::replace(&mut self.items[at].1, value)),
+                Err(at) => {
+                    self.items.insert(at, (key, value));
+                    None
+                }
+            }
+        }
+
+        pub fn get(&self, key: &K) -> Option<&V> {
+            self.find(key).ok().map(|at| &self.items[at].1)
+        }
+
+        pub fn contains_key(&self, key: &K) -> bool {
+            self.find(key).is_ok()
+        }
+
+        pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+            Entry { map: self, key }
+        }
+    }
+
+    pub struct Rc<T> {
+        ptr: *mut (usize, T),
+    }
+
+    impl<T> Rc<T> {
+        pub fn new(value: T) -> Self {
+            Rc { ptr: Box::into_raw(Box::new((1, value))) }
+        }
+
+        pub fn strong_count(this: &Self) -> usize {
+            unsafe { (*this.ptr).0 }
+        }
+    }
+
+    impl<T> Clone for Rc<T> {
+        fn clone(&self) -> Self {
+            unsafe { (*self.ptr).0 += 1 }
+            Rc { ptr: self.ptr }
+        }
+    }
+
+    impl<T> Deref for Rc<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            unsafe { &(*self.ptr).1 }
+        }
+    }
+
+    impl<T> Drop for Rc<T> {
+        fn drop(&mut self) {
+            unsafe {
+                (*self.ptr).0 -= 1;
+                if (*self.ptr).0 == 0 {
+                    drop(Box::from_raw(self.ptr));
+                }
+            }
+        }
+    }
+}

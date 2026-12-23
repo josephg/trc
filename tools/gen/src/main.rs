@@ -10,12 +10,15 @@ usage: minigen --lines N [--seed S] [--profile P] [-o FILE]
        minigen --profile drop --lines N [--instances K] [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile macros --lines N [--uses U] [--handwritten] [--seed S] [-o FILE]
        minigen --profile numbers --lines N [--seed S] [-o FILE]
+       minigen --profile modern --lines N [--with alloc,async] [--seed S] [-o FILE]
        minigen --fuzz [--panics] [--ptr32] [--lines N] [--seed S] [-o FILE]
        minigen --stats FILE
   --similar-names  with any profile: most names are in long runs with a common beginning, like `field0` to `field89`
   --lines    code lines (without comments and blank lines)
   --profile  normal huge_fn tiny_fns types wide_match imports one_module generics traits closures drop
              macros numbers real
+             modern: what came after r100, at the rates of real code; `Vec`, `String`, `BTreeMap` and `Rc` are stand-ins in the program,
+             --with alloc takes the real ones, async adds `async fn`: for compilers that have these
              (real: the mix of normal plus traits and generics at the rates of real code)
  real only:
   --instances    factor on the number of instances per generic item, whose distribution is that of three
@@ -62,6 +65,7 @@ fn main() {
     let (mut instances, mut uses, mut handwritten, mut paren_commas) = (None, None, false, false);
     let (mut level, mut extra_impls, mut extra_traits, mut decoys) = (None, 0, 0, false);
     let mut mix = false;
+    let mut later = minigen::modern::Later::default();
     let (mut with_closures, mut with_drop, mut with_macros, mut with_numbers, mut with_prints) = (false, false, false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -91,6 +95,7 @@ fn main() {
             "--numbers" => with_numbers = true,
             "--prints" => with_prints = true,
             "--mix" => mix = true,
+            "--with" => for x in val().split(',') { match x { "alloc" => later.alloc = true, "async" => later.asyn = true, _ => die("--with takes alloc and async") } },
             "--handwritten" => handwritten = true,
             "--paren-commas" => paren_commas = true,
             "--panics" => panics = true,
@@ -99,7 +104,7 @@ fn main() {
             _ => die(&format!("unknown argument {a}")),
         }
     }
-    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "drop", "macros", "numbers", "real"].contains(&profile.as_str()) {
+    if !["normal", "huge_fn", "tiny_fns", "types", "wide_match", "imports", "one_module", "generics", "traits", "closures", "drop", "macros", "numbers", "real", "modern"].contains(&profile.as_str()) {
         die("unknown profile");
     }
     let generics = profile == "generics" && !fuzz;
@@ -179,6 +184,8 @@ fn main() {
         }
         let lines = lines.unwrap_or_else(|| die("--lines is required"));
         minigen::macros::program(&minigen::macros::Cfg { seed, lines, uses, handwritten })
+    } else if profile == "modern" {
+        minigen::modern::program(&minigen::modern::Cfg { seed, lines: lines.unwrap_or_else(|| die("--lines is required")), later })
     } else if profile == "numbers" {
         minigen::numbers::program(seed, lines.unwrap_or_else(|| die("--lines is required")))
     } else {
