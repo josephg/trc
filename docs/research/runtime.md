@@ -108,6 +108,18 @@ My estimate of 25% to 60% [G] assumes three or four passes at 100 to 200 instruc
 
 ## Always on, or a flag?
 
+What became of it, by flags (docs/SPEC.md 8.5). ns per element on simbox, 1 M elements, programs without `-O`; compile times in ms at `-j1`, least of 9 to 41 runs [M, December 2026]:
+
+| | Flag | iter_mut | filter, count | map, sum | zip, rev | push | sort | HashMap, s | hello, real std | HashMap, real std | n100l, own core | n100l, real std |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Real std, only its image optimised | `-C opt=-lib` | 1.77 | 13.0 | 12.0 | 37.4 | 12.8 | 1066 | 1.14 | 5.2 | 6.4 | 197 | 273 |
+| The same for all bodies of the library | by default | 1.56 | 2.50 | 2.50 | 3.34 | 2.74 | 603 | 0.89 | 5.3 | 7.7 | 237 | 355 |
+| And for the program | `-O` | 1.56 | 2.50 | 2.50 | 3.75 | 2.52 | 136 | 0.77 | | | | |
+| rustc | | 2.81 | 5.22 | 4.07 | 9.06 | 7.13 | 299 | 0.63 | | | | |
+| rustc | `-O` | 0.15 | 0.15 | 0.07 | 0.13 | 0.43 | 8.8 | 0.07 | | | | |
+
+What was recommended before it was built:
+
 - **Always on:** 3, 4 and 6, and later 9 and 10. They cost next to nothing, and 6 makes less code.
 - **A flag like `-O`:** 1, 2, 5, 7 at a limit around 16, and 8. Use it for release builds and for games.
 - **Later, perhaps always on:** 1 and 2 with a limit near 8, if the careful design gets below about 20%. It would halve the size of programs with many small functions.

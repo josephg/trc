@@ -235,8 +235,7 @@ impl Inl {
             b.labels.clear(); b.labels.extend(k.labels); b.params.extend(k.params);
             b.nodes.extend(k.nodes.iter().map(|n| Node { ty: if n.ty == NONE { NONE } else { res(g, k.ltres, n.ty) }, ..*n }));
             b.ltres.clear();
-            // `max_args`: how long the body itself is, see `callee1`.
-            (b.sret, b.ret, b.ncalls, b.ndrops, b.unsorted, b.deadb, b.track, b.def, b.lib, b.max_args) = (k.sret, if k.ret == NONE { NONE } else { res(g, k.ltres, k.ret) }, k.ncalls, k.ndrops, true, k.deadb, k.track, k.def, s.lib, k.insts.len() as u32);
+            (b.sret, b.ret, b.ncalls, b.ndrops, b.unsorted, b.deadb, b.track, b.def, b.lib) = (k.sret, if k.ret == NONE { NONE } else { res(g, k.ltres, k.ret) }, k.ncalls, k.ndrops, true, k.deadb, k.track, k.def, s.lib);
             r = b.keep(g) as usize;
         }
         self.flatter = Some(s);
