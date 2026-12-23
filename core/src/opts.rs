@@ -7,6 +7,8 @@ pub struct Opts {
     pub input: String, pub target: &'static Target, pub threads: usize, pub time: bool, pub map: bool, pub reps: usize,
     /// Print the routines instead of writing a program, see tools/routines.sh.
     pub routines: bool,
+    /// See `features::chosen`.
+    pub features: Vec<String>,
     pub cfgs: Vec<String>, /* `cfg(debug_assertions)` */ pub asserts: bool, /* `--test` */ pub test: bool, /** See `Crowds::limits`. */ pub crowds: (u32, u32), pub name: String, pub lib: bool, pub cdylib: bool, pub edition: String, pub metadata: String,
     /// Names of crates and where their images are; another image to stand on (`--image`): all crates in it can be named.
     pub externs: Vec<(String, String)>, pub base: Option<String>,
@@ -48,7 +50,7 @@ pub fn error(msg: &str, at: &str) {
 pub fn wrote(file: &str, what: &str) { if JSON.get() == Some(&true) { eprintln!("{{\"$message_type\":\"artifact\",\"artifact\":{},\"emit\":\"{what}\"}}", json(file)); } }
 impl Opts {
     /// For a library that the compiler needs itself.
-    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, opt: crate::opt::Opt::level(false), libopt: true, pre: true, bare: false, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
+    pub fn none(target: &'static Target) -> Opts { Opts { input: String::new(), target, features: target.has(), opt: crate::opt::Opt::level(false), libopt: true, pre: true, bare: false, threads: 0, crowds: (crate::crowd::CROWD, crate::crowd::CROWD), time: false, cdylib: false, map: false, loud: false, unwind: false, aborts: false, remap: vec![], repro: false, reps: 1, routines: false, cfgs: vec![], asserts: true, test: false, name: String::new(), lib: true, edition: "2021".into(), metadata: String::new(), externs: vec![], libs: vec![], base: None, core: false, bin: String::new(), rlib: String::new(), rmeta: String::new(), dep: String::new(), about: String::new() } }
 }
 fn bad(m: String) -> ! { eprintln!("error: {m}"); std::process::exit(1) }
 const CODEGEN: &str = "opt ar code-model codegen-units collapse-macro-debuginfo control-flow-guard debug-assertions debuginfo default-linker-libraries dlltool dwarf-version embed-bitcode \
@@ -162,6 +164,8 @@ pub fn parse(args: &[String]) -> Opts {
     let target = last("--target").map_or(target::host(), |t| target::find(t).unwrap_or_else(|| bad(format!("unknown target `{t}`; known: {}", target::TARGETS.map(|t| t.name).join(", ")))));
     if let Some(f) = last("--error-format") { if f.starts_with("json") { let _ = JSON.set(all("--json").iter().any(|x| x.split(',').any(|x| x == "artifacts"))); } }
     let codegen = |n: &str| all("-C").iter().rev().find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string())).unwrap_or_default();
+    let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
+    let features = crate::features::chosen(target.arch, target.base, &codegen("target-cpu"), &wish).unwrap_or_else(|e| bad(e));
     let unwind = match codegen("panic").as_str() { "" => target.unwinds(), v => v == "unwind" };
     let (mut types, extra) = (vec![], codegen("extra-filename"));
     for t in all("--crate-type").iter().flat_map(|t| t.split(',')) { types.push(t); }
@@ -184,7 +188,7 @@ pub fn parse(args: &[String]) -> Opts {
     if has("--print") {
         // For tools/realstd.sh.
         if last("--print") == Some("std-sum") { println!("{:016x}", crate::realstd::sum(std::path::Path::new(last("--rust-src").unwrap_or(""))).unwrap_or(0)); std::process::exit(0); }
-        for p in all("--print") { print(p, target, asserts, unwind, &types, &format!("{name}{extra}")); }
+        for p in all("--print") { print(p, target, asserts, unwind, &types, &format!("{name}{extra}"), &features); }
         std::process::exit(0);
     }
     let Some(input) = free.first() else { bad(format!("no input file\n{USAGE}")) };
@@ -206,6 +210,7 @@ pub fn parse(args: &[String]) -> Opts {
     crate::INSIDE.store(has("--library"), std::sync::atomic::Ordering::Relaxed);
     if let (true, Some(d)) = (has("--library"), last("--rust-src")) { crate::realstd::overlay(d, target); }
     let mut o = Opts {
+        features,
         pre: !has("--no-precompiled") && (libopt || opt.on & !crate::opt::WRAP == crate::opt::Opt::level(true).on), bare: has("--no-checks"), libopt, opt, input: input.to_string(), target, time: has("--time"), map: has("--map"), routines: has("--routines"), repro: has("--reproducible"), unwind, aborts: !test && !unwind && codegen("panic") != "", loud: !has("--no-panic-messages") && codegen("panic") != "immediate-abort",
         remap: { let l: Vec<(String, String)> = all("--remap-path-prefix").iter().map(|x| x.rsplit_once('=').map(|(a, b)| (a.into(), b.into())).unwrap_or_else(|| bad("`--remap-path-prefix` must contain `=` between FROM and TO".into()))).collect(); if last("--remap-path-scope").is_some_and(|s| !s.split(',').any(|x| matches!(x, "macro" | "object" | "all"))) { vec![] } else { l } }, threads: last("-j").map_or(0, |n| n.parse().unwrap_or_else(|_| bad("-j needs a number".into()))), reps: last("--reps").map_or(1, |n| n.parse().unwrap_or_else(|_| bad("--reps needs a number".into()))),
         asserts, test, crowds: (limit("crowd-items"), limit("crowd-impls")), cfgs: all("--cfg").iter().map(|x| x.to_string()).chain(test.then(|| "test".into())).collect(), edition: last("--edition").unwrap_or("2021").into(), metadata: codegen("metadata"), lib, cdylib, base: last("--image").filter(|x| *x != "none").map(|x| x.into()),
@@ -251,9 +256,9 @@ pub fn parse(args: &[String]) -> Opts {
     o.about = [&o.bin, &o.rlib, &o.rmeta].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
     o
 }
-fn print(what: &str, target: &'static Target, asserts: bool, unwind: bool, types: &[&str], stem: &str) {
+fn print(what: &str, target: &'static Target, asserts: bool, unwind: bool, types: &[&str], stem: &str, features: &[String]) {
     match what {
-        "cfg" => for c in target.cfgs(asserts, false, false, unwind) { println!("{c}"); },
+        "cfg" => for c in target.cfgs(asserts, false, false, unwind, features) { println!("{c}"); },
         "crate-name" => println!("{stem}"),
         "file-names" => for t in if types.is_empty() { &["bin"] } else { types } { match *t { "bin" => println!("{stem}{}", if target.arch == target::Arch::Wasm32 { ".wasm" } else { "" }), "lib" | "rlib" => println!("lib{stem}.rlib"), "cdylib" if target.arch == target::Arch::Wasm32 => println!("{stem}.wasm"), "staticlib" => println!("lib{stem}.a"), _ => println!("lib{stem}.{}", if target.name.contains("apple") { "dylib" } else { "so" }) } }, // cargo wants a line for each
         "sysroot" => println!("{}", std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default()),

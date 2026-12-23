@@ -5,9 +5,9 @@ pub struct Arm64;
 const ZR: u32 = 31;
 const SP: u32 = 31;
 const FP: u32 = 29;
-const X8: u32 = 8; // address scratch; also the sret register at calls
-const A: u32 = 16; // operand scratch
-const B: u32 = 17;
+pub const X8: u32 = 8; // address scratch; also the sret register at calls
+pub const A: u32 = 16; // operand scratch
+pub const B: u32 = 17;
 
 #[inline]
 fn rrr(op: u32, d: u32, n: u32, m: u32) -> u32 { op | d | n << 5 | m << 16 }
@@ -18,7 +18,7 @@ fn sf(k: u8) -> u32 { if k & 3 == 3 { 1 << 31 } else { 0 } }
 fn fty(k: u8) -> u32 { ((k & 1) as u32) << 22 }
 const EQ: u32 = 0; const NE: u32 = 1; const HS: u32 = 2; const LO: u32 = 3; const VS: u32 = 6; const HI: u32 = 8; const LS: u32 = 9; const GE: u32 = 10; const LT: u32 = 11; const GT: u32 = 12; const LE: u32 = 13;
 /// N:immr:imms for a logical immediate, if encodable.
-fn logimm(v: u64, is64: bool) -> Option<u32> {
+pub fn logimm(v: u64, is64: bool) -> Option<u32> {
     let v = if is64 { v } else { let x = v & 0xffff_ffff; x | x << 32 };
     if v == 0 || v == !0 { return None; }
     let mut size = 64;
@@ -26,7 +26,7 @@ fn logimm(v: u64, is64: bool) -> Option<u32> {
     let mask = if size == 64 { !0 } else { (1u64 << size) - 1 };
     let e = v & mask;
     let ones = e.count_ones();
-    let rot = if e & 1 == 0 { e.trailing_zeros() } else { let lead = (!(e | !mask)).leading_zeros() - (64 - size); size - lead };
+    let rot = if e & 1 == 0 { e.trailing_zeros() } else { let lead = (!(e | !mask)).leading_zeros() - (64 - size); (size - lead) % size };
     let un = if rot == 0 { e } else { (e >> rot | e << (size - rot)) & mask };
     if un != if ones == 64 { !0 } else { (1u64 << ones) - 1 } { return None; }
     let immr = (size - rot) % size;
@@ -160,6 +160,7 @@ impl Cg<Arm64> {
 }
 impl Emit for Cg<Arm64> {
     fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, fnpos, o, threads) }
+    const EXTRA: u64 = 0; const LAST: u64 = 0;
     const TEMPS: u64 = 0b1111 << 9; // x9-x12
     const ARGS: u64 = 0xff; const NARG: usize = 8; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0b111 << 13; // x13-x15
@@ -198,6 +199,15 @@ impl Emit for Cg<Arm64> {
         self.w(0x8b206000 | d | n << 5 | t << 16); // add d, n, t, uxtx
     }
     /// Load/store of kind `k` at [n + off].
+    fn fits(&self, _: u8, _: i64) -> bool { false }
+    fn store_i(&mut self, _: u8, _: i64, _: u32, _: Option<(u32, u32)>, _: i32) { unreachable!() }
+    #[inline]
+    fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32) {
+        let Some((x, s)) = ix else { return self.mem(store, k, r, n, off) };
+        debug_assert!(off == 0);
+        let lg = (k & 3) as u32; let opc = if store { 0 } else if k & 4 != 0 && lg < 2 { 3 } else { 1 };
+        self.w(lg << 30 | 0x38206800 | opc << 22 | (r & 32) << 21 | (s != 0) as u32 * 0x1000 | x << 16 | n << 5 | r & 31);
+    }
     fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
         let lg = (k & 3) as u32;
         // opc: store 00, load 01, sign-extending load to w 11 (8/16 bit)
@@ -226,6 +236,7 @@ impl Emit for Cg<Arm64> {
         } else { let r = self.reg(b, ins.a, A); self.to_label(b, ins.b, 0x34000000 | (t as u32) << 24 | r); }
     }
     fn jump_end(&mut self) { self.rets.push(self.code.n as u32); self.w(0x14000000); }
+    fn halt(&mut self) { self.w(0xd4200020); } // brk #1
     fn jump_cold(&mut self) { self.cold_at(self.code.n as u32); self.w(0x14000000); }
     fn up(&self) -> Option<u32> { Some(0) }
     fn word(&self) -> u32 { if self.save() == 0 && !self.stubs { return NONE; } let p = self.pairs(); 0x0400_0000 | (0..5).map(|i| (p >> (2 * i) & 1) << i).sum::<u32>() | (0..4).map(|i| (p >> (10 + 2 * i) & 1) << (8 + i)).sum::<u32>() }
@@ -301,7 +312,7 @@ impl Emit for Cg<Arm64> {
         let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         match ins.op {
-            op::LOAD => { let k = self.k(g, b, ins.ty); let (n, off) = self.base(b, x, A); if k & FL != 0 { let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); } let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); return; }
+            op::LOAD => { let k = self.k(g, b, ins.ty); let ix = self.ix.take(); let (n, off) = self.base(b, x, A); if k & FL != 0 { let d = self.fdst(b, i); self.memx(false, k, d, n, ix, off + y as i32); return self.ffin(b, i, d); } let d = self.dst(b, i); self.memx(false, k, d, n, ix, off + y as i32); self.fin(b, i, d); return; }
             op::PADD | op::FIELD => {
                 let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, b.ltres, ins.ty), y) as i32 };
                 return self.address(b, i, x, off);
@@ -309,6 +320,7 @@ impl Emit for Cg<Arm64> {
             op::ELEM => {
                 let sz = g.layout(res(g, b.ltres, ins.ty)).size;
                 if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
+                if self.scaled(g, b, i, sz, true) { return; }
                 let idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
                 // d = n + idx * size; the constant offset stays lazy.
@@ -490,6 +502,8 @@ impl Emit for Cg<Arm64> {
             self.owner[j] = u32::MAX;
         }
     }
+    fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         if ins.x & CROSS != 0 { let h = self.home[cross(b, i)]; if h < 0 { self.mem(true, KPTR, 0, SP, !h); } else if h != i32::MAX { self.mov(h as u32, 0); } }
@@ -535,11 +549,13 @@ impl Emit for Cg<Arm64> {
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1], b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
-        if l.kind != 0 && ins.x == 0 {
-            let lg = (l.kind & 3) as u32;
+        // One of the size of a number that is in memory is loaded.
+        let mem = ins.x != 0 && matches!(l.size, 1 | 2 | 4 | 8);
+        if mem || l.kind != 0 && ins.x == 0 {
+            let lg = l.size.trailing_zeros();
             let bytes = cnt as u64 * l.size as u64;
             // Splat into q0, then store in the widest units; the tail uses a single overlapping store.
-            if b.cval(val) == Some(0) { self.w(0x6f00e400); } else { let v = self.ireg(b, val, A); self.w(0x4e000c00 | v << 5 | 1 << (16 + lg)); }
+            if !mem && b.cval(val) == Some(0) { self.w(0x6f00e400); } else { let v = if mem { let (s, so) = self.base(b, val, A); self.mem(false, 8 | lg as u8, A, s, so); A } else { self.ireg(b, val, A) }; self.w(0x4e000c00 | v << 5 | 1 << (16 + lg)); }
             let (n, off) = self.base(b, dp, B);
             if bytes < 16 { let mut o = 0; let mut left = bytes as u32; while left > 0 { let g = (31 - left.leading_zeros()).min(3); self.addi(X8, n, (off + doff as i32) as i64 + o); self.w(g << 30 | 0x3d000000 | X8 << 5); left -= 1 << g; o += 1 << g; } return; }
             self.addi(X8, n, (off + doff as i32) as i64);

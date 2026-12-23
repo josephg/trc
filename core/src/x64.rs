@@ -36,7 +36,7 @@ const XA: u32 = 32; const XB: u32 = 33;
 impl Cg<X64> {
     /// Appends the low `n` bytes of `x`.
     #[inline(always)]
-    fn e(&mut self, x: u64, n: usize) { unsafe { (self.code.p.add(self.code.n) as *mut u64).write_unaligned(x); } self.code.n += n; }
+    pub fn e(&mut self, x: u64, n: usize) { unsafe { (self.code.p.add(self.code.n) as *mut u64).write_unaligned(x); } self.code.n += n; }
     /// Prefixes, opcode and ModRM byte `m`, whose register fields are `r`, `x` (index) and `b` (rm or base).
     #[inline(always)]
     fn head(&mut self, f: u32, op: u32, m: u32, r: u32, x: u32, b: u32) {
@@ -58,7 +58,7 @@ impl Cg<X64> {
         self.e(off as u32 as u64, n);
     }
     #[inline]
-    fn rm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) { self.rmx(f, op, r, b, RSP, 0, off) }
+    pub fn rm(&mut self, f: u32, op: u32, r: u32, b: u32, off: i32) { self.rmx(f, op, r, b, RSP, 0, off) }
     /// ALU operation `o` (0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp) on `d`, for kind `k`; in 8 and 16 bits only if `narrow`.
     fn alu(&mut self, o: u32, k: u8, narrow: bool, d: u32, s: Src) {
         let (f, byte) = if !narrow || k & 3 > 1 { (wd(k), 0) } else if k & 3 == 1 { (P16, 0) } else { (P8, 1) };
@@ -220,7 +220,7 @@ impl Cg<X64> {
     /// Bytes below the saved registers: keeps the stack aligned for calls.
     fn adj(&self) -> u32 { if self.leaf && self.aligns < 16 { self.frame } else { self.frame + if self.saved.count_ones() & 1 == 0 { 8 } else { 0 } } }
     /// Does something still need register `r`, though the operands of this instruction are read?
-    fn used(&self, r: u32) -> bool { if self.leaf { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
+    fn used(&self, r: u32) -> bool { if self.leaf && self.extra >> r & 1 == 0 { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
     fn push(&mut self, r: u32) { if r > 7 { self.e((0x5041 | (r & 7) << 8) as u64, 2) } else { self.e((0x50 | r) as u64, 1) } }
     fn pop(&mut self, r: u32) { if r > 7 { self.e((0x5841 | (r & 7) << 8) as u64, 2) } else { self.e((0x58 | r) as u64, 1) } }
     /// Shifts the whole register: 4 left, 5 right, 7 right with the sign.
@@ -320,7 +320,7 @@ impl Cg<X64> {
 }
 impl Emit for Cg<X64> {
     fn link(g: &G, cgs: &[Self], _: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::elf::link(g, cgs, fnpos, o, threads) }
-    const TEMPS: u64 = 0b111 << 8;
+    const TEMPS: u64 = 0b111 << 8; const EXTRA: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX; const LAST: u64 = 1 << RDX;
     const ARGS: u64 = 1 << RDI | 1 << RSI | 1 << RDX | 1 << RCX | 3 << 8; const NARG: usize = 6; const LEAF: u64 = 0xff;
     const LOCALS: u64 = 0;
     const CALLEE: u64 = 1 << 3 | 1 << 5 | 0xf << 12; // rbx, rbp, r12-r15
@@ -345,10 +345,19 @@ impl Emit for Cg<X64> {
     fn or(&mut self, d: u32, s: u32) { self.rr(W, 0x09, s, d); }
     /// Leaves the flags alone.
     fn addi(&mut self, d: u32, n: u32, v: i64) { if v == 0 { return self.mov(d, n); } if v as i32 as i64 != v { fail(0, "offset too large"); } self.rm(W, LEA, d, n, v as i32); }
-    fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) {
-        if r > 31 { return self.rm(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, off); }
+    #[inline]
+    fn mem(&mut self, store: bool, k: u8, r: u32, n: u32, off: i32) { self.memx(store, k, r, n, None, off) }
+    fn fits(&self, k: u8, v: i64) -> bool { k & 3 != 3 || v as i32 as i64 == v }
+    fn store_i(&mut self, k: u8, v: i64, n: u32, ix: Option<(u32, u32)>, off: i32) {
+        let (x, s) = ix.unwrap_or((RSP, 0));
+        let (f, op, l) = match k & 3 { 0 => (0, 0xc6, 1), 1 => (P16, 0xc7, 2), l => (if l == 3 { W } else { 0 }, 0xc7, 4) };
+        self.rmx(f, op, 0, n, x, s, off); self.e(v as u64 & (1 << (8 * l)) - 1, l);
+    }
+    fn memx(&mut self, store: bool, k: u8, r: u32, n: u32, ix: Option<(u32, u32)>, off: i32) {
+        let (x, s) = ix.unwrap_or((RSP, 0));
+        if r > 31 { return self.rmx(fp(k), if store { 0x110f } else { 0x100f }, r & 31, n, x, s, off); }
         let (f, op) = match (store, k & 3) { (true, 0) => (if r > 3 { P8 } else { 0 }, 0x88), (true, 1) => (P16, 0x89), (true, l) => (l as u32 & 1, 0x89), (_, 3) => (W, 0x8b), (_, 2) => (0, 0x8b), (_, l) => (0, if k & 4 != 0 { MOVSX } else { MOVZX } | (l as u32) << 8) };
-        self.rm(f, op, r, n, off);
+        self.rmx(f, op, r, n, x, s, off);
     }
     fn copy(&mut self, d: u32, doff: i32, s: u32, soff: i32, size: u32) {
         let go = |c: &mut Self, lg: u32, at: i32| {
@@ -395,6 +404,7 @@ impl Emit for Cg<X64> {
         } else { let r = self.reg(b, ins.a, A); self.rr(0, 0x85, r, r); self.to_label(b, ins.b, NE ^ f); }
     }
     fn jump_end(&mut self) { self.e(0xe9, 5); self.rets.push(self.code.n as u32 - 4); }
+    fn halt(&mut self) { self.e(0x0b0f, 2); } // ud2
     fn jump_cold(&mut self) { self.trap(); self.site(Site { at: 0, i: self.cur, x: self.opnds.0, y: self.opnds.1 }); }
     // Bits 0 to 5: rbx, rbp, r12 to r15 are saved, in this order from the return address down; 6: rbp points to the last of them; then the room below in units of 8 bytes. The code around does not matter: a panic only starts at calls.
     fn word(&self) -> u32 { let s = self.saved as u32; s >> 3 & 1 | s >> 4 & 2 | s >> 10 & 0x3c | (self.over() as u32) << 6 | self.adj().min((1 << 27) - 8) / 8 << 7 }
@@ -436,6 +446,7 @@ impl Emit for Cg<X64> {
             op::ELEM => {
                 let sz = g.layout(res(g, b.ltres, ins.ty)).size;
                 if let Some(c) = b.cval(y) { let o = c.wrapping_mul(sz as i64); if (0..1 << 30).contains(&o) { return self.address(b, i, x, o as i32); } }
+                if self.scaled(g, b, i, sz, false) { return; }
                 let mut idx = self.reg(b, y, B);
                 let (n, off) = self.base(b, x, A);
                 let mut s = 0;
@@ -450,7 +461,7 @@ impl Emit for Cg<X64> {
         };
         if k & FL != 0 || ins.op == op::CAST && self.k(g, b, y) & FL != 0 {
             if ins.op == op::CAST { let from = self.k(g, b, y); return self.fcast(b, i, from, k); }
-            if ins.op == op::LOAD { let (n, off) = self.base(b, x, A); let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); }
+            if ins.op == op::LOAD { let ix = self.ix.take(); let (n, off) = self.base(b, x, A); let d = self.fdst(b, i); self.memx(false, k, d, n, ix, off + y as i32); return self.ffin(b, i, d); }
             return self.fvalue(b, i, k);
         }
         let small = k & 3 < 2;
@@ -458,7 +469,7 @@ impl Emit for Cg<X64> {
         let nochk = b.nochk(g);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
-            op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
+            op::LOAD => { let ix = self.ix.take(); let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.memx(false, k, d, n, ix, off + y as i32); self.fin(b, i, d); }
             op::CAST => {
                 let from = self.k(g, b, y);
                 let n = self.reg(b, x, A);
@@ -637,6 +648,8 @@ impl Emit for Cg<X64> {
             else { let (n, off) = self.base(b, a, d); self.addi(d, n, off as i64); }
         }
     }
+    fn simd(&mut self, g: &G, b: &Ir, i: usize) -> bool { self.simd1(g, b, i) }
+    fn blob(&mut self, g: &G, b: &Ir, x: usize) { self.blob1(g, b, x) }
     fn call_to(&mut self, g: &G, target: u32) {
         let f = if target & (3 << 30 | RINST) == 0 { Some(&g.fns[target as usize]).filter(|f| f.body == 0) } else { None };
         if f.is_some_and(|f| f.import & crate::attr::OWN == 0 && (f.cabi || !crate::inside())) { self.e(0x15ff, 2); } else { self.e(0xe8, 1); } // an imported fn: through its slot; what the crates of the library declare for each other is none
@@ -682,14 +695,17 @@ impl Emit for Cg<X64> {
         let l = g.layout(res(g, b.ltres, ins.ty));
         let (dp, doff, val, cnt) = (b.extra[e], b.extra[e + 1] as i32, b.extra[e + 2], g.flen(b.ltres, b.extra[e + 3], l.size));
         if l.size == 0 || cnt == 0 { self.drop1(b, dp); self.drop1(b, val); return; }
-        if l.kind != 0 && ins.x == 0 {
+        // One of the size of a number that is in memory is loaded.
+        let mem = ins.x != 0 && matches!(l.size, 1 | 2 | 4 | 8);
+        let kind = if mem { 8 | l.size.trailing_zeros() as u8 } else { l.kind };
+        if mem || l.kind != 0 && ins.x == 0 {
             let bytes = (cnt as u64 * l.size as u64) as u32;
-            if b.cval(val) == Some(0) { self.rr(P16, 0xef0f, 0, 0); } else {
-                let v = self.ireg(b, val, A);
-                self.rr(P16 | wd(l.kind), 0x6e0f, 0, v); // movd, movq
-                if l.kind & 3 == 0 { self.rr(P16, 0x600f, 0, 0); } // punpcklbw
-                if l.kind & 3 < 2 { self.e(0x00c0_700f_f2, 5); } // pshuflw 0
-                self.rr(P16, 0x700f, 0, 0); self.e(if l.kind & 3 == 3 { 0x44 } else { 0 }, 1); // pshufd
+            if !mem && b.cval(val) == Some(0) { self.rr(P16, 0xef0f, 0, 0); } else {
+                let v = if mem { let (s, so) = self.base(b, val, A); self.mem(false, kind, A, s, so); A } else { self.ireg(b, val, A) };
+                self.rr(P16 | wd(kind), 0x6e0f, 0, v); // movd, movq
+                if kind & 3 == 0 { self.rr(P16, 0x600f, 0, 0); } // punpcklbw
+                if kind & 3 < 2 { self.e(0x00c0_700f_f2, 5); } // pshuflw 0
+                self.rr(P16, 0x700f, 0, 0); self.e(if kind & 3 == 3 { 0x44 } else { 0 }, 1); // pshufd
             }
             let (n, off) = self.base(b, dp, B);
             let off = off + doff;
@@ -714,8 +730,8 @@ impl Emit for Cg<X64> {
             // A forward copy that overlaps itself repeats the first element.
             self.addi(A, n, off as i64);
             for r in [RDI, RSI, RCX] { self.push(r); }
-            self.mov(RSI, A); self.addi(RDI, A, l.size as i64); self.movi(RCX, (cnt as i64 - 1) * l.size as i64);
-            self.e(0xa4f3, 2); // rep movsb
+            self.mov(RSI, A); self.addi(RDI, A, l.size as i64); let n = (cnt as i64 - 1) * l.size as i64;
+            if l.size & 7 == 0 { self.movi(RCX, n / 8); self.e(0xa5_48f3, 3); } else { self.movi(RCX, n); self.e(0xa4f3, 2); } // rep movsq, movsb: one element after the other, as they overlap
             for r in [RCX, RSI, RDI] { self.pop(r); }
         }
     }

@@ -41,6 +41,14 @@ fn either<T>(a: T, b: T) -> T { if c() { a } else { b } }
 fn swap<T>(p: &mut T, x: T) { *p = x; }
 fn call<T, F: FnOnce() -> T>(f: F) -> T { ch(99); f() }
 fn call_mut<F: FnMut()>(mut f: F) { f(); f(); }
+struct Op<T>(T);
+impl<T, U> std::ops::Add<U> for Op<T> { type Output = T; fn add(self, _: U) -> T { ch(43); self.0 } }
+impl<T, U> std::ops::Shl<U> for Op<T> { type Output = U; fn shl(self, u: U) -> U { ch(60); u } }
+impl<T, U> std::ops::AddAssign<U> for Op<T> { fn add_assign(&mut self, _: U) { ch(61); } }
+impl<T, U> std::ops::Index<U> for Op<T> { type Output = T; fn index(&self, _: U) -> &T { ch(35); &self.0 } }
+impl<T, U> PartialEq<Op<U>> for Op<T> { fn eq(&self, _: &Op<U>) -> bool { ch(63); c() } }
+// Loops that would never end panic, whatever is said of overflow.
+fn up(n: i32) -> i32 { if n > 40 { panic!(); } n + 1 }
 fn less(n: i32) -> i32 { if n == 0 { panic!(); } n - 1 }
 fn look<T: Val>(x: &T) -> i32 { say(x.v()); x.v() }
 '''
@@ -309,8 +317,8 @@ class Gen:
         if k < .78: return '(%s)' % s.block(ty, d - 1)
         if k < .84: return '(%s)' % s.match(ty, d)
         if k < .90:
-            t = s.pick(TYPES); a = s.arg(t, d); x = s.other(ty, d); return f'snd({a}, {x})'
-        if k < .93: a = s.arg(ty, d); b = s.other(s.pick(TYPES), d); return f'fst({a}, {b})'
+            t = s.pick(TYPES); a = s.arg(t, d); x = s.other(ty, d); return f'snd({a}, {x})' if s.p(.6) else f'(Op({a}) << {x})'
+        if k < .93: a = s.arg(ty, d); b = s.other(s.pick(TYPES), d); o = f'o{s.fresh()}'; return s.pick([f'fst({a}, {b})', f'(Op({a}) + {b})', f'({{ let mut {o} = Op({a}); {o} += {b}; {o}.0 }})'])
         if k < .97: return s.closure(ty, d)
         return '(%s)' % s.loop(ty, d)
     def arg(s, ty, d): return s.expr(ty, d - 1)
@@ -352,6 +360,7 @@ class Gen:
         if k < .3:
             l = s.places()
             if l: return f'look(&{s.name(s.pick(l)[0])})'
+        if k < .4: a = s.expr(t, d - 1); return f'Op({a})[{s.other(s.pick(TYPES), d)}].v()'
         if k < .7: return '%s.v()' % s.paren(s.expr(t, d - 1))
         return 'look(&%s)' % s.expr(t, d - 1)
     def thin(s, ty, d, leaf=False):
@@ -395,6 +404,7 @@ class Gen:
         k = s.r.random()
         if d <= 0 or k < .6: return 'c()'
         if k < .8: return f'{s.scalar(d)} > {s.r.randrange(40)}'
+        if k < .88: a = s.expr(s.pick(TYPES), d - 1); return f'Op({a}) {s.pick(["==", "!="])} Op({s.other(s.pick(TYPES), d)})'
         a = s.scalar(d); st = s.snap(); b = s.scalar(d); s.merge([st, s.snap()] if not s.dead else [st])
         return f'{a} > 3 {s.pick(["&&", "||"])} {b} > 9'
     def block(s, ty, d, pre=()):
@@ -464,13 +474,15 @@ class Gen:
     def closure(s, ty, d):
         old = (s.loops, s.ret, s.tries); s.loops, s.ret, s.tries = [None], ty, ''
         mv = s.pick(['', 'move '])
-        b = s.block(ty, d - 1); s.dead = False
+        # Without braces it has a scope less.
+        bare = s.p(.3); b = s.expr(ty, d - 1) if bare else s.block(ty, d - 1); s.dead = False
         s.loops, s.ret, s.tries = old
         if mv:  # everything mentioned is gone
             for i, v in enumerate(s.vars):
                 if v[0] in b.replace('.', ' ').replace(',', ' ').replace(')', ' ').replace('(', ' ').replace('&', ' ').replace(';', ' ').split(): v[2] = False
         c = f'{mv}|| -> {ty} {b}'
         f = f'f{s.fresh()}'
+        if bare: return f'{{ let {f}: {ty} = call({mv}|| {b}); {f} }}'
         return s.pick([f'call({c})', f'{{ let mut {f} = {c}; {f}() }}', f'{{ let mut {f} = {c}; if c() {{ {f}() }} else {{ {s.leaf(ty)} }} }}'])
     def labelled(s, ty, d):
         s.lab += 1; lp = {'lab': f"'b{s.lab}", 'ty': None if ty == '()' else ty, 'ends': [], 'n': len(s.vars), 'start': None, 'block': True}
@@ -494,7 +506,7 @@ class Gen:
         if kind == 'iter':
             t = s.pick(TYPES); nx = s.fresh(); a, b = s.pick([('%s', ''), ('%s', ''), ('%s', '.map(id)'), ('(_, %s)', '.enumerate()'), ('(%s, _)', '.zip(It { n: 2, f: mk, _d: D(700) })')])
             head = '%s in %s%s' % (a % s.pat(t), '(It { n: %d, f: |_| %s, _d: mk(%d) })' % (s.r.randrange(1, 4), s.leaf(t), nx), b)
-        out = [f'{i} += 1;'] if kind not in ('for', 'iter') else []
+        out = [f'{i} = up({i});'] if kind not in ('for', 'iter') else []
         for _ in range(s.r.randrange(1, 4)):
             if s.dead: break
             out += s.stmt(d - 1)

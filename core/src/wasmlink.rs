@@ -6,10 +6,13 @@ use std::collections::HashMap;
 
 const STACK: usize = 1 << 20;
 const RT: &str = include_str!("wasmrt.rs");
-/// Text that every program for `t` gets as one more file, see `load`.
-pub fn runtime(t: &crate::target::Target) -> &'static str {
+/// Text that every program for `t` gets as one more file, see `load`. `real`: it stands on the real std.
+pub fn runtime(t: &crate::target::Target, real: bool) -> &'static str {
     if t.arch != crate::target::Arch::Wasm32 { return ""; }
-    if t.name == "wasm32-wasip1" { RT } else { RT.split_once("//---").unwrap().0 }
+    let wasi = t.name == "wasm32-wasip1";
+    if !real { return if wasi { RT.rsplit_once("//---").unwrap().0 } else { RT.split_once("//---").unwrap().0 }; }
+    static REAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REAL.get_or_init(|| { let l: Vec<_> = RT.split("//---").collect(); if wasi { format!("{}//---{}//---{}{}", l[0], l[2], l[3], include_str!("wasi/libc.rs")) } else { format!("{}//---{}", l[0], l[3]) } })
 }
 const OWN: [&str; 9] = ["__trap", "_start", "__memory_grow", "__memory_size", "__heap_base", "__memory_copy", "__memory_fill", "__over", "__stop"];
 
@@ -26,7 +29,11 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     if let Some(f) = natives(g, &|_| None).1.first() { fail(0, format!("unsupported: linking the static library `{f}` for wasm")); }
     // Calls that never happen need a fn of the right type all the same, so all these are imported.
     live(g, cgs, &o, fnpos, &fnobjs, &mut vec![]);
-    if let Some(x) = cells(g, cgs, &o, &mut vec![]).first() { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; let k = &g.consts[c as usize]; fail(k.tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", g.link_name_of(k))); }
+    // What a linker of wasm says about memory; no other static can come from outside.
+    const ENDS: [&str; 3] = ["__data_end", "__heap_base", "__heap_end"];
+    let mut names = vec![];
+    let ends = cells(g, cgs, &o, &mut names);
+    if let Some(x) = ends.iter().find(|x| !ENDS.contains(&names[x.1])) { let c = g.cells.lock().unwrap().iter().find(|c| c.0 as usize == x.0).unwrap().1; fail(g.consts[c as usize].tok - 1, format!("undefined symbol `{}`: a wasm module cannot import a static", names[x.1])); }
     let ext: Vec<usize> = externs(g, &o, true).into_iter().map(|f| f as usize).collect();
     let Order { all, lits, ipos, .. } = o;
     let wasi = g.target.name == "wasm32-wasip1";
@@ -121,7 +128,9 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     s.clear(); s.extend([0x7f, 1]); cons(&mut s, STACK); s.push(0xb); if g.loud { s.extend([0x7f, 1, 0x41, 0, 0xb, 0x7f, 1, 0x41, 0, 0xb]); } section(&mut o, 6, if g.loud { 3 } else { 1 }, &s);
     s.clear(); str(&mut s, "memory"); s.extend([2, 0]);
     let (main, out) = (*g.main != u32::MAX, g.exported());
-    if main || wasi { str(&mut s, match (wasi, main) { (true, true) => "_start", (true, _) => "_initialize", _ => "main" }); s.push(0); leb(&mut s, base as usize + 1); }
+    // Without WASI, whoever calls `main` gets the number.
+    let real = main && g.real_std("rt", "lang_start", 1).is_some();
+    if main || wasi { str(&mut s, match (wasi, main) { (true, true) => "_start", (true, _) => "_initialize", _ => "main" }); s.push(0); leb(&mut s, if real && !wasi { fidx[*g.main as usize] } else { base + 1 } as usize); }
     for &f in &out { str(&mut s, g.export_name(f)); s.push(0); leb(&mut s, fidx[f as usize] as usize); }
     section(&mut o, 7, 1 + (main || wasi) as usize + out.len(), &s);
     if !table.is_empty() { s.clear(); s.push(0); cons(&mut s, 1); s.push(0xb); leb(&mut s, table.len()); for f in &table { leb(&mut s, *f as usize); } section(&mut o, 9, 1, &s); }
@@ -131,7 +140,10 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
     leb(&mut c, OWN.len() + sigs.len());
     for i in 0..OWN.len() {
         let mut f = vec![0];
-        match i { 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), 8 => f.push(0), _ => cons(&mut f, heap) }
+        match i { 8 => f.push(0), 1 if real && !wasi => {} 1 if real => {
+            // What `lang_start` returns is how the program ends.
+            f = vec![1, 1, 0x7f]; call(&mut f, Some(*g.main as usize)); f.extend([0x21, 0]); call(&mut f, find("__end")); f.extend([0x20, 0, 0x04, 0x40, 0x20, 0]); call(&mut f, find("exit")); f.extend([0, 0xb]);
+        } 0 | 7 => { if let (true, Some(r)) = (g.loud, find("__report")) { f.extend([0x23, WHAT, 0x23, CALLER, 0x42, (i == 7) as u8, 0x42, 0]); call(&mut f, Some(r)); } else { call(&mut f, find("__panic")); } f.push(0); } 1 => { call(&mut f, Some(*g.main as usize).filter(|f| *f != u32::MAX as usize)); call(&mut f, find("__end")); } 2 => f.extend([0x20, 0, 0x40, 0]), 3 => f.extend([0x3f, 0]), 5 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 10, 0, 0]), 6 => f.extend([0x20, 0, 0x20, 1, 0x20, 2, 0xfc, 11, 0]), _ => cons(&mut f, heap) }
         f.push(0xb); leb(&mut c, f.len()); c.extend(f);
     }
     let code: usize = all.iter().map(|b| (b.end - b.start) as usize).sum();
@@ -152,6 +164,7 @@ pub fn link(g: &G, cgs: &[Wasm], batches: &[Batch], fnpos: &VArr<(u32, u32)>, mu
         put(p, &ob(i).bytes);
         for &(q, t, add) in &ob(i).relocs { put(p + q as usize, &(oaddr[t as usize] + add as u32).to_le_bytes()); }
     }
+    for x in &ends { let v = match names[x.1] { "__data_end" => dend, "__heap_base" => heap, _ => heap.next_multiple_of(65536) }; put(data + oaddr[x.0] as usize - STACK, &(v as u32).to_le_bytes()); }
     each(threads, &bases, |i| {
         let b = &all[i];
         let c = &cgs[b.worker as usize];

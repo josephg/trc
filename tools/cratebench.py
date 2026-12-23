@@ -6,6 +6,7 @@ lib      making that library
 chain    8 crates of 45K lines, each using all before it, and a program that calls all; per crate and in sum
 fan      the same crates, of which none uses another: the program has to put 8 images together the first time; then from the cache"""
 import os, resource, subprocess, sys, tempfile, time
+os.environ['RUSTUP_AUTO_INSTALL'] = '0' # some crates have a rust-toolchain.toml: rustup would download what it names
 resource.setrlimit(resource.RLIMIT_CPU, (60, resource.getrlimit(resource.RLIMIT_CPU)[1]))
 a = sys.argv[1:]; N, J = 10, '8'
 while a and a[0] in ('-n', '-j'): (N, J) = (int(a[1]), J) if a[0] == '-n' else (N, a[1]); a = a[2:]

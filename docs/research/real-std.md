@@ -23,7 +23,13 @@ panic path of std).
 What we ship: images made from it, or its text. Either way the notices go along: LICENSE-MIT, LICENSE-APACHE and COPYRIGHT of the library, and those of each
 vendored crate (most MIT/Apache-2.0; each must be looked at once before the first release).
 
-## Where it stands
+## What has come of it
+`--std real` compiles programs against the unchanged rust-src on arm64 macOS, x86-64 Linux, wasm32-wasip1 and wasm32-unknown-unknown; docs/HANDOVER.md says how. The study below is from before that and is
+kept for its reasons. The images are made by the compiler, one on the other, the last with machine code, optimised. What is still replaced in the text is core/src/lib/std.patch: extern types, `AsyncFn*`,
+`drop` of `Box`, the f16 and f128 modules, `include!` of docs, and lines of preludes. On WASI the crate libc finds a libc of ours (core/src/wasi/libc.rs), on wasm32-unknown-unknown std needs none.
+What is missing before it can be the default: the count of crates and trees with nothing lost, `drop` in constants with the borrow checker's work, a patch for FreeBSD, backtraces with names.
+
+## Where it stood
 Whole library, without comments and blank lines: core 291 files, 75,246 lines, 6,537 fns; alloc 87, 27,861, 2,787; std 589 files with those of all systems,
 78,376 lines, of which one target reads 191 (wasip1) to 224 (linux) files and 31,000 to 39,000 lines [M, the last for the checkout].
 

@@ -4,12 +4,12 @@
 # all outputs. --leaf: the same on the Linux machine (tools/host.sh) at the same time, with the working tree as it is, and the hashes of both hosts must agree.
 # Nothing runs for FreeBSD here, only its hashes are compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD machine.
 # Expected results are kept in target/oracle of the main checkout. A list of tests shorter than it was once is a failure: see the numbers below.
-unset REMOTE; cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
+unset REMOTE; export RUSTUP_AUTO_INSTALL=0; cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); D=$PWD/core/target/release/derust; pgo= leaf=
 for x; do case $x in --pgo) pgo=1;; --leaf) leaf=1;; *) sed -n 2,6p "$0"; exit 2;; esac; done
 if [ "$leaf" ]; then dir=${LEAF_DIR:-target/check/$( (git symbolic-ref -q --short HEAD || git rev-parse --short HEAD) | tr / _)} # not "HEAD", which all detached worktrees would share
   { ( . tools/host.sh; put_locks; ssh $host "mkdir -p ~/src/derust/$dir" && rsync -a --delete --exclude target core tools tests $host:src/derust/$dir/ && ssh $host "touch ~/src/derust/$dir/core/src/main.rs; bash -s $dir ${pgo:+--pgo}" <<'R'
 cd ~/src/derust || exit 1; r=$PWD; cd "${1:?}" || exit 1; shift; mkdir -p target "$r/target/tmp"; [ -e target/bench ] || ln -s "$r/target/bench" target/bench
-export CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=12; "$r/busy" timeout 1500 tools/check.sh "$@"
+export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$r/target/cargo-home TMPDIR=$r/target/tmp JOBS=12; "$r/busy" timeout 1500 tools/check.sh "$@"
 R
   ) > $T/leaf 2>&1; echo "exit $?" >> $T/leaf; } & fi # with the braces: without them only the echo was in the background
 M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/null && pwd); export ORACLE=${ORACLE:-${M:-$PWD}/target/oracle}
@@ -29,7 +29,7 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py; tests/realstd: tools/realtests.sh).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo harness unwind realstd upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2594 "${bad[@]}"; need tests 1057 "${here[@]}"; need wasm 1041 "${wasm[@]}"; need cuts 683 "${cuts[@]}"
+need rejects 2642 "${bad[@]}"; need tests 1077 "${here[@]}"; need wasm 1061 "${wasm[@]}"; need cuts 684 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
@@ -62,7 +62,7 @@ python3 tests/procmac.py $D || touch $T/bad; python3 tools/pmfuzz.py $D -n 150 -
 tests/races.sh $D || touch $T/bad
 # The real core, alloc and std. From RUST_SRC, or rust-src next to target/bench, or the rustc at hand; with another version of it there these tests are left out.
 src=${RUST_SRC:-$(cd -P target/bench/.. && pwd)/rust-src}; R="--std real"; [ ! -d "$src/library" ] || R+=" --rust-src $src"; echo 'fn main() {}' > $T/e.rs
-if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; O="-O -C debug-assertions=off"; FLAGS="$R $O" tools/realtests.sh $D || touch $T/bad; for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $R $o || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
+if $D $R $T/e.rs -o $T/e 2> $T/s; then for x in tools/realtests.sh tests/unwind.sh tests/messages.sh; do FLAGS=$R $x $D || touch $T/bad; done; O="-O -C debug-assertions=off"; FLAGS="$R $O" tools/realtests.sh $D || touch $T/bad; for o in "" "$O"; do python3 tools/precompiled.py -j $JOBS $D tests/realstd/*.rs -- $R $o || touch $T/bad; done; tests/std_images.sh $D ${R#--std real} || touch $T/bad; FLAGS=$R tests/realstd/wasm.sh $D || touch $T/bad; for o in "" " $O"; do FLAGS=$R$o tests/target.sh $D wasm32-wasip1 $(ls tests/realstd/*.rs | grep -v 'unwind\|poison\|weak_math') tests/core/*.rs || touch $T/bad; done; for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do $D $R --target $t $T/e.rs -o $T/e || touch $T/bad; done
 elif grep -q "needs the source" $T/s; then echo "tests/realstd: not run: $(tail -1 $T/s)"; else cat $T/s; touch $T/bad; fi
 tests/reproducible.sh $D tests/core/*.rs tests/run_surface/*.rs || touch $T/bad; tests/volatile.sh $D || touch $T/bad; tests/wasm_exports.sh $D || touch $T/bad; tests/link.sh $D || touch $T/bad; python3 tests/damage.py $D 200 || touch $T/bad; bash tests/cargo.sh $D || touch $T/bad; tests/harness/run.sh $D || touch $T/bad; tests/harness/run.sh $D wasm32-wasip1 wasmtime || touch $T/bad
 tools/cutfile.py target/bench/r100.rs $T/tree > /dev/null

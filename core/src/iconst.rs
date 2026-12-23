@@ -190,6 +190,7 @@ impl Fx<'_> {
         let (mut n, mut i, mut last) = (0, p + 1, k::COMMA);
         while i < end {
             last = g.tok(i);
+            if last == k::HASH { return None; }
             if last == k::SEMI { return self.prom_val(i + 1).filter(|e| e.0 == end).and_then(|e| u32::try_from(e.1).ok()); }
             n += (last == k::COMMA) as u32;
             i += if matches!(last & 63, k::LP | k::LB | k::LC | k::NTO) { (last >> 6) + 1 } else { 1 };
@@ -279,10 +280,14 @@ impl Fx<'_> {
         let least = -1i128 << (self.g.layout(ty).size * 8 - 1);
         lhs != NONE && self.prom_val(lhs).is_some_and(|(e, v)| e == o && v != least)
     }
+    /// Behind the attributes at `q`, and what they leave out.
+    #[cold]
+    fn prom_there(&mut self, q: u32) -> u32 { let p = std::mem::replace(&mut self.p, q); self.elem(); std::mem::replace(&mut self.p, p) }
     /// Expressions up to the closing bracket at `end`; their types go to `out`.
     fn prom_list(&mut self, mut q: u32, end: u32, out: &mut Vec<Ty>) -> Option<u32> {
         let ns = std::mem::replace(&mut self.nostruct, false);
         while q < end {
+            if self.g.tok(q) == k::HASH { q = self.prom_there(q); continue; }
             let e = self.prom_expr(q).filter(|e| *e == end || self.g.tok(*e) == k::COMMA);
             q = match e { Some(e) => e + (e != end) as u32, _ => { self.nostruct = ns; return None; } };
             out.push(self.pt);
@@ -350,8 +355,9 @@ impl Fx<'_> {
             }
             k::LB => {
                 self.pt = t::NEVER;
-                if q + 1 == end { return Some(end + 1); }
-                let e = self.prom_expr(q + 1)?;
+                let a = if g.tok(q + 1) == k::HASH { self.prom_there(q + 1) } else { q + 1 };
+                if a >= end { return Some(end + 1); }
+                let e = self.prom_expr(a)?;
                 let el = self.pt;
                 if g.tok(e) != k::SEMI && e != end { self.prom_list(e + 1, end, &mut vec![])?; }
                 // One that is not known must not be asked for anyway.
@@ -409,6 +415,7 @@ impl Fx<'_> {
                     k::LC if td != 0 || dk(vd) == d::VARIANT && !self.nostruct => {
                         let mut q = q + 1;
                         while q < end {
+                            if g.tok(q) == k::HASH { q = self.prom_there(q); continue; }
                             if g.tok(q) == k::DOT2 { self.prom_expr(q + 1).filter(|e| *e == end)?; break; }
                             let f = g.tok(q);
                             if g.tok(q + 1) != k::COLON { return None; }
@@ -431,7 +438,7 @@ impl Fx<'_> {
     /// The block, or if `one` the operand, at the cursor, read as a constant.
     #[cold]
     #[inline(never)]
-    fn apart(&mut self, want: Ty, one: bool) -> E {
+    pub(super) fn apart(&mut self, want: Ty, one: bool) -> E {
         use std::mem::{replace, take};
         let g = self.g;
         let tk = self.p;
