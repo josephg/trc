@@ -1458,6 +1458,8 @@ impl<'g> Fx<'g> {
             _ => NONE,
         }
     }
+    /// Can what a call of `f` requires tell more than one type?
+    fn tells(&self, f: &Func) -> bool { let two = |tr: u32| tr & BIND != 0 || self.g.traits[tr as usize].np > 1; f.of_trait().is_some_and(two) || self.g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| two(b.tr)) }
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
     fn oblige_call(&mut self, f: usize, gv: u32) {
@@ -3028,7 +3030,8 @@ impl<'g> Fx<'g> {
             if self.t() == k::RP { self.err(format!("this function takes {} arguments", fun.nparams)); }
             let mut pt = self.g.tylist[(fun.params + i) as usize];
             if fun.np != 0 { pt = self.inst(pt, gv); }
-            if early { self.rewatch(); self.poll(false); }
+            // An argument that has an expected type is made that, whatever the bounds say.
+            if early && self.hint(pt, h) == NONE { self.rewatch(); self.poll(false); }
             self.arg(pt, h);
             if !self.eat(k::COMMA) && self.t() != k::RP { self.err("expected `,` or `)`"); }
         }
@@ -3081,7 +3084,16 @@ impl<'g> Fx<'g> {
     fn call_fin(&mut self, f: usize, fun: &Func, mut ret: Ty, obliged: bool, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
         if self.kctx && (!fun.konst || fun.tr != 0) && !self.g.in_core(self.module) { self.const_call(fun, gv); }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
-        if fun.np != 0 { if want != NONE && self.is_var(ret) { let w = self.sh(want); if !self.is_var(w) { self.hinted += 1; self.unify(ret, w); } } if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } } ret = self.sh(ret); }
+        if fun.np != 0 {
+            let mut obliged = obliged;
+            if want != NONE && self.is_var(ret) && !self.is_var(want) {
+                // The bounds come before it: `T: A<u8>` of the fn around, though an impl of `A<u16>` for every type would fit.
+                if self.tells(fun) { if !obliged { self.oblige_call(f, gv); obliged = true; } self.rewatch(); self.poll(false); }
+                if self.is_var(ret) { self.hinted += 1; self.unify(ret, want); }
+            }
+            if fun.tr != 0 || fun.nb != 0 { if !obliged { self.oblige_call(f, gv); } if !self.pending.is_empty() { self.poll(false); self.learn(ret); } }
+            ret = self.sh(ret);
+        }
         if fun.unsaf && !self.uns { self.risky("call to unsafe function", self.p - 1); }
         if (f as u32) < NBF || fun.tr == DROP + 1 || fun.tr == CLONE + 1 && self.g.traits[CLONE as usize].f0 == f as u32 { if fun.tr == DROP + 1 { self.explicit_drop(); } return self.clone_(base, ret, dst); }
         if fun.intr != 0 { if let Some(e) = self.intrinsic(fun, ret, base, gv) { return e; } if fun.body == 0 { self.err(format!("unsupported: intrinsic `{}`", self.g.name(fun.name))); } }
