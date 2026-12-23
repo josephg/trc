@@ -2246,7 +2246,8 @@ impl<'g> Fx<'g> {
             if ok { if !self.usable(def) { hid = def; } else { if r != 0 && !self.rules(def, ty) { c = next; continue; } if r != 0 && self.rules(r, ty) { fail(tk, "multiple applicable items in scope"); } r = def; } }
             c = next;
         }
-        if r != 0 { r } else { hid }
+        // Nor does one that is not for this type hide it.
+        if r == 0 || hid != 0 && !self.rules(r, ty) && self.rules(hid, ty) { hid } else { r }
     }
     /// Does the impl of fn `f`, an inherent one that fits `x`, allow for its parameters what stands there? If not, a trait may have a method of that name.
     #[inline]
