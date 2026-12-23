@@ -2555,6 +2555,8 @@ impl<'g> Fx<'g> {
     /// Address of a place, spilling rvalues to a function-long temporary.
     fn addr_of(&mut self, e: E) -> V {
         match e.v() {
+            // Halves of 128 bits are no address of what has a length.
+            F(..) if self.wide(e.ty()) => { let e = self.wmem(e); self.addr_of(e) }
             // An async body asks what is there at an `.await`.
             M(..) if self.dr && (self.nd(e.ty()) || self.coro.out != NONE) => { let e = self.own_temp(e, false); self.addr_of(e) }
             L(p, o) if !self.b.shared.is_empty() && let Some(i) = self.shared(p) => {

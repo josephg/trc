@@ -63,7 +63,8 @@ impl G {
     /// How many of the last arguments `l` of type `a` are what its parameters have by default: those do not show.
     fn by_default(&self, a: u32, l: &[Ty]) -> usize {
         let x = &self.adts[a as usize];
-        if l.is_empty() || !(x.gt..self.skip_angles(x.gt)).any(|q| self.tok(q) == k::EQ) { return 0; }
+        let gt = x.gt & !crate::glob::GC;
+        if l.is_empty() || !(gt..self.skip_angles(gt)).any(|q| self.tok(q) == k::EQ) { return 0; }
         let mut fx = crate::fx::Fx::new(self);
         (0..l.len()).take_while(|n| { let k = l.len() - 1 - n; let mut v = l[..k].to_vec(); fx.defaults(x.gt, x.module, None, &mut v); v.get(k) == Some(&l[k]) }).count()
     }
