@@ -108,12 +108,12 @@ macro_rules! panic { ($($t:tt)*) => { ~0 ($($t)*) } }
 macro_rules! unreachable { ($($t:tt)*) => { ~1 ($($t)*) } }
 macro_rules! todo { ($($t:tt)*) => { ~2 ($($t)*) } }
 macro_rules! unimplemented { ($($t:tt)*) => { ~3 ($($t)*) } }
-macro_rules! assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
+macro_rules! assert { ($c:expr $(,)?) => { if !$c { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if !$c { ~0 ($($t)+) } } }
 macro_rules! assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
 macro_rules! assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
-macro_rules! debug_assert { ($c:expr $(,)?) => { if $c {} else { ~4 ($c) } }; ($c:expr, $($t:tt)+) => { if $c {} else { ~0 ($($t)+) } } }
-macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
-macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
+macro_rules! debug_assert { ($c:expr $(,)?) => { if cfg!(debug_assertions) { if !$c { ~4 ($c) } } }; ($c:expr, $($t:tt)+) => { if cfg!(debug_assertions) { if !$c { ~0 ($($t)+) } } } }
+macro_rules! debug_assert_eq { ($l:expr, $r:expr $(,)?) => { if cfg!(debug_assertions) { match ($l) == ~~5 ($r) { true => {}, false => { ~5 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { if cfg!(debug_assertions) { match ($l) == ~~7 ($r) { true => {}, false => { ~5 ($($t)+) } }; } } }
+macro_rules! debug_assert_ne { ($l:expr, $r:expr $(,)?) => { if cfg!(debug_assertions) { match ($l) == ~~6 ($r) { false => {}, true => { ~6 () } }; } }; ($l:expr, $r:expr, $($t:tt)+) => { if cfg!(debug_assertions) { match ($l) == ~~7 ($r) { false => {}, true => { ~6 ($($t)+) } }; } } }
 macro_rules! vec { () => { $crate::vec::Vec::new() }; ($elem:expr; $n:expr) => { $crate::vec::from_elem_global($elem, $n) }; ($($x:expr),+ $(,)?) => { $crate::vec::from_array([$($x),+]) } }
 macro_rules! format_args { ($($t:tt)*) => { ~[$($t)*] } }
 macro_rules! format_args_nl { ($($t:tt)*) => { ~[~ $($t)*] } }
@@ -141,10 +141,10 @@ pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-
     ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
     ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, NOSTD]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS, BARE, NOSTD]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
 pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
 pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
-pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* `#![no_std]`, which is no feature */ pub const NOSTD: u64 = 1 << 33;
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32; /* no feature: some module has `#![no_implicit_prelude]` */ pub const BARE: u64 = 1 << 33; /* `#![no_std]` */ pub const NOSTD: u64 = 1 << 34;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -321,11 +321,10 @@ impl Skim<'_> {
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
                 s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
-                s::CONST if matches!(self.t(q + 1) & 63, k::OR | k::OROR) => self.closure(q + 1, ns), s::CONST if self.is(q + 1, s::MOVE) => self.closure(q + 2, ns),
-                s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } self.body(q) }
+                s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } if matches!(self.t(q), k::OR | k::OROR) { self.closure(q, ns) } else { self.body(q) } }
                 // `do yeet x`: only macros ever see it.
                 s::DO if self.t(q + 1) & 63 == k::IDENT && self.g.name(self.t(q + 1) >> 6) == "yeet" => if begins_expr(self.t(q + 2)) { self.expr(q + 2, ns) } else { q + 2 },
-                s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && self.t(q) & 63 == k::LC) { self.expr(q, ns) } else { q } }
+                s::RETURN | s::BREAK => { q += 1; if t == kw(s::BREAK) && self.t(q) & 63 == k::LIFE && self.t(q + 1) != k::COLON { q += 1; } if begins_expr(self.t(q)) && !(ns && t == kw(s::BREAK) && self.t(q) & 63 == k::LC) { self.expr(q, false) } else { q } }
                 s::CONTINUE => q + 1 + (self.t(q + 1) & 63 == k::LIFE) as u32,
                 s::LET => { q = self.pat(q + 1, true); q = self.want(q, k::EQ, "`=`"); self.expr(q, ns) }
                 _ => fail(q, "expected expression"),
@@ -661,7 +660,7 @@ impl Def_<'_> {
                 if self.arm.vars.iter().any(|v| v.sym == n >> 6) { fail(q + 1, "duplicate matcher binding"); }
                 let mut kind = (f >> 6) - s::FR_BLOCK;
                 // Until 2021 a `pat` had no `|` outside of brackets.
-                if kind == fr::PAT && g.edition(g.srcpos(q)) < "2021" { kind = fr::PATP; }
+                if kind == fr::PAT && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q) && g.edition(g.srcpos(q)) < "2021" { kind = fr::PATP; }
                 let v = self.arm.vars.len() as u32;
                 self.arm.vars.push(MVar { sym: n >> 6, kind, depth: reps.len() as u32, base: self.arm.nlv as u32 });
                 self.arm.nlv += reps.len() + 1;
@@ -1082,13 +1081,13 @@ impl<'g> X<'g> {
             if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { let m = g.mac_of(x.1 as usize); twice(found, m); found = m; if m.depth <= depth { break; } } h = x.2; }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() && *g.prel != 0 { found = global(g.lookup(*g.prel, MACSYM | sym, 0)); } if found.is_null() { found = core(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() && *g.prel != 0 { found = global(g.lookup(*g.prel, MACSYM | sym, 0)); } if found.is_null() { found = core(); } if !found.is_null() && g.feat(BARE) && !self.in_bare(q) { found = std::ptr::null(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
         } else {
             let mut a = p + (g.tok(p) == k::PATH) as u32;
-            if g.tok(a) == tok(k::IDENT, s::CORE) || g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == "std" { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 || x == mkdef(d::MOD, g.core.0) }) { return (core(), q, q + 2); } }
+            if matches!(g.tok(a), x if x == tok(k::IDENT, s::CORE) || x == tok(k::IDENT, s::STD) || x == tok(k::IDENT, s::ALLOC)) { if a + 2 == q && (a != p || { let x = g.first(self.module, g.tok(a) >> 6, 0); x == 0 && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0) }) { return (core(), q, q + 2); } }
             let from = g.near(a, self.module, g.tok(a) >> 6);
             let mut x = if a == q { g.root15(from).map_or(0, |r| mkdef(d::MOD, r)) } else if a != p { g.colons(from, g.tok(a) >> 6, 0) } else { g.first(from, g.tok(a) >> 6, 0) };
             a += 2;
@@ -1096,6 +1095,13 @@ impl<'g> X<'g> {
             if dk(x) == d::MOD { global(g.mac_at(di(x) as u32, sym, from, q).0) } else { std::ptr::null() }
         };
         self.real(m, q)
+    }
+    /// May the name at `q`, which is not qualified, be a macro of the library, whatever `#![no_implicit_prelude]` says? Those that are built in are, and in edition 2015 all.
+    #[cold]
+    fn in_bare(&self, q: u32) -> bool {
+        let g = self.g;
+        q >= X0 || !g.bare(self.module) || g.root15(self.module).is_some()
+            || matches!(g.name(g.tok(q) >> 6), "assert" | "cfg" | "column" | "compile_error" | "concat" | "env" | "file" | "format_args" | "include" | "include_bytes" | "include_str" | "line" | "module_path" | "option_env" | "stringify")
     }
     #[cold]
     fn by_use(&self, sym: u32) -> Def {

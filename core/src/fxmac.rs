@@ -214,11 +214,36 @@ impl<'g> Fx<'g> {
 
     /// An expression ended an expansion within a block. True if it was a statement: its value is dropped.
     #[inline(never)]
-    pub(super) fn stmt_value<const DR: bool>(&mut self, e: E) -> bool {
+    pub(super) fn stmt_value<const DR: bool>(&mut self, e: E, up: u32) -> bool {
         let f = *self.up.last().unwrap();
         if f.last { return false; }
-        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
+        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { if self.is_end(up) { return false; } let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
         self.discard::<DR>(e);
+        true
+    }
+
+    /// Is there nothing behind the innermost expansion up to the end of the block, `up` expansions out, but macros that make nothing? Then its value is that of the block.
+    #[cold]
+    fn is_end(&mut self, up: u32) -> bool {
+        let p = self.p;
+        let r = (self.up.len() - up as usize..self.up.len()).rev().all(|i| { let f = self.up[i]; f.last || !f.semi && self.empty(f.after, f.end) });
+        self.p = p;
+        r
+    }
+    /// Do the statements from `p` to `end` make nothing?
+    fn empty(&mut self, mut p: u32, end: u32) -> bool {
+        while p < end {
+            if self.g.tok(p) == k::HASH { let (q, r) = crate::collect::stmt_attrs(self.g, p); p = if r & crate::collect::OFF != 0 { self.g.skip_stmt(q, end) } else { q }; continue; }
+            self.p = p;
+            if self.t() & 63 != k::MACID && !self.at_mac_path() || self.t() == tok(k::MACID, s::MACRO_RULES) { return false; }
+            let Some((after, false)) = self.stmt_call(end, None) else { return false };
+            let (a, b, _) = self.expand();
+            self.x.depth += 1;
+            let r = self.empty(a, b);
+            self.x.depth -= 1;
+            if !r { return false; }
+            p = after;
+        }
         true
     }
 

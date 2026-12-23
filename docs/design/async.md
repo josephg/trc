@@ -50,9 +50,11 @@ Never `Unpin`, `Copy` or `Clone`.
 A future that holds itself has no size: `endless` (opaque.rs) walks captures today and saved locals then: E0733. `Box::pin(f())` ends it; `needs_drop` of a cycle answers yes.
 
 ## Async closures
-`async |x| b` = a closure whose result is the block `b`. Two kinds: if the block only needs captures by shared reference or `Copy`, that is all. Else the future borrows the
-closure's own environment (`&mut` captures, or values owned by the closure): its capture is a pointer to that. `AsyncFn*` bounds are answered from the closure, and for any `F: Fn(A) -> Fut`.
-Last step, on its own.
+`async |x| b` = a closure whose result is the block `b`, which owns the arguments (`Coro::asy`). The captures of the block are found first, as if without `move`. If the closure is `move` and the block moves an outer variable out, once more with `move`: all goes into
+the future, `FnOnce`. If it is `move` and the block has something by reference, it refers to the closure: the closure *lends* (`Clo::lends`: of the closure 1, of its future the closure's id + 1). Called by reference that is all.
+Called by value, the closure must live as long as the future. rustc makes a second body for that; we keep one: behind its fields such a future has room for the closure and two addresses (`G::room`), 0 when made. The instance `FONCE` of the closure calls the
+body and moves the closure into that room (`keep`). The first `poll` (`FBEGIN`) turns the references into the old closure into ones into the room, when the future no longer moves; the end or the drop of the future drops it (`FEND`). Costs only these futures something.
+`AsyncFn*` are traits of core.rs with an impl for each fn whose result is a future; there `Fx::lend_ok` lets closures through that lend and are thus no `FnMut`.
 
 ## Zig and Go
 From memory, not measured. Zig (before 0.11) made the frame a type of known size as here, and suffered because LLVM decided late what was in it: size must follow from our own IR,
@@ -69,7 +71,7 @@ only if the body is async; layouts and drop glue ask for the kind only within `T
 1. Blocks and `async fn`, `.await`, no drops; executors by hand in tests; three targets. 2. Drops, with a generator that cancels at each point and compares with rustc (dropfuzz).
 3. `Send`, layout, sizes, errors. 4. Traits, `dyn Future`, recursion. 5. Async closures. Needs `Future`, `Pin`, `Poll`, `Context`, `Waker` of aafbb.
 
-## As built (steps 1 to 4)
+## As built
 A trait's `async fn` has an associated type without a name, as `-> impl` has; its place is that of the parameters (`collect::rets`, `Fx::future_of`). The rest is what opaque.rs does for any `impl Trait` in the result of a trait's fn.
 coro.rs. `coroutine` reads the body, `suspend` writes an `.await`, `states` is the pass over the finished IR, `drop_coro` the drop glue (`FCORO`), `in_scope` and `scope_ends` note what `Send` and the layout need to know.
 Decided: a captured argument is the variable. Panics do not unwind yet, so there is no poisoned state (2); the number is kept free, and drop flags that only unwinding needs are not saved.
