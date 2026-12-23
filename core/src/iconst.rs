@@ -275,6 +275,8 @@ impl Fx<'_> {
                 let end = q + (g.tok(q) >> 6);
                 self.prom_expr(q + 3, num).filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end).map(|_| end + 1)
             }
+            // An item in a block.
+            k::MACID if t >> 6 == s::MACRO_RULES => None,
             k::MACID => {
                 let p = std::mem::replace(&mut self.p, q);
                 let (s, e, after) = self.expand();
