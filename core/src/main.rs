@@ -125,7 +125,7 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
             found = good(&p);
             if found.is_some() { break; }
             let (input, given) = m.sources();
-            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), libs: c.libs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
+            let o = opts::Opts { input, name: c.name.clone(), metadata: c.metadata.clone(), edition: c.edition.clone(), cfgs: c.cfgs.clone(), remap: c.remap.clone(), libs: c.libs.clone(), lib: true, base: None, externs: vec![], bin: String::new(), rmeta: String::new(), dep: String::new(), time: false, map: false, rlib: p.to_string_lossy().into(), ..o.clone() };
             let procs = c.procs.iter().map(|(n, p)| pm::locate(p).and_then(|p| pm::open(n, &p)).ok_or_else(|| format!("the crate of macros `{p}` is missing"))).collect::<Result<Vec<_>, _>>()?;
             if run(Job { o: &o, base: Some(cur.clone()), externs: c.externs.clone(), procs, given: Some(given), assets: vec![], drops: false }) == 0 { found = good(&p); }
             if found.is_some() { break; }
@@ -139,7 +139,8 @@ fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, Vec<
 fn prelude_of(g: &G, edition: &str) {
     let m = |m: u32, n: &str| g.syms.find(n).map_or(0, |s| di(g.lookup(m, s, 0)) as u32);
     let p = m(g.core.0, "prelude");
-    *g.prel.get_mut() = if p == 0 { 0 } else { m(p, match edition { "2015" => "rust_2015", "2018" => "rust_2018", "2021" => "rust_2021", _ => "rust_2024" }) };
+    if p != 0 { *g.prels.get_mut() = ["rust_2015", "rust_2018", "rust_2021", "rust_2024"].map(|x| m(p, x)); }
+    *g.prel.get_mut() = g.prels[edition_ix(edition)];
     *g.intrm.get_mut() = if p == 0 { NONE } else { m(g.core.0, "intrinsics") };
 }
 /// Finds what the compiler must know of core.
@@ -406,6 +407,7 @@ fn crate_id(g: &G, c: &Crate, files: &[&load::File]) -> u64 {
     let mut b: Vec<u8> = image::ID.to_le_bytes().to_vec();
     let mut s = |x: &str| { b.extend(x.len().to_le_bytes()); b.extend(x.as_bytes()); };
     for x in [g.target.name, &c.name, &c.metadata, &c.edition] { s(x); }
+    for x in &c.remap { s(&x.0); s(&x.1); }
     for x in &c.cfgs { s(x); }
     s("");
     for (n, k) in &c.libs { s(n); s(&k.to_string()); }
@@ -443,7 +445,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), galloc: Default::default(), gallocs: Default::default(), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), prels: Phase::new([0; 4]), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), alloc: Default::default(), mayd: Phase::new(drops), noisy: Default::default(), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), start: Phase::new(NONE), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), loud: o.loud, paths: Default::default(), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
@@ -454,7 +456,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         let foreign = pm::enter(g, &procs);
         if *g.mac.procs { g.note_foreign(); }
         let n = |l: usize| l as u32;
-        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: *g.dr };
+        *g.base.get_mut() = image::Base { fns: n(g.fns.len()), consts: n(g.consts.len()), adts: n(g.adts.len()), aliases: n(g.aliases.len()), traits: n(g.traits.len()), timpls: n(g.timpls.len()), tys: n(g.tys.len()), atys: n(g.atys.len()), bounds: n(g.bounds.len()), macs: n(g.mac.list.len()), objs: 1, cuts: n(g.files.cuts.len()), tok: at.toks as u32, xtok: g.mac.xnext.0.load(Relaxed) as u32, dr: base.as_ref().is_some_and(|b| b.drops()) };
         g.objs.push(Box::into_raw(Box::new(Obj { unset: vec![], bytes: vec![], relocs: vec![], align: 1, cst: false, own: NONE, var: false })));
         let root = g.modules.push(Module::default());
         *g.root.get_mut() = root;
@@ -471,7 +473,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets, drops }: Job) -
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect() });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, remap: o.remap.clone(), externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect() });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
         for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
@@ -1254,7 +1256,8 @@ fn packed_tail(g: &G, a: &Adt) {
 /// associated types are implemented, and that the bounds of items meet those of the traits in them.
 fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
     // Hardly any trait asks for something other than its supertraits.
-    let more = full || g.traits.slice(0, g.traits.len()).iter().any(|t| t.nb > t.ns);
+    let ask = |t: &Trait| t.nb > t.ns;
+    let more = full || g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize).iter().any(ask) || g.bounds.slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize).iter().any(|b| b.tr & BIND == 0 && ask(&g.traits[b.tr as usize]));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
     let own = g.atys.slice(0, g.atys.len()).iter().any(|x| x.sized || x.nw != 0);
     for i in g.base.fns as usize..g.fns.len() {
@@ -1276,7 +1279,7 @@ fn well_formed(g: &'static G, fx: &mut fx::Fx, full: bool) {
         for f in l { let t = fx.nz(f.ty); fx.wf(t, a.tok - 1); }
         if more { fx.wf_bounds(a.b0, a.nb, a.tok - 1); }
     }
-    if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
+    if full { for i in g.base.consts as usize..g.consts.len() { let c = &g.consts[i]; if c.kind == 1 && c.ty != NONE { fx.enter_wf(0, 0, None, c.tok + 1); fx.wf(c.ty, c.tok + 1); } } }
     if more {
         for i in g.base.traits as usize..g.traits.len() {
             let t = &g.traits[i];

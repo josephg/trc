@@ -20,9 +20,13 @@ export RUST_BACKTRACE=0
 for c in a b c d e f g; do
   rustc --edition 2021 -A warnings --cfg $c $d/s.rs -o $d/r && $cc --cfg $c $d/s.rs -o $d/m || { echo "stdio $c: not compiled"; bad=1; continue; }
   # A panic ends with 101 here and prints nothing yet.
-  for how in file out pipe closed full; do [ $how = full ] && [ ! -e /dev/full ] && continue
+  for how in file out pipe closed full; do if [ $how = full ]; then
+      [ -e /dev/full ] || continue
+      # The drops of unwinding would print again.
+      rustc --edition 2021 -A warnings -C panic=abort --cfg $c $d/s.rs -o $d/r; fi
     for x in r m; do
       case $how in file) $d/$x > $d/$x.o 2>&1;; out) $d/$x 2> $d/$x.o > $d/$x.p; r=$?; cat $d/$x.p >> $d/$x.o; (exit $r);; pipe) { $d/$x 2> $d/$x.e; echo $? > $d/$x.c; } | head -1 > $d/$x.o; (exit $(cat $d/$x.c));; closed) $d/$x > $d/$x.o 2>&1 >&-;; full) $d/$x 2> $d/$x.o > /dev/full;; esac 2>/dev/null
-      r=$?; [ $r = 134 ] && [ $c != c ] && r=101; [ $how = pipe ] && [ $c != d ] && r=0; echo "exit $r" >> $d/$x.o; grep -av "^thread 'main' \|^called \|^note: \|^failed printing\|^$" $d/$x.o | sed "s/thread 'main'.*//" > $d/$x.g; done
+      r=$?; [ $r = 134 ] && [ $c$how != c${how#full} ] && r=101; [ $how = pipe ] && [ $c != d ] && r=0; echo "exit $r" >> $d/$x.o; grep -av "^thread 'main' \|^called \|^note: \|^failed printing\|^$" $d/$x.o | sed "s/thread 'main'.*//" > $d/$x.g; done
+    [ $how = full ] && for x in r m; do tr -d '\n' < $d/$x.g > $d/$x.o; mv $d/$x.o $d/$x.g; done # rustc's message begins with a line feed
     n=$((n + 1)); cmp -s $d/r.g $d/m.g || { echo "stdio $c $how: differs"; diff -a $d/r.g $d/m.g | head -6 | cut -c1-200; bad=1; }; done; done
 echo "stdio: $n runs compared"; exit $bad

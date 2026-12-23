@@ -349,7 +349,7 @@ impl<'g> Collect<'g> {
             s::STRUCT | s::ENUM => {
                 let name = self.ident(); let lt = self.lt(); let (gt, np) = self.skip_generics(); let wh = if gt != 0 { g.find_where(self.p) } else { 0 }; self.skip_where();
                 let id = self.o.adts.len() as u32;
-                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8 & 127, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
+                let mut a = Adt { tail: t::UNIT, name, module: self.m, tok: self.p, ty: 0, fields: 0, nfields: 0, kind: 3, state: 0, lang: (flags >> 16) as u8, der: (flags >> 8) as u8, derive: (flags & 3) as u8, repr: 0, variants: self.o.variants.len() as u32, nvariants: 0, gt, lt, np, f0: 0, nf: 0, wh, b0: 0, nb: 0, drop: 0, vis };
                 if t == kw(s::ENUM) {
                     if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
                     let end = self.p + (self.t() >> 6); self.p += 1;
@@ -381,7 +381,7 @@ impl<'g> Collect<'g> {
                 } else {
                     if uni {
                         if self.t() & 63 != k::LC { fail(self.p, "expected `where`, or `{` after the name of a union"); }
-                        if a.der & !2 != 0 { fail(start, "this trait cannot be derived for unions"); }
+                        if a.der & 125 != 0 { fail(start, "this trait cannot be derived for unions"); }
                     }
                     a.kind = match self.t() & 63 { k::LC => 0, k::LP => 1, _ => 2 };
                     if a.kind != 2 { self.skip_group(); }
@@ -1472,7 +1472,7 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(u32, u32)> {
     if !p.exports.is_empty() { g.exports.lock().unwrap().extend(p.exports.iter().map(|x| (x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }, x.1))); }
     for (i, x) in p.consts.iter().enumerate() {
         let (tr, self_ty, igt, np) = of(x.tr);
-        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: 0, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: 0, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
+        g.consts.set(b.consts as usize + i, Konst { name: x.name, module: md(x.module), self_ty, tok: x.tok, import: if x.kind & 4 != 0 { attr::EXT } else { 0 }, ty: NONE, state: 0, kind: x.kind & 3, unsaf: x.kind & 3 == 2 || x.kind & 12 == 4, val: 0, obj: 0, scalar: false, holds: 0, igt, tr, np, b0: 0, nb: 0, vis: 0 });
     }
     for (i, x) in p.adts.iter().enumerate() {
         let (id, ty) = (b.adts + i as u32, b.ty + i as u32);

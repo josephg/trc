@@ -158,7 +158,7 @@ pub struct Fx<'g> {
     alt_lo: usize, again: Vec<u32>,
     /// While `choosing`: which alternative to read of each pattern with alternatives inside the one of an arm, and how many it has.
     choosing: bool, choice: Vec<(u32, u32)>, chosen: usize,
-    pub cmode: bool,
+    pub cmode: bool, /** In a closure in a constant? */ pub kclo: bool,
     /// In a constant or a `const fn`.
     pub kctx: bool,
     /// Start and end of the last path to a constant; element types that must be `Copy` unless there is at most one, once the number is known.
@@ -340,7 +340,7 @@ impl<'g> Fx<'g> {
             bhd: 0, seenp: vec![], binds: vec![], implied: vec![], sized: false, rlx: 0, szd: 0, lf: 0, gener: false, used: false, halfo: false, half_or: 0, stop: 0, whole: false, unsure: false, prom: false, over: false, pt: 0, mutp: 0,
             block_start: 0, last_call: 0, last_side: 0, dead: false, div: false, nostruct: false, safe: false,
             need_safe: false, hints: vec![], mwant: NONE, hinted: 0, guess: false, strict: false, opens: vec![], alt_lo: usize::MAX,
-            again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, inner: false, kctx: false,
+            again: vec![], choosing: false, choice: vec![], chosen: 0, cmode: false, kclo: false, inner: false, kctx: false,
             nolazy: false, deferred: false, tycache: vec![std::cell::Cell::new((Tk::Prim, 0)); 512],
             ncache: vec![std::cell::Cell::new((0, [0; 2])); 1 << NCB], tagc: NOTAG, bind_base: 0,
             negs: vec![], wides: vec![], wat: 0, wnext: NONE, whalf: (NOREF, 0, 0, 0), narrow: vec![],
@@ -375,7 +375,7 @@ impl<'g> Fx<'g> {
     fn around(&self, mut m: u32, sym: u32, ns: usize) -> Def {
         while self.g.modules[m as usize].block { m = self.g.modules[m as usize].parent; let r = self.lookup(m, sym, ns); if r != 0 { return r; } }
         if ns == 0 && self.g.crates.len() > 2 { let r = self.g.other_crate(m, sym); if r != 0 { return r; } }
-        if *self.g.prel != 0 { self.lookup(*self.g.prel, sym, ns) } else { 0 }
+        if *self.g.prel != 0 { self.lookup(self.g.prel_in(m), sym, ns) } else { 0 }
     }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
@@ -3713,6 +3713,9 @@ impl<'g> Fx<'g> {
             if x.scalar { return E::new(ty, S(self.imm(x.val))); }
             return self.const_use(E::new(ty, L(mk(OBJ, x.obj), 0)), x.holds);
         }
+        self.const_late(c, a, ty)
+    }
+    fn const_late(&mut self, c: usize, a: Ty, ty: Ty) -> E {
         // Pointers, also those to fns, are relocated: not known as a number.
         if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 && !matches!(self.lk(self.sh(ty)), Lt::FnPtr(_)) { return E::new(ty, S(self.raw(op::ACONST, 0, ty, c as u32, a))); }
         let r = self.raw(op::ACADDR, 0, t::USIZE, c as u32, a);
@@ -3758,7 +3761,8 @@ impl<'g> Fx<'g> {
         if self.g.consts[c].import != 0 { return self.outer_static(c); }
         // Of a static another constant needs no more than the address; the evaluator asks for the value when it reads it. Nothing is read of
         // a value without size, but it may be a cycle.
-        if self.cmode && self.g.consts[c].kind != 0 { crate::ceval::declare(self.g, c); if self.cls(self.g.consts[c].ty) == Cls::Unit { crate::ceval::need(self.g, c); } } else { crate::ceval::need(self.g, c); }
+        if self.kclo && self.g.consts[c].kind == 0 { let t = crate::ceval::type_of(self.g, c); return self.const_late(c, self.g.intern(Tk::Tuple(0, 0)), t); }
+        if (self.cmode || self.kclo) && self.g.consts[c].kind != 0 { crate::ceval::declare(self.g, c); if self.cls(self.g.consts[c].ty) == Cls::Unit { crate::ceval::need(self.g, c); } } else { crate::ceval::need(self.g, c); }
         let c = &self.g.consts[c];
         if c.scalar && c.kind == 0 { return E::new(c.ty, S(self.imm(c.val))); }
         let p = mk(OBJ, c.obj);

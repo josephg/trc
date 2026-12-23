@@ -49,7 +49,7 @@ def load(path, name, rev=None):
         t.d[k].append(v)
         if k in ('run-pass', 'build-pass', 'check-pass', 'run-fail', 'run-crash', 'run-fail-or-crash', 'check-fail', 'build-fail'): t.mode = k
         elif k == 'edition': t.edition = '2015' if v.startswith('..') else v.split('..')[0].strip() or '2015'
-        elif k == 'compile-flags': t.flags += v.split()
+        elif k == 'compile-flags': t.flags += v.replace('{{src-base}}', os.path.join(A.rust, 'tests/ui')).split()
         elif k in ('ignore-test', 'ignore-auxiliary', 'ignore-tidy', 'should-fail', 'known-bug', 'add-minicore', 'pp-exact', 'incremental', 'ignore-pass'):
             if k != 'ignore-tidy' and k != 'ignore-pass': t.skip = {'ignore-test': 'switched off upstream', 'ignore-auxiliary': 'part of another test', 'should-fail': 'test of compiletest', 'known-bug': 'known bug of rustc', 'add-minicore': 'nightly: no_core with minicore', 'pp-exact': 'rustc output', 'incremental': 'incremental compilation'}[k]
         elif k.startswith('ignore-') and k[7:] in fx: t.skip = 'not for this target'
@@ -73,7 +73,7 @@ def flags(t):
             elif x[13:] != 'bin': t.need.add('crate type ' + x[13:])
         elif x.startswith('--extern') and (t.d['aux-build'] or t.d['aux-crate']): pass # `auxiliary` names them all
         elif x.startswith('--crate-name'): out.append(x)
-        elif x.startswith('-Cmetadata'): out.append(x)
+        elif x.startswith(('-Cmetadata', '--remap-path')): out.append(x)
         elif x == '--test': t.need.add('--test (test harness)')
         elif x.startswith('--target'): t.skip = 'other targets'
         elif re.match(r'-C(overflow-checks|debug-assertions|panic)', x) or x in ('-Zub-checks', '-Zpanic-abort-tests'): t.need.add('flag ' + x.split('=')[0])
@@ -255,7 +255,7 @@ def judge(t, src, args, shim=False):
         if 'check-run-results' in t.d:
             for p in ([f'{t.path[:-3]}.{t.rev}.run.stdout'] if t.rev else []) + [t.path[:-3] + '.run.stdout']:
                 if os.path.exists(p):
-                    if open(p, 'rb').read() != o: return 'wrong-run', 'stdout differs'
+                    if open(p, 'rb').read() != o.replace(os.path.dirname(t.path).encode(), b'$DIR'): return 'wrong-run', 'stdout differs'
                     break
         if getattr(t, 'output', '') and not re.match(t.output.replace('\\r', '\r').replace('\\n', '\n'), o.decode('utf-8', 'replace')): return 'wrong-run', 'stdout differs: ' + repr(o[:60])
         return 'pass', ''

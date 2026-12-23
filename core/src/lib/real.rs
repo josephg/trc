@@ -20022,3 +20022,1100 @@ impl FusedIterator for Bytes<'_> {
 
 }
 }
+mod try_ {
+use crate::{ops, convert};
+use crate::marker::Destruct;
+#[lang = "Try"]
+pub trait Try: FromResidual {
+    type Output;
+    type Residual: Residual<Self::Output>;
+    #[lang = "from_output"]
+    fn from_output(output: Self::Output) -> Self;
+    #[lang = "branch"]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output>;
+}
+#[lang = "FromResidual"]
+pub trait FromResidual<R = <Self as Try>::Residual> {
+    #[lang = "from_residual"]
+    fn from_residual(residual: R) -> Self;
+}
+#[inline]
+#[lang = "from_yeet"]
+pub fn from_yeet<T, Y>(yeeted: Y) -> T
+where
+    T: FromResidual<Yeet<Y>>,
+{
+    FromResidual::from_residual(Yeet(yeeted))
+}
+pub trait Residual<O>: Sized {
+    type TryType: Try<Output = O, Residual = Self>;
+}
+#[inline]
+#[lang = "into_try_type"]
+pub const fn residual_into_try_type<R: Residual<O>, O>(
+    r: R,
+) -> <R as Residual<O>>::TryType {
+    FromResidual::from_residual(r)
+}
+pub(crate) type ChangeOutputType<T: Try<Residual: Residual<V>>, V> =
+    <T::Residual as Residual<V>>::TryType;
+#[repr(transparent)]
+pub(crate) struct NeverShortCircuit<T>(pub T);
+impl<T> NeverShortCircuit<T> {
+
+}
+pub(crate) enum NeverShortCircuitResidual {}
+impl<T> Try for NeverShortCircuit<T> {
+type Output = T;
+type Residual = NeverShortCircuitResidual;
+#[inline]
+    fn branch(self) -> ControlFlow<NeverShortCircuitResidual, T> {
+        ControlFlow::Continue(self.0)
+    }
+#[inline]
+    fn from_output(x: T) -> Self {
+        NeverShortCircuit(x)
+    }
+}
+impl<T> FromResidual for NeverShortCircuit<T> {
+#[inline]
+    fn from_residual(never: NeverShortCircuitResidual) -> Self {
+        match never {}
+    }
+}
+impl<T: Destruct> Residual<T> for NeverShortCircuitResidual {
+type TryType = NeverShortCircuit<T>;
+}
+#[derive(Debug)]
+pub struct Yeet<T>(pub T);
+pub use self::flow::ControlFlow;
+mod flow {
+use crate::marker::Destruct;
+use crate::ops;
+#[derive(Copy, Debug, Hash)]
+#[derive(Clone, PartialEq, Eq)]
+#[lang = "ControlFlow"]
+pub enum ControlFlow<B, C = ()> {
+    #[lang = "Continue"]
+    Continue(C),
+    #[lang = "Break"]
+    Break(B),
+}
+impl<B, C> ops::Try for ControlFlow<B, C> {
+type Output = C;
+type Residual = ControlFlow<B, !>;
+#[inline]
+    fn from_output(output: Self::Output) -> Self {
+        ControlFlow::Continue(output)
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            ControlFlow::Continue(c) => ControlFlow::Continue(c),
+            ControlFlow::Break(b) => ControlFlow::Break(ControlFlow::Break(b)),
+        }
+    }
+}
+impl<B, C> ops::FromResidual<ControlFlow<B, !>> for ControlFlow<B, C> {
+#[inline]
+    fn from_residual(residual: ControlFlow<B, !>) -> Self {
+        match residual {
+            ControlFlow::Break(b) => ControlFlow::Break(b),
+        }
+    }
+}
+impl<B, C> ops::Residual<C> for ControlFlow<B, !> {
+type TryType = ControlFlow<B, C>;
+}
+impl<B, C> ControlFlow<B, C> {
+#[inline]
+    pub const fn is_break(&self) -> bool {
+        matches!(*self, ControlFlow::Break(_))
+    }
+#[inline]
+    pub const fn is_continue(&self) -> bool {
+        matches!(*self, ControlFlow::Continue(_))
+    }
+#[inline]
+    pub const fn break_value(self) -> Option<B>
+    where
+        Self: Destruct,
+    {
+        match self {
+            ControlFlow::Continue(..) => None,
+            ControlFlow::Break(x) => Some(x),
+        }
+    }
+#[inline]
+    pub const fn break_ok(self) -> Result<B, C> {
+        match self {
+            ControlFlow::Continue(c) => Err(c),
+            ControlFlow::Break(b) => Ok(b),
+        }
+    }
+#[inline]
+    pub fn map_break<T, F>(self, f: F) -> ControlFlow<T, C>
+    where
+        F: FnOnce(B) -> T,
+    {
+        match self {
+            ControlFlow::Continue(x) => ControlFlow::Continue(x),
+            ControlFlow::Break(x) => ControlFlow::Break(f(x)),
+        }
+    }
+#[inline]
+    pub const fn continue_value(self) -> Option<C>
+    where
+        Self: Destruct,
+    {
+        match self {
+            ControlFlow::Continue(x) => Some(x),
+            ControlFlow::Break(..) => None,
+        }
+    }
+#[inline]
+    pub const fn continue_ok(self) -> Result<C, B> {
+        match self {
+            ControlFlow::Continue(c) => Ok(c),
+            ControlFlow::Break(b) => Err(b),
+        }
+    }
+#[inline]
+    pub fn map_continue<T, F>(self, f: F) -> ControlFlow<B, T>
+    where
+        F: FnOnce(C) -> T,
+    {
+        match self {
+            ControlFlow::Continue(x) => ControlFlow::Continue(f(x)),
+            ControlFlow::Break(x) => ControlFlow::Break(x),
+        }
+    }
+}
+impl<T> ControlFlow<T, T> {
+pub const fn into_value(self) -> T {
+        match self {
+            ControlFlow::Continue(x) | ControlFlow::Break(x) => x,
+        }
+    }
+}
+impl<R: ops::Try> ControlFlow<R, R::Output> {
+#[inline]
+    pub(crate) const fn from_try(r: R) -> Self
+    where
+        R: ops::Try,
+    {
+        match R::branch(r) {
+            ControlFlow::Continue(v) => ControlFlow::Continue(v),
+            ControlFlow::Break(v) => ControlFlow::Break(R::from_residual(v)),
+        }
+    }
+#[inline]
+    pub(crate) const fn into_try(self) -> R
+    where
+        R: ops::Try,
+    {
+        match self {
+            ControlFlow::Continue(v) => R::from_output(v),
+            ControlFlow::Break(v) => v,
+        }
+    }
+}
+}
+impl<T> ops::Try for Option<T> {
+type Output = T;
+type Residual = Option<!>;
+#[inline]
+    fn from_output(output: Self::Output) -> Self {
+        Some(output)
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            Some(v) => ControlFlow::Continue(v),
+            None => ControlFlow::Break(None),
+        }
+    }
+}
+impl<T> ops::FromResidual<Option<!>> for Option<T> {
+#[inline]
+    fn from_residual(residual: Option<!>) -> Self {
+        match residual {
+            None => None,
+        }
+    }
+}
+impl<T> ops::Residual<T> for Option<!> {
+type TryType = Option<T>;
+}
+impl<T, E> ops::Try for Result<T, E> {
+type Output = T;
+type Residual = Result<!, E>;
+#[inline]
+    fn from_output(output: Self::Output) -> Self {
+        Ok(output)
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            Ok(v) => ControlFlow::Continue(v),
+            Err(e) => ControlFlow::Break(Err(e)),
+        }
+    }
+}
+impl<T, E, F: From<E>> ops::FromResidual<Result<!, E>> for Result<T, F> {
+#[inline]
+    fn from_residual(residual: Result<!, E>) -> Self {
+        match residual {
+            Err(e) => Err(From::from(e)),
+        }
+    }
+}
+impl<T, E> ops::Residual<T> for Result<!, E> {
+type TryType = Result<T, E>;
+}
+}
+pub mod pin_ {
+#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _> { __pointer: &mut { $value } } }; }
+use crate::hash::{Hash, Hasher};
+use crate::ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn, LegacyReceiver};
+use crate::{cmp, fmt};
+#[lang = "pin"]
+#[fundamental]
+#[repr(transparent)]
+#[derive(Copy, Clone)]
+pub struct Pin<Ptr> {
+    #[doc(hidden)] pub __pointer: Ptr,
+}
+impl<Ptr: Deref, Q: Deref> PartialEq<Pin<Q>> for Pin<Ptr>
+where
+    Ptr::Target: PartialEq<Q::Target>,
+{
+fn eq(&self, other: &Pin<Q>) -> bool {
+        Ptr::Target::eq(self, other)
+    }
+fn ne(&self, other: &Pin<Q>) -> bool {
+        Ptr::Target::ne(self, other)
+    }
+}
+impl<Ptr: Deref<Target: Eq>> Eq for Pin<Ptr> {
+
+}
+impl<Ptr: Deref, Q: Deref> PartialOrd<Pin<Q>> for Pin<Ptr>
+where
+    Ptr::Target: PartialOrd<Q::Target>,
+{
+fn partial_cmp(&self, other: &Pin<Q>) -> Option<cmp::Ordering> {
+        Ptr::Target::partial_cmp(self, other)
+    }
+fn lt(&self, other: &Pin<Q>) -> bool {
+        Ptr::Target::lt(self, other)
+    }
+fn le(&self, other: &Pin<Q>) -> bool {
+        Ptr::Target::le(self, other)
+    }
+fn gt(&self, other: &Pin<Q>) -> bool {
+        Ptr::Target::gt(self, other)
+    }
+fn ge(&self, other: &Pin<Q>) -> bool {
+        Ptr::Target::ge(self, other)
+    }
+}
+impl<Ptr: Deref<Target: Ord>> Ord for Pin<Ptr> {
+fn cmp(&self, other: &Self) -> cmp::Ordering {
+        Ptr::Target::cmp(self, other)
+    }
+}
+impl<Ptr: Deref<Target: Hash>> Hash for Pin<Ptr> {
+fn hash<H: Hasher>(&self, state: &mut H) {
+        Ptr::Target::hash(self, state);
+    }
+}
+impl<Ptr: Deref<Target: Unpin>> Pin<Ptr> {
+#[inline]
+    pub const fn new(__pointer: Ptr) -> Pin<Ptr> {
+        unsafe { Pin::new_unchecked(__pointer) }
+    }
+#[inline]
+    pub const fn into_inner(pin: Pin<Ptr>) -> Ptr {
+        pin.__pointer
+    }
+}
+impl<Ptr: Deref> Pin<Ptr> {
+#[lang = "new_unchecked"]
+    #[inline]
+    pub const unsafe fn new_unchecked(__pointer: Ptr) -> Pin<Ptr> {
+        Pin { __pointer }
+    }
+#[inline]
+    pub const fn as_ref(&self) -> Pin<&Ptr::Target>
+    where
+        Ptr: Deref,
+    {
+        unsafe { Pin::new_unchecked(&*self.__pointer) }
+    }
+}
+impl<Ptr: DerefMut> Pin<Ptr> {
+#[inline]
+    pub const fn as_mut(&mut self) -> Pin<&mut Ptr::Target>
+    where
+        Ptr: DerefMut,
+    {
+        unsafe { Pin::new_unchecked(&mut *self.__pointer) }
+    }
+#[inline]
+    pub const fn as_deref_mut(self: Pin<&mut Self>) -> Pin<&mut Ptr::Target>
+    where
+        Ptr: DerefMut,
+    {
+        unsafe { self.get_unchecked_mut() }.as_mut()
+    }
+#[inline]
+    pub fn set(&mut self, value: Ptr::Target)
+    where
+        Ptr::Target: Sized,
+    {
+        *(self.__pointer) = value;
+    }
+}
+impl<Ptr: Deref> Pin<Ptr> {
+#[inline]
+    pub const unsafe fn into_inner_unchecked(pin: Pin<Ptr>) -> Ptr {
+        pin.__pointer
+    }
+}
+impl<'a, T: ?Sized> Pin<&'a T> {
+pub unsafe fn map_unchecked<U, F>(self, func: F) -> Pin<&'a U>
+    where
+        U: ?Sized,
+        F: FnOnce(&T) -> &U,
+    {
+        let __pointer = self.__pointer;
+        let new___pointer = func(__pointer);
+        unsafe { Pin::new_unchecked(new___pointer) }
+    }
+#[inline]
+    pub const fn get_ref(self) -> &'a T {
+        self.__pointer
+    }
+}
+impl<'a, T: ?Sized> Pin<&'a mut T> {
+#[inline]
+    pub const fn into_ref(self) -> Pin<&'a T> {
+        Pin { __pointer: self.__pointer }
+    }
+#[inline]
+    pub const fn get_mut(self) -> &'a mut T
+    where
+        T: Unpin,
+    {
+        self.__pointer
+    }
+#[inline]
+    pub const unsafe fn get_unchecked_mut(self) -> &'a mut T {
+        self.__pointer
+    }
+pub unsafe fn map_unchecked_mut<U, F>(self, func: F) -> Pin<&'a mut U>
+    where
+        U: ?Sized,
+        F: FnOnce(&mut T) -> &mut U,
+    {
+        let __pointer = unsafe { Pin::get_unchecked_mut(self) };
+        let new___pointer = func(__pointer);
+        unsafe { Pin::new_unchecked(new___pointer) }
+    }
+}
+impl<T: ?Sized> Pin<&'static T> {
+pub const fn static_ref(r: &'static T) -> Pin<&'static T> {
+        unsafe { Pin::new_unchecked(r) }
+    }
+}
+impl<T: ?Sized> Pin<&'static mut T> {
+pub const fn static_mut(r: &'static mut T) -> Pin<&'static mut T> {
+        unsafe { Pin::new_unchecked(r) }
+    }
+}
+impl<Ptr: Deref> Deref for Pin<Ptr> {
+type Target = Ptr::Target;
+fn deref(&self) -> &Ptr::Target {
+        Pin::get_ref(Pin::as_ref(self))
+    }
+}
+mod helper {
+    #[repr(transparent)]
+    pub struct PinHelper<Ptr> {
+        __pointer: Ptr,
+    }
+    pub trait PinDerefMutHelper {
+        type Target: ?Sized;
+        fn deref_mut(&mut self) -> &mut Self::Target;
+    }
+    impl<Ptr: super::DerefMut> PinDerefMutHelper for PinHelper<Ptr>
+    where
+        Ptr::Target: crate::marker::Unpin,
+    {
+        type Target = Ptr::Target;
+        #[inline]
+        fn deref_mut(&mut self) -> &mut Ptr::Target {
+            &mut self.__pointer
+        }
+    }
+}
+#[cfg(not(doc))]
+impl<Ptr> DerefMut for Pin<Ptr>
+where
+    Ptr: Deref,
+    helper::PinHelper<Ptr>: helper::PinDerefMutHelper<Target = Self::Target>,
+{
+#[inline]
+    fn deref_mut(&mut self) -> &mut Ptr::Target {
+        helper::PinDerefMutHelper::deref_mut(unsafe {
+            &mut *(self as *mut Pin<Ptr> as *mut helper::PinHelper<Ptr>)
+        })
+    }
+}
+#[cfg(doc)]
+impl<Ptr> DerefMut for Pin<Ptr>
+where
+    Ptr: DerefMut,
+    <Ptr as Deref>::Target: Unpin,
+{
+fn deref_mut(&mut self) -> &mut Ptr::Target {
+        Pin::get_mut(Pin::as_mut(self))
+    }
+}
+impl<Ptr: LegacyReceiver> LegacyReceiver for Pin<Ptr> {
+
+}
+impl<Ptr: fmt::Debug> fmt::Debug for Pin<Ptr> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.__pointer, f)
+    }
+}
+impl<Ptr: fmt::Display> fmt::Display for Pin<Ptr> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.__pointer, f)
+    }
+}
+impl<Ptr: fmt::Pointer> fmt::Pointer for Pin<Ptr> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Pointer::fmt(&self.__pointer, f)
+    }
+}
+impl<Ptr, U> CoerceUnsized<Pin<U>> for Pin<Ptr>
+where
+    Ptr: CoerceUnsized<U> + PinSafePointer,
+    U: PinSafePointer,
+{
+
+}
+impl<Ptr, U> DispatchFromDyn<Pin<U>> for Pin<Ptr>
+where
+    Ptr: DispatchFromDyn<U> + PinSafePointer,
+    U: PinSafePointer,
+{
+
+}
+pub unsafe trait PinSafePointer: Deref + Sized {}
+unsafe impl<'a, T: ?Sized> PinSafePointer for &'a T {
+
+}
+unsafe impl<'a, T: ?Sized> PinSafePointer for &'a mut T {
+
+}
+unsafe impl<P: PinSafePointer> PinSafePointer for Pin<P> {
+
+}
+}
+pub mod task_ {
+pub use self::{poll::Poll, wake::{Context, ContextBuilder, LocalWaker, RawWaker, RawWakerVTable, Waker}};
+#[macro_export] macro_rules! __ready { ($e:expr $(,)?) => { match $e { $crate::task::Poll::Ready(t) => t, $crate::task::Poll::Pending => { return $crate::task::Poll::Pending; } } }; }
+mod poll {
+use crate::ops::{self, ControlFlow};
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[lang = "Poll"]
+pub enum Poll<T> {
+    #[lang = "Ready"]
+    Ready( T),
+    #[lang = "Pending"]
+    Pending,
+}
+impl<T> Poll<T> {
+#[inline]
+    pub fn map<U, F>(self, f: F) -> Poll<U>
+    where
+        F: FnOnce(T) -> U,
+    {
+        match self {
+            Poll::Ready(t) => Poll::Ready(f(t)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+#[inline]
+    pub const fn is_ready(&self) -> bool {
+        matches!(*self, Poll::Ready(_))
+    }
+#[inline]
+    pub const fn is_pending(&self) -> bool {
+        !self.is_ready()
+    }
+}
+impl<T, E> Poll<Result<T, E>> {
+#[inline]
+    pub fn map_ok<U, F>(self, f: F) -> Poll<Result<U, E>>
+    where
+        F: FnOnce(T) -> U,
+    {
+        match self {
+            Poll::Ready(Ok(t)) => Poll::Ready(Ok(f(t))),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+#[inline]
+    pub fn map_err<U, F>(self, f: F) -> Poll<Result<T, U>>
+    where
+        F: FnOnce(E) -> U,
+    {
+        match self {
+            Poll::Ready(Ok(t)) => Poll::Ready(Ok(t)),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(f(e))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+impl<T, E> Poll<Option<Result<T, E>>> {
+#[inline]
+    pub fn map_ok<U, F>(self, f: F) -> Poll<Option<Result<U, E>>>
+    where
+        F: FnOnce(T) -> U,
+    {
+        match self {
+            Poll::Ready(Some(Ok(t))) => Poll::Ready(Some(Ok(f(t)))),
+            Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(e))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+#[inline]
+    pub fn map_err<U, F>(self, f: F) -> Poll<Option<Result<T, U>>>
+    where
+        F: FnOnce(E) -> U,
+    {
+        match self {
+            Poll::Ready(Some(Ok(t))) => Poll::Ready(Some(Ok(t))),
+            Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(f(e)))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+impl<T> From<T> for Poll<T> {
+fn from(t: T) -> Poll<T> {
+        Poll::Ready(t)
+    }
+}
+impl<T, E> ops::Try for Poll<Result<T, E>> {
+type Output = Poll<T>;
+type Residual = Result<!, E>;
+#[inline]
+    fn from_output(c: Self::Output) -> Self {
+        c.map(Ok)
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            Poll::Ready(Ok(x)) => ControlFlow::Continue(Poll::Ready(x)),
+            Poll::Ready(Err(e)) => ControlFlow::Break(Err(e)),
+            Poll::Pending => ControlFlow::Continue(Poll::Pending),
+        }
+    }
+}
+impl<T, E, F: From<E>> ops::FromResidual<Result<!, E>> for Poll<Result<T, F>> {
+#[inline]
+    fn from_residual(x: Result<!, E>) -> Self {
+        match x {
+            Err(e) => Poll::Ready(Err(From::from(e))),
+        }
+    }
+}
+impl<T, E> ops::Try for Poll<Option<Result<T, E>>> {
+type Output = Poll<Option<T>>;
+type Residual = Result<!, E>;
+#[inline]
+    fn from_output(c: Self::Output) -> Self {
+        c.map(|x| x.map(Ok))
+    }
+#[inline]
+    fn branch(self) -> ControlFlow<Self::Residual, Self::Output> {
+        match self {
+            Poll::Ready(Some(Ok(x))) => ControlFlow::Continue(Poll::Ready(Some(x))),
+            Poll::Ready(Some(Err(e))) => ControlFlow::Break(Err(e)),
+            Poll::Ready(None) => ControlFlow::Continue(Poll::Ready(None)),
+            Poll::Pending => ControlFlow::Continue(Poll::Pending),
+        }
+    }
+}
+impl<T, E, F: From<E>> ops::FromResidual<Result<!, E>> for Poll<Option<Result<T, F>>> {
+#[inline]
+    fn from_residual(x: Result<!, E>) -> Self {
+        match x {
+            Err(e) => Poll::Ready(Some(Err(From::from(e)))),
+        }
+    }
+}
+}
+mod wake {
+use crate::marker::PhantomData;
+use crate::mem::{ManuallyDrop, transmute};
+use crate::{fmt, ptr};
+#[derive(PartialEq, Debug)]
+pub struct RawWaker {
+    data: *const (),
+    vtable: &'static RawWakerVTable,
+}
+impl RawWaker {
+#[inline]
+    pub const fn new(data: *const (), vtable: &'static RawWakerVTable) -> RawWaker {
+        RawWaker { data, vtable }
+    }
+const NOOP: RawWaker = {
+        const VTABLE: RawWakerVTable = RawWakerVTable::new(
+            |_| RawWaker::NOOP,
+            |_| {},
+            |_| {},
+            |_| {},
+        );
+        RawWaker::new(ptr::null(), &VTABLE)
+    };
+}
+#[derive(PartialEq, Copy, Clone, Debug)]
+#[repr(align(8))]
+pub struct RawWakerVTable {
+    clone: unsafe fn(*const ()) -> RawWaker,
+    wake: unsafe fn(*const ()),
+    wake_by_ref: unsafe fn(*const ()),
+    drop: unsafe fn(*const ()),
+}
+impl RawWakerVTable {
+pub const fn new(
+        clone: unsafe fn(*const ()) -> RawWaker,
+        wake: unsafe fn(*const ()),
+        wake_by_ref: unsafe fn(*const ()),
+        drop: unsafe fn(*const ()),
+    ) -> Self {
+        Self { clone, wake, wake_by_ref, drop }
+    }
+}
+#[lang = "Context"]
+pub struct Context<'a> {
+    waker: &'a Waker,
+    local_waker: &'a LocalWaker,
+    _marker: PhantomData<fn(&'a ()) -> &'a ()>,
+    _marker2: PhantomData<*mut ()>,
+}
+impl<'a> Context<'a> {
+#[inline]
+    pub const fn from_waker(waker: &'a Waker) -> Self {
+        ContextBuilder::from_waker(waker).build()
+    }
+#[inline]
+    pub const fn waker(&self) -> &'a Waker {
+        self.waker
+    }
+#[inline]
+    pub const fn local_waker(&self) -> &'a LocalWaker {
+        self.local_waker
+    }
+}
+impl fmt::Debug for Context<'_> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context").field("waker", &self.waker).finish()
+    }
+}
+#[derive(Debug)]
+pub struct ContextBuilder<'a> {
+    waker: &'a Waker,
+    local_waker: &'a LocalWaker,
+    _marker: PhantomData<fn(&'a ()) -> &'a ()>,
+    _marker2: PhantomData<*mut ()>,
+}
+impl<'a> ContextBuilder<'a> {
+#[inline]
+    pub const fn from_waker(waker: &'a Waker) -> Self {
+        let local_waker = unsafe { transmute(waker) };
+        Self {
+            waker,
+            local_waker,
+            _marker: PhantomData,
+            _marker2: PhantomData,
+        }
+    }
+#[inline]
+    pub const fn from(cx: &'a mut Context<'_>) -> Self {
+        Self {
+            waker: cx.waker,
+            local_waker: cx.local_waker,
+            _marker: PhantomData,
+            _marker2: PhantomData,
+        }
+    }
+#[inline]
+    pub const fn waker(self, waker: &'a Waker) -> Self {
+        Self { waker, ..self }
+    }
+#[inline]
+    pub const fn local_waker(self, local_waker: &'a LocalWaker) -> Self {
+        Self { local_waker, ..self }
+    }
+#[inline]
+    pub const fn build(self) -> Context<'a> {
+        let ContextBuilder { waker, local_waker, _marker, _marker2 } = self;
+        Context { waker, local_waker, _marker, _marker2 }
+    }
+}
+#[repr(transparent)]
+pub struct Waker {
+    waker: RawWaker,
+}
+impl Unpin for Waker {
+
+}
+unsafe impl Send for Waker {
+
+}
+unsafe impl Sync for Waker {
+
+}
+impl Waker {
+#[inline]
+    pub fn wake(self) {
+        let this = ManuallyDrop::new(self);
+        unsafe { (this.waker.vtable.wake)(this.waker.data) };
+    }
+#[inline]
+    pub fn wake_by_ref(&self) {
+        unsafe { (self.waker.vtable.wake_by_ref)(self.waker.data) }
+    }
+#[inline]
+    pub fn will_wake(&self, other: &Waker) -> bool {
+        let RawWaker { data: a_data, vtable: a_vtable } = self.waker;
+        let RawWaker { data: b_data, vtable: b_vtable } = other.waker;
+        a_data == b_data && ptr::eq(a_vtable, b_vtable)
+    }
+#[inline]
+    pub const unsafe fn new(data: *const (), vtable: &'static RawWakerVTable) -> Self {
+        Waker { waker: RawWaker { data, vtable } }
+    }
+#[inline]
+    pub const unsafe fn from_raw(waker: RawWaker) -> Waker {
+        Waker { waker }
+    }
+#[inline]
+    pub const fn noop() -> &'static Waker {
+        const WAKER: &Waker = &Waker { waker: RawWaker::NOOP };
+        WAKER
+    }
+#[inline]
+    pub fn data(&self) -> *const () {
+        self.waker.data
+    }
+#[inline]
+    pub fn vtable(&self) -> &'static RawWakerVTable {
+        self.waker.vtable
+    }
+#[inline]
+    pub const fn from_fn_ptr(f: fn()) -> Self {
+        static VTABLE: RawWakerVTable = unsafe {
+            RawWakerVTable::new(
+                |this| RawWaker::new(this, &VTABLE),
+                |this| transmute::<*const (), fn()>(this)(),
+                |this| transmute::<*const (), fn()>(this)(),
+                |_| {},
+            )
+        };
+        let raw = RawWaker::new(f as *const (), &VTABLE);
+        unsafe { Self::from_raw(raw) }
+    }
+}
+impl Clone for Waker {
+#[inline]
+    fn clone(&self) -> Self {
+        Waker {
+            waker: unsafe { (self.waker.vtable.clone)(self.waker.data) },
+        }
+    }
+#[inline]
+    fn clone_from(&mut self, source: &Self) {
+        if !self.will_wake(source) {
+            *self = source.clone();
+        }
+    }
+}
+impl Drop for Waker {
+#[inline]
+    fn drop(&mut self) {
+        unsafe { (self.waker.vtable.drop)(self.waker.data) }
+    }
+}
+impl fmt::Debug for Waker {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let vtable_ptr = self.waker.vtable as *const RawWakerVTable;
+        f.debug_struct("Waker")
+            .field("data", &self.waker.data)
+            .field("vtable", &vtable_ptr)
+            .finish()
+    }
+}
+#[repr(transparent)]
+pub struct LocalWaker {
+    waker: RawWaker,
+}
+impl Unpin for LocalWaker {
+
+}
+impl LocalWaker {
+#[inline]
+    pub fn wake(self) {
+        let this = ManuallyDrop::new(self);
+        unsafe { (this.waker.vtable.wake)(this.waker.data) };
+    }
+#[inline]
+    pub fn wake_by_ref(&self) {
+        unsafe { (self.waker.vtable.wake_by_ref)(self.waker.data) }
+    }
+#[inline]
+    pub fn will_wake(&self, other: &LocalWaker) -> bool {
+        let RawWaker { data: a_data, vtable: a_vtable } = self.waker;
+        let RawWaker { data: b_data, vtable: b_vtable } = other.waker;
+        a_data == b_data && ptr::eq(a_vtable, b_vtable)
+    }
+#[inline]
+    pub const unsafe fn new(data: *const (), vtable: &'static RawWakerVTable) -> Self {
+        LocalWaker { waker: RawWaker { data, vtable } }
+    }
+#[inline]
+    pub const unsafe fn from_raw(waker: RawWaker) -> LocalWaker {
+        Self { waker }
+    }
+#[inline]
+    pub const fn noop() -> &'static LocalWaker {
+        const WAKER: &LocalWaker = &LocalWaker { waker: RawWaker::NOOP };
+        WAKER
+    }
+#[inline]
+    pub fn data(&self) -> *const () {
+        self.waker.data
+    }
+#[inline]
+    pub fn vtable(&self) -> &'static RawWakerVTable {
+        self.waker.vtable
+    }
+#[inline]
+    pub const fn from_fn_ptr(f: fn()) -> Self {
+        static VTABLE: RawWakerVTable = unsafe {
+            RawWakerVTable::new(
+                |this| RawWaker::new(this, &VTABLE),
+                |this| transmute::<*const (), fn()>(this)(),
+                |this| transmute::<*const (), fn()>(this)(),
+                |_| {},
+            )
+        };
+        let raw = RawWaker::new(f as *const (), &VTABLE);
+        unsafe { Self::from_raw(raw) }
+    }
+}
+impl Clone for LocalWaker {
+#[inline]
+    fn clone(&self) -> Self {
+        LocalWaker {
+            waker: unsafe { (self.waker.vtable.clone)(self.waker.data) },
+        }
+    }
+#[inline]
+    fn clone_from(&mut self, source: &Self) {
+        if !self.will_wake(source) {
+            *self = source.clone();
+        }
+    }
+}
+impl AsRef<LocalWaker> for Waker {
+fn as_ref(&self) -> &LocalWaker {
+        unsafe { transmute(self) }
+    }
+}
+impl Drop for LocalWaker {
+#[inline]
+    fn drop(&mut self) {
+        unsafe { (self.waker.vtable.drop)(self.waker.data) }
+    }
+}
+impl fmt::Debug for LocalWaker {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let vtable_ptr = self.waker.vtable as *const RawWakerVTable;
+        f.debug_struct("LocalWaker")
+            .field("data", &self.waker.data)
+            .field("vtable", &vtable_ptr)
+            .finish()
+    }
+}
+impl !Send for LocalWaker {
+
+}
+impl !Sync for LocalWaker {
+
+}
+}
+}
+pub mod future_ {
+use crate::ptr::NonNull;
+use crate::task::Context;
+pub use into_future::IntoFuture;
+pub use pending::{Pending, pending};
+pub use poll_fn::{PollFn, poll_fn};
+pub use ready::{Ready, ready};
+pub use self::future::Future;
+#[lang = "ResumeTy"]
+#[derive(Debug, Copy, Clone)]
+pub struct ResumeTy(NonNull<Context<'static>>);
+unsafe impl Send for ResumeTy {
+
+}
+unsafe impl Sync for ResumeTy {
+
+}
+#[lang = "get_context"]
+#[inline]
+pub unsafe fn get_context<'a, 'b>(cx: ResumeTy) -> &'a mut Context<'b> {
+    unsafe { &mut *cx.0.as_ptr().cast() }
+}
+mod future {
+use crate::ops;
+use crate::pin::Pin;
+use crate::task::{Context, Poll};
+#[lang = "future_trait"]
+pub trait Future {
+    #[lang = "future_output"]
+    type Output;
+    #[lang = "poll"]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+}
+impl<F: ?Sized + Future + Unpin> Future for &mut F {
+type Output = F::Output;
+fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        F::poll(Pin::new(&mut **self), cx)
+    }
+}
+impl<P> Future for Pin<P>
+where
+    P: ops::DerefMut<Target: Future>,
+{
+type Output = <<P as ops::Deref>::Target as Future>::Output;
+fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        <P::Target as Future>::poll(self.as_deref_mut(), cx)
+    }
+}
+}
+mod into_future {
+use crate::future::Future;
+pub trait IntoFuture {
+    type Output;
+    type IntoFuture: Future<Output = Self::Output>;
+    #[lang = "into_future"]
+    fn into_future(self) -> Self::IntoFuture;
+}
+impl<F: Future> IntoFuture for F {
+type Output = F::Output;
+type IntoFuture = F;
+fn into_future(self) -> Self::IntoFuture {
+        self
+    }
+}
+}
+mod pending {
+use crate::fmt::{self, Debug};
+use crate::future::Future;
+use crate::marker;
+use crate::pin::Pin;
+use crate::task::{Context, Poll};
+pub struct Pending<T> {
+    _data: marker::PhantomData<fn() -> T>,
+}
+pub fn pending<T>() -> Pending<T> {
+    Pending { _data: marker::PhantomData }
+}
+impl<T> Future for Pending<T> {
+type Output = T;
+fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<T> {
+        Poll::Pending
+    }
+}
+impl<T> Debug for Pending<T> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pending").finish()
+    }
+}
+impl<T> Clone for Pending<T> {
+fn clone(&self) -> Self {
+        pending()
+    }
+}
+}
+mod poll_fn {
+use crate::fmt;
+use crate::future::Future;
+use crate::pin::Pin;
+use crate::task::{Context, Poll};
+pub fn poll_fn<T, F>(f: F) -> PollFn<F>
+where
+    F: FnMut(&mut Context<'_>) -> Poll<T>,
+{
+    PollFn { f }
+}
+pub struct PollFn<F> {
+    f: F,
+}
+impl<F: Unpin> Unpin for PollFn<F> {
+
+}
+impl<F> fmt::Debug for PollFn<F> {
+fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PollFn").finish()
+    }
+}
+impl<T, F> Future for PollFn<F>
+where
+    F: FnMut(&mut Context<'_>) -> Poll<T>,
+{
+type Output = T;
+fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        (unsafe { &mut self.get_unchecked_mut().f })(cx)
+    }
+}
+}
+mod ready {
+use crate::future::Future;
+use crate::pin::Pin;
+use crate::task::{Context, Poll};
+#[derive(Debug, Clone)]
+pub struct Ready<T>(Option<T>);
+impl<T> Unpin for Ready<T> {
+
+}
+impl<T> Future for Ready<T> {
+type Output = T;
+#[inline]
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+        Poll::Ready(self.0.take().expect("`Ready` should not be polled after completion"))
+    }
+}
+impl<T> Ready<T> {
+#[inline]
+    pub fn into_inner(self) -> T {
+        self.0.expect("`into_inner()` should not be called on `Ready` after completion")
+    }
+}
+pub fn ready<T>(t: T) -> Ready<T> {
+    Ready(Some(t))
+}
+}
+}

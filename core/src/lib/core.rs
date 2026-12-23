@@ -2,7 +2,7 @@
 // real one, so that the compiler knows nothing that is true of this one only. Compiled on demand: what a program does not use costs reading only.
 #![feature(min_specialization)]
 pub mod ops {
-    pub use crate::range_::*;
+    pub use crate::{range_::*, try_::*};
     macro_rules! binary { ($($l:literal $L:literal $T:ident $f:ident $A:ident $g:ident $o:tt $p:tt [$($t:ty)*])*) => { $(
         #[lang = $l] pub const trait $T<Rhs = Self> { type Output; fn $f(self, rhs: Rhs) -> Self::Output; }
         #[lang = $L] pub const trait $A<Rhs = Self> { fn $g(&mut self, rhs: Rhs); }
@@ -483,6 +483,8 @@ pub mod marker {
     macro_rules! by_fields { ($($t:ty)*) => { $(impl StructuralPartialEq for $t {})* } }
     by_fields! { u8 u16 u32 u64 usize i8 i16 i32 i64 isize }
     #[lang = "sized"] pub trait Sized {}
+    /// What can be dropped, in a constant if `const`: that is not checked, so everything.
+    pub trait Destruct {} impl<T: ?Sized> Destruct for T {}
     #[lang = "copy"] pub trait Copy: Clone {}
     #[lang = "unsize"] pub trait Unsize<T: ?Sized> {}
     #[lang = "send"] pub unsafe auto trait Send {}
@@ -509,6 +511,21 @@ pub mod marker {
 }
 pub mod clone { /// Its `clone` copies the bytes: of all that is `Copy`, with us.
     #[rustc_unsafe_specialization_marker] pub trait TrivialClone: Clone {} impl<T: Copy> TrivialClone for T {}
+    /// Clones into memory without a value, also what has no size.
+    pub unsafe trait CloneToUninit { unsafe fn clone_to_uninit(&self, dest: *mut u8); }
+    unsafe impl<T: Clone> CloneToUninit for T { #[inline] unsafe fn clone_to_uninit(&self, dest: *mut u8) { unsafe { (dest as *mut T).write(self.clone()) } } }
+    unsafe impl<T: Clone> CloneToUninit for [T] {
+        unsafe fn clone_to_uninit(&self, dest: *mut u8) {
+            /// What there is so far, if a `clone` panics.
+            struct Part<T> { to: *mut T, n: usize }
+            impl<T> Drop for Part<T> { fn drop(&mut self) { unsafe { super::ptr::drop_in_place(super::ptr::slice_from_raw_parts_mut(self.to, self.n)) } } }
+            let mut p = Part { to: dest as *mut T, n: 0 };
+            while p.n < self.len() { let x = self[p.n].clone(); unsafe { p.to.add(p.n).write(x); } p.n += 1; }
+            super::mem::forget(p);
+        }
+    }
+    unsafe impl CloneToUninit for str { unsafe fn clone_to_uninit(&self, dest: *mut u8) { unsafe { self.as_bytes().clone_to_uninit(dest) } } }
+    unsafe impl CloneToUninit for super::ffi::CStr { unsafe fn clone_to_uninit(&self, dest: *mut u8) { unsafe { self.to_bytes_with_nul().clone_to_uninit(dest) } } }
     #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
 pub mod hint {
     pub(crate) use super::intrinsics::unlikely;
@@ -574,7 +591,6 @@ pub mod mem {
     }
 }
 #[macro_export] macro_rules! __offset_of { ($Container:ty, $($fields:tt)+) => { builtin # offset_of($Container, $($fields)+) } }
-#[macro_export] macro_rules! __pin { ($value:expr $(,)?) => { $crate::pin::Pin::<&mut _>::__of(&mut { $value }) } }
 #[macro_export] macro_rules! __addr_of { ($place:expr) => { &raw const $place } }
 #[macro_export] macro_rules! __addr_of_mut { ($place:expr) => { &raw mut $place } }
 pub mod ptr {
@@ -631,6 +647,7 @@ pub mod ptr {
         #[inline] pub const unsafe fn offset_from(self, origin: *const T) -> isize { (self as isize).wrapping_sub(origin as isize) / super::mem::size_of::<T>() as isize }
         #[inline] pub const unsafe fn offset_from_unsigned(self, origin: *const T) -> usize { self.offset_from(origin) as usize }
         #[inline] pub const unsafe fn byte_offset_from<U>(self, origin: *const U) -> isize { (self as isize).wrapping_sub(origin as isize) }
+        #[inline] pub fn with_metadata_of<U: ?Sized>(self, meta: *const U) -> pointer!(@ $k U) { let mut m = meta as pointer!(@ $k U); unsafe { *(&mut m as *mut pointer!(@ $k U) as *mut *const u8) = self as *const u8; } m }
         #[inline] pub const unsafe fn read_unaligned(self) -> T { self.read() }
         #[inline] pub unsafe fn read_volatile(self) -> T { self.read() }
         #[inline] pub const unsafe fn copy_to(self, dest: *mut T, count: usize) { copy(self as *const T, dest, count) }
@@ -790,45 +807,9 @@ pub mod cell {
     impl<T: Copy + Ord> Ord for Cell<T> { fn cmp(&self, o: &Self) -> super::cmp::Ordering { self.get().cmp(&o.get()) } }
     impl<T> From<T> for Cell<T> { fn from(t: T) -> Self { Cell::new(t) } }
 }
-pub mod pin {
-    use super::{cmp::Ordering, hash::{Hash, Hasher}, marker::Unpin, ops::{CoerceUnsized, Deref, DerefMut, DispatchFromDyn}};
-    #[lang = "pin"] #[repr(transparent)] #[derive(Copy, Clone)] pub struct Pin<Ptr> { pointer: Ptr }
-    impl<Ptr: Deref, Q: Deref> PartialEq<Pin<Q>> for Pin<Ptr> where Ptr::Target: PartialEq<Q::Target> { fn eq(&self, o: &Pin<Q>) -> bool { Ptr::Target::eq(self, o) } }
-    impl<Ptr: Deref> Eq for Pin<Ptr> where Ptr::Target: Eq {}
-    impl<Ptr: Deref, Q: Deref> PartialOrd<Pin<Q>> for Pin<Ptr> where Ptr::Target: PartialOrd<Q::Target> { fn partial_cmp(&self, o: &Pin<Q>) -> Option<Ordering> { Ptr::Target::partial_cmp(self, o) } }
-    impl<Ptr: Deref> Ord for Pin<Ptr> where Ptr::Target: Ord { fn cmp(&self, o: &Self) -> Ordering { Ptr::Target::cmp(self, o) } }
-    impl<Ptr: Deref> Hash for Pin<Ptr> where Ptr::Target: Hash { fn hash<H: Hasher>(&self, state: &mut H) { Ptr::Target::hash(self, state) } }
-    impl<Ptr: Deref> Pin<Ptr> where Ptr::Target: Unpin {
-        #[inline(always)] pub const fn new(pointer: Ptr) -> Pin<Ptr> { Pin { pointer } }
-        #[inline(always)] pub const fn into_inner(pin: Pin<Ptr>) -> Ptr { pin.pointer }
-    }
-    impl<Ptr: Deref> Pin<Ptr> {
-        #[inline(always)] pub const unsafe fn new_unchecked(pointer: Ptr) -> Pin<Ptr> { Pin { pointer } }
-        #[inline(always)] pub fn as_ref(&self) -> Pin<&Ptr::Target> { Pin { pointer: &*self.pointer } }
-        #[inline(always)] pub const unsafe fn into_inner_unchecked(pin: Pin<Ptr>) -> Ptr { pin.pointer }
-    }
-    impl<Ptr: DerefMut> Pin<Ptr> {
-        #[inline(always)] pub fn as_mut(&mut self) -> Pin<&mut Ptr::Target> { Pin { pointer: &mut *self.pointer } }
-        #[inline(always)] pub fn set(&mut self, value: Ptr::Target) where Ptr::Target: Sized { *(self.pointer) = value; }
-    }
-    impl<'a, T: ?Sized> Pin<&'a T> {
-        pub unsafe fn map_unchecked<U: ?Sized, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&'a U> { let p = &*self.pointer; let q = func(p); Pin { pointer: q } }
-        #[inline(always)] pub const fn get_ref(self) -> &'a T { self.pointer }
-    }
-    impl<'a, T: ?Sized> Pin<&'a mut T> {
-        #[doc(hidden)] #[inline(always)] pub const fn __of(pointer: &'a mut T) -> Self { Pin { pointer } }
-        #[inline(always)] pub const fn into_ref(self) -> Pin<&'a T> { Pin { pointer: self.pointer } }
-        #[inline(always)] pub const fn get_mut(self) -> &'a mut T where T: Unpin { self.pointer }
-        #[inline(always)] pub const unsafe fn get_unchecked_mut(self) -> &'a mut T { self.pointer }
-        pub unsafe fn map_unchecked_mut<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(self, func: F) -> Pin<&'a mut U> { let p = Pin::get_unchecked_mut(self); let q = func(p); Pin { pointer: q } }
-    }
-    impl<Ptr: Deref> Deref for Pin<Ptr> { type Target = Ptr::Target; fn deref(&self) -> &Ptr::Target { &*self.pointer } }
-    impl<Ptr: DerefMut> DerefMut for Pin<Ptr> where Ptr::Target: Unpin { fn deref_mut(&mut self) -> &mut Ptr::Target { &mut *self.pointer } }
-    impl<Ptr: super::ops::LegacyReceiver> super::ops::LegacyReceiver for Pin<Ptr> {}
-    impl<Ptr: CoerceUnsized<U>, U> CoerceUnsized<Pin<U>> for Pin<Ptr> {}
-    impl<Ptr: DispatchFromDyn<U>, U> DispatchFromDyn<Pin<U>> for Pin<Ptr> {}
-    pub use crate::__pin as pin;
-}
+pub mod pin { pub use crate::pin_::*; pub use crate::__pin as pin; }
+pub mod task { pub use crate::task_::*; pub use crate::__ready as ready; }
+pub use crate::future_ as future;
 /// From alloc. A box is dropped by the compiler: what is in it, by `BoxDrop`, or after a move out of `*b` the memory alone, by `Drop`.
 pub mod option {
     use self::Option::*;

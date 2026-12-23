@@ -63,9 +63,9 @@ impl G {
         } else if m != r { for f in self.around_item(tok) { p = self.fn_path_in(f, &[], Some(p)); } }
         format!("{p}::{n}")
     }
-    /// The fns of this crate that have the token in their bodies, from the outside in.
+    /// The fns that have the token in their bodies, from the outside in.
     fn around_item(&self, tok: u32) -> Vec<u32> {
-        let mut l: Vec<(u32, u32)> = (self.base.fns..self.fns.len() as u32).filter(|f| { let f = &self.fns[*f as usize]; f.body != 0 && !f.derived() && f.body < tok && tok < f.body + (self.tok(f.body) >> 6) }).map(|f| (self.fns[f as usize].body, f)).collect();
+        let mut l: Vec<(u32, u32)> = (0..self.fns.len() as u32).filter(|f| { let f = &self.fns[*f as usize]; f.body != 0 && !f.derived() && f.body < tok && tok < f.body + (self.tok(f.body) >> 6) }).map(|f| (self.fns[f as usize].body, f)).collect();
         l.sort_unstable(); l.into_iter().map(|x| x.1).collect()
     }
     fn fn_path(&self, f: u32, l: &[Ty]) -> String { self.fn_path_in(f, l, None) }
