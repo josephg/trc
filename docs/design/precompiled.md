@@ -22,14 +22,14 @@ What gives most for least, in this order:
 |---|---|---|---|
 | 1 | Code of all fns without parameters and what they reach | -72% in bodies on small programs [M] | small: the prototype, and the list under 1 |
 | 2 | Objects as tables without pointers, sections packed, `Info` not unpacked | about 0.1 ms per program that step 1 costs otherwise, and up to 0.25 ms of what the real core costs [M] | small |
-| 3 | A file of seeds: which instances of generic fns to add | up to 21% of the instances still left [M], 0.05 ms per program | a list, written in Rust |
+| 3 | A file of seeds: which instances of generic fns to add | up to 21% of the instances still left [M], 0.05 ms per program; less than noise after step 4 | a list, written in Rust |
 | 4 | Checked IR of generic bodies in the image | up to 46% of the time still left [M] | medium: pointers become offsets |
 | 5 | Code in the images of dependencies and of sets | all that a program compiles of its dependencies again each time | medium, needs 1 and 2 |
 | 6 | Compile the image's code with all optimisations | none for compile time; faster debug programs | a flag now; pays once we inline |
 | - | A cache of instances across compilations | at most what 3 gives | not worth it |
 
 ## As built
-Steps 1 and 2 and the flags of section 2 are done, for all targets. What follows below is the plan with its measurements; this is what is there. Code: `core/src/pre.rs`, `link::order`, `image.rs`.
+Steps 1, 2 and 4 and the flags of section 2 are done, for all targets. Step 3 is tried, see below. What follows below is the plan with its measurements; this is what is there. Code: `core/src/pre.rs`, `link::order`, `image.rs`.
 
 - **One rule: a program has the same bytes with the code of the image and without.** `--no-precompiled` uses the same image, with the same numbers, but compiles every instance again. `tools/precompiled.py` compiles files both ways, with one thread and with eight, and compares; check.sh runs it.
 - **Instances and objects of the image have final numbers**; a program begins behind them. The code of the image is that of one more generator (`Gen::old`, worker 0), whose lists lie in the file. Objects are a table (`pre::Head`) and get an `Obj` when somebody looks at them.
@@ -38,6 +38,8 @@ Steps 1 and 2 and the flags of section 2 are done, for all targets. What follows
   instance is compiled as one of the program when something asks for it (`G::again`). If only code of the image refers to it, `link::order` finds that out, main.rs compiles what is missing, and the walk begins again.
 - **One image for both `-C panic=`**: core is made as for unwinding where the target can (`Target::unwinds`), with `cfg(panic = "unwind")`. Its code is that of both modes (`Fx::unw`); what differs are the frames, rows and their references, which are three more lists in the image (`Raw::unw`), and the three instances that the linker needs (`G::uws`), numbers in its head. Only with `-C panic=unwind` `link::order` and the linker look at these.
 - **Bodies of the library** always have the optimisations of `-O`, as rustc's; so `-O` needs nothing of its own. For what is in the image that includes the inliner (inline.md), for programs without `-O` too; generic fns with types of the program get it only with `-O`. With `-C opt=` that names something else the code of the image is not used.
+- **IR of generic bodies**, of closures and of constants with parameters is in the image as `Ir::pack` writes it: the lists of `Kept` one behind the other, `Ir::unpack` points into them, which costs nothing per list element. Tables give the place for each number (`Old::irs`), and `G::old_ir` is asked before tokens are read. A body with `DEPENDS` is read from tokens if the program has other checks, and so are second bodies (`Fx::wide`) and what a constant calls. A new field of `Ir` has to go into both fns; the compiler points at each. The IR is 3.7 MB for our core.
+- **Places** that this IR names, for panics, are in the image with line and column (`Old::spots`): counting lines in the source of the library took up to 80 us for an instance, more than compiling it.
 - **Another core** (`--crate-type lib --crate-name core --no-core`) gets code as well. `PRE=1` in the environment lists the instances that could not be made, with the reason.
 - **Packing**: an image that is made for all programs takes text and tokens from pieces of 2 MB, not 256 KB, which is one mapping each; side words that are all zero are left out. `Info` is still unpacked, 0.06 ms for the real core and 0.02 for ours (measured before): a table would be more code than it wins.
 
@@ -56,6 +58,16 @@ Whole process, medians of 31 to 201 runs, ms, M1 Pro while others used it, not P
 | r100 | 56.7 / 22.0 | 57.3 / 22.3 |
 
 Some 4.5 ms of these are the start and end of a process. The empty program with an image of the real core (36 MB, 17,941 instances) takes 0.04 ms longer than with ours, 0.24 before packing (time within the compiler). First use of a target: 0.07 s instead of 0.04. Of the real core 188 instances cannot be made: 184 derived methods, whose trait is taken for another, and 4 where evaluating a constant takes too long.
+
+Steps 1 and 2 against step 4, sums of the medians of 7 runs of the 225 programs of tests/core and tests/run_tier1, `-j1`, ms, time within the compiler [M]:
+
+| | bodies | total |
+|---|---|---|
+| code only | 180 to 189 | 590 to 622 |
+| and IR of generic bodies | 157 | 584 |
+| and places | **126 to 131** | **522 to 533** |
+
+**Seeds** (step 3, branch `library-seeds`): fns that use slices, `Vec`, `Option`, `Cell`, `RefCell`, `Box`, `Rc` and `String` with ten types, which gives 3,800 more instances and 0.9 MB. With them the program with the `Vec` takes 5.54 ms instead of 5.76, that with strings the same, and over the 225 programs the difference is less than that between two runs. With IR in the image an instance takes some 2 us, and one from the image has to be brought into memory and copied too. Not in, unless Linux says otherwise.
 
 Not run yet: x86-64 and wasm programs (their bytes are the same both ways, as compared on the Mac), PGO builds, times on Linux.
 
@@ -152,7 +164,8 @@ Recommended here is thus: Go's time of building, rustc's split between code and 
 1. The table on top with PGO builds, `-j` 1 and 8, for the four programs; r100f and k100 for what it costs those with little of the library.
 2. Page faults and time of loading with pages of 4 KB: the 0.24 ms are of macOS, where a mapping costs 4 us or so; on Linux faults may count more.
 3. The real core: empty program before and after packing.
-4. The effect of `-O` for the image on `print` and `format` in bench/runtime.
+4. `library-seeds` against `library-ir`: seeds in or out.
+5. The effect of `-O` for the image on `print` and `format` in bench/runtime.
 
 ## Left open
 - With several threads, may a program's thread need an instance of the image that was left out and be waiting for it? No new case, as it is compiled like all others [I].
