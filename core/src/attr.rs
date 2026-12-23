@@ -27,7 +27,7 @@ const IGNORED: &[&str] = &["allow_internal_unsafe", "allow_internal_unstable", "
     "rustc_const_unstable", "sanitize",
     "should_panic", "stable", "target_feature", "type_length_limit", "unstable", "unstable_feature_bound", "used", "windows_subsystem"];
 /// Those of them that need a feature, by its bit in `mac::FEATS`.
-const GATED: &[(&str, u32)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
+const GATED: &[(&str, u64)] = &[("allow_internal_unsafe", AIUNSAFE), ("allow_internal_unstable", AIUNSTABLE), ("coverage", COVERAGE), ("fundamental", FUNDAMENTAL), ("move_size_limit", MOVELIMIT), ("must_not_suspend", SUSPEND),
     ("pattern_complexity_limit", RUSTC), ("sanitize", SANITIZE), ("stable", STAGED), ("unstable", STAGED), ("unstable_feature_bound", STAGED), ("rustc_const_stable", STAGED), ("rustc_const_unstable", STAGED)];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where. `splat`: only the calls that need it are rejected.
 const RUSTC_IGNORED: &[&str] = &["allow_const_fn_unstable", "allow_incoherent_impl", "allowed_through_unstable_modules", "as_ptr", "assert_variance", "clean", "coherence_is_core", "coinductive",

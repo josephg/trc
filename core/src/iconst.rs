@@ -387,6 +387,8 @@ impl Fx<'_> {
                         return Some(q + 2);
                     }
                     d::VARIANT => g.variants[di(vd)].adt,
+                    // A unit struct may have a `Fn` trait.
+                    d::CTOR if u & 63 == k::LP && g.adts[di(vd)].kind == 2 => return None,
                     d::CTOR => di(vd) as u32,
                     // What an opaque type stands for is not known to constants.
                     d::FN if u & 63 != k::LP => return (g.fns[di(vd)].opaques == 0).then_some(q),

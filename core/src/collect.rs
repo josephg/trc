@@ -85,7 +85,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub c
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
+pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* see `fill` */ unsure: bool, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
@@ -258,7 +258,7 @@ impl<'g> Collect<'g> {
     /// Goes to module `m` and the textual scope `h`, to ask only.
     pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
     pub fn forget(&mut self) { self.sc = Scope::default(); }
-    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None } }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, unsure: false, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -456,6 +456,14 @@ impl<'g> Collect<'g> {
                 if auto && ctr { fail(at, "auto traits cannot be const"); }
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
+                if matches!(self.t(), k::EQ | k::GE | k::SHREQ) {
+                    g.needs(at, crate::mac::ALIAS);
+                    if uns { fail(at, "trait aliases cannot be `unsafe`"); }
+                    a.spec = 3;
+                    self.skip_to_semi();
+                    self.o.traits.push(a);
+                    return self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
+                }
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } self.p += 1; }
                 self.o.lang = 0;
                 if !self.block(first, |c, e| c.trait_items(e, id)) { return; }
@@ -565,12 +573,14 @@ impl<'g> Collect<'g> {
         if self.t() & 63 != k::LC { fail(self.p, "expected `{`"); }
         let end = self.p + (self.t() >> 6);
         let nb = self.bodies.len();
-        let l = (self.o.names.len(), self.o.fns.len(), self.o.consts.len(), self.o.atys.len(), self.o.titems.len(), self.o.assoc.len());
+        let l = (self.o.names.len(), self.o.fns.len(), self.o.consts.len(), self.o.atys.len(), self.o.titems.len(), self.o.assoc.len(), self.o.exports.len());
         let mut off = false;
         let known = (self.x.is_none() || !self.waits()) && { self.p += 1; if self.t() == k::HASH { let r; (self.p, r) = inner(self.g, self.p); off = r & OFF != 0; } !off && f(self, end) };
+        // What the macros in it made may call others.
+        let known = known && !(self.x.is_some() && !self.g.mac.items.is_empty() && (nb..self.bodies.len()).any(|i| { let (b, e, _) = self.bodies[i]; self.unknown(b, e) }));
         self.p = end + 1;
         if !known {
-            self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5); self.bodies.truncate(nb);
+            self.o.names.truncate(l.0); self.o.fns.truncate(l.1); self.o.consts.truncate(l.2); self.o.atys.truncate(l.3); self.o.titems.truncate(l.4); self.o.assoc.truncate(l.5); self.o.exports.truncate(l.6); self.bodies.truncate(nb);
             // Without what a `#![cfg]` cuts out there is nothing to come back to.
             if !off { self.hole(first, false); }
         }
@@ -715,6 +725,13 @@ impl<'g> Collect<'g> {
         if g.tok(q) == kw(s::MOD) || g.tok(q) == kw(s::MACRO) { return false; }
         let end = g.skip_item(start);
         if self.x.is_none() { return self.force.iter().any(|q| (start..end).contains(q)); }
+        self.unknown(q, end)
+    }
+    /// Is there a call at `q..end` of a macro that may make items and is not known yet?
+    #[cold]
+    #[inline(never)]
+    fn unknown(&mut self, mut q: u32, end: u32) -> bool {
+        let g = self.g;
         let (mut local, mut ahead, mut globs) = (vec![], vec![], false);
         while q < end {
             // Imports in the body are not resolved before the items there are known. As if they were around it, for now.
@@ -757,7 +774,7 @@ impl<'g> Collect<'g> {
         let x = self.x.as_mut().unwrap();
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
         // What reads the body says that there is none.
-        if x.find(p).0.is_null() { return; }
+        if x.find(p).0.is_null() { self.unsure |= p >= crate::load::X0; return; }
         let (s, e, after) = x.call(p);
         x.depth += 1;
         let n = self.made.len();
@@ -1071,6 +1088,8 @@ impl<'g> Collect<'g> {
         self.x.as_mut().unwrap().depth = h.depth;
         self.item();
         self.done.push(std::mem::take(&mut self.o));
+        // An expansion in a body has a call of a macro that is not known yet: once more, later.
+        if std::mem::take(&mut self.unsure) && !self.g.mac.last.load(Relaxed) { *self = Collect::new(self.g, 0, 0, self.x.take()); return Filled { pieces: vec![Piece { hole: Some(*h), ..Default::default() }], log: vec![], exports: vec![], made: vec![], head: before, leaks: false }; }
         let leaks = !self.exports.is_empty() || if h.own { Scope::real(self.g, self.sc.head) != Scope::real(self.g, before) } else { self.sc.head != before };
         Filled { pieces: std::mem::take(&mut self.done), log: std::mem::take(&mut self.sc.log), made: std::mem::take(&mut self.made), head: self.sc.head, leaks, exports: std::mem::take(&mut self.exports) }
     }
@@ -1171,6 +1190,8 @@ pub fn may_impl(g: &G, t: &Trait, m: u32) -> bool {
 }
 /// Is the fn of a trait whose parameters are at `sig` a `final fn`?
 pub fn is_final(g: &G, sig: u32) -> bool {
+    // The compiler's own have no text.
+    if sig == 0 { return false; }
     let mut q = sig;
     while g.tok(q) != kw(s::FN) { q -= 1; }
     while matches!(g.tok(q - 1) & 63, k::STR) || matches!(g.tok(q - 1), x if x == kw(s::EXTERN) || x == kw(s::UNSAFE)) { q -= 1; }
@@ -1510,7 +1531,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
     for i in i0..g.traits.len() as u32 {
         let t = g.traits[i as usize];
         // Asked about like an auto trait: see `G::auto`.
-        if t.lang == La::TSIZED as u8 + 1 { g.traits.at(i as usize).auto = true; }
+        if t.lang == La::TSIZED as u8 + 1 || g.innate(i).is_some() { g.traits.at(i as usize).auto = true; }
         let Some(&(_, to)) = ADOPTED.iter().find(|x| x.0 as u8 + 1 == t.lang) else { continue };
         let e = g.names.get(t.module, t.name);
         if e.ty == mkdef(d::TRAIT, i) { g.names.set(t.module, t.name, 0, mkdef(d::TRAIT, to)); }
@@ -1526,7 +1547,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             let x = g.titems.at(k as usize);
             if x.tr != i { continue; }
             x.tr = to;
-            if to == FNONCE { x.def = mkdef(d::ATYPE, OUTPUT); }
+            if to == FNONCE && dk(x.def) == d::ATYPE { x.def = mkdef(d::ATYPE, OUTPUT); }
             g.names.set(TROWN | to, x.next, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP { x.next = s::DERIVE; }

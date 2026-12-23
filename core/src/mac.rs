@@ -128,18 +128,21 @@ macro_rules! r#try { ($e:expr $(,)?) => { match $e { $crate::result::Result::Ok(
 "#;
 
 /// Features for which it is checked that the crate has them, and the error.
-pub const FEATS: &[(&str, u32, &str)] = &[("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"), ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
+pub const FEATS: &[(&str, u64, &str)] = &[("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"), ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
     ("decl_macro", DECL, "`macro` is experimental"), ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
     ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"), ("impl_restriction", IMPLR, "`impl` restrictions are experimental"), ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
     ("const_trait_impl", CONSTT, "const traits are experimental"), ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"), ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"), ("allow_internal_unstable", AIUNSTABLE, "the `allow_internal_unstable` attribute side-steps feature gating and stability checks"),
     ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"), ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"), ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
     ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"), ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"), ("transparent_unions", TUNION, "transparent unions are unstable"), ("lang_items", LANGI, "lang items are subject to change"), ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"), ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`"),
-    ("specialization", SPECIAL | SPECALL, "specialization is experimental"), ("min_specialization", SPECIAL, "specialization is experimental"), ("try_blocks", TRYB, "`try` expression is experimental"), ("try_blocks_heterogeneous", TRYH, "`try bikeshed` expression is experimental"), ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`")];
+    ("specialization", SPECIAL | SPECALL, "specialization is experimental"), ("min_specialization", SPECIAL, "specialization is experimental"), ("try_blocks", TRYB, "`try` expression is experimental"), ("try_blocks_heterogeneous", TRYH, "`try bikeshed` expression is experimental"), ("adt_const_params", ADTC, "types of constants need `adt_const_params`"), ("min_adt_const_params", ADTC, ""), ("unsized_const_params", ADTC, ""), ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`"),
+    ("const_closures", CONSTCLO, "const closures are experimental"), ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"), ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
+    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`"), ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"), ("trait_alias", ALIAS, "trait aliases are experimental")];
 // Each feature has a bit of its own, also after a merge.
-const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
-pub const METAVAR: u32 = 1; pub const CONCAT: u32 = 2; pub const DECL: u32 = 4; pub const RUSTC: u32 = 8; pub const TOOL: u32 = 16; pub const IMPLR: u32 = 32; pub const FINALF: u32 = 64; pub const CONSTT: u32 = 128; pub const DERIVEC: u32 = 256;
-pub const STAGED: u32 = 1 << 9; pub const AIUNSAFE: u32 = 1 << 10; pub const AIUNSTABLE: u32 = 1 << 11; pub const COVERAGE: u32 = 1 << 12; pub const FUNDAMENTAL: u32 = 1 << 13; pub const MOVELIMIT: u32 = 1 << 14; pub const SUSPEND: u32 = 1 << 15; pub const SANITIZE: u32 = 1 << 16; pub const TUNION: u32 = 1 << 17; pub const LANGI: u32 = 1 << 18; pub const EXPRA: u32 = 1 << 19; pub const FNSTATIC: u32 = 1 << 20; pub const SPECIAL: u32 = 1 << 21; pub const TRYB: u32 = 1 << 22; pub const TRYH: u32 = 1 << 23; pub const SPECALL: u32 = 1 << 24; pub const ADTC: u32 = 1 << 25; pub const CPTT: u32 = 1 << 26; /* `default` before something else than a fn */
+const _: () = { let all = [METAVAR, CONCAT, DECL, RUSTC, TOOL, IMPLR, FINALF, CONSTT, DERIVEC, STAGED, AIUNSAFE, AIUNSTABLE, COVERAGE, FUNDAMENTAL, MOVELIMIT, SUSPEND, SANITIZE, TUNION, LANGI, EXPRA, FNSTATIC, SPECIAL, TRYB, TRYH, SPECALL, ADTC, CPTT, CONSTCLO, OFFENUM, SELFPTR, UNBOXED, FNTR, ALIAS]; let (mut i, mut seen) = (0, 0); while i < all.len() { assert!(seen & all[i] == 0 && all[i].is_power_of_two()); seen |= all[i]; i += 1; } };
+pub const METAVAR: u64 = 1; pub const CONCAT: u64 = 2; pub const DECL: u64 = 4; pub const RUSTC: u64 = 8; pub const TOOL: u64 = 16; pub const IMPLR: u64 = 32; pub const FINALF: u64 = 64; pub const CONSTT: u64 = 128; pub const DERIVEC: u64 = 256;
+pub const STAGED: u64 = 1 << 9; pub const AIUNSAFE: u64 = 1 << 10; pub const AIUNSTABLE: u64 = 1 << 11; pub const COVERAGE: u64 = 1 << 12; pub const FUNDAMENTAL: u64 = 1 << 13; pub const MOVELIMIT: u64 = 1 << 14; pub const SUSPEND: u64 = 1 << 15; pub const SANITIZE: u64 = 1 << 16; pub const TUNION: u64 = 1 << 17; pub const LANGI: u64 = 1 << 18; pub const EXPRA: u64 = 1 << 19; pub const FNSTATIC: u64 = 1 << 20; pub const SPECIAL: u64 = 1 << 21; pub const TRYB: u64 = 1 << 22; pub const TRYH: u64 = 1 << 23; pub const SPECALL: u64 = 1 << 24; pub const ADTC: u64 = 1 << 25; pub const CPTT: u64 = 1 << 26; pub const CONSTCLO: u64 = 1 << 27; pub const OFFENUM: u64 = 1 << 28; pub const SELFPTR: u64 = 1 << 29; /* `default` before something else than a fn */
+pub const UNBOXED: u64 = 1 << 30; pub const FNTR: u64 = 1 << 31; pub const ALIAS: u64 = 1 << 32;
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
@@ -149,7 +152,7 @@ pub struct Shared {
     /// End of the text of literals made by macros.
     pub text: Alone<AtomicUsize>,
     /// The features of the crate (`FEATS`), and what needs one: position, feature.
-    pub feats: AtomicU32, pub needs: std::sync::Mutex<Vec<(u32, u32)>>,
+    pub feats: std::sync::atomic::AtomicU64, pub needs: std::sync::Mutex<Vec<(u32, u64)>>,
     /// `#![recursion_limit]`
     pub limit: AtomicU32,
     /// All macros outside of fns. Any thread may add some, their numbers get nowhere.
@@ -316,6 +319,7 @@ impl Skim<'_> {
                 s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE => self.block_like(q),
                 s::TRY if self.t(q + 1) & 63 == k::LC => self.block_like(q),
                 s::MOVE => self.closure(q + 1, ns),
+                s::CONST if matches!(self.t(q + 1) & 63, k::OR | k::OROR) => self.closure(q + 1, ns), s::CONST if self.is(q + 1, s::MOVE) => self.closure(q + 2, ns),
                 s::ASYNC | s::CONST => { q += 1; if self.is(q, s::MOVE) { q += 1; } self.body(q) }
                 // `do yeet x`: only macros ever see it.
                 s::DO if self.t(q + 1) & 63 == k::IDENT && self.g.name(self.t(q + 1) >> 6) == "yeet" => if begins_expr(self.t(q + 2)) { self.expr(q + 2, ns) } else { q + 2 },
@@ -589,6 +593,8 @@ impl G {
         if x.t(q) == k::EQ { q = x.expr(q + 1, false); }
         q + (self.tok(q) == k::COMMA) as u32
     }
+    /// Without `+`.
+    pub fn skip_ty(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.ty(q, false) }
     pub fn skip_expr(&self, q: u32) -> u32 { Skim { g: self, half: false, eq: false, halfo: false, cmp: false }.expr(q, false) }
     /// The end of the match arm at `q`, which is cut out, with its comma.
     pub fn skip_arm(&self, q: u32, end: u32) -> u32 {
@@ -1068,10 +1074,10 @@ impl<'g> X<'g> {
             };
             let key = (h, sym, self.module);
             let c = &self.known[(sym ^ h.wrapping_mul(37)) as usize % KNOWN];
-            if found.is_null() && c.get().0 == key { return (c.get().1, q, q + 2); }
+            if found.is_null() && c.get().0 == key { return self.real(c.get().1, q); }
             while h != 0 { let x = macs.scopes[h as usize - 1]; if x.0 == sym { twice(found); let m = g.mac_of(x.1 as usize); found = m; if m.depth <= depth { break; } } h = x.2; }
             if found.is_null() && !self.uses.is_empty() { found = global(self.by_use(sym)); }
-            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() { found = core(); } }
+            if found.is_null() { found = global(g.lexical(self.module, MACSYM | sym, 0)); if found.is_null() && *macs.uses { found = global(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty); } if found.is_null() && *g.prel != 0 { found = global(g.lookup(*g.prel, MACSYM | sym, 0)); } if found.is_null() { found = core(); } }
             // While items are collected, more may become known; and whether one made by a macro may be meant depends on where.
             if self.scope.is_none() && !found.is_null() && unsafe { &*found }.depth == 0 { c.set((key, found)); }
             found
@@ -1151,6 +1157,7 @@ impl<'g> X<'g> {
     // ------------------------------------------------------------ matching
     /// Expands the call of `m` at `call` with the arguments in the brackets at `open`: first token and end.
     fn expand(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
+        if m.native == Native::Item { fail(call, format!("unsupported: macro `{}`", self.g.name(m.name))); }
         if m.native != Native::No { return if m.native.foreign() { self.bang(m, call, open) } else { self.native(m.native, call, open) }; }
         let (s, e) = (open + 1, open + (self.g.tok(open) >> 6));
         for arm in &m.arms {
@@ -1849,15 +1856,17 @@ impl G {
     }
     /// Notes that what is at `q` needs an unstable feature. Once all items are collected, it is known if the crate has that.
     #[cold]
-    pub fn needs(&self, q: u32, f: u32) {
+    pub fn needs(&self, q: u32, f: u64) {
         if self.core.1 == u32::MAX || !self.own(q) { return; }
         if self.mac.xitems.load(Relaxed) == 0 { self.mac.needs.lock().unwrap().push((q, f)); } else { self.has(q, f); }
     }
-    fn has(&self, q: u32, f: u32) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
+    fn has(&self, q: u32, f: u64) { if self.mac.feats.load(Relaxed) & f == 0 { fail(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2); } }
     /// Is token `q` of this crate, not of a library?
-    pub fn own(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
+    pub fn own(&self, q: u32) -> bool { self.mine(q) && crate::image::away() == 0 }
+    /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
+    pub fn mine(&self, q: u32) -> bool { q >= if q >= X0 { self.base.xtok } else { self.base.tok } }
     /// Does the crate have feature `f`?
-    pub fn feat(&self, f: u32) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
+    pub fn feat(&self, f: u64) -> bool { self.mac.feats.load(Relaxed) & f != 0 }
     /// Now it is known.
     pub fn check_features(&self) {
         let mut l = std::mem::take(&mut *self.mac.needs.lock().unwrap());

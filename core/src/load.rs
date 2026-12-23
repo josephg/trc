@@ -497,7 +497,7 @@ impl G {
         let q = self.srcpos(at);
         let not_set = name.strip_prefix(ENV).map(|n| format!("{UNSET}{n}"));
         let is = |c: &&&'static Cut| (c.file.path == name || Some(&c.file.path) == not_set.as_ref()) && c.file.inc == NONE;
-        if !self.own(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
+        if !self.mine(q) { let k = self.crate_at(q).root; return self.files.cuts.iter().filter(|c| self.crate_at(c.base).root == k).find(is).copied().ok_or_else(|| format!("couldn't find `{name}` in the library")); }
         let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
         if into == NONE { if let Some(c) = self.files.late.lock().unwrap().iter().find(is) { return Ok(c); } }
         let toks = !name.starts_with('<');
