@@ -55,10 +55,11 @@ READS = {'D': [('0', 'i32')], 'P': [('a', 'D'), ('b', 'D')], 'O': [('d', 'D'), (
 PARTS = {'P': [('a', 'D'), ('b', 'D')], '(D, P)': [('0', 'D'), ('1', 'P')], 'G<D>': [('x', 'D'), ('y', 'D')], 'G<P>': [('x', 'P'), ('y', 'D')], 'G<(D, P)>': [('x', '(D, P)'), ('y', 'D')]}
 TYPES = ['D', 'D', 'D', 'P', 'P', '(D, P)', 'G<D>', 'G<P>', 'G<(D, P)>', 'O', 'H<P>', 'E', 'E', 'Opt<D>', 'Opt<P>', '[D; 2]']
 
-# With --box: out of a box its content can be moved, whole or in parts.
+# With --box, and `Vec`: out of a box its content can be moved, whole or in parts.
 BOX_HEAD = '''impl<T: Val> Val for Box<T> { fn v(&self) -> i32 { (**self).v() } fn me(self) -> Box<T> { if self.v() > 60 { return Box::new((*self).me()); } self } }
 trait Any_ { fn w(&self) -> i32; fn eaten(self: Box<Self>) -> i32; }
 impl<T: Val> Any_ for T { fn w(&self) -> i32 { self.v() } fn eaten(self: Box<Self>) -> i32 { let x = *self; x.v() } }
+impl Val for Vec<D> { fn v(&self) -> i32 { let mut n = self.len() as i32; for x in self { n += x.0; } n } fn me(mut self) -> Vec<D> { if self.len() > 1 { let x = self.remove(0); self.push(x); } if c() { self.pop(); } if c() { self.insert(0, mk(800)); } if c() { return self.into_iter().rev().collect(); } self } fn eat(self) { for x in self { if x.0 % 2 == 0 { break; } } } }
 fn dy<'a, T: Val + 'a>(b: Box<T>) -> i32 { let d: Box<dyn Any_ + 'a> = b; if c() { d.eaten() } else { d.w() } }
 struct Q<'a> { n: D, o: Box<dyn Any_ + 'a>, s: Box<[D]> }
 fn dc<'a, T: Val + 'a>(b: Box<T>) -> i32 {
@@ -152,6 +153,7 @@ class Gen:
         if ty == '[D; 2]': return '[%s, %s]' % (e('D'), e('D'))
         if ty[:6] in ('Result', 'Option'): t = ty[7:-1] if ty[0] == 'O' else ty[7:-4]; return ('Some(%s)' if ty[0] == 'O' else 'Ok(%s)') % e(t)
         if ty[:4] == 'Box<': return 'Box::new(%s)' % e(ty[4:-1])
+        if ty == 'Vec<D>': return s.pick(['Vec::new()', 'vec![%s]' % s.leaf('D')]) if s.p(.3) else 'vec![%s, %s, %s]' % (e('D'), e('D'), e('D'))
         if ty == '()': return '()'
         if ty == 'i32': return str(n)
         raise Exception(ty)
@@ -211,6 +213,7 @@ class Gen:
     def leaf(s, ty):
         n = s.fresh()
         if ty[:4] == 'Box<': return 'Box::new(%s)' % s.leaf(ty[4:-1])
+        if ty == 'Vec<D>': return f'vec![mk({n})]'
         if ty[:6] == 'Option': return s.pick(['None', 'Some(%s)' % s.leaf(ty[7:-1])])
         if ty[:6] == 'Result': return s.pick(['Err(D(%d)%s)' % (n, '.into()' if ty[-2] == 'W' else ''), 'Ok(%s)' % s.leaf(ty[7:-4])])
         return {'D': f'mk({n})', 'P': f'P {{ a: mk({n}), b: D({n + 500}) }}', '(D, P)': f'(D({n}), P {{ a: mk({n + 500}), b: D(0) }})', 'O': f'O {{ d: mk({n}), e: P {{ a: D(1), b: D(2) }} }}',
@@ -479,7 +482,7 @@ def run(cmd, timeout=None):
     """Output and CPU time are limited: some programs never end."""
     with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
         r = subprocess.run(['bash', '-c', 'ulimit -t 20; ulimit -f 40000; exec "$@"', 'sh', *cmd], stdin=subprocess.DEVNULL, stdout=o, stderr=e, timeout=timeout)
-        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: raise subprocess.TimeoutExpired(cmd, 20)
+        if r.returncode in (-signal.SIGXFSZ, -signal.SIGXCPU) or o.tell() > 19 << 20: o.seek(0); raise subprocess.TimeoutExpired(cmd, 20, o.read(1 << 20))
         o.seek(0); e.seek(0); r.stdout, r.stderr = o.read(), e.read(); return r
 def same(a, x, y):
     """Output and exit code of rustc's program against ours. An abort of rustc's programs loses what stdout still held, on
@@ -497,9 +500,14 @@ def one(a, seed):
         m = run([a.cc, '--edition', a.edition] + a.t + [b + '.rs', '-o', b + '.out'])
         if m.returncode: res = 'COMPILE', m.stderr.decode()
         else:
-            try: x, y = run(a.ref + [b + '.ref'], timeout=20), run(a.run + [b + '.out'], timeout=20); res = ('ok', '') if same(a, (x.returncode, x.stdout), (y.returncode, y.stdout)) else ('DIFF', '')
-            except subprocess.TimeoutExpired as e: res = 'timeout', ''
-    if res[0] in ('ok', 'rejected') and not a.keep:
+            def end(cmd):
+                try: x = run(cmd, timeout=20); return x.returncode, x.stdout
+                except subprocess.TimeoutExpired as e: return None, e.output or b''
+            x, y = end(a.ref + [b + '.ref']), end(a.run + [b + '.out'])
+            # Some programs never end. Ours must not either then, and begin with the same output; a hang of ours alone is wrong code.
+            if x[0] is None and y[0] is None: n = min(len(x[1]), len(y[1])); res = ('endless', '') if x[1][:n] == y[1][:n] else ('DIFF', '')
+            else: res = ('ok', '') if None not in (x[0], y[0]) and same(a, x, y) else ('HANG' if y[0] is None else 'DIFF', '')
+    if res[0] in ('ok', 'rejected', 'endless') and not a.keep:
         for e in ('.rs', '.ref', '.out'):
             if os.path.exists(b + e): os.remove(b + e)
     return seed, res
@@ -507,16 +515,16 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cc', required=True); p.add_argument('-n', type=int, default=100); p.add_argument('-s', type=int, default=0); p.add_argument('-j', type=int, default=3)
     p.add_argument('--tmp', default='/tmp/dropfuzz'); p.add_argument('--keep', action='store_true'); p.add_argument('-v', action='store_true'); p.add_argument('--let-else', action='store_true', help='with `let .. else`'); p.add_argument('--core', action='store_true', help='with `for` over iterators and `?`')
-    p.add_argument('--box', action='store_true', help='with `Box`'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
+    p.add_argument('--box', action='store_true', help='with `Box` and `Vec`'); p.add_argument('--labels', action='store_true', help='with labelled blocks'); p.add_argument('--edition', default='2021')
     p.add_argument('--target', default='', help='for rustc and COMPILER; default: the host')
     a = p.parse_args(); setup(a); LET_ELSE = a.let_else; LABELS = a.labels; CORE = a.core; BOX = a.box
     if BOX:
-        TYPES += [f'Box<{t}>' for t in BOXED]
+        TYPES += [f'Box<{t}>' for t in BOXED] + ['Vec<D>', 'Vec<D>']
         for l in (READS, PARTS): l.update({f'Box<{t}>': l[t] for t in BOXED})
     os.makedirs(a.tmp, exist_ok=True); a.cc = os.path.abspath(a.cc)
     count = {}
     with ThreadPoolExecutor(a.j) as ex:
         for seed, (k, msg) in ex.map(lambda s: one(a, s), range(a.s, a.s + a.n)):
             count[k] = count.get(k, 0) + 1
-            if k not in ('ok', 'rejected') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
-    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE')))
+            if k not in ('ok', 'rejected', 'endless') or k == 'rejected' and a.v: print(seed, k, '\n'.join(msg.split('\n')[:3]), flush=True)
+    print(count); sys.exit(any(k in count for k in ('DIFF', 'COMPILE', 'HANG')))

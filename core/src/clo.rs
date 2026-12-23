@@ -210,6 +210,18 @@ impl Fx<'_> {
         for (i, &t) in ptys.iter().enumerate() { let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32); self.put(Dst { p, off }, E::new(t, pls[i])); }
         self.ret_(E::new(ty, r));
     }
+    /// The body of one of the fns that `Global` calls: `f` of the library with the allocator of the program before the parameters.
+    pub(super) fn galloc_body(&mut self, f: u32, ptys: &[Ty], pls: &[V]) {
+        let e = self.const_place(self.g.galloc.load(std::sync::atomic::Ordering::Relaxed) as usize);
+        let (base, gv) = (self.args.len(), self.ltl.len() as u32);
+        self.ltl.push(e.ty());
+        let (v, ty) = (self.addr_of(e), self.ptr_to(e.ty(), REF));
+        self.push_arg(E::new(ty, v));
+        for (t, v) in ptys.iter().zip(pls) { self.push_val(E::new(*t, *v)); }
+        self.uns = true;
+        let e = self.call_end(f as usize, base, ND, gv, NONE);
+        self.ret_(e);
+    }
     /// Is a value of this type a fn item, or a closure that captures nothing?
     pub(super) fn is_code(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -373,14 +385,6 @@ impl Fx<'_> {
     /// The same for the token at `q`, in any number of parentheses and behind `&`.
     #[inline(never)]
     pub(super) fn at_clo_in(&self, mut q: u32) -> bool { loop { let t = self.g.tok(q); if matches!(t & 63, k::LP | k::AND | k::ANDAND) || t == kw(s::MUT) { q += 1; } else { break; } } let t = self.g.tok(q); t == k::OR || t == k::OROR || t == kw(s::MOVE) }
-    /// A call at the `(` `at` that is not an operand: if its result is a number of a type that is not known yet, it is the expected one before closures
-    /// are read, `let n: u32 = it.fold(0, |a, b| a.wrapping_add(b))`. Of other types what is expected may only be what the result is converted to.
-    pub(super) fn number_ret(&mut self, at: u32, ret: Ty, want: Ty) {
-        if want == NONE || !matches!(self.lk_any(ret), Lt::Var | Lt::IntVar | Lt::FloatVar) { return; }
-        let w = self.sh(want);
-        let end = self.g.tok(at + (self.g.tok(at) >> 6) + 1);
-        if mods(w) == 0 && (is_int(w) || is_float(w)) && matches!(end & 63, k::SEMI | k::COMMA | k::RP | k::RB | k::RC | k::EOF) { self.hinted += 1; self.unify(ret, w); }
-    }
     /// Arguments of a call of `f`, starting with a closure for parameter `i`.
     #[inline(never)]
     pub(super) fn clo_args(&mut self, f: usize, i: u32, gv: u32, h: usize) {
@@ -547,7 +551,7 @@ impl Fx<'_> {
         let coro = std::mem::take(&mut self.is_coro);
         let old_coro = if coro { None } else { Some(replace(&mut self.coro, NO_CORO)) };
         let env = self.newlocal(t::USIZE, 0);
-        let outer_d = if *g.dr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
+        let outer_d = if self.bdr { let d = take(&mut self.d); let dr = replace(&mut self.dr, true); self.begin_env(); Some((d, dr)) } else { None };
         self.b.ret = ret;
         if self.cls(ret) == Cls::Agg { let l = self.newlocal(t::USIZE, 0); self.b.sret = mk(LOC, l); if !self.is_open(ret) { self.rdst = Dst { p: self.b.sret, off: 0 }; } }
         let mut vals = Vec::with_capacity(tys.len());
@@ -1064,6 +1068,7 @@ impl Fx<'_> {
             self.unsolved();
             self.settle_calls();
             self.b.settle(g);
+            if !self.b.arrs.is_empty() { crate::arrays::arrays(g, &mut self.b); }
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             g.clos.at(c.id as usize).kept = self.b.keep(g);
             std::mem::swap(&mut self.b, &mut c.body);
