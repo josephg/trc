@@ -44,6 +44,14 @@ const SMALL: usize = 256 << 10;
 #[cfg(target_os = "linux")]
 extern "C" { fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32; }
 const HUGE: usize = 2 << 20;
+/// So much source pays for huge pages.
+pub const MUCH: usize = 2 << 20;
+/// Huge pages, or none. Where Linux gives them to everybody, the first byte of each large table costs one: a small program clears more memory than it uses.
+pub fn huge_pages(on: bool) {
+    #[cfg(target_os = "linux")]
+    { extern "C" { fn prctl(o: i32, ...) -> i32; } unsafe { prctl(41, !on as u64, 0u64, 0u64, 0u64); } } // PR_SET_THP_DISABLE; may fail
+    let _ = on;
+}
 /// This thread will soon write about these bytes of a reservation. On Linux one call gets all the pages, instead of a fault for each.
 #[inline]
 pub fn soon_used(p: *mut u8, bytes: usize) {
@@ -56,6 +64,13 @@ pub fn will_fill(p: *mut u8, n: usize) {
     #[cfg(target_os = "linux")]
     if n >= HUGE { unsafe { let s = p.add(p.align_offset(HUGE)); madvise(s as *mut c_void, (p as usize + n - s as usize) & !(HUGE - 1), 14); } return; } // MADV_HUGEPAGE
     soon_used(p, n);
+}
+/// Writes `b` to a new file. On Linux in pieces that it reads before: the kernel copies a page with one instruction, which on x86-64 waits for line after line
+/// if they are not in the cache of this core. Here the processor asks for many at once, which saves a third.
+pub fn write_all(f: &mut std::fs::File, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if cfg!(not(all(target_os = "linux", target_arch = "x86_64"))) { return f.write_all(b); }
+    b.chunks(128 << 10).try_for_each(|b| { for l in b.chunks(64) { unsafe { (&raw const l[0]).read_volatile(); } } f.write_all(b) })
 }
 /// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the pages, each thread its
 /// own part: faults of several threads close to each other wait for one another, and on a huge page each clears one and all but one are thrown away.

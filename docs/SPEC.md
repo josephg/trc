@@ -516,7 +516,7 @@ Messages of panics are the full ones.
   in editions up to 2018 `panic!(value)` says `Box<dyn Any>` also for a `&str`.
 - **`--remap-path-prefix`** changes what `file!()` and the places of panics say, for the text of the crate that is compiled with it; not what the compiler's own messages say. `--remap-path-scope` without `macro` or `object` turns it off.
 - **`#[non_exhaustive]`** on an enum with one variant: a closure that matches on it captures the fields that it uses, where rustc captures all of the value (closures/2229_closure_analysis/match/partial-move-drop-order).
-- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output; `SIGPIPE` is ignored only from the first `print!` on.
+- Different from rustc: the size of a slice behind a wide raw pointer prints as `usize`; a name from the scope is also accepted in a string made by `concat!`; libc's `exit`, called directly, flushes standard output. Of what rustc's std does before `main`, ours only ignores `SIGPIPE`: files 0 to 2 that are closed stay so, and the next one that is opened gets the number; a stack that overflows ends in `SIGSEGV` (macOS arm64: exit 139) without a word, where rustc's says `thread 'main' has overflowed its stack` and aborts (134); on macOS the thread is not called `main` for debuggers.
 
 ## 8. Evaluation
 
@@ -595,7 +595,8 @@ Each has a name and can be switched alone.
 | `values` | off | what is known at a place takes the place of what is read, computed or tested there. `cse` and `jumps` need it |
 | `cse` | off | what was computed, checked or loaded before and is still the same is not done again |
 | `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
-| `loops` | off | what is the same in every round of an innermost loop is loaded before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
+| `loops` | off | the test of a loop comes at its end; what is the same in every round of an innermost loop is loaded or computed before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
+| `modes` | on | an element of an array is read and written by base and index in one instruction, a constant is written without a register, temporaries use free registers of arguments and saved ones before the frame |
 
 ## 9. Conformance and differential testing
 
@@ -633,6 +634,8 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
 - Borrow rules and what lifetimes mean (that they are declared, and there where they cannot be left out, is checked, see `life.rs`, but not in macros in place of a type), use after move, `Copy`-ness, use before
   initialisation, mutability.
 - Reachability of patterns.
+- With the real std and without checks for overflow, a constant in which a fn of the library overflows that asks `intrinsics::overflow_checks()` (`20u8.pow(3)`): in a constant rustc answers that with `true`, as it
+  does `ub_checks()`, but the body was lowered with the answer for the program.
 - That a constant or `const fn` calls a type parameter only through a bound with `const` or `[const]`: it is asked if there is any such bound in the heads around the body. The rest shows when the call is evaluated.
 - Literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
@@ -860,6 +863,7 @@ Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `as
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
+| Checks for overflow per crate | A library gets those of the program that uses it, also in constants. With rustc its fns have those that it was itself compiled with. Cargo does that only with a profile per package (`[profile.dev.package.x]`). |
 | Very large fns | "function too large" on arm64 if a conditional jump goes further than 1 MB, on wasm from 7.6 MB of code or 50,000 locals on. Each exit of a fn drops all that is alive by itself, so 800 variables with destructors and a `?` after each are too many for arm64; rustc shares that code. |
 
 ## 13. Representativeness

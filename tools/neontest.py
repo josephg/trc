@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""neontest.py [-x|-w] OUTDIR [N] [REGEX]: programs that call each stable fn of core::arch::aarch64, with -x of x86_64 up to AVX2, with -w of wasm32, with some operands and print a hash of what it gives, N fns (300) in each.
+"""neontest.py [-x|-w] [--seed S] OUTDIR [N] [REGEX]: programs that call each stable fn of core::arch::aarch64, with -x of x86_64 up to AVX2, with -w of wasm32, with some operands and print a hash of what it gives, N fns (300) in each. With a seed, one program with N of them that it chooses, and operands from it.
 
 rustc compiles them as they are (RUSTC_BOOTSTRAP=1), derust with `--std real`.
 """
-import re, sys, os, subprocess, zlib
+import re, sys, os, subprocess, zlib, random
+RAND = int(sys.argv.pop(sys.argv.index('--seed') + 1)) if '--seed' in sys.argv else None
+if RAND is not None: sys.argv.remove('--seed')
 X86 = sys.argv[1] == '-x' and sys.argv.pop(1)
 WASM = sys.argv[1] == '-w' and sys.argv.pop(1)
 out, per, want = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 300, re.compile(sys.argv[3] if len(sys.argv) > 3 else '')
@@ -89,6 +91,7 @@ fn say(s: &str, mut n: u64) {
 ''', HEAD)
 os.makedirs(out)
 names = sorted(calls)
+if RAND is not None: names = sorted(random.Random(RAND).sample(names, min(per, len(names))))
 def how(t, n=''):
     if WASM and t == 'v128': t = (re.findall(r'[fiu]\d+(?=x)', n) or 'i')[-1]
     return 4 if t in ('__m128', '__m256') else 8 if t in ('__m128d', '__m256d') else 0 if not (t.startswith('float') or t[0] == 'f') else 4 if '32' in t else 8
@@ -96,7 +99,7 @@ for i in range(0, len(names), per):
     s, l = HEAD, names[i:i + per]
     for n in l:
         ps, ret, cs, fs = calls[n]
-        body = f'    let mut h = H(7); let mut b: Buf = val(0);\n    unsafe {{ SEED = {zlib.crc32(n.encode())}; for _ in 0..5 {{\n'
+        body = f'    let mut h = H(7); let mut b: Buf = val(0);\n    unsafe {{ SEED = {zlib.crc32(n.encode()) if RAND is None else zlib.crc32(f'{n}{RAND}'.encode())}; for _ in 0..5 {{\n'
         for c in cs:
             g = '::<' + ', '.join(map(str, c)) + '>' if c else ''
             al = []

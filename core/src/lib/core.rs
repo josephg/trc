@@ -872,8 +872,8 @@ pub mod panic {
             #[cfg(panic = "unwind")] unsafe { let mut l = NOWHERE; locate(&mut l); crate::unwind_::begin(&message, &l); }
             unsafe { locate(ptr::null_mut()); }
             // The note comes from the runtime, which knows whether it was written before.
-            #[cfg(unix)] super::stdio::_eprint(message);
-            #[cfg(not(unix))] super::stdio::_eprint(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
+            #[cfg(unix)] super::stdio::tell(message);
+            #[cfg(not(unix))] super::stdio::tell(format_args!("{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
             stop()
         }
     }
@@ -1799,9 +1799,11 @@ pub mod thread {
 }
 pub mod process {
     #[cfg(any(unix, target_os = "wasi"))] mod sys { unsafe extern "C" { pub fn exit(code: i32) -> !; } }
-    #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; } }
+    #[cfg(unix)] mod c { unsafe extern "C" { pub fn abort() -> !; pub fn signal(n: i32, f: usize) -> usize; } }
     pub fn exit(code: i32) -> ! { #[cfg(any(unix, target_os = "wasi"))] unsafe { sys::exit(code) } #[cfg(not(any(unix, target_os = "wasi")))] panic!() }
     pub fn abort() -> ! { #[cfg(unix)] unsafe { c::abort() } #[cfg(not(unix))] panic!() }
+    /// What comes before `main`: a pipe that nobody reads is an error for who writes to it, not a signal.
+    #[cfg(unix)] pub(crate) fn __program_begin() { unsafe { c::signal(13, 1); } }
     #[lang = "ExitCode"] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub struct ExitCode(u8);
     impl ExitCode {
         pub const SUCCESS: ExitCode = ExitCode(0); pub const FAILURE: ExitCode = ExitCode(1);
@@ -1814,7 +1816,7 @@ pub mod process {
     impl Termination for () { fn report(self) -> ExitCode { ExitCode::SUCCESS } }
     impl Termination for ! { fn report(self) -> ExitCode { self } }
     impl Termination for ExitCode { fn report(self) -> ExitCode { self } }
-    impl<T: Termination, E: super::fmt::Debug> Termination for Result<T, E> { fn report(self) -> ExitCode { match self { Ok(val) => val.report(), Err(err) => { eprintln!("Error: {err:?}"); ExitCode::FAILURE } } } }
+    impl<T: Termination, E: super::fmt::Debug> Termination for Result<T, E> { fn report(self) -> ExitCode { match self { Ok(val) => val.report(), Err(err) => { super::stdio::tell(format_args!("Error: {err:?}\n")); ExitCode::FAILURE } } } }
 }
 // What `print!` and `eprint!` call, until there is `std::io`: standard output is line buffered, also if it is a pipe, and standard error is not buffered.
 #[doc(hidden)]
@@ -1823,19 +1825,23 @@ pub mod stdio {
     #[cfg(any(unix, target_os = "wasi"))]
     mod sys {
         unsafe extern "C" { fn write(fd: i32, p: *const u8, n: usize) -> isize; fn __cxa_atexit(f: extern "C" fn(*mut u8), p: *mut u8, d: *mut u8) -> i32; }
-        #[cfg(unix)] unsafe extern "C" { #[cfg_attr(target_os = "linux", link_name = "__errno_location")] #[cfg_attr(any(target_vendor = "apple", target_os = "freebsd"), link_name = "__error")] fn errno() -> *mut i32; fn signal(n: i32, f: usize) -> usize; }
+        #[cfg(unix)] unsafe extern "C" { #[cfg_attr(target_os = "linux", link_name = "__errno_location")] #[cfg_attr(any(target_vendor = "apple", target_os = "freebsd"), link_name = "__error")] fn errno() -> *mut i32; fn strerror(n: i32) -> *const u8; }
+        /// Why `put` could not write, or 0.
+        static mut WHY: i32 = 0;
+        /// Nothing if it was not the system that failed.
+        #[cfg(unix)] pub fn why() -> Option<(&'static str, i32)> { unsafe { if WHY == 0 { return None; } let p = strerror(WHY); let mut n = 0; while *p.add(n) != 0 { n += 1; } Some((super::super::str::from_utf8_unchecked(super::super::slice::from_raw_parts(p, n)), WHY)) } }
         /// All of it, or false. Who has closed the file wants nothing of it.
         pub fn put(fd: i32, mut s: &[u8]) -> bool {
             while !s.is_empty() {
                 let n = unsafe { write(fd, s.as_ptr(), if s.len() < 0x7fff_f000 { s.len() } else { 0x7fff_f000 }) };
                 if n > 0 { s = &s[n as usize..]; continue; }
-                #[cfg(unix)] if n < 0 { match unsafe { *errno() } { 4 => continue, 9 => return true, _ => {} } }
+                #[cfg(unix)] if n < 0 { match unsafe { *errno() } { 4 => continue, 9 => return true, e => unsafe { WHY = e; } } }
                 return false;
             }
             true
         }
-        /// `f` is to run at the end of the program: when `main` returns or something calls `exit`. A pipe that nobody reads is an error, not a signal.
-        pub fn at_exit(f: extern "C" fn(*mut u8)) { unsafe { __cxa_atexit(f, 0 as *mut u8, 0 as *mut u8); #[cfg(unix)] signal(13, 1); } }
+        /// `f` is to run at the end of the program: when `main` returns or something calls `exit`.
+        pub fn at_exit(f: extern "C" fn(*mut u8)) { unsafe { __cxa_atexit(f, 0 as *mut u8, 0 as *mut u8); } }
     }
     #[cfg(not(any(unix, target_os = "wasi")))]
     mod sys { pub fn put(_: i32, _: &[u8]) -> bool { true } pub fn at_exit(_: extern "C" fn(*mut u8)) {} }
@@ -1869,8 +1875,16 @@ pub mod stdio {
     struct Err;
     impl Write for Out { fn write_str(&mut self, s: &str) -> fmt::Result { unsafe { let o = &raw mut OUT; if (*o).put(s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } } }
     impl Write for Err { fn write_str(&mut self, s: &str) -> fmt::Result { if sys::put(2, s.as_bytes()) { Ok(()) } else { Result::Err(fmt::Error) } } }
-    pub fn _print(args: Arguments<'_>) { if fmt::write(&mut Out, args).is_err() { panic!("failed printing to stdout"); } }
-    pub fn _eprint(args: Arguments<'_>) { if fmt::write(&mut Err, args).is_err() { panic!("failed printing to stderr"); } }
+    #[cold]
+    fn failed(to: &str) -> ! {
+        #[cfg(unix)] if let Some((why, n)) = sys::why() { panic!("failed printing to {to}: {why} (os error {n})"); }
+        #[cfg(target_os = "wasi")] if true { panic!("failed printing to {to}"); }
+        panic!("a formatting trait implementation returned an error when the underlying stream did not")
+    }
+    pub fn _print(args: Arguments<'_>) { if fmt::write(&mut Out, args).is_err() { failed("stdout"); } }
+    /// The text of a panic: that nobody reads it changes nothing.
+    pub(crate) fn tell(args: Arguments<'_>) { let _ = fmt::write(&mut Err, args); }
+    pub fn _eprint(args: Arguments<'_>) { if fmt::write(&mut Err, args).is_err() { failed("stderr"); } }
 }
 pub mod prelude {
     pub mod v1 {
