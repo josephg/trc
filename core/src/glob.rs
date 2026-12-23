@@ -763,7 +763,7 @@ impl G {
     /// Is this (global, pointer-free) type a tuple of, or a generic type applied to exactly the parameters `0..n`, as `Self` is in most impls?
     /// Substituting its arguments then changes nothing.
     #[inline]
-    pub fn canon(&self, t: Ty) -> bool { self.gp(t) & 2 != 0 }
+    pub fn canon(&self, t: Ty) -> bool { debug_assert!(t & !BASE == 0); self.gp(t) & 2 != 0 }
     pub fn intern_tuple(&self, l: &[Ty]) -> Ty { self.intern_list(NONE, l) }
     pub fn intern_app(&self, adt: u32, l: &[Ty]) -> Ty { self.intern_list(adt, l) }
     /// Tuple (`adt == NONE`) or applied generic type.

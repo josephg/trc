@@ -2142,7 +2142,7 @@ impl<'g> Fx<'g> {
     }
     /// Does the impl of fn `f`, an inherent one that fits `x`, allow for its parameters what stands there? If not, a trait may have a method of that name.
     #[inline]
-    fn reaches(&mut self, f: &Func, x: Ty) -> bool { f.np == 0 || (f.nib == 0 && self.g.canon(f.self_ty) && { let Lt::App(_, a, n) = self.lk(x) else { return true }; !(0..n).any(|i| { let t = self.telem(x, a, i); self.unsized_(t) }) }) || self.reaches1(f, x) }
+    fn reaches(&mut self, f: &Func, x: Ty) -> bool { f.np == 0 || (f.nib == 0 && mods(f.self_ty) == 0 && self.g.canon(f.self_ty) && { let Lt::App(_, a, n) = self.lk(x) else { return true }; !(0..n).any(|i| { let t = self.telem(x, a, i); self.unsized_(t) }) }) || self.reaches1(f, x) }
     #[cold]
     #[inline(never)]
     fn reaches1(&mut self, f: &Func, x: Ty) -> bool {
