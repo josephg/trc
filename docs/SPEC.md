@@ -694,7 +694,8 @@ MethodCall  = "." IDENT ( "::" GenericArgs )? "(" Expr,* ")"
   (`clone(&self)`, bitwise for `Copy` types, field-wise when derived, except that deriving both on a type without parameters
   copies the bits); `Drop`; `Fn*`. `Copy` and `Clone` may be implemented by hand for structs and enums; a type that is `Copy`
   must be `Clone`, have no `Drop`, and only `Copy` fields (the last is not checked when derived). `Fn*` may be implemented with the features `unboxed_closures` and `fn_traits`: `impl FnOnce<(u8,)> for S { type Output = u8; extern "rust-call" fn call_once(self, a: (u8,)) -> u8 {..} }`.
-  Values of such a type are called as closures are, also behind `dyn`; `f.call((1,))` works on whatever can be called. Not checked: that a fn with `extern "rust-call"` has one tuple for a parameter.
+  Values of such a type are called as closures are, also behind `dyn`; `f.call((1,))` works on whatever can be called. A fn with `extern "rust-call"` has one parameter besides `self`, a tuple.
+- **Trait aliases** (feature `trait_alias`): `trait A<T> = B<T> + C where T: D;`. As a bound it means all that is written, the `where` too; whatever satisfies that has the alias, so it cannot be implemented by hand. `use A;` brings the methods of `B` and `C`. `dyn A` is `dyn` of what is behind it, if `Self` is not named in the arguments. No `unsafe`, `auto`, supertraits or `?Sized`.
 - Raw pointers gain `read(self) -> T` and `write(self, T)`: bitwise, no drop of the old value.
 
 ### 11.4 Closures and fn values

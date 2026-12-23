@@ -422,6 +422,7 @@ impl Fx<'_> {
         let mut l = vec![];
         // `!` stands for `Self`, which has no name here.
         self.bound_list(t::NEVER, &mut l);
+        if l.iter().any(|b| b.tr & BIND == 0 && g.traits[b.tr as usize].spec == 3) { self.expand_aliases(&mut l, start); }
         if std::mem::replace(&mut self.relaxes, relaxes) { fail(start, "`?Trait` is not permitted in trait object types"); }
         (self.binds, self.sized) = (binds, sized);
         if near { let mut q = start; while q < self.p { match g.tok(q) & 63 { k::LP | k::LB => q += g.tok(q) >> 6, k::LT | k::SHL => { q = g.skip_angles(q); continue; } _ => if g.tok(q) == k::PLUS { fail(start, "ambiguous `+` in a type"); } } q += 1; } }

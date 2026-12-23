@@ -420,6 +420,14 @@ impl<'g> Collect<'g> {
                 if auto && ctr { fail(at, "auto traits cannot be const"); }
                 if auto && n != 0 { fail(gt, "auto traits cannot have generic parameters"); }
                 if auto && self.t() & 63 != k::LC { fail(self.p, "auto traits cannot have super traits or lifetime bounds"); }
+                if matches!(self.t(), k::EQ | k::GE | k::SHREQ) {
+                    g.needs(at, crate::mac::ALIAS);
+                    if uns { fail(at, "trait aliases cannot be `unsafe`"); }
+                    a.spec = 3;
+                    self.skip_to_semi();
+                    self.o.traits.push(a);
+                    return self.define(name, mkdef(d::TRAIT, id), 0, vis, at);
+                }
                 while !self.at_body() { if self.t() == k::EOF { fail(self.p, "expected `{`"); } if self.t() & 63 == k::LC { self.skip_group(); continue; } self.p += 1; }
                 if !self.block(first, |c, e| c.trait_items(e, id)) { return; }
                 if ctr { for f in &mut self.o.fns[a.f0 as usize..] { f.tr |= KONST; } }

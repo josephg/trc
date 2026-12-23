@@ -435,7 +435,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets }: Job) -> i32 {
         target, pw, pk, src, toks, syms: Phase::new(lex::Syms::new(len, nsym)), path: input.to_string(), files: load::Files::new(at, len), vispaths: Default::default(), lifes: Default::default(), lifeq: Default::default(), exports: Default::default(), libs: Default::default(), has_static: Phase::new(false), bare: Default::default(), owned: Default::default(), ctors: Default::default(),
         tys: VArr::new(LOCAL as usize), lay: VArr::new(LOCAL as usize), tylist: VArr::new(cap * 2), tymap: Default::default(), gp: VArr::new(LOCAL as usize), appoff: VArr::new(LOCAL as usize), offs: VArr::new(1 << 26), shapes: VArr::new(1 << 24), dynuse: Default::default(), dynb: VArr::new(LOCAL as usize), shapemap: Default::default(), vtabs: Default::default(), lxi: VArr::new(LOCAL as usize), lxs: VArr::new(LOCAL as usize), insts: VArr::new(1 << 26), instmap: Default::default(), gbodies: VArr::new(cap), wclos: Default::default(), wbodies: Default::default(), arena: if threads > 1 { VArr::new(1 << 31) } else { VArr::large(1 << 31) }, clos: VArr::new(cap), leaks: Default::default(), wheres: Default::default(), binders: Default::default(), lates: Mutex::new(vec![]), fnobjs: Default::default(),
         modules: VArr::new(cap), globs: VArr::new(cap), fields: VArr::new(cap), adts: VArr::new(cap), variants: VArr::new(cap), fns: VArr::new(cap), consts: VArr::new(cap), aliases: VArr::new(cap),
-        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
+        imports: VArr::new(cap), steps: VArr::new(cap), impls: VArr::new(cap), assoc: VArr::new(cap), names: Phase::new(Names::new()), patsym: VArr::new(cap), odds: Default::default(), cands: VArr::new(cap), traits: VArr::new(cap), bounds: VArr::new(cap * 4), timpls: VArr::new(cap), iitems: VArr::new(cap * 4), tsym: VArr::new(cap), titems: VArr::new(cap), atys: VArr::new(cap), ready: Phase::new(0), core: Default::default(), prel: Phase::new(0), intrm: Phase::new(NONE), lang: Phase::new([0; LANGS.len()]), dfn0: Phase::new(u32::MAX), adtb: Phase::new(false), wfs: false.into(), kinsts: VArr::new(1 << 24), kmap: Default::default(), declared: Default::default(), cells: Default::default(), klock: Default::default(), halt: false.into(), cbodies: Default::default(), kbodies: VArr::new(cap), sels: VArr::new(1 << 26), selmap: Default::default(), dr: Phase::new(false), packed: Default::default(), unions: Default::default(), dflts: Default::default(), hc: Phase::new(false), stands: Phase::new(vec![]), nds: VArr::new(LOCAL as usize), dtarget: VArr::new(LOCAL as usize), objs: VArr::new(1 << 24), objlock: Default::default(), strs: Default::default(), main: Phase::new(u32::MAX), nstr0: Phase::new(0), nstr1: Phase::new(0), tails: VArr::new(LOCAL as usize),
         nsym: Phase::new(0), side: Phase::new(std::ptr::null_mut()), mac: Box::new(mac::Shared::new(X0 as usize + mac::PRELUDE.len() + 128, cap)),
         cfg: Default::default(), root: Phase::new(0), base: Default::default(), direct: Phase::new(0), crates: Phase::new(vec![]), has_externs: Phase::new(false), e15: Phase::new((false, false)), given,
     };
@@ -463,7 +463,7 @@ fn compile<C: Gen>(Job { o, base, externs, procs, given, assets }: Job) -> i32 {
         if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) { fail(0, format!("the current crate is indistinguishable from one of its dependencies: it has the same crate-name `{}` and was compiled with the same `-C metadata` arguments", o.name)); }
         let mut cfgs = o.cfgs.clone();
         if !trusted { cfgs.splice(0..0, target.cfgs()); }
-        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect() });
+        g.crates.get_mut().push(Crate { id: 0, name: o.name.clone(), metadata: o.metadata.clone(), edition: o.edition.clone(), cfgs, externs, root, dollar, tok: g.base.tok, xtok: g.base.xtok, libs: o.libs.clone(), procs: procs.iter().map(|p| (p.name.clone(), p.path.clone())).collect(), feats: 0 });
         for (n, id) in &g.crates.last().unwrap().externs { let m = g.crates.iter().find(|c| c.id == *id).unwrap().root; g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m)); }
         g.names.get_mut().reserve(foreign.len());
         for (p, m) in procs.iter().zip(foreign) { g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m)); }
@@ -713,10 +713,13 @@ pub fn trait_bounds(g: &G, i: usize) {
     let mut l = vec![];
     let (t0, me) = (t, fx.identity(i as u32));
     fx.super_bounds(t.tok, &mut l);
+    if fx.rlx & 1 != 0 { fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias"); }
     // Those on `Self` in a `where` are supertraits too.
     let (mut sup, rest): (Vec<Bound>, Vec<Bound>) = l.into_iter().partition(|b| g.bself(b) == t::PARAM0);
     let ns = sup.len() as u32;
-    let (imp, rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| fx.implied.contains(b));
+    let (mut imp, mut rest): (Vec<Bound>, Vec<Bound>) = rest.into_iter().partition(|b| fx.implied.contains(b));
+    // All that is said in an alias is implied by it.
+    if t.spec == 3 { imp.append(&mut rest); }
     if imp.iter().any(|b| b.tr == i as u32) { fail(t.tok, format!("cycle in the supertraits of `{}`: what is said of an associated type names the trait itself", g.name(t.name))); }
     sup.extend(imp); let na = sup.len() as u32;
     // And those on the associated types are as good as written there.
@@ -727,6 +730,14 @@ pub fn trait_bounds(g: &G, i: usize) {
     let x = g.traits.at(i);
     (x.b0, x.ns, x.na, x.nb, x.state, x.sized) = (g.bounds.extend(&sup), ns, na, sup.len() as u32, 2, fx.sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut vec![]) { let t = g.traits[m]; fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name))); }
+    // An alias holds for whatever has all of it.
+    if t.spec == 3 {
+        let x = *x;
+        let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
+        let id = g.timpls.push(TImpl { tr: i as u32, args: me, np: t.np, b0: x.b0, nb: x.nb, items: 0, next: 0, tok: t.tok, neg: false, konst: t.konst, rlx, dfl: false, par: 0 });
+        g.names.set(TROWN | i as u32, HEAD | g.head(t::PARAM0), 1, id + 1);
+        return;
+    }
     let (b0, nb) = (x.b0 + na, x.nb - na);
     for f in t.f0..t.f0 + t.nf { let f = g.fns.at(f as usize); (f.b0, f.nb) = (b0, nb as u16); }
     for c in t.c0..t.c0 + t.nc { let c = g.consts.at(c as usize); (c.b0, c.nb) = (b0, nb); }
@@ -754,6 +765,8 @@ fn sup_cycle(g: &G, i: usize, at: usize, min: usize, seen: &mut Vec<u32>) -> Opt
 fn traits(g: &'static G) {
     if g.core.0 == *g.root { for i in 0..NBT as usize { trait_bounds(g, i); } }
     for i in g.base.traits as usize..g.traits.len() { trait_bounds(g, i); }
+    fn all(g: &G, i: u32, at: u32, l: &mut Vec<(u32, u32)>) { let t = &g.traits[at as usize]; for b in g.bounds.slice(t.b0 as usize, t.ns as usize) { if b.tr & BIND == 0 { if g.traits[b.tr as usize].spec == 3 { all(g, i, b.tr, l); } else { l.push((b.tr, i)); } } } }
+    for i in 0..g.traits.len() as u32 { if g.traits[i as usize].spec == 3 { all(g, i, i, g.stands.get_mut()); } }
 }
 /// An impl of a trait of another crate must be for a type of this one: some type in the trait reference, with no type parameter before it that is not within another type.
 fn adt_no(g: &G, t: Ty) -> Option<u32> { match g.tys[(t & BASE) as usize] { Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) if mods(t) == 0 => Some(a), _ => None } }
@@ -791,6 +804,7 @@ fn trait_impl(g: &'static G, fx: &mut fx::Fx, im: &Impl) {
     fx.p = im.ty_tok;
     let Bound { tr, args } = fx.trait_ref(ty);
     if fx.constrained() { fail(im.ty_tok, "associated item constraints are not allowed here"); }
+    if g.traits[tr as usize].spec == 3 { fail(im.ty_tok, format!("expected trait, found trait alias `{}`", g.name(g.traits[tr as usize].name))); }
     if g.traits[tr as usize].lang == La::TSIZED as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Sized` trait are not permitted"); }
     if g.traits[tr as usize].lang == La::UNSIZE as u8 + 1 { fail(im.ty_tok, "explicit impls for the `Unsize` trait are not permitted"); }
     if g.fn_ptr_trait(tr) { fail(im.ty_tok, "explicit impls for the `FnPtr` trait are not permitted"); }

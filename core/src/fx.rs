@@ -859,7 +859,7 @@ impl<'g> Fx<'g> {
         self.psc.extend(l); (self.p, self.half, self.halfo) = (q, false, false);
     }
     /// Supertraits and `where` of a trait, from the token after its parameters.
-    pub fn super_bounds(&mut self, q: u32, out: &mut Vec<Bound>) { self.p = q; if self.eat(k::COLON) { self.bound_list(t::PARAM0, out); } self.where_bounds(out); if self.t() & 63 != k::LC { self.err("expected `{`"); } }
+    pub fn super_bounds(&mut self, q: u32, out: &mut Vec<Bound>) { self.p = q; let alias = matches!(self.t(), k::EQ | k::GE | k::SHREQ); if alias { self.p += 1; self.bound_list(t::PARAM0, out); } else if self.eat(k::COLON) { self.bound_list(t::PARAM0, out); } self.where_bounds(out); if self.t() & 63 != if alias { k::SEMI } else { k::LC } { self.err(if alias { "expected `;`" } else { "expected `{`" }); } }
     /// Reads `where ..` if the cursor is at one.
     pub fn where_bounds(&mut self, out: &mut Vec<Bound>) {
         if !self.eat(kw(s::WHERE)) { return; }
@@ -913,12 +913,32 @@ impl<'g> Fx<'g> {
         let t = &g.traits[b.tr as usize];
         g.bounds.slice(t.b0 as usize, t.ns as usize).iter().find_map(|s| {
             if s.tr & BIND != 0 { return None; }
-            let args = if b.args == NONE { NONE } else if b.args & LOCAL == 0 { g.subst(s.args, g.trargs(b.tr, &b.args)) } else {
-                let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
-                let gv = self.ltl.len() as u32; self.ltl.extend(l); self.inst(s.args, gv)
-            };
+            let args = if b.args == NONE { NONE } else { self.of_sup(b, s.args) };
             self.sup_type(Bound { tr: s.tr, args }, sym)
         })
+    }
+    /// `args`, of a bound of trait `b`, as they are for `b`.
+    fn of_sup(&mut self, b: Bound, args: Ty) -> Ty {
+        let g = self.g;
+        if b.args & LOCAL == 0 { return g.subst(args, g.trargs(b.tr, &b.args)); }
+        let l = if g.traits[b.tr as usize].np == 1 { vec![b.args] } else { self.elems(b.args) };
+        let gv = self.ltl.len() as u32; self.ltl.extend(l); self.inst(args, gv)
+    }
+    /// Puts what trait aliases stand for in their place, for an object type.
+    #[cold]
+    #[inline(never)]
+    fn expand_aliases(&mut self, l: &mut Vec<Bound>, tk: u32) {
+        let (g, mut i) = (self.g, 0);
+        while i < l.len() {
+            let b = l[i];
+            if b.tr & BIND != 0 || g.traits[b.tr as usize].spec != 3 { i += 1; continue; }
+            if g.traits[b.tr as usize].state == 0 { crate::trait_bounds(g, b.tr as usize); }
+            let t = &g.traits[b.tr as usize];
+            let me = |a: &Ty| g.occurs(*a, 0);
+            if t.sized || g.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|s| if s.tr & BIND != 0 { me(&g.pair(s.args).1) } else { g.trargs(s.tr, &s.args)[1..].iter().any(me) }) { fail(tk, format!("the trait alias `{}` is not dyn compatible", g.name(t.name))); }
+            l.remove(i);
+            for (j, s) in g.bounds.slice(t.b0 as usize, t.ns as usize).iter().enumerate() { let args = self.of_sup(b, s.args); l.insert(i + j, Bound { tr: s.tr, args }); }
+        }
     }
     /// `ty::sym`, a type; `kwself`: `ty` was written `Self`.
     #[inline(never)]
@@ -2001,7 +2021,30 @@ impl<'g> Fx<'g> {
                 q += 1;
             }
         }
+        if fun.anon { self.relaxed_impls(fun.sig, l.len() as u32, &mut r, &mut szd); }
         r & !szd
+    }
+    /// Those that `impl A + ?Sized` in the parameters at `sig` stands for, which are numbered from `i` on.
+    fn relaxed_impls(&self, sig: u32, mut i: u32, r: &mut u64, szd: &mut u64) {
+        let g = self.g;
+        for q in sig + 1..sig + (g.tok(sig) >> 6) {
+            if g.tok(q) != kw(s::IMPL) { continue; }
+            if i > 63 { return; }
+            let mut p = q + 1;
+            loop {
+                let t = g.tok(p);
+                match t & 63 {
+                    k::LT | k::SHL => { p = g.skip_angles(p); continue; }
+                    k::LP if g.tok(p + 1) != odd::QUEST => p += t >> 6,
+                    k::ODD if t == odd::QUEST => { *r |= 1 << i; p += 1; }
+                    k::IDENT if t >> 6 == s::SIZED => *szd |= 1 << i,
+                    k::COMMA | k::GT | k::SHR | k::RP | k::RB | k::EQ | k::SEMI | k::EOF => break,
+                    _ => {}
+                }
+                p += 1;
+            }
+            i += 1;
+        }
     }
     pub fn relaxed(&self, a: u32, i: u32) -> bool { relaxed(self.g, a, i) }
     /// Applies nominal type `ty` (a definition) to arguments.
@@ -2670,7 +2713,7 @@ impl<'g> Fx<'g> {
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
                     if late { l = self.reread(place, l, t0); }
-                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
+                    if self.on() && !self.prim(r.ty()) && !self.is_var(r.ty()) && mods(self.sh(l.ty())) == 0 && !matches!(self.lk_any(l.ty()), Lt::FnPtr(_)) { let y = self.sh(r.ty()); let r = if mods(y) != 0 { self.rv(r) } else { match self.addr_of(r) { S(p) => E::new(y, L(p, 0)), v => E::new(y, v) } }; self.hzv(l.v(), t0); l = self.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     let r = if self.sh(r.ty()) == t::NEVER || l.ty() >= t::NPRIM && { let t = self.sh(l.ty()); if mods(t) != 0 { self.der(t).0 >= CPTR } else { matches!(self.lk_any(t), Lt::FnPtr(_)) } } { self.coerce(r, l.ty()) } else { r };
                     if l.ty() & LOCAL != 0 && self.is_var(l.ty()) { let r = self.rv(r); self.hzv(l.v(), t0); l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r); continue; }
                     self.must(l.ty(), r.ty());
@@ -3547,7 +3590,7 @@ impl<'g> Fx<'g> {
     fn applies(&mut self, tr: u32, x: Ty, env: bool) -> bool {
         if env && !self.env.iter().any(|b| b.tr == tr && self.same(self.trself(tr, b.args), x) == 2) { return false; }
         // Bounds on a parameter bring its methods with them; those on other types do not.
-        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && tr > CLONE && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 { return false; }
+        if (!env || x.wrapping_sub(t::PARAM0) >= t::NPARAM && !self.dynamic(x)) && tr > CLONE && tr != self.own && self.scoped(self.module, SCOPE | tr, 0) == 0 && !self.by_alias(tr) { return false; }
         if env { return true; }
         if self.g.traits[tr as usize].np == 1 && *self.g.ready >= 2 && !self.coh { let x = self.sh(x); if self.conc(x) { return self.g.holds(tr, x, 0); } }
         let (l, m, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
@@ -3558,6 +3601,9 @@ impl<'g> Fx<'g> {
         self.ltl.truncate(l); self.lt.truncate(m); self.env.truncate(known.0); self.seenp.truncate(known.1); if !self.wides.is_empty() { self.first_wide(); }
         r
     }
+    /// Is an alias in scope that stands for trait `tr`, among others?
+    #[inline]
+    fn by_alias(&self, tr: u32) -> bool { !self.g.stands.is_empty() && self.g.stands.iter().any(|x| x.0 == tr && self.scoped(self.module, SCOPE | x.1, 0) != 0) }
     #[inline]
     fn no_targs(&self, tk: u32) { if !self.targs.is_empty() { fail(tk, "this item takes 0 generic arguments"); } }
     fn bind_targs(&mut self, tk: u32, f: &Func, gv: u32) {
@@ -5445,6 +5491,7 @@ impl<'g> Fx<'g> {
             if !self.eat(k::COMMA) && self.p != end { self.err("expected `,` or `)`"); }
         }
         self.impls = 0;
+        if g.feat(crate::mac::UNBOXED) && g.rust_call(fun.sig) && !(n == 1 + fun.has_self as u32 && { let t = out[out.len() - 1]; t == t::UNIT || t & LOCAL != 0 || mods(t) == 0 && matches!(g.tys[t as usize], Tk::Tuple(..) | Tk::Param(_) | Tk::Proj(..)) }) { fail(fun.sig, "functions with the \"rust-call\" ABI must take a single non-self tuple argument"); }
         if !self.apb.is_empty() || self.psc.len() > fun.np as usize { (fun.np, fun.anon) = (self.psc.len() as u16, true); }
         self.p += 1;
         (self.impls, self.chain) = (if fun.body == 0 { 0 } else { opaque::RET }, (f as u32, 0));

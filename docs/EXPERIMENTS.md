@@ -1050,6 +1050,10 @@ and expected types say, in which order, was most of it. Of 14 first programs on 
 
 **Closures in constants.** The evaluator runs the body kept for the closure, with the address of what it captured as first argument; a call through a parameter looks through references for the closure or fn item, as code generation does.
 
+**Trait aliases** are traits with one impl for all types, made when their bounds are read: `impl<T: B + C, ..> A for T`. Selection, implied bounds and errors then need no new rule. Three places had to know them: `use` (methods come from the traits behind the alias), `dyn` (replaced by what is behind it) and the check of lifetimes, whose head ends at `;`.
+
+**Found on the way**: a comparison borrows what is on its right also when the left side is a number (`22 == *x` with `i32: PartialEq<T>` was a move out of `*x`); `&(impl Tr + ?Sized)` in an argument did not take types without a size, as only the written list of parameters was searched for `?`; and a body of a library that is read again keeps to the features of its own crate, for which the image now holds them.
+
 ## 38. What unused features cost at `-j 1` (branch `crates-2`)
 User cycles and instructions, leaf, PGO, `-j 1`, minimum of 7, against 4e0b906 (before attributes). d6b253d is what this was put on.
 

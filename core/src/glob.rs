@@ -188,7 +188,7 @@ impl Func {
 }
 /// A trait's parameter 0 is `Self`. Its fns, consts and types are consecutive in their tables. Bounds: `ns` supertraits, then others.
 #[derive(Clone, Copy)]
-pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub na: u32 /* `ns` and those on associated types in these, `A<X: B>` */, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */, pub konst: bool, pub spec: u8 /* 1 for `attr::MARK`, 2 for `ALWAYS` */ }
+pub struct Trait { pub lang: u8, pub name: u32, pub module: u32, pub gt: u32, pub lt: u32, pub tok: u32 /* after the parameters */, pub np: u32, pub f0: u32, pub nf: u32, pub c0: u32, pub nc: u32, pub t0: u32, pub nt: u32, pub b0: u32, pub ns: u32, pub na: u32 /* `ns` and those on associated types in these, `A<X: B>` */, pub nb: u32, pub state: u8 /* bounds: 0 unread, 1 being read, 2 known */, pub sized: bool /* `Self: Sized` is written */, pub auto: bool /* the type decides, without an impl: `auto trait`, and `FnPtr` */, pub uns: bool /* `unsafe trait` */, pub konst: bool, pub spec: u8 /* 1 for `attr::MARK`, 2 for `ALWAYS`, 3: an alias, `trait A = B;` */ }
 /// Associated type of a trait, with the bounds on it.
 #[derive(Clone, Copy)]
 /// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one before it in the same result, + 1, and
@@ -321,6 +321,8 @@ pub struct G {
     pub leaks: std::sync::Mutex<Vec<(u32, u32, Ty, Vec<Bound>)>>,
     /// Is `Copy` or `Clone` implemented other than by both or the latter being derived? If not, `clone` always copies the bits.
     pub hc: Phase<bool>,
+    /// Traits and the aliases that stand for them.
+    pub stands: Phase<Vec<(u32, u32)>>,
     /// Per type: `nd` + 1, or 0 if not known yet. One atomic byte; workers that race write the same.
     pub nds: VArr<u8>,
     /// See `G::tail`; 0: not asked yet.
@@ -789,6 +791,13 @@ impl G {
             _ => fail(p, "invalid or unsupported ABI"),
         }
         (p + 1, true)
+    }
+    /// Is the fn whose name or parameters are at `q` an `extern "rust-call"`?
+    #[cold]
+    #[inline(never)]
+    pub fn rust_call(&self, mut q: u32) -> bool {
+        while q != 0 && self.tok(q) != kw(s::FN) { q -= 1; }
+        q != 0 && { let t = self.tok(q - 1); t & 63 == k::STR && str_bytes(self.lit(t >> 6), 0) == b"rust-call"[..] }
     }
     /// How a value of concrete type `t` can be called through the `Fn` traits, which those of C do not have: (kind as in `Clo`, parameters, result).
     pub fn callable(&self, t: Ty) -> Option<(u8, Ty, Ty)> {

@@ -309,7 +309,7 @@ impl W<'_> {
         let g = self.g;
         self.generics(x.lt.max(x.gt & !GC));
         let mut e = x.tok;
-        while self.t(e) & 63 != k::LC { e = self.ext(e + 1, u32::MAX, true); }
+        while self.t(e) & 63 != if x.spec == 3 { k::SEMI } else { k::LC } { e = self.ext(e + 1, u32::MAX, true); }
         self.scan(x.tok, e, M::Bound);
         for f in g.fns.slice(x.f0 as usize, x.nf as usize) { self.func(f); }
         for c in g.consts.slice(x.c0 as usize, x.nc as usize) { self.konst(c.tok, M::Head); }

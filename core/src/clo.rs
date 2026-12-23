@@ -374,7 +374,11 @@ impl Fx<'_> {
     pub(super) fn may_impl_fn(&self, t: Ty) -> bool { mods(t) != 0 || matches!(self.lk_any(t), Lt::App(..)) || t & LOCAL == 0 && matches!(self.g.tys[t as usize], Tk::Struct(_) | Tk::Enum(_)) }
     /// Are the methods of the `Fn` traits there for this text?
     #[cold]
-    pub(super) fn fn_methods(&self) -> bool { self.g.in_core(self.module) || self.g.feat(crate::mac::FNTR) || !self.g.own(self.p) }
+    pub(super) fn fn_methods(&self) -> bool {
+        let g = self.g;
+        // A body of a library keeps to the features of that.
+        g.in_core(self.module) || match crate::image::away() { 0 => g.feat(crate::mac::FNTR) || !g.own(self.p), m => g.crates.iter().any(|c| c.root == m && c.feats & crate::mac::FNTR != 0) }
+    }
     /// The call, with the arguments at the cursor, of a value that has a `Fn` trait by an impl, or what it refers to: the arguments become a tuple.
     #[cold]
     fn call_own(&mut self, mut e: E) -> Option<E> {
