@@ -4,6 +4,9 @@ mod intrinsics_ {
 #![allow(warnings)]
 use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst}, read_via_copy, type_name}, marker::{Tuple, DiscriminantKind}, mem::{ManuallyDrop as MD, MaybeUninit as MU}, panic::Location, ptr::{self, Pointee}, sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}}};
 
+/// `pattern_type!(T is LO..=HI)`, both as numbers without a sign; if `HI` is less, all but what is between. The layout knows it.
+#[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
+
 /// Ends the program without a word.
 fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
