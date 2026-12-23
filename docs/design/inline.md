@@ -27,6 +27,9 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
 ## Who is taken in
 - The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. It takes in only fns that are before it in
   an order by (length, place in the source). So no two wait for each other, and the result does not depend on the number of threads.
+- In the real library the length is that of the longest way of calls down from a body, at most five, without what is only done with `ub_checks()`: it
+  has many short fns that only call a longer one, and fns such as `ptr::copy_nonoverlapping` that are long only by their checks.
+- What is taken in while an image is made also gets code there, or programs without `-O` would have to make it, without the pass.
 - Limit: 16 instructions after the pass (`-C opt=inline=N`), without labels, jumps, returns and stores into the result, which mostly go; 100 for closures, derived fns, fns of other crates and `#[inline]`. Not: `#[inline(never)]`,
   recursion, variadic and `extern "C"` fns, `read_volatile`/`write_volatile`, bodies of coroutines, the runtime module on wasm (found by name).
 - A callee may bring 256 bytes of locals in memory to the frame, all of them together 1,024: an array in a callee does not stay in the frame of its caller.

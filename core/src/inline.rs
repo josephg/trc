@@ -621,10 +621,13 @@ impl Inl {
             None => Some((i.a, t::UNIT)),
         } };
         if let Some((f, t)) = to { if !self.s.stack.contains(&(f, t)) { if let Some(k) = self.callee(f, t) {
-            if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL)) { self.s.frame += k.frame; return self.take(b, w, n, f, t, k, skip, gret, depth, if k.track { told } else { None }); }
+            if self.fits(f, k, told.is_some() && !gc.is_some_and(|c| c.0 == FCALL)) { self.s.frame += k.frame; if g.old.making && t != t::UNIT && f & CLOF == 0 { self.keep(f, t); } return self.take(b, w, n, f, t, k, skip, gret, depth, if k.track { told } else { None }); }
         } } }
         self.as_it_was(b, w, n, ty, gc, told)
     }
+    /// The image has code of its own of what is taken in, too: a program without `-O` calls the same.
+    #[cold]
+    fn keep(&self, f: u32, t: Ty) { self.g.instance(f, t, 1); }
     /// May `k` be taken in here? `told`: this place can be told in its panics.
     fn fits(&self, f: u32, k: &Kept, told: bool) -> bool { k.cost as usize <= self.limit(f) && (k.at.is_empty() || if k.track { told } else { !self.s.track }) && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME) }
     #[inline(never)]
