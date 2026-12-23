@@ -41,6 +41,7 @@ def prog(r, gen=False):
     # use: statements that look at reference expression e (of type &_)
     def use(e,d=0):
         k=r.randrange(22 if gen else 15)
+        if late[0] and k in (10,16,18,20,21): k=r.choice([1,2,3,6,8,9,14]) # these ask for the type of `e` at once
         if d>2: k=0
         x=v()
         if k==0: return f'show(size_of_val({e})); show(align_of_val({e}));'
@@ -69,6 +70,7 @@ def prog(r, gen=False):
     def shape(d=0):
         k=r.randrange(9)
         if d>1: k=0
+        if late[0] and k==5: k=6 # nor may the pattern be one of an array
         if k==0: x=v(); return (lambda e:e),x,[x]
         f,p,b=shape(d+1)
         if k==1: return (lambda e:f'({f(e)}, 9u8)'),f'({p}, _)',b
@@ -80,8 +82,9 @@ def prog(r, gen=False):
         if k==6: return (lambda e:f'({f(e)},)'),f'({p},)',b
         if k==7: return (lambda e:f'P(1u32, {f(e)})'),f'P(_, {p})',b
         return (lambda e:f'({f(e)}, {f(e)}, 1u16)'),f'({p}, _, _)',b
+    late=[False]
     def block():
-        e=r.choice(ptrs); f,p,b=shape(); u=' '.join(use(x) for x in b); o=v(); i=v(); k=r.randrange(8)
+        e=r.choice(ptrs); k=r.randrange(8); late[0]=k in (0,1,5,6); f,p,b=shape(); o=v(); i=v(); u=' '.join(use(x) for x in b); late[0]=k in (2,3,7)
         if k==0: return f'let mut {o} = None; let mut {i} = 0; while {i} < 2 {{ if let Some({p}) = {o} {{ {u} }} {o} = Some({f(e)}); {i} += 1; }}'
         if k==1: return f'let mut {o} = None; let mut {i} = 0; while {i} < 3 {{ match {o} {{ None => show(0), Some({p}) => {{ {u} }} }} {o} = Some({f(e)}); {i} += 1; }}'
         if k==2: return f'let {o} = |{o}: &_| {{ {use(o)} }}; {o}({e});'

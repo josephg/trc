@@ -102,14 +102,39 @@ impl<'g> Fx<'g> {
     pub(super) fn over_un(&mut self, l: La, e: E) -> E { let base = self.args.len(); self.push_val(e); let t = self.sh(e.ty()); self.call_tr(self.lang(l), 0, &[t], base, ND, NONE) }
     /// Enums without fields that derive the comparison: registers are compared.
     fn cmp_tag(&self, o: u8, t: Ty) -> bool { t & LOCAL == 0 && mods(t) == 0 && t >= t::NPRIM && self.adt_of(t).is_some_and(|a| self.g.adts[a as usize].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0) && self.is_cenum(t) }
+    /// The value of `e`, which is only looked at: nothing is moved.
+    fn glance(&mut self, e: E) -> E {
+        if !matches!(e.v(), Var(_) | L(..)) { return self.rv(e); }
+        let e = if self.incl { self.leaf(e) } else { e };
+        let e = self.pre0::<false>(e);
+        if self.incl { if let S(r) = e.v() { self.peek_at(Some(r)); } }
+        e
+    }
     /// `l` was read from `place`: again, if calls or stores have come since `t0`.
+    #[cold]
+    #[inline(never)]
     pub(super) fn reread(&mut self, place: E, l: E, t0: u32) -> E {
         if !matches!(place.v(), Var(_) | L(..)) || self.last_side < t0 && self.last_call < t0 { return l; }
-        let l = self.rv(place);
+        let l = self.glance(place);
         if self.is_open_ptr(l.ty()) { self.unpack(l) } else { l }
     }
-    /// The value of a scalar that stays where it is.
-    fn look(&mut self, e: E) -> E { let e = if self.incl { self.leaf(e) } else { e }; let e = self.pre0::<false>(e); let e = self.rv(e); if self.incl { if let S(a) = e.v() { self.peek_at(Some(a)); } } e }
+    /// What is expected on the right of a comparison by trait `tr` with something of type `lt`: what the one impl for it says, and `NONE` if there are several.
+    fn other(&mut self, tr: u32, lt: Ty) -> Ty {
+        let (mut t, mut refs) = (lt, 0);
+        while mods(t) != 0 && self.der(t).0 <= MUTREF { refs += 1; t = self.deref_ty(t).1; t = self.sh(t); }
+        if t < t::NPRIM || mods(t) != 0 || self.adt_of(t).is_none() && !self.is_param(t) { return lt; }
+        self.fuel = FUEL;
+        let v = self.newvar(false);
+        let a = self.tuple(&[t, v]);
+        let mut r = match self.select(tr, a, 1) {
+            Pick::Impl(i, gv) => { let t = self.inst(self.g.timpls[i as usize].args, gv); self.pair(t).1 }
+            Pick::Env(i) => self.pair(self.env[i].args).1,
+            Pick::Builtin | Pick::No => t,
+            Pick::Maybe => return NONE,
+        };
+        for _ in 0..refs { r = self.ptr_to(r, REF); }
+        r
+    }
     /// `e`, of type `ty`, as a place whose address is known. What has no size in some instances stays a pair, which is an address already.
     pub(super) fn at_place(&mut self, e: E, ty: Ty) -> E { if let F(..) = e.v() { return e.typed(ty); } match self.addr_of(e) { S(p) => E::new(ty, L(p, 0)), v => E::new(ty, v) } }
     /// A comparison with a left operand that is not builtin; the cursor is after the operator.
@@ -122,19 +147,19 @@ impl<'g> Fx<'g> {
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
-        let mut l = if tag { self.look(l) } else if mods(lt) != 0 { self.rv(l) } else { self.at_place(l, lt) };
+        let mut l = if tag { self.glance(l) } else if mods(lt) != 0 { self.rv(l) } else { self.at_place(l, lt) };
         let t0 = self.pos();
         // What is on the right need not be the same type.
-        let own = tag || mods(lt) != 0 || lt < t::NPRIM || self.adt_of(lt).is_none() && !self.is_param(lt) || { let a = self.tuple(&[lt, lt]); let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.fuel = FUEL; self.may(tr, a, 1) };
-        let r = self.binary(4, if own { lt } else { NONE }, ND);
+        let w = if tag { lt } else { let tr = self.lang(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD }); self.other(tr, lt) };
+        let r = self.binary(4, w, ND);
         self.st = st;
-        let r = if own && self.sh(r.ty()) == t::NEVER { self.coerce(r, lt) } else { r };
+        let r = if w != NONE && self.sh(r.ty()) == t::NEVER { self.coerce(r, w) } else { r };
         // `assert_eq!` would print them.
         if late { let d = self.lang(La::DEBUG); self.oblige(d, lt, self.p - 1); self.oblige(d, r.ty(), self.p - 1); }
         // Only of raw pointers does `==` alone take the values; all others are borrowed.
-        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = if !tag { self.reread(place, l, t0) } else if self.last_side >= t0 || self.last_call >= t0 { self.look(place) } else { l }; }
+        if tag || mods(lt) != 0 && (late || self.der(lt).0 <= MUTREF) { l = self.reread(place, l, t0); }
         let (l, r) = if late { match self.asserted(how, l, r, t0) { Ok(x) => x, Err(e) => return e } } else { (l, r) };
-        if tag && self.unify(lt, r.ty()) { let r = self.look(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
+        if tag && self.unify(lt, r.ty()) { let r = self.glance(r); let b = self.s(r); let a = self.s(l); self.hz(a, t0); return E::new(t::BOOL, S(self.bin(o, lt, a, b))); }
         // The operands are borrowed as they stand, however far the comparison looks through them.
         if self.incl { for e in [place, r] { if let L(p, q) = e.v() { let t = self.sh(e.ty()); if mods(t) != 0 { self.note_all(p, q, t); } } } }
         self.hzv(l.v(), t0);
@@ -159,17 +184,18 @@ impl<'g> Fx<'g> {
     fn stay(&mut self, e: E) -> E {
         let e = if let Var(_) = e.v() { self.rv(e) } else { e };
         let f = |s: &mut Self, r: Ref, ty: Ty| if rk(r) == TMP { let l = s.newlocal(ty, 0); s.set(l, r); mk(LOC, l) } else { r };
-        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let a = f(self, a, t::USIZE); F(a, f(self, n, t::USIZE)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
+        E::new(e.ty(), match e.v() { S(a) => S(f(self, a, e.ty())), F(a, n) => { let w = if self.wide(e.ty()) { t::U64 } else { t::USIZE }; let a = f(self, a, w); F(a, f(self, n, w)) } L(p, o) => L(f(self, p, t::USIZE), o), M(p, o) => M(f(self, p, t::USIZE), o), v => v })
     }
     /// Compares two places or values, whatever they are.
     pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
         loop {
             let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
             if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF { break; }
+            if self.kctx && !self.g.in_core(self.module) && self.g.own(self.p) && self.g.syms.find("const_cmp").is_none() { self.err("`PartialEq` is not yet stable as a const trait"); }
             l = self.deref(l); r = self.deref(r);
         }
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
+        if self.prim(a) && self.prim(b) || self.cmp_tag(o, a) && self.cmp_tag(o, b) { self.must(a, b); if a >= t::NPRIM && a & LOCAL == 0 { (l, r) = (self.glance(l), self.glance(r)); } if self.wide(a) { return E::new(t::BOOL, S(self.wcmp(o, l, r))); } let (x, y) = (self.s(l), self.s(r)); return E::new(t::BOOL, S(self.bin(o, self.sh(a), x, y))); }
         // `[T; N]`, until core has impls for it.
         if mods(a) == 0 && mods(b) == 0 { if let (Lt::Array(x, n), Lt::Array(y, m)) = (self.lk(a), self.lk(b)) { if self.same_len(n, m) { let (S(p), S(q)) = (self.addr_of(l), self.addr_of(r)) else { unreachable!() }; if self.incl { self.note_all(p, 0, a); self.note_all(q, 0, b); } let n = self.len_val(n); let (x, y) = (self.mkslice(x), self.mkslice(y)); return self.cmp_places(o, E::new(x, F(p, n)), E::new(y, F(q, n))); } } }
         let base = self.args.len();
@@ -195,7 +221,7 @@ impl<'g> Fx<'g> {
         E::new(t::BOOL, S(x))
     }
     /// Does `t` implement the lang trait by an impl or a bound on it?
-    fn has_lang(&mut self, l: La, t: Ty) -> bool {
+    pub(super) fn has_lang(&mut self, l: La, t: Ty) -> bool {
         let tr = self.lang(l);
         if tr == 0 || mods(t) != 0 { return false; }
         if t == t::STR && l as u32 == La::INDEX as u32 { return true; }
@@ -217,6 +243,8 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_ref(e);
         let r = self.call_tr(self.lang(La::DEREF), 0, &[t], base, ND, NONE);
+        let u = self.ufld.0;
+        if u != 0 && (self.p > u || self.t() & 63 == k::LB) && (u..self.p).all(|q| matches!(self.g.tok(q) & 63, k::DOT | k::IDENT | k::INT | k::FLOAT | k::RP)) && self.adt_of(t) == Some(self.g.lang[La::MANUALLY as usize]) { let n = self.b.gcalls.len() as u32; self.ufld.1.push(n - 1); }
         Some(self.deref(r))
     }
     /// Has the box `t` the allocator that has no size?
@@ -297,7 +325,8 @@ impl<'g> Fx<'g> {
         while !self.has_lang(La::INDEX, self.sh(e.ty())) { match self.over_deref(e) { Some(x) => { e = self.autoderef(x); if mods(e.ty()) == 0 && matches!(self.lk(e.ty()), Lt::Array(..) | Lt::Slice(_)) { return self.index(e, st); } } _ => { let m = format!("cannot index into a value of type `{}`", self.tn(e.ty())); self.err(m) } } }
         let end = self.p + (self.t() >> 6);
         self.p += 1;
-        let v = self.addr_of(e);
+        // Both words, also of what may or may not have a size: `S: Index<..> + ?Sized`.
+        let v = if let F(..) = e.v() { e.v() } else { self.addr_of(e) };
         let t0 = self.pos();
         let ns = std::mem::replace(&mut self.nostruct, false);
         let i = self.expr(NONE, ND);
@@ -326,6 +355,7 @@ impl<'g> Fx<'g> {
     pub(super) fn mutably(&mut self, i: usize) -> Ref {
         let x = self.b.insts[i];
         if x.a & GENF == 0 { return NOREF; }
+        if self.ufld.1.contains(&(x.a & !GENF)) { self.err("not automatically applying `DerefMut` on `ManuallyDrop` union field"); }
         let c = &mut self.b.gcalls[(x.a & !GENF) as usize];
         for (a, b) in [(La::INDEX, La::INDEX_MUT), (La::DEREF, La::DEREF_MUT)] {
             let (a, b) = (self.g.lang[a as usize], self.g.lang[b as usize]);

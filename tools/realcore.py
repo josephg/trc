@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""realcore.py COMPILER [RUST] [--crate core|alloc] [--out DIR] [--max N] [-v] : what stops the real library?
+"""realcore.py COMPILER [RUST] [--crate core|alloc|std] [--out DIR] [--on DIR] [--max N] [-v] : what stops the real library?
 Works on a copy of RUST/library (default: the one of the installed rustc, component rust-src) in DIR, never on the original. First come rewrites (RULES): each takes a feature out of the text where that leaves the rest
 as it was, and is counted. Then the compiler is asked again and again; the item at the place of an error is blanked, and counted under the reason, which is the message without its names.
-If a name is missing that was blanked before, the reason is that of the first. Lines stay where they are. At the end: reasons by items and files, and what is left compiles."""
+If a name is missing that was blanked before, the reason is that of the first. Lines stay where they are. At the end: reasons by items and files, and what is left compiles.
+`--on`: where a run for core has left its library, for the others; `--flags`: more options of the compiler, such as `--extern`."""
 import bisect, collections, os, re, shutil, subprocess, sys, time
 a = sys.argv[1:]
 def opt(n, d=None):
     if n not in a: return d
     i = a.index(n); v = a[i + 1]; del a[i:i + 2]; return v
-crate, out, most = opt('--crate', 'core'), opt('--out'), int(opt('--max', '20000')); limit = float(opt('--time', '1e9'))
+crate, out, most, on, more = opt('--crate', 'core'), opt('--out'), int(opt('--max', '20000')), opt('--on'), opt('--flags', '').split(); limit = float(opt('--time', '1e9'))
 verbose = '-v' in a and not a.remove('-v')
 cc, rust = os.path.abspath(a[0]), os.path.expanduser(a[1]) if a[1:] else subprocess.run(['rustc', '--print', 'sysroot'], stdout=subprocess.PIPE, text=True).stdout.strip() + '/lib/rustlib/src/rust'
 assert out and not os.path.exists(out), '--out must name a new directory'
@@ -175,13 +176,11 @@ def sizes(m, f):
 RULES = [
     ('attributes that change nothing for a right program', r'(?:(?<=\[)|(?<=\[unsafe\())(?P<x>' + IGN + r')(?=[\s(\]=])', 'stable'),
     ('attributes that change nothing for a right program', r'#\[\s*unsafe\(\s*rustc_(?!allow_lifetime_dependent_specialization)\w+\s*\)\s*\]', ''),
-    ('crate attributes', r'#!\[\s*(?:no_core|stable)\b' + A + r'\]', ''),
+    ('crate attributes', r'#!\[\s*(?:no_core|stable|needs_allocator|needs_panic_runtime|unstable_removed|default_lib_allocator)\b' + A + r'\]', ''),
     ('crate attributes', r'#!\[\s*feature\b' + A + r'\]', features),
     ('cfg_attr', r'#!?\[\s*cfg_attr\b(?!' + A + r'\bpath\b)' + A + r'\]', ''),
     ('files with documentation', r'\binclude!\(~+\);', ''),
     ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd)\b\s*(?=[;{])', whole),
-    ('extern crate self as core', r'extern crate self as core;', ''),
-    ('extern crate self as core', r'(?<![\w:$])(?:::)?core(?=::)', 'crate'),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('prelude_import', attr('prelude_import'), ''),
@@ -224,7 +223,7 @@ for d, _, l in os.walk(f'{src}/{crate}/src'):
         if n.endswith('.rs'): f = file(f'{d}/{n}'); rules(f); f.save()
 if crate == 'core': f = file(f'{src}/core/src/intrinsics/mod.rs'); f.text += num(); f.look(); f.save(); f = file(f'{src}/core/src/prelude/mod.rs'); f.text += '\npub use self::rust_2024::*;\n'; f.look(); f.save(); f = file(f'{src}/core/src/lib.rs'); f.text += '\npub struct DynAny;\n'; f.look(); f.save()
 shutil.copytree(src, f'{out}/before')
-flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--image', f'{out}/libcore']
+flags = [x for n, t in dict(char='i8', short='i16', int='i32', long='i64', longlong='i64', float='f32', double='f64').items() for x in ('--cfg', f'target_c_{n}="{t}"')] + ['--cfg', 'target_has_atomic', '--cfg', 'target_has_atomic_load_store', '--no-core'] if crate == 'core' else ['--image', f'{on or out}/libcore', *more]
 def ask(emit=False):
     try: r = subprocess.run([cc, '--crate-type', 'lib', '--crate-name', crate, '--edition', '2024', *flags, root, '-o', f'{out}/lib{crate}'], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired: return 'hangs', []

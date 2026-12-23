@@ -168,38 +168,29 @@ impl<'g> Fx<'g> {
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
         let Some((after, semi)) = self.stmt_call(end, outer) else { return 0 };
-        let mut last = !semi && outer.is_none_or(|f| f.last);
-        if last && after != end { let p = self.p; last = self.only_calls(after, end) && self.makes_nothing(after, end); self.p = p; }
+        let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && self.vanishes(after, end, 0));
         let (a, b, _) = self.expand();
         self.x.depth += 1;
         self.up.push(Frame { after, end, want, dst, last, semi });
         self.p = a;
         b
     }
-    /// Are there only macro calls in braces, perhaps with attributes, from `q` to `end`?
-    fn only_calls(&self, mut q: u32, end: u32) -> bool {
+    /// Are there only macro calls from `q` to `end` that make nothing? The statement before them is the last one then.
+    #[cold]
+    fn vanishes(&mut self, mut q: u32, end: u32, depth: u32) -> bool {
         let g = self.g;
         while q < end {
-            while g.tok(q) == k::HASH { q += 2 + (g.tok(q + 1) >> 6); }
-            while matches!(g.tok(q) & 63, k::IDENT | k::KW | k::PATH) { q += 1; }
-            if g.tok(q) & 63 != k::MACID || g.tok(q) == tok(k::MACID, s::MACRO_RULES) || g.tok(q + 2) & 63 != k::LC { return false; }
-            q += 3 + (g.tok(q + 2) >> 6);
-        }
-        true
-    }
-    /// Do these calls expand to nothing? Then the value of the statement before them is that of the block, as with `cfg_if!` at its end.
-    #[cold]
-    fn makes_nothing(&mut self, mut q: u32, end: u32) -> bool {
-        while q < end {
-            let (at, r) = if self.g.tok(q) == k::HASH { crate::collect::stmt_attrs(self.g, q) } else { (q, 0) };
-            q = self.g.skip_stmt(at, end);
-            if r & crate::collect::OFF != 0 { continue; }
-            self.p = at;
-            let (a, b, _) = self.expand();
+            if g.tok(q) == k::HASH { let (r, f) = crate::collect::stmt_attrs(g, q); if f & crate::collect::OFF != 0 { q = g.skip_stmt(r, end); continue; } q = r; }
+            if g.tok(q) & 63 != k::MACID || g.tok(q) == tok(k::MACID, s::MACRO_RULES) || g.tok(q + 2) & 63 != k::LC || depth > 100 { return false; }
+            let after = q + (g.tok(q + 2) >> 6) + 3;
+            let p = std::mem::replace(&mut self.p, q);
             self.x.depth += 1;
-            let ok = self.only_calls(a, b) && self.makes_nothing(a, b);
+            let (a, b, _) = self.expand();
+            self.p = p;
+            let r = self.vanishes(a, b, depth + 1);
             self.x.depth -= 1;
-            if !ok { return false; }
+            if !r { return false; }
+            q = after;
         }
         true
     }
@@ -223,11 +214,36 @@ impl<'g> Fx<'g> {
 
     /// An expression ended an expansion within a block. True if it was a statement: its value is dropped.
     #[inline(never)]
-    pub(super) fn stmt_value<const DR: bool>(&mut self, e: E) -> bool {
+    pub(super) fn stmt_value<const DR: bool>(&mut self, e: E, up: u32) -> bool {
         let f = *self.up.last().unwrap();
         if f.last { return false; }
-        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
+        if !f.semi { let ty = self.sh(e.ty()); if ty != t::UNIT && ty != t::NEVER { if self.is_end(up) { return false; } let m = format!("expected `()`, found `{}`", self.tn(ty)); self.err(m); } }
         self.discard::<DR>(e);
+        true
+    }
+
+    /// Is there nothing behind the innermost expansion up to the end of the block, `up` expansions out, but macros that make nothing? Then its value is that of the block.
+    #[cold]
+    fn is_end(&mut self, up: u32) -> bool {
+        let p = self.p;
+        let r = (self.up.len() - up as usize..self.up.len()).rev().all(|i| { let f = self.up[i]; f.last || !f.semi && self.empty(f.after, f.end) });
+        self.p = p;
+        r
+    }
+    /// Do the statements from `p` to `end` make nothing?
+    fn empty(&mut self, mut p: u32, end: u32) -> bool {
+        while p < end {
+            if self.g.tok(p) == k::HASH { let (q, r) = crate::collect::stmt_attrs(self.g, p); p = if r & crate::collect::OFF != 0 { self.g.skip_stmt(q, end) } else { q }; continue; }
+            self.p = p;
+            if self.t() & 63 != k::MACID && !self.at_mac_path() || self.t() == tok(k::MACID, s::MACRO_RULES) { return false; }
+            let Some((after, false)) = self.stmt_call(end, None) else { return false };
+            let (a, b, _) = self.expand();
+            self.x.depth += 1;
+            let r = self.empty(a, b);
+            self.x.depth -= 1;
+            if !r { return false; }
+            p = after;
+        }
         true
     }
 

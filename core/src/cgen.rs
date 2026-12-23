@@ -120,6 +120,7 @@ impl Fx<'_> {
         let old = (std::mem::replace(&mut self.cmode, true), std::mem::replace(&mut self.dr, false), std::mem::replace(&mut self.holes, true), std::mem::replace(&mut self.kctx, true));
         // An `unsafe` around it does not reach into it.
         let uns = std::mem::replace(&mut self.uns, false);
+        let inner = std::mem::replace(&mut self.inner, true);
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         // What a path around it has so far.
@@ -130,7 +131,7 @@ impl Fx<'_> {
         self.psc = psc;
         (self.pty, self.targs, self.tq) = path;
         (self.cmode, self.dr, self.holes, self.kctx) = old;
-        self.uns = uns;
+        (self.uns, self.inner) = (uns, inner);
         let ty = self.norm(e.ty(), false);
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         if ty & LOCAL != 0 && !int { fail(p, "type annotations needed"); }
@@ -157,7 +158,7 @@ impl Fx<'_> {
         if t == kw(s::UNDERSCORE) && self.holes && self.inbody { self.p += 1; return LEN | self.newvar(false); }
         if self.nolazy { self.deferred = true; while self.t() & 63 != k::RB { if matches!(self.t() & 63, k::LP | k::LB | k::LC) { self.p += self.t() >> 6; } self.p += 1; } return 0; }
         let v = self.const_num(t::USIZE, false).1;
-        if (0..LEN as i128).contains(&v) { v as u32 } else { self.err("expected constant array length") }
+        if (0..LEN as i128).contains(&v) { v as u32 } else if v >= LEN as i128 && v <= if self.g.pw == 8 { u64::MAX } else { u32::MAX as u64 } as i128 { LEN | self.g.val(t::USIZE, v as i64) } else { self.err("expected constant array length") }
     }
     /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each where they are due.
     #[inline]

@@ -24,21 +24,23 @@ pub mod ops {
         "bitand" "bitand_assign" BitAnd bitand BitAndAssign bitand_assign & &= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "bitor" "bitor_assign" BitOr bitor BitOrAssign bitor_assign | |= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
         "bitxor" "bitxor_assign" BitXor bitxor BitXorAssign bitxor_assign ^ ^= [bool i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize]
-        "shl" "shl_assign" Shl shl ShlAssign shl_assign << <<= []
-        "shr" "shr_assign" Shr shr ShrAssign shr_assign >> >>= []
     }
-    // Shifts by an integer of any type. By a reference to one: a single impl for all of them, where the real core has twelve.
-    /// The integers; those and references to them.
-    pub trait By_: super::marker::Copy {} pub trait ByRef_ {} impl<T: By_> ByRef_ for &T {}
+    // Shifts take integers of every type.
+    #[lang = "shl"] pub const trait Shl<Rhs = Self> { type Output; fn shl(self, rhs: Rhs) -> Self::Output; }
+    #[lang = "shr"] pub const trait Shr<Rhs = Self> { type Output; fn shr(self, rhs: Rhs) -> Self::Output; }
+    #[lang = "shl_assign"] pub const trait ShlAssign<Rhs = Self> { fn shl_assign(&mut self, rhs: Rhs); }
+    #[lang = "shr_assign"] pub const trait ShrAssign<Rhs = Self> { fn shr_assign(&mut self, rhs: Rhs); }
+    mod by { pub trait Amount: Copy {} /* or a reference to one */ pub trait Any {} }
+    use self::by::Amount;
     macro_rules! shifts { ($($t:ident [$($r:ident)*])*) => { $(
-        impl By_ for $t {} impl ByRef_ for $t {}
-        impl<'a, T: By_> Shl<&'a T> for $t where $t: Shl<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: &T) -> $t { Shl::shl(self, *rhs) } }
-        impl<'a, T: By_> Shr<&'a T> for $t where $t: Shr<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: &T) -> $t { Shr::shr(self, *rhs) } }
-        impl<'b, T: ByRef_> Shl<T> for &'b $t where $t: Shl<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: T) -> $t { Shl::shl(*self, rhs) } }
-        impl<'b, T: ByRef_> Shr<T> for &'b $t where $t: Shr<T, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: T) -> $t { Shr::shr(*self, rhs) } }
-        impl<'a, T: By_> ShlAssign<&'a T> for $t where $t: ShlAssign<T> { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: &T) { ShlAssign::shl_assign(self, *rhs) } }
-        impl<'a, T: By_> ShrAssign<&'a T> for $t where $t: ShrAssign<T> { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: &T) { ShrAssign::shr_assign(self, *rhs) } }
-    $(
+        impl Amount for $t {} impl by::Any for $t {} impl by::Any for &$t {}
+        impl<R: Amount> Shl<&R> for $t where $t: Shl<R, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: &R) -> $t { Shl::shl(self, *rhs) } }
+        impl<R: Amount> Shr<&R> for $t where $t: Shr<R, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: &R) -> $t { Shr::shr(self, *rhs) } }
+        impl<R: by::Any> Shl<R> for &$t where $t: Shl<R, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: R) -> $t { Shl::shl(*self, rhs) } }
+        impl<R: by::Any> Shr<R> for &$t where $t: Shr<R, Output = $t> { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: R) -> $t { Shr::shr(*self, rhs) } }
+        impl<R: Amount> ShlAssign<&R> for $t where $t: ShlAssign<R> { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: &R) { ShlAssign::shl_assign(self, *rhs) } }
+        impl<R: Amount> ShrAssign<&R> for $t where $t: ShrAssign<R> { #[inline] #[track_caller] fn shr_assign(&mut self, rhs: &R) { ShrAssign::shr_assign(self, *rhs) } }
+        $(
         impl Shl<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shl(self, rhs: $r) -> $t { self << rhs } }
         impl Shr<$r> for $t { type Output = $t; #[inline] #[track_caller] fn shr(self, rhs: $r) -> $t { self >> rhs } }
         impl ShlAssign<$r> for $t { #[inline] #[track_caller] fn shl_assign(&mut self, rhs: $r) { *self <<= rhs } }
@@ -67,6 +69,14 @@ pub mod ops {
     impl<A, F: ?Sized + Fn<A>> FnOnce<A> for &F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call(args) } }
     impl<A, F: ?Sized + FnMut<A>> FnMut<A> for &mut F { extern "rust-call" fn call_mut(&mut self, args: A) -> F::Output { (*self).call_mut(args) } }
     impl<A, F: ?Sized + FnMut<A>> FnOnce<A> for &mut F { type Output = F::Output; extern "rust-call" fn call_once(self, args: A) -> F::Output { (*self).call_mut(args) } }
+    // What `rustc` makes of a closure type is here what they say. A plain `Fn` bound of a closure that gives futures would do.
+    #[lang = "async_fn_once"] pub trait AsyncFnOnce<Args>: FnOnce<Args, Output: Future<Output = <Self as AsyncFnOnce<Args>>::Output>> { type Output; }
+    #[lang = "async_fn_mut"] pub trait AsyncFnMut<Args>: AsyncFnOnce<Args> + FnMut<Args> {}
+    #[lang = "async_fn"] pub trait AsyncFn<Args>: AsyncFnMut<Args> + Fn<Args> {}
+    impl<A, F: ?Sized + FnOnce<A, Output: Future>> AsyncFnOnce<A> for F { type Output = <<F as FnOnce<A>>::Output as Future>::Output; }
+    impl<A, F: ?Sized + FnMut<A, Output: Future>> AsyncFnMut<A> for F {}
+    impl<A, F: ?Sized + Fn<A, Output: Future>> AsyncFn<A> for F {}
+    use crate::future::Future;
     #[lang = "fn_ptr_trait"] pub trait FnPtr: Copy { fn addr(self) -> usize; }
     #[lang = "drop"] pub const trait Drop { fn drop(&mut self); }
     #[lang = "neg"] pub const trait Neg { type Output; fn neg(self) -> Self::Output; }
@@ -206,7 +216,7 @@ pub mod cmp {
     }
     impl<A: Ord> Ord for [A] { fn cmp(&self, o: &[A]) -> Ordering { let n = if self.len() < o.len() { self.len() } else { o.len() }; for i in 0..n { match self[i].cmp(&o[i]) { Equal => {} x => return x } } self.len().cmp(&o.len()) } }
     impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { Ord::cmp(self.as_bytes(), o.as_bytes()) } }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct Reverse<T>(pub T);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[repr(transparent)] pub struct Reverse<T>(pub T);
     impl<T: PartialOrd> PartialOrd for Reverse<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { o.0.partial_cmp(&self.0) } }
     impl<T: Ord> Ord for Reverse<T> { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
 }
@@ -550,6 +560,10 @@ pub mod clone { /// Its `clone` copies the bytes: of all that is `Copy`, with us
     unsafe impl CloneToUninit for str { unsafe fn clone_to_uninit(&self, dest: *mut u8) { unsafe { self.as_bytes().clone_to_uninit(dest) } } }
     unsafe impl CloneToUninit for super::ffi::CStr { unsafe fn clone_to_uninit(&self, dest: *mut u8) { unsafe { self.to_bytes_with_nul().clone_to_uninit(dest) } } }
     #[lang = "clone"] pub const trait Clone: Sized { fn clone(&self) -> Self; #[inline] fn clone_from(&mut self, source: &Self) { *self = source.clone() } } }
+pub mod primitive {
+    pub use bool; pub use char; pub use str; pub use f32; pub use f64; pub use i8; pub use i16; pub use i32; pub use i64; pub use i128; pub use isize;
+    pub use u8; pub use u16; pub use u32; pub use u64; pub use u128; pub use usize;
+}
 pub mod hint {
     pub(crate) use super::intrinsics::unlikely;
     #[inline] pub const fn black_box<T>(dummy: T) -> T { dummy }
@@ -584,7 +598,7 @@ pub mod mem {
     #[inline] pub const fn replace<T>(dest: &mut T, src: T) -> T { unsafe { let p = dest as *mut T; let r = p.read(); p.write(src); r } }
     #[inline] pub const fn swap<T>(a: &mut T, b: &mut T) { unsafe { let (p, q) = (a as *mut T, b as *mut T); let x = p.read(); p.write(q.read()); q.write(x); } }
     /// Its value is not dropped with it.
-    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] pub struct ManuallyDrop<T: ?Sized> { value: T }
+    #[lang = "manually_drop"] #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] #[repr(transparent)] pub struct ManuallyDrop<T: ?Sized> { value: T }
     impl<T> ManuallyDrop<T> { #[inline] pub const fn new(value: T) -> ManuallyDrop<T> { ManuallyDrop { value } } #[inline] pub const fn into_inner(slot: ManuallyDrop<T>) -> T { slot.value }
         #[inline] pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T { (&slot.value as *const T).read() }
     }
@@ -848,7 +862,7 @@ pub mod panic {
     impl super::fmt::Display for Location<'_> { fn fmt(&self, f: &mut super::fmt::Formatter<'_>) -> super::fmt::Result { write!(f, "{}:{}:{}", self.file, self.line, self.col) } }
     pub use self::unwind_safe::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe};
     pub mod unwind_safe {
-        use crate::{cell::UnsafeCell, ops::{Deref, DerefMut}, ptr::NonNull};
+        use crate::{cell::UnsafeCell, future_::Future, pin_::Pin, task_::{Context, Poll}, ops::{Deref, DerefMut}, ptr::NonNull};
         #[lang = "unwind_safe"] pub auto trait UnwindSafe {}
         #[lang = "ref_unwind_safe"] pub auto trait RefUnwindSafe {}
         pub struct AssertUnwindSafe<T>(pub T);
@@ -857,6 +871,8 @@ pub mod panic {
         impl<T> UnwindSafe for AssertUnwindSafe<T> {}
         impl<T> !RefUnwindSafe for UnsafeCell<T> {}
         impl<T> RefUnwindSafe for AssertUnwindSafe<T> {}
+        impl<R, F: FnOnce() -> R> FnOnce<()> for AssertUnwindSafe<F> { type Output = R; extern "rust-call" fn call_once(self, _: ()) -> R { (self.0)() } }
+        impl<F: Future> Future for AssertUnwindSafe<F> { type Output = F::Output; fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> { unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().0) }.poll(cx) } }
         impl<T> Deref for AssertUnwindSafe<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }
         impl<T> DerefMut for AssertUnwindSafe<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } }
     }
@@ -1833,7 +1849,7 @@ pub mod prelude {
         pub use crate::default::Default;
         pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
         pub use crate::clone::Clone;
-        pub use crate::ops::{Drop, Fn, FnMut, FnOnce};
+        pub use crate::ops::{AsyncFn, AsyncFnMut, AsyncFnOnce, Drop, Fn, FnMut, FnOnce};
         pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, IntoIterator, Iterator};
         pub use crate::option::Option::{self, None, Some};
         pub use crate::result::Result::{self, Err, Ok};
@@ -1844,9 +1860,6 @@ pub mod prelude {
     pub mod rust_2021 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
     pub mod rust_2024 { pub use super::v1::*; pub use crate::convert::{TryFrom, TryInto}; pub use crate::iter::FromIterator; }
 }
-mod primitive_ { pub type bool_ = bool; pub type char_ = char; pub type str_ = str; pub type i8_ = i8; pub type i16_ = i16; pub type i32_ = i32; pub type i64_ = i64; pub type i128_ = i128; pub type isize_ = isize; pub type u8_ = u8; pub type u16_ = u16; pub type u32_ = u32; pub type u64_ = u64; pub type u128_ = u128; pub type usize_ = usize; pub type f32_ = f32; pub type f64_ = f64; }
-/// Aliases, not the types themselves.
-#[allow(non_camel_case_types)] pub mod primitive { pub type bool = super::primitive_::bool_; pub type char = super::primitive_::char_; pub type str = super::primitive_::str_; pub type i8 = super::primitive_::i8_; pub type i16 = super::primitive_::i16_; pub type i32 = super::primitive_::i32_; pub type i64 = super::primitive_::i64_; pub type i128 = super::primitive_::i128_; pub type isize = super::primitive_::isize_; pub type u8 = super::primitive_::u8_; pub type u16 = super::primitive_::u16_; pub type u32 = super::primitive_::u32_; pub type u64 = super::primitive_::u64_; pub type u128 = super::primitive_::u128_; pub type usize = super::primitive_::usize_; pub type f32 = super::primitive_::f32_; pub type f64 = super::primitive_::f64_; }
 /// Only of the `std` that we stand for.
 pub mod os { pub mod raw { pub use crate::ffi::{c_char, c_double, c_float, c_int, c_long, c_longlong, c_schar, c_short, c_uchar, c_uint, c_ulong, c_ulonglong, c_ushort, c_void}; } }
 /// The names of C's types; `char` is signed on all our targets.
