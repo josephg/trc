@@ -1878,8 +1878,8 @@ impl G {
             Tk::Slice(e) => Layout { size: 0, align: self.layout(e).align, kind: 0 },
             Tk::Prim if ty == t::STR => Layout { size: 0, align: 1, kind: 0 },
             Tk::Dyn(..) => Layout { size: 0, align: 1, kind: 0 },
-            // A field with the opaque type of an alias: the fn that defines it was checked before all others.
-            Tk::Proj(it, a) if self.opaque(it) && self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty() => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
+            // A field with the opaque type of an alias: the fn that defines it was checked before all others, or is one of another crate.
+            Tk::Proj(it, a) if self.opaque(it) && (it < self.base.atys || self.atys[it as usize].hid != 0 && !self.definers.lock().unwrap().is_empty()) => { let r = self.reveal(it, a); let l = self.layout(r); x = self.lx(r); l }
             _ => fail(0, "type has no size"),
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE { self.lxi.publish(i, self.lxs.extend(&[x.keep()]) + 1); }
@@ -1931,8 +1931,8 @@ impl G {
             let mut x = Lx { niche: l.niche, un: p.iter().any(|f| f.un), enc: NOENC };
             // What `UnsafeCell` holds may change behind the back of whoever looks, and what `MaybeUninit` holds may be nothing.
             if a == self.lang[La::UNSAFE_CELL as usize] { x.niche = None; } else if a == self.lang[La::MAYBE_UNINIT as usize] { x = PLAIN; } else if a == self.lang[La::NON_NULL as usize] { x.niche = self.nonnull(0); }
-            // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A fat pointer has it in its address.
-            else if a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)); }
+            // `pattern_type!`: the arguments behind the type say from where to where, both as numbers without a sign. A fat pointer has it in its address. Of 16 bytes only the lower half would be looked at.
+            else if a != 0 && a == self.lang[La::PATTERN as usize] { let Tk::App(_, s, _) = self.tys[ty as usize] else { unreachable!() }; let at = |i| crate::ceval::wide_of(self, self.tylist[(s + i) as usize]); x.niche = if l.size == 16 { None } else { Niche::within(if mods(self.tylist[s as usize]) != 0 { (self.pk & 3) as u32 } else { l.size.trailing_zeros() }, at(1), at(2)) }; }
             // An integer or `char` that is not 0. A niche of 16 bytes does not exist, so `Option<NonZero<u128>>` is larger than with rustc.
             else if a == self.lang[La::NON_ZERO as usize] && l.size == 16 { x.niche = None; }
             else if a == self.lang[La::NON_ZERO as usize] { x.niche = Some(p[0].niche.map_or(Niche { off: 0, lg: l.size.trailing_zeros(), lo: 1, hi: u64::MAX >> (64 - 8 * l.size) }, |n| Niche { lo: 1, ..n })); }
