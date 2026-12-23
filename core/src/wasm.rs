@@ -90,13 +90,15 @@ impl Gen for Wasm {
         Wasm { says: false, cur: 0, place: NONE, code: Code::new(cap, sure), relocs: vec![], sites: Default::default(), stats: Stats::default(), depth: 0, icache: vec![(0, 0, 0); 1024], fns: vec![], isigs: vec![], tmp: vec![], st: vec![], uses: vec![], home: vec![], kinds: vec![], groups: vec![], nloc: 0, idle: [const { vec![] }; 4], dying: vec![], fp: 0, osp: 0, al: 0, frame: 0, leaf: false, cold: false,
             ctrl: vec![], start: vec![], first: vec![], last: vec![], pos: vec![], evs: vec![], top: vec![], ends: vec![], ops: vec![], fl: vec![], setat: 0, csig: None, cpar: None, seq: vec![] }
     }
+    fn old(g: &G, r: &crate::pre::Raw) -> Self { use crate::pre::{lent, list}; let mut x = Self::new(0, 0); (x.code, x.relocs, x.sites, x.fns, x.isigs) = (Code::old(r.code), lent(list(r.relocs)), crate::places::Sites::lent(g, r), lent(list(r.sigs)), lent(list(r.isigs))); x }
+    fn raw_sigs(&self) -> (&[u8], &[u8]) { (crate::pre::bytes(&self.fns), crate::pre::bytes(&self.isigs)) }
     fn code(&self) -> &Code { &self.code }
     fn relocs(&self) -> &Vec<Reloc> { &self.relocs }
     fn sites(&self) -> &crate::places::Sites { &self.sites }
     fn unw(&self) -> &crate::unwind::Unw { const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } } }
     fn stats(&self) -> &Stats { &self.stats }
     fn depth(&mut self, d: u32) { self.depth = d; }
-    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, insts, threads) }
+    fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, o: crate::link::Order, threads: usize) -> (*mut u8, usize) { crate::wasmlink::link(g, cgs, batches, fnpos, o, threads) }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() { fail(0, "program too large"); }
         let n0 = self.begin();
@@ -734,7 +736,7 @@ impl Wasm {
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
-        let nochk = g.opt.has(crate::opt::WRAP);
+        let nochk = b.lib & crate::pre::NOCHK != 0 || g.opt.has(crate::opt::WRAP);
         if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }

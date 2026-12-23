@@ -16,10 +16,11 @@ im=$O/alloc/liballoc x=()
 one() { local n=$1 e=$2 f=$3; shift 3; "$D" --library --crate-type lib --crate-name $n --edition $e --image "$im" "${x[@]}" "${opts[@]}" "$@" $f -o "$O/dep/lib$n" || exit 1; im=$O/dep/lib$n; x+=(--extern "$n=$im"); }
 one cfg_if 2018 "$V"/cfg-if-*/src/lib.rs
 one libc 2021 "$V"/libc-0.2*/src/lib.rs --cfg 'feature="extra_traits"'
-one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"'
+# `miri`: its groups without core::arch, which we do not have yet.
+one hashbrown 2024 "$V"/hashbrown-*/src/lib.rs --cfg 'feature="nightly"' --cfg 'feature="rustc-internal-api"' --cfg 'feature="core"' --cfg 'feature="alloc"' --cfg miri
 one rustc_demangle 2018 "$V"/rustc-demangle-*/src/lib.rs
 one unwind 2024 "$L"/unwind/src/lib.rs
 one std_detect 2024 "$L"/std_detect/src/lib.rs
 x+=(--extern "alloc=$O/alloc/liballoc")
 one panic_abort 2024 "$L"/panic_abort/src/lib.rs
-real std --on "$O/core" --flags "--image $im ${x[*]} ${opts[*]} --cfg backtrace_in_libstd"
+real std --on "$O/core" --flags "--image $im ${x[*]} ${opts[*]} --cfg backtrace_in_libstd --cfg feature=\"backtrace\""
