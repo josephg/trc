@@ -1827,20 +1827,22 @@ impl G {
         let at = |i: usize| { let m = unsafe { *self.syms.blocks.add(i) }; let b = (i << 6) + (c.s & 63); (m, m << 6 >> 6, b + (m >> 26) as usize) };
         // Can a token not start there? What comes may belong to the name before it: `r"`, or a letter that is not ASCII.
         let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
+        // Those count too, but are no place to begin: only the text tells, so it is asked at the end and not at each step.
+        let n = |i: usize| unsafe { *self.syms.blocks.add(i) << 6 >> 6 };
+        let is = |i: &usize| unsafe { *self.syms.blocks.add(*i) != 0 };
         let (mut a, mut b) = (lo, hi + 1);
-        // From one place to the next it is mostly not far.
-        let mut step = 0;
-        let m = near.get();
-        if m > lo && m < b { let x = at(m); if x.0 != 0 && x.1 <= k { (a, step) = (m, 1); } }
-        let mut end = (c.n, c.e);
+        // From one place to the next it is mostly not far, in either direction.
+        let (m, mut step, mut up) = (near.get(), 0, false);
+        if m > lo && m < b && is(&m) { (step, up) = (1, n(m) <= k); if up { a = m; } else { b = m; } }
         while b - a > 1 {
-            let m = if step != 0 && a + step < b { a + step } else { (a + b) / 2 };
+            let m = if step == 0 { (a + b) / 2 } else if up { (a + step).min(b - 1) } else { b.saturating_sub(step).max(a + 1) };
             step *= 2;
-            let Some((i, n, p)) = (a + 1..=m).rev().map(|i| (i, at(i))).find(|x| x.1.0 != 0 && !bad(x.1.2)).map(|x| (x.0, x.1.1, x.1.2)) else { a = m; continue };
-            if n <= k { a = m; } else { (b, step) = (i, 0); end = (n, p); }
+            let Some(i) = (a + 1..=m).rev().find(is) else { a = m; continue };
+            if n(i) <= k { a = m; if !up { step = 0; } } else { b = i; if up { step = 0; } }
         }
         near.set(a);
-        (lo + 1..=a).rev().map(at).find(|x| x.0 != 0 && !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
+        let end = (b..=hi).filter(is).map(at).find(|x| !bad(x.2)).map_or((c.n, c.e), |x| (x.1, x.2));
+        (lo + 1..=a).rev().filter(is).map(at).find(|x| !bad(x.2)).map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
     }
     /// Finds those of all tokens of the file that `q` is in: for whoever asks for many.
     #[cold]
