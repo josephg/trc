@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """procmac.py COMPILER [cases..] : proc macros. Each case in tests/procmac is one file: `//@ m.rs` is a crate of macros as one writes them for rustc, other parts are crates that may use it
-(`//@ a.rs: b`: that crate uses `b`; the last one is main.rs), `//@ env` as in crates.py. The macros are compiled by rustc, twice: as they are, and with our `proc_macro` (core/src/lib/proc_macro.rs) as a program of their own,
+(`//@ a.rs: b`: that crate uses `b`; the last one is main.rs), `//@ mod x.rs` a file of a module, `//@ env` as in crates.py. The macros are compiled by rustc, twice: as they are, and with our `proc_macro` (core/src/lib/proc_macro.rs) as a program of their own,
 which derust runs. The program made with rustc and those of derust with -j 1 and -j 8 must print the same, and the latter two be the same. Once more with what rustc made of the macros, which tools/macrohost.rs loads.
 A case with `//~ TEXT` in a line must be rejected there with that text in the message, by derust; the first line may say `// ours only` if rustc is not to be asked."""
 import os, re, resource, subprocess, sys, tempfile
@@ -41,9 +41,12 @@ def one(name):
     text = open(f'{D}/{name}').read()
     ours, parts = text.startswith('// ours only'), [(m[1].strip(), (m[2] or ':')[1:].split(), m[3]) for m in re.finditer(r'(?ms)^//@ ([^\n:]*)(:[^\n]*)?\n(.*?)(?=^//@ |\Z)', text)]
     d = f'{T}/{name}'; os.mkdir(d)
-    env, macs = dict(os.environ), [p for p in parts if 'proc_macro' in p[2] and p[0] != 'main.rs']
+    env, macs = dict(os.environ), [p for p in parts if 'proc_macro' in p[2] and p[0] != 'main.rs' and not p[0].startswith('mod ')]
     for f, _, t in parts:
         if f == 'env': env.update(x.split('=', 1) for x in t.splitlines())
+    for f, _, t in parts:
+        if f.startswith('mod '): open(f'{d}/{f[4:]}', 'w').write(t)
+    parts = [p for p in parts if not p[0].startswith('mod ')]
     for f, _, t in macs:
         e = build(f[:-3], t, d, 'program' if ours else 'both')
         if e: return f'{name}: {f}: {e[:600]}'

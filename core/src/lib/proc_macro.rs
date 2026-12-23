@@ -7,7 +7,7 @@
 //! cannot be seen says there what they are around, as long as nobody took the group out of its stream: only then does the compiler know them. Spans: 0 to 2 are the sites, others number the tokens that this call was given;
 //! the top bit says that in the source nothing is between the token and the next, which only `to_string` asks for.
 #![allow(clippy::new_without_default, clippy::should_implement_trait)]
-use std::{cell::RefCell, collections::HashMap, ffi::CStr, fmt, rc::Rc, str::FromStr};
+use std::{cell::RefCell, collections::HashMap, ffi::CStr, fmt, rc::Rc, str::FromStr, sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed}};
 
 pub const MAGIC: u32 = 0x6d70_7264;
 pub const HEAD: usize = 10;
@@ -30,7 +30,12 @@ pub(crate) fn number(t: &str) -> u32 { STATE.with_borrow_mut(|s| if let Some(i) 
 pub(crate) fn text(i: u32) -> Rc<str> { STATE.with_borrow(|s| s.texts[i as usize].clone()) }
 
 // ---------------------------------------------------------------- the pipe
-extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; }
+extern "C" { fn read(f: i32, p: *mut std::ffi::c_void, n: usize) -> isize; fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize; fn fcntl(f: i32, c: i32, ...) -> i32; fn dup2(a: i32, b: i32) -> i32; fn open(p: *const std::ffi::c_char, f: i32, ...) -> i32; fn alarm(s: u32) -> u32; fn _exit(c: i32) -> !; fn getppid() -> i32; fn signal(s: i32, f: extern "C" fn(i32)) -> usize; }
+/// The compiler, and how many more seconds the present call may take.
+static CALLER: AtomicI32 = AtomicI32::new(0);
+static LEFT: AtomicU32 = AtomicU32::new(0);
+/// Each second of a call: if the compiler is gone, nobody else would stop a macro that hangs.
+extern "C" fn tick(_: i32) { unsafe { if getppid() != CALLER.load(Relaxed) || LEFT.fetch_sub(1, Relaxed) <= 1 { _exit(1) } alarm(1); } }
 const DUP: i32 = if cfg!(target_os = "linux") { 1030 } else if cfg!(target_os = "macos") { 67 } else { 17 };
 fn get(f: i32, b: &mut [u8]) { let mut n = 0; while n < b.len() { let r = unsafe { read(f, b[n..].as_mut_ptr().cast(), b.len() - n) }; if r > 0 { n += r as usize; } else if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { unsafe { _exit(0) } } } }
 fn put(f: i32, b: &[u8]) { let mut n = 0; while n < b.len() { let r = unsafe { write(f, b[n..].as_ptr().cast(), b.len() - n) }; if r > 0 { n += r as usize; } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { unsafe { _exit(0) } } } }
@@ -75,6 +80,8 @@ pub enum Run { One(fn(TokenStream) -> TokenStream), Two(fn(TokenStream, TokenStr
 pub fn run(l: &[(&str, Run)]) -> ! {
     // Macros may print, but not into the frames.
     let (i, o) = unsafe { let r = (fcntl(0, DUP, 10), fcntl(1, DUP, 10)); dup2(open(c"/dev/null".as_ptr(), 0), 0); dup2(2, 1); r };
+    const SIGALRM: i32 = 14;
+    unsafe { CALLER.store(getppid(), Relaxed); signal(SIGALRM, tick); }
     STATE.with_borrow_mut(|s| { s.on = true; s.input = i; s.output = o; });
     std::panic::set_hook(Box::new(move |p| {
         let p = p.payload();
@@ -91,8 +98,8 @@ pub fn run(l: &[(&str, Run)]) -> ! {
         let part = |s: usize, e: usize| TokenStream { b: Some(all.clone()), from: s, to: e };
         let (a, b) = (part(0, f.n), part(f.n, all.t.len()));
         let Some(m) = l.iter().find(|m| *m.0 == *name) else { panic!("there is no macro `{name}` in this program") };
-        // If the compiler is killed, nobody else would stop a macro that hangs.
-        unsafe { alarm(f.args[2]); }
+        LEFT.store(f.args[2], Relaxed);
+        unsafe { alarm(1); }
         let r = match &m.1 { Run::One(f) => f(b), Run::Two(f) => f(a, b), Run::Any(f) => f(a, b) };
         unsafe { alarm(0); }
         send(F_DONE, &r, 0);

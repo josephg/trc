@@ -4,10 +4,10 @@
 //! for an answer. A program that did any of this is killed; the next call starts another.
 use crate::{glob::*, lex::*, mac::{Macro, Native, CTX}, util::map_shared};
 use crate::load::X0;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 const MAGIC: u32 = 0x6d70_7264; const HEAD: usize = 10;
@@ -109,8 +109,16 @@ static SLOW: Mutex<Vec<String>> = Mutex::new(vec![]);
 static KIDS: Mutex<Vec<(String, Slot)>> = Mutex::new(vec![]);
 /// Tokens as they go into an expansion, with their spans.
 pub struct Made { pub t: Vec<u32>, pub s: Vec<u32> }
-/// Answers by what was asked, and where: a body may be read several times, and each time the macro would be called again.
-type Key = (u32, u32, u64, u64);
+/// What the macros made, by the call (see `X::place`) and the macro: each is called once, by the walk in order.rs, and what they made is read as often as it takes.
+type Key = (u64, u32, u32);
+/// The expansions between items, which stay: where they start and end, and what they are of (`X::place`).
+static MADE: RwLock<BTreeMap<u32, (u32, u64)>> = RwLock::new(BTreeMap::new());
+pub fn note(s: u32, e: u32, of: u64) { MADE.write().unwrap_or_else(|e| e.into_inner()).insert(s, (e, of)); }
+/// The one that `p` is in: its start, and what it is of.
+pub fn made(p: u32) -> Option<(u32, u64)> { MADE.read().unwrap_or_else(|e| e.into_inner()).range(..=p).next_back().filter(|x| p < x.1.0).map(|(s, x)| (*s, x.1)) }
+/// Has `m` been called at `call`?
+#[cold]
+pub fn answered(m: &Macro, place: u64) -> bool { ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|l| l.contains_key(&(place, m.name, m.open))) }
 static ANSWERS: Mutex<Option<HashMap<Key, Arc<Made>>>> = Mutex::new(None);
 fn held(l: &Slot) -> MutexGuard<'_, Option<Kid>> { l.lock().unwrap_or_else(|e| { let mut k = e.into_inner(); if let Some(mut k) = k.take() { k.stop(); } l.clear_poison(); k }) }
 fn late() -> String { format!("no answer from the macro within {} s", limit()) }
@@ -120,6 +128,7 @@ fn limit() -> u32 { std::env::var("DERUST_MACRO_SECONDS").ok().and_then(|x| x.pa
 pub fn end() {
     for k in KIDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) { if let Some(mut k) = held(&k.1).take() { k.stop(); } }
     *ANSWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    MADE.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
 struct Frame { kind: u32, new: usize, a: u32, t: Vec<u32>, s: Vec<u32> }
 impl Kid {
@@ -228,9 +237,11 @@ fn words(b: &[u8]) -> Vec<u32> { b.chunks_exact(4).map(|w| u32::from_ne_bytes(w.
 #[derive(Default)]
 struct Coded { t: Vec<u32>, s: Vec<u32> }
 /// The tokens at the positions `l`; their spans count from `first`.
-fn code(g: &G, k: &mut Kid, l: &[u32], first: u32) -> Coded { coded(k, l.len(), |i| (g.tok(l[i]), first + i as u32), |i| g.lit_str(l[i]), |i| g.spaced(l[i]), g) }
+fn code(g: &G, k: &mut Kid, l: &[u32], first: u32) -> Coded { coded(k, l.len(), |i| (g.tok(l[i]), first + i as u32), |i| g.lit_str(l[i]), |i| g.spaced(l[i]), |i| raw(g, l[i]), g) }
+/// Is there an `r#` before the name at `q`, which is no keyword?
+fn raw(g: &G, q: u32) -> bool { let r = if q < X0 { q } else { g.sidew(q) }; r < X0 && g.tok(r) >> 6 == g.tok(q) >> 6 && matches!(g.tok(r) & 63, k::IDENT | k::MACID) && g.src[g.offset(r)..].starts_with(b"r#") }
 /// The same for `n` tokens: `at` gives them with their spans, `text` those of literals, `apart` says whether something is between token and the next.
-fn coded(k: &mut Kid, n: usize, at: impl Fn(usize) -> (u32, u32), text: impl Fn(usize) -> String, apart: impl Fn(usize) -> bool, g: &G) -> Coded {
+fn coded(k: &mut Kid, n: usize, at: impl Fn(usize) -> (u32, u32), text: impl Fn(usize) -> String, apart: impl Fn(usize) -> bool, raw: impl Fn(usize) -> bool, g: &G) -> Coded {
     let mut c = Coded { t: Vec::with_capacity(n + n / 8), s: Vec::with_capacity(n + n / 8) };
     let mut open: Vec<usize> = vec![];
     let mut i = 0;
@@ -240,7 +251,7 @@ fn coded(k: &mut Kid, n: usize, at: impl Fn(usize) -> (u32, u32), text: impl Fn(
         let s = if near { s | CLOSE } else { s };
         let mut put = |w: u32| { c.t.push(w); c.s.push(s); };
         match t & 63 {
-            k::IDENT | k::KW | k::MACID => { let y = t >> 6; let raw = y < NKW && t & 63 != k::KW; put(if raw { W_RAW } else { W_IDENT } | k.text(y, if t & 63 == k::KW { t } else if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
+            k::IDENT | k::KW | k::MACID => { let y = t >> 6; let raw = t & 63 != k::KW && (y < NKW || raw(i)); put(if raw { W_RAW } else { W_IDENT } | k.text(y, if t & 63 == k::KW { t } else if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
             k::LIFE => { let y = t >> 6; put(W_JOINT | (b'\'' as u32) << 3); put(W_IDENT | k.text(y, if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3); }
             k::INT..=k::BSTR => {
                 let end = i + 1 < n && at(i + 1).0 == odd::SUFFIX;
@@ -355,7 +366,11 @@ fn lexed(g: &G, t: &str) -> Option<(Vec<u32>, Vec<u32>)> {
 
 // ---------------------------------------------------------------- calls
 /// What `m`, called at `call`, makes of the tokens at the positions `a` (arguments of an attribute) and `b`.
-pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> Arc<Made> {
+/// `place`: see `X::place`; `first`: this is the walk that makes the calls.
+pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first: bool) -> Arc<Made> {
+    let key = (place, m.name, m.open);
+    if let Some(r) = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|l| l.get(&key)) { return r.clone(); }
+    if !first { fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name))); }
     let (kind, what) = match m.native { Native::Derive => (0, "proc-macro derive"), Native::Attribute => (1, "custom attribute"), _ => (2, "proc macro") };
     let path = parts(g, m).0;
     let name = g.name(m.name);
@@ -366,20 +381,12 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> Arc<Made> {
     let k = held.as_mut().unwrap();
     k.name = name.into();
     match if slow { Err(late()) } else { ask(g, k, m, call, kind, a, b) } {
-        Ok(r) => r,
+        Ok(r) => { let r = Arc::new(r); ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, r.clone()); r }
         Err(e) => { if Instant::now() >= held.as_ref().unwrap().end && e == late() { SLOW.lock().unwrap_or_else(|e| e.into_inner()).push(path.into()); } let mut k = held.take().unwrap(); k.stop(); drop(held); fail(call, format!("{what} `{name}`: {e}")) }
     }
 }
-fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]) -> Result<Arc<Made>, String> {
+fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]) -> Result<Made, String> {
     let (x, y) = (code(g, k, a, SITES), code(g, k, b, SITES + a.len() as u32));
-    // Texts without a symbol are new each time, so what is compared is not the words.
-    let mut h = [0x243f_6a88_85a3_08d3u64, 0x1319_8a2e_0370_7344];
-    for c in [&x, &y] { for w in c.t.iter().chain([&u32::MAX]) {
-        let v = if w & 7 == W_LIT { crate::image::hash(k.texts[(w >> 3) as usize].t.as_bytes()) } else { *w as u64 };
-        h = [crate::util::mix(h[0] ^ v, 0x9E37_79B9_7F4A_7C15), crate::util::mix(h[1] ^ v ^ 0x5bd1, 0xc2b2_ae3d_27d4_eb4f)];
-    } }
-    let key = (g.srcpos(call), m.open, h[0], h[1] ^ kind as u64);
-    if let Some(r) = ANSWERS.lock().unwrap().get_or_insert_default().get(&key) { return Ok(r.clone()); }
     let l = limit();
     k.end = Instant::now() + Duration::from_secs(l as u64);
     k.call = k.call.wrapping_add(1);
@@ -391,9 +398,7 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
         let new = |k: &Kid| k.texts.get(f.new).map_or(String::new(), |t| t.t.clone());
         match f.kind {
             F_DONE => {
-                let r = Arc::new(decode(g, k, &f, a.len() + b.len())?);
-                ANSWERS.lock().unwrap().get_or_insert_default().insert(key, r.clone());
-                return Ok(r);
+                return decode(g, k, &f, a.len() + b.len());
             }
             F_PANIC => { let t = new(k); return Err(if t.is_empty() { "it panicked".into() } else { format!("it panicked: {t}") }); }
             F_LEX => {
@@ -405,7 +410,7 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
                         let src = |i: usize| &g.src[pos[i] as usize..];
                         let text = |i: usize| g.lit_at(l[i], Some(src(i)));
                         let apart = |i: usize| pos[i] as usize + g.len_at(l[i], src(i)) != pos[i + 1] as usize;
-                        let c = coded(k, l.len(), |i| (l[i], 0), text, apart, g);
+                        let c = coded(k, l.len(), |i| (l[i], 0), text, apart, |i| src(i).starts_with(b"r#"), g);
                         k.send(F_LEXED, [&c, &Coded::default()], [1, 0, 0])?
                     }
                 }

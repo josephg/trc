@@ -83,7 +83,7 @@ pub const MIDDLE: u8 = 0; pub const CRATE: u8 = 1; pub const FILE: u8 = 2; pub c
 struct Filled { pieces: Vec<Piece>, log: Vec<(u32, u32)>, /* the scope behind it */ head: u32, exports: Vec<(u32, u32, u32)>, /* see `Shared::made` */ made: Vec<(u32, u32, u32)>, leaks: bool }
 
 /// Walks item tokens, skipping bodies via bracket partners. Without `x` this is the walk of a chunk: macros stay holes, and nothing outside of it is written.
-pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, x: Option<Box<X<'g>>>, sc: Scope, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
+pub struct Collect<'g> { g: &'g G, pub p: u32, m: u32, o: Piece, done: Vec<Piece>, mods: Vec<Module>, marks: Vec<Mark>, pub x: Option<Box<X<'g>>>, sc: Scope, /* the call that waited before, and its place in the scope */ again: (u32, u32), exports: Vec<(u32, u32, u32)>, order: u32, ended: Vec<Chunk>, paths: Vec<(u32, u32)>, /* bodies of the item being read: from .. to, fn + 1 or 0 */ bodies: Vec<(u32, u32, u32)>, /* see `Chunk::calls` */ calls: Vec<u32>, /* calls in bodies that make items: what has them becomes a hole */ force: Vec<u32>, made: Vec<(u32, u32, u32)>, start: u32, /* `#[link(wasm_import_module)]` of the `extern` block being read */ from: Option<u32> }
 /// Lists the items in the chunk at `p..end`.
 pub fn walk(g: &G, p: u32, end: u32, start: u8) -> Vec<Chunk> { walk1(g, p, end, start, vec![]) }
 fn walk1(g: &G, p: u32, end: u32, start: u8, force: Vec<u32>) -> Vec<Chunk> {
@@ -126,6 +126,31 @@ pub fn stmt_attrs(g: &G, p: u32) -> (u32, u32) { let r = item_attrs(g, p); if r.
 pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) { if g.tok(p + 1) == k::BANG { misplaced(p); } let r = attrs1(g, p, 1, attr::HELPER); if r.1 & PROC != 0 { unknown(g, p); } r }
 /// The same for those like `#![..]`, where a file or a block starts.
 pub fn inner(g: &G, p: u32) -> (u32, u32) { let r = attrs1(g, p, 2, 0); if r.1 & PROC != 0 { unknown(g, p); } r }
+/// If the attributes at `q` in a body cut out what is behind them, a statement, an arm, a field or an element: where that ends.
+#[cold]
+pub fn cut_out(g: &G, mut q: u32, end: u32) -> Option<u32> {
+    fn one(g: &G, a: u32, r: &mut bool) { if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) { each_cfg_attr(g, a, |a, _| one(g, a, r)); } else if g.tok(a) == tok(k::IDENT, s::CFG) && g.tok(a + 1) & 63 == k::LP { *r |= !g.cfg(&mut (a + 2)); } }
+    let (mut r, first) = (false, q);
+    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB { one(g, q + 2, &mut r); q += (g.tok(q + 1) >> 6) + 2; }
+    if !r { return None; }
+    // Up to the first comma that is not one between arguments of a type, or the `>` of generic parameters. A `<` may also compare, but what is behind a comma then starts like a field.
+    let (mut a, mut d) = (q, 0);
+    while a < end {
+        let n = g.tok(a + 1);
+        match g.tok(a) & 63 {
+            k::COMMA if d <= 0 || a + 1 == end || matches!(n & 63, k::HASH | k::DOT2) || n == kw(s::PUB) || n & 63 == k::IDENT && g.tok(a + 2) == k::COLON => return Some(a + 1),
+            k::FATARROW => return Some(g.skip_arm(q, end)),
+            k::SEMI => break,
+            k::LP | k::LB | k::LC | k::NTO => a += g.tok(a) >> 6,
+            k::LT => d += 1, k::SHL => d += 2,
+            k::GT if d <= 0 && matches!(g.tok(first - 1) & 63, k::LT | k::COMMA) => return Some(a),
+            k::GT => d -= 1, k::SHR => d -= 2, _ => {}
+        }
+        a += 1;
+    }
+    if matches!(g.tok(first - 1) & 63, k::LP | k::LB | k::COMMA) || g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::COLON { return Some(a); }
+    Some(g.skip_stmt(q, end))
+}
 #[cold]
 fn misplaced(p: u32) -> ! { fail(p, "an inner attribute is not permitted in this context") }
 /// Fails at the one of the attributes at `p` that nobody knows, if there is one: a macro and a helper may have the same name, and no macro is called here.
@@ -224,7 +249,10 @@ fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
 
 const NOVIS: &str = "visibility qualifiers are not permitted here";
 impl<'g> Collect<'g> {
-    fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None } }
+    /// Goes to module `m` and the textual scope `h`, to ask only.
+    pub fn at(&mut self, m: u32, h: u32) { (self.m, self.sc, self.order) = (m, Scope::at(h), NONE); }
+    pub fn forget(&mut self) { self.sc = Scope::default(); }
+    pub fn new(g: &'g G, p: u32, m: u32, x: Option<Box<X<'g>>>) -> Self { Collect { g, p, m, o: Default::default(), done: vec![], mods: vec![], marks: vec![], x, sc: Default::default(), again: (0, 0), exports: vec![], order: 0, ended: vec![], paths: vec![], bodies: vec![], calls: vec![], force: vec![], made: vec![], start: p, from: None } }
     #[inline]
     fn t(&self) -> u32 { self.g.tok(self.p) }
     #[inline]
@@ -684,6 +712,7 @@ impl<'g> Collect<'g> {
                 while q < end && g.tok(q) != k::SEMI { if g.tok(q) & 63 == k::IDENT { let s = g.tok(q) >> 6; if new.iter().any(|x| x.1 == s) || glob || last { local.push(s); } else { ahead.push(s); } } q += 1; }
                 local.extend(new.iter().map(|x| x.1));
             }
+            if g.tok(q) == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
             if g.tok(q) & 63 != k::MACID { q += 1; continue; }
             let sym = g.tok(q) >> 6;
             let open = call_group(g, q);
@@ -691,7 +720,7 @@ impl<'g> Collect<'g> {
             else if opens(g.tok(open)) && hot(g, q) && !(g.tok(q - 1) != k::PATH && local.contains(&sym)) {
                 let x = self.x.as_mut().unwrap();
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.find(call_start(g, q)).0.is_null() && !(globs && g.tok(q - 1) != k::PATH) { return true; }
+                if g.tok(q - 1) != k::PATH && ahead.contains(&sym) || x.waits(call_start(g, q)) && !(globs && g.tok(q - 1) != k::PATH) { return true; }
             }
             // There may be more of them in the arguments.
             q = open + if opens(g.tok(open)) && sym == s::MACRO_RULES { g.tok(open) >> 6 } else { 0 };
@@ -737,6 +766,7 @@ impl<'g> Collect<'g> {
                 if g.item_at(a) { l.push((block, q, 0)); q = g.skip_item(a); continue; }
                 if g.tok(a) == tok(k::MACID, s::MACRO_RULES) { l.push((block, q, 1)); }
             }
+            if t == k::HASH { if let Some(e) = cut_out(g, q, end) { q = e; continue; } }
             if t & 63 == k::MACID && g.tok(q + 1) == k::BANG {
                 if t >> 6 != s::MACRO_RULES && hot(g, q) { if self.x.is_none() { self.calls.push(q); } else { l.push((block, call_start(g, q), 2)); } }
                 q = call_group(g, q); if opens(g.tok(q)) { q += g.tok(q) >> 6; } q += 1; continue;
@@ -883,7 +913,7 @@ impl<'g> Collect<'g> {
         self.p = end;
         let Some(x) = &mut self.x else { return self.hole(p, (open..after).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES))) };
         (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
-        if x.find(p).0.is_null() { if !late { x.missing(q); } return self.hole(p, false); }
+        if x.waits(p) { if !late { x.missing(q); } return self.hole(p, false); }
         let (s, e, _) = x.call(p);
         x.depth += 1;
         self.p = s;
@@ -899,7 +929,7 @@ impl<'g> Collect<'g> {
     /// The item at `start` has foreign derives or attributes, from `first` on: calls the macros, up to the first attribute that is one, and reads what they make with `f`.
     #[cold]
     #[inline(never)]
-    fn foreign(&mut self, first: u32, start: u32, f: &mut dyn FnMut(&mut Self, u32)) -> Foreign {
+    pub fn foreign(&mut self, first: u32, start: u32, f: &mut dyn FnMut(&mut Self, u32)) -> Foreign {
         let g = self.g;
         let last = g.mac.last.load(Relaxed);
         // The attributes that hold: from, to, and the `#` of what they are in.
@@ -949,6 +979,7 @@ impl<'g> Collect<'g> {
         let n = am.as_ref().map_or(l.len(), |x| x.0);
         if let Some((_, q, what)) = lost.filter(|x| x.0 <= n) { if !last { return Foreign::Later; } fail(q, format!("cannot find {what} `{}` in this scope", g.name(g.tok(q) >> 6))); }
         let write = |o: &mut Vec<u32>, x: &(u32, u32, u32)| { o.extend([x.2, x.2 + 1]); o.extend(x.0..x.1); o.push(x.2 + 1 + (g.tok(x.2 + 1) >> 6)); };
+        if !last && !self.x.as_ref().unwrap().first && ds.iter().filter(|d| d.0 < n).map(|d| (d.1, d.2)).chain(am.as_ref().map(|a| (a.2, a.4))).any(|(q, m)| !crate::pm::answered(m, self.x.as_ref().unwrap().place(q))) { return Foreign::Later; }
         // Those of the library stay, so that they see what the attribute makes of the item.
         ds.retain(|d| d.0 < n);
         let mut item = vec![];
@@ -1010,7 +1041,7 @@ impl<'g> Collect<'g> {
         let mut q = self.p + 1;
         while q < end {
             let t = g.tok(q);
-            if matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::RB | k::SEMI) && at_mac(g, q) && t != tok(k::MACID, s::MACRO_RULES) { let f = x.find(q); if f.0.is_null() { return true; } q = f.2; continue; }
+            if matches!(g.tok(q - 1) & 63, k::LC | k::RC | k::RB | k::SEMI) && at_mac(g, q) && t != tok(k::MACID, s::MACRO_RULES) { let f = x.find(q); if x.held(f) { return true; } q = f.2; continue; }
             q += if opens(t) { t >> 6 } else { 0 } + 1;
         }
         false
@@ -1029,7 +1060,7 @@ impl<'g> Collect<'g> {
     }
 }
 /// What became of an item with foreign macros: it is read, or some are not known yet, or it is to be read as it is, and these traits of the library are derived.
-enum Foreign { Done, Later, Rest(u32) }
+pub enum Foreign { Done, Later, Rest(u32) }
 /// The tokens at `q..end` of a struct, enum or union without what a `cfg` cuts out, as derives see them. `docs`: see `X::docs`.
 fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
     fn one(g: &G, a: u32, e: u32, h: u32, o: &mut Vec<u32>) {
@@ -1173,6 +1204,12 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     }
     if g.syms.macs.load(Relaxed) { *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)); }
     macro_uses(g, &chunks);
+    // The files of modules, for `order`.
+    let mut files = vec![];
+    if *g.mac.procs {
+        for (c, m) in chunks.iter().zip(&mods) { for x in &c.marks { if let Mark::Start(p, _) = x { files.push((m.up[0], *p)); } } }
+        if let Some(i) = mods.iter().position(|m| m.up[..] == [root]) { files.push((root, chunks[i].from.0)); }
+    }
     let own = chunks.len();
     mods.push(Mods::default());
     let mut filled = if g.syms.macs.load(Relaxed) { scopes(g, &chunks, &mods, threads) } else { vec![] }.into_iter();
@@ -1183,10 +1220,11 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     crate::subt(" enter");
     // Imports, and what waits for macros by path, which in turn may make items and imports.
     let mut im = imports::Imports::default();
+    let mut walk = if *g.mac.procs { Some(crate::order::Walk::new(g, files)) } else { None };
     loop {
         im.resolve(g, late.is_empty(), threads);
         if !g.syms.macs.load(Relaxed) { break; }
-        let any = macro_imports(g);
+        let any = macro_imports(g) | walk.as_mut().is_some_and(|w| w.step());
         let old: Vec<u32> = late.iter().map(|h| h.p).collect();
         let mut list = vec![];
         let new = g.mac.xnext.0.load(Relaxed) as u32;
@@ -1256,8 +1294,6 @@ fn hot(g: &G, q: u32) -> bool { let o = call_group(g, q); named(g, q) || opens(g
 fn named(g: &G, q: u32) -> bool { let t = g.tok(q); t & 63 == k::MACID && g.mac.items.get((t >> 6) as usize) == Some(&true) }
 /// The bracket after the name of a macro at `q`, and that of a new one for `macro_rules`.
 fn call_group(g: &G, q: u32) -> u32 { q + 2 + (g.tok(q + 2) & 63 == k::IDENT) as u32 }
-/// Where the path that ends with the name at `q` starts.
-fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
 /// Calls in bodies of macros that make items: what is around them must wait until macros are known. That is rare, so the walk of a chunk does not
 /// look at calls; here the chunks with some are walked once more.
 fn in_bodies(g: &G, chunks: &mut [Chunk]) {

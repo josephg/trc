@@ -185,6 +185,8 @@ impl Macro {
     /// One that is in a program of its own. It may make items wherever it is called.
     pub fn foreign(name: u32, native: Native, open: u32) -> Self { Macro { ctxs: vec![0], open, exported: true, items: native == Native::Bang, ..Macro::new(name, native, 0, GLOBAL) } }
     pub fn def(&self) -> MDef { MDef { name: self.name, open: self.open, at: self.at.load(Relaxed), depth: self.depth, exported: self.exported, inner: self.inner, items: self.items, native: self.native } } }
+/// Where the path that ends with the name at `q` starts.
+pub fn call_start(g: &G, mut q: u32) -> u32 { while g.tok(q - 1) == k::PATH { q -= 1; if matches!(g.tok(q - 1) & 63, k::IDENT | k::KW) { q -= 1; } } q }
 impl G {
     /// Macro `i` outside of fns.
     #[inline]
@@ -895,6 +897,8 @@ pub struct X<'g> {
     /// The piece, and the next free position in it.
     base: u32, end: u32, pos: u32,
     start: u32,
+    /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
+    call: u32, notes: Vec<(u32, u32, u64)>,
     cur: Vec<Th>, nxt: Vec<Th>, bb: Vec<Th>, ev: Vec<Ev>, order: Vec<u32>,
     /// Matched fragments: per variable and level of repetition, `(first, number)` in the next level, or `(start, end)` in the last.
     lv: Vec<Vec<(u32, u32)>>,
@@ -911,6 +915,8 @@ pub struct X<'g> {
     pub module: u32, pub live: u32, pub scope: Option<u32>,
     /// While items are collected: exported macros with a higher `Macro::order` come later, so they are not known yet.
     pub until: u32,
+    /// Is this the walk that calls foreign macros (order.rs)? Is an expression due where the call is, although there is a `scope`?
+    pub first: bool, pub expr: bool,
     /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
     home: Cell<(u32, bool)>,
     /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), or (block, `NONE`, module) for a glob.
@@ -919,10 +925,10 @@ pub struct X<'g> {
     known: Box<[Cell<((u32, u32, u32), *const Macro)>]>,
 }
 impl<'g> X<'g> {
-    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
+    pub fn new(g: &'g G) -> Self { X { g, base: 0, end: 0, pos: 0, start: 0, call: 0, notes: vec![], cur: vec![], nxt: vec![], bb: vec![], ev: vec![], order: vec![], lv: vec![], reps: vec![], at: vec![], depth: 0, locals: vec![], home_of: vec![], module: 0, live: 0, scope: None, until: NONE, first: false, expr: false, home: Cell::new((NONE, false)), uses: vec![], known: vec![Cell::new(((NONE, 0, 0), std::ptr::null())); KNOWN].into() } }
     /// Forgets all expansions.
     #[inline]
-    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
+    pub fn reset(&mut self) { self.pos = self.base; self.depth = 0; self.home.set((NONE, false)); self.notes.clear(); if !self.locals.is_empty() { self.locals.clear(); self.home_of.clear(); } }
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
@@ -930,6 +936,7 @@ impl<'g> X<'g> {
         let l = self.g.tok(c + 1) >> 6;
         if l < HYGIENIC { l } else if self.home_of.is_empty() { GLOBAL } else { self.home_of.iter().rev().find(|x| x.0 == c).map_or(GLOBAL, |x| x.1) }
     }
+    pub fn pos(&self) -> u32 { self.pos }
     #[inline]
     pub fn used(&self) -> bool { self.end != 0 || !self.locals.is_empty() }
 
@@ -974,13 +981,37 @@ impl<'g> X<'g> {
     /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `open`: where the macro is, or 0.
     fn begin(&mut self, call: u32, at: u32, open: u32, ctxs: &[u32]) {
         self.start = self.pos;
+        self.call = call;
         self.need(2 * ctxs.len() as u32);
         for c in ctxs { self.set(self.pos, call, *c); self.set(self.pos + 1, tok(63, at), open); self.pos += 2; }
     }
     /// The first token of the expansion, after `n` contexts, and its end.
-    fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); (self.start + 2 * n as u32, self.pos - 1) }
+    fn done(&mut self, n: usize) -> (u32, u32) { self.own1(k::EOF); if *self.g.mac.procs { self.note(); } (self.start + 2 * n as u32, self.pos - 1) }
+
+    #[cold]
+    fn note(&mut self) { let of = self.place(self.call); if self.scope.is_some() { crate::pm::note(self.start, self.pos, of); } else { self.notes.push((self.start, self.pos, of)); } }
+    /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.
+    #[cold]
+    pub fn place(&self, p: u32) -> u64 {
+        let mix = |a, b| crate::util::mix(a ^ 0x243f_6a88_85a3_08d3, b ^ 0x9E37_79B9_7F4A_7C15);
+        if p >= X0 {
+            let i = self.notes.partition_point(|x| x.0 <= p);
+            if let Some((s, of)) = if i > 0 && p < self.notes[i - 1].1 { Some((self.notes[i - 1].0, self.notes[i - 1].2)) } else { crate::pm::made(p) } { return mix(of, (p - s) as u64); }
+        }
+        mix(1, p as u64)
+    }
 
     // ------------------------------------------------------------ names
+    /// Is there a `macro_rules!` of this name in a fn, or in the textual scope `h`?
+    pub fn textual(&self, sym: u32, mut h: u32) -> bool {
+        let mut l = self.live;
+        while l != 0 { let x = &self.locals[l as usize - 1]; if x.m.name == sym { return true; } l = x.prev; }
+        while h != 0 { let x = self.g.mac.scopes[h as usize - 1]; if x.0 == sym { return true; } h = x.2; }
+        false
+    }
+    /// Must the call at `p` wait? Its macro is not known, or one that has not been called there yet.
+    pub fn waits(&self, p: u32) -> bool { self.held(self.find(p)) }
+    pub fn held(&self, (m, q, _): (*const Macro, u32, u32)) -> bool { m.is_null() || !self.first && unsafe { (*m).native.foreign() } && !self.g.mac.last.load(Relaxed) && !crate::pm::answered(unsafe { &*m }, self.place(q)) }
     /// The macro called at `p`, with the positions of its name and its opening bracket. The macro is 0 if there is none.
     pub fn find(&self, p: u32) -> (*const Macro, u32, u32) {
         let g = self.g;
@@ -1477,7 +1508,7 @@ impl X<'_> {
     /// What the program of `m` makes of the tokens at `a` (arguments of an attribute) and `b`: the first token of the expansion and its end.
     pub fn foreign(&mut self, m: &Macro, call: u32, a: &[u32], b: &[u32]) -> (u32, u32) {
         if self.depth >= self.g.mac.limit.load(Relaxed) { fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name))); }
-        let r = crate::pm::call(self.g, m, call, a, b);
+        let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
         self.need(r.t.len() as u32);
         for (t, s) in r.t.iter().zip(&r.s) { self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s)); self.pos += 1; }
@@ -1543,7 +1574,7 @@ impl X<'_> {
     /// The items or the expression in the file `p`.
     fn include(&mut self, call: u32, p: &str) -> (u32, u32) {
         let g = self.g;
-        let items = self.scope.is_some();
+        let items = self.scope.is_some() && !self.expr;
         let c = g.asset(call, p, if items { self.module } else { NONE }).unwrap_or_else(|e| fail(call, format!("couldn't read `{p}`: {e}")));
         let (s, mut e) = (c.base, c.base + c.n);
         if !items {
