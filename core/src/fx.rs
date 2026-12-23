@@ -2066,7 +2066,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn make_cross(&mut self, i: u32) {
         let n = self.b.insts[i as usize];
-        let l = self.newlocal(if n.ty != NONE && (n.op <= op::SUB || matches!(n.op, op::NEG | op::CAST | op::LOAD | op::FCONST)) && self.is_flo(n.ty) { n.ty } else { NONE }, 0);
+        let l = self.newlocal(if n.ty != NONE && self.g.opt.has(crate::opt::FLOATS) && (n.op <= op::SUB || matches!(n.op, op::NEG | op::CAST | op::LOAD | op::FCONST | op::CALL | op::UN | op::BITS)) && self.is_flo(n.ty) { n.ty } else { NONE }, 0);
         let depth = self.loopstack.iter().take_while(|&&x| self.b.loops[x as usize].start <= i).count();
         let x = &mut self.b.locals[l as usize];
         x.start = i; x.call_s = u32::MAX; x.depth = depth as u8; x.weight = 1 << (3 * depth.min(5));

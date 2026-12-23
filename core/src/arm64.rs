@@ -1,5 +1,5 @@
 //! arm64: how the walker's steps in `cg.rs` are encoded.
-use crate::{cg::*, glob::*, ir::*};
+use crate::{cg::*, glob::*, ir::*, opt::{magic, smagic}};
 
 pub struct Arm64;
 const ZR: u32 = 31;
@@ -110,6 +110,43 @@ fn rotations() {
     assert_eq!(ror(0, 1, 2, 8), 0x1382_2041); // ror w1, w2, #8
     assert_eq!(ror(1 << 31, 1, 2, 40), 0x93c2_a041); // ror x1, x2, #40
     assert_eq!((ror(0, 1, 2, 40), ror(1 << 31, 1, 2, 104), ror(0, 1, 2, -24)), (ror(0, 1, 2, 8), ror(1 << 31, 1, 2, 40), ror(0, 1, 2, 8)));
+}
+impl Cg<Arm64> {
+    /// Divides by the constant `v`, without a division if it can, in x8, x16 and x17.
+    fn div_by(&mut self, b: &Ir, i: usize, k: u8, v: i64) -> bool {
+        let (ins, bits, sg) = (b.insts[i], 8u32 << (k & 3), k & 4 != 0);
+        let (rem, d) = (ins.op == op::REM, if sg { v.unsigned_abs() } else { v as u64 & u64::MAX >> (64 - bits) });
+        if d < 2 { return false; }
+        let (small, n) = (bits < 64, if sg { bits.max(32) } else { bits });
+        let lsr = |d: u32, n: u32, s: u32| 0xd340fc00 | s << 16 | n << 5 | d;
+        let m = if d.is_power_of_two() { if !sg { return false; } None } else if sg { let (m, s) = smagic(d, n); Some((m as u128, s)) } else { let m = magic(d, n); if m.is_none() { return false; } m };
+        let mut x = self.reg(b, ins.a, A);
+        if sg && small { self.w(0x93407c00 | A | x << 5); x = A; } // sxtw
+        match m {
+            None => { let p = d.trailing_zeros(); self.w(0x9340fc00 | 63 << 16 | x << 5 | X8); self.w(0x8b400000 | X8 | x << 5 | X8 << 16 | (64 - p) << 10); self.w(0x9340fc00 | p << 16 | X8 << 5 | X8); }
+            Some((m, s)) => {
+                let low = (m & ((1 << n) - 1)) as u64;
+                self.movi(X8, low as i64);
+                if small { self.w(rrr(if sg { 0x9b007c00 } else { 0x9ba07c00 }, X8, x, X8)); } else { self.w(rrr(if sg { 0x9b407c00 } else { 0x9bc07c00 }, X8, x, X8)); }
+                // As a signed factor it is less by 2^64.
+                if sg && !small && low >> 63 != 0 { self.w(rrr(0x8b000000, X8, X8, x)); }
+                if m >> n != 0 {
+                    // (x - h) / 2 + h, since the sum of x and h may have a bit too many.
+                    if small { self.w(lsr(X8, X8, n)); }
+                    self.w(rrr(0xcb000000, B, x, X8)); self.w(0x8b400000 | X8 | X8 << 5 | B << 16 | 1 << 10);
+                    if s > 1 { self.w(lsr(X8, X8, s - 1)); }
+                } else { let s = if small { n + s } else { s }; if s != 0 { self.w(if sg { 0x9340fc00 | s << 16 | X8 << 5 | X8 } else { lsr(X8, X8, s) }); } }
+                if sg { self.w(0x8b400000 | X8 | X8 << 5 | X8 << 16 | 63 << 10); }
+            }
+        }
+        let s = if small { 0 } else { 1 << 31 };
+        if rem {
+            if m.is_none() { let d = d.trailing_zeros(); let r = self.dst(b, i); self.w(0x4b000000 | s | r | x << 5 | X8 << 16 | d << 10); return { self.fin(b, i, r); true }; }
+            self.movi(B, d as i64);
+            let d = self.dst(b, i); self.w(0x1b008000 | s | d | X8 << 5 | B << 16 | x << 10); self.fin(b, i, d);
+        } else { let d = self.dst(b, i); self.w(if sg && v < 0 { 0x4b0003e0 } else { 0x2a0003e0 } | s | d | X8 << 16); self.fin(b, i, d); }
+        true
+    }
 }
 impl Emit for Cg<Arm64> {
     fn link(g: &G, cgs: &[Self], batches: &[crate::link::Batch], fnpos: &crate::util::VArr<(u32, u32)>, insts: *const crate::link::Batch, threads: usize) -> (*mut u8, usize) { crate::macho::link(g, cgs, batches, fnpos, insts, threads) }
@@ -236,7 +273,7 @@ impl Emit for Cg<Arm64> {
         if *w >> 26 == 5 { *w |= d as u32 & 0x3ff_ffff; } else { if !(-(1 << 18)..1 << 18).contains(&d) { fail(0, "function too large"); } *w |= (d as u32 & 0x7_ffff) << 5; }
     }
     fn value(&mut self, g: &G, b: &Ir, i: usize) {
-        let ins = b.insts[i];
+        let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         match ins.op {
             op::LOAD => { let k = self.k(g, b, ins.ty); let (n, off) = self.base(b, x, A); if k & FL != 0 { let d = self.fdst(b, i); self.mem(false, k, d, n, off + y as i32); return self.ffin(b, i, d); } let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); return; }
@@ -281,12 +318,14 @@ impl Emit for Cg<Arm64> {
         let s = sf(k);
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
+        let nochk = g.opt.has(crate::opt::WRAP);
+        if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::EQ..=op::GE => { self.cmp(b, k, x, y); let d = self.dst(b, i); self.w(0x1a9f07e0 | d | (Self::cc(ins.op, k) ^ 1) << 12); self.fin(b, i, d); }
-            op::ADD | op::SUB | op::WADD | op::WSUB | op::NEG => {
+            op::ADD | op::SUB | op::WADD | op::WSUB | op::NEG | op::WNEG => {
                 let chk = matches!(ins.op, op::ADD | op::SUB | op::NEG);
-                let mut sub = matches!(ins.op, op::SUB | op::WSUB | op::NEG);
-                let (mut x, mut y) = if ins.op == op::NEG { (mk(IMM, 0), x) } else { (x, y) };
+                let mut sub = matches!(ins.op, op::SUB | op::WSUB | op::NEG | op::WNEG);
+                let (mut x, mut y) = if matches!(ins.op, op::NEG | op::WNEG) { (mk(IMM, 0), x) } else { (x, y) };
                 if !sub && b.cval(x).is_some() { std::mem::swap(&mut x, &mut y); }
                 let isub = sub;
                 let n = self.reg(b, x, A);
@@ -360,6 +399,7 @@ impl Emit for Cg<Arm64> {
                     if rem { if v == 1 { self.movi(d, 0); } else { let e = logimm(v as u64 - 1, k & 3 == 3).unwrap(); self.w(0x12000000 | s | d | n << 5 | e); } } else if lg == 0 { self.mov(d, n); } else if k & 3 == 3 { self.w(0xd3400000 | d | n << 5 | lg << 16 | 63 << 10); } else { self.w(0x53000000 | d | n << 5 | lg << 16 | 31 << 10); }
                     return self.fin(b, i, d);
                 } }
+                if let (Some(v), true) = (cy, g.opt.has(crate::opt::DIV)) { if self.div_by(b, i, k, v) { return; } }
                 let n = self.reg(b, x, A); let m = self.reg(b, y, B);
                 if cy.is_none() || cy == Some(0) { self.cold.push(self.code.n as u32); self.w(0x34000000 | s | m); }
                 if sg && (cy.is_none() || cy == Some(-1)) {
@@ -375,15 +415,16 @@ impl Emit for Cg<Arm64> {
             op::SHL | op::SHR => {
                 let bits = 8u32 << (k & 3);
                 let n = self.reg(b, x, A);
-                if let Some(v) = b.cval(y) { if (0..bits as i64).contains(&v) {
+                if let Some(v) = b.cval(y).map(|v| if nochk { v & (bits as i64 - 1) } else { v }) { if (0..bits as i64).contains(&v) {
                     let v = v as u32; let d = self.dst(b, i); let w = if s != 0 { 64 } else { 32 }; let nn = if s != 0 { 1 << 22 } else { 0 };
                     if ins.op == op::SHL { self.w(0x53000000 | s | nn | d | n << 5 | ((w - v) % w) << 16 | (w - 1 - v) << 10); if small { self.ext(d, d, k); } }
                     else { self.w(if sg { 0x13000000 } else { 0x53000000 } | s | nn | d | n << 5 | v << 16 | (w - 1) << 10); }
                     return self.fin(b, i, d);
                 } }
-                let m = self.reg(b, y, B);
+                let mut m = self.reg(b, y, B);
                 // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
-                self.w(0xf100001f | m << 5 | bits << 10); self.trap_if(HS);
+                // Without the check the shift itself takes the amount modulo 32 or 64.
+                if !nochk { self.w(0xf100001f | m << 5 | bits << 10); self.trap_if(HS); } else if small { self.w(0x12000000 | B | m << 5 | logimm(bits as u64 - 1, false).unwrap()); m = B; }
                 let d = self.dst(b, i);
                 self.w(rrr(if ins.op == op::SHL { 0x1ac02000 } else if sg { 0x1ac02800 } else { 0x1ac02400 } | s, d, n, m));
                 if small && ins.op == op::SHL { self.ext(d, d, k); }

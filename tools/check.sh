@@ -29,11 +29,13 @@ for f in "${all[@]}" "${big[@]}" "${bad[@]}" "${cuts[@]}"; do [ -s $f ] || { ech
 # Every directory of tests must be in a list above or be named here, as what has a line of its own below (tests/upstream: tools/upstream.py).
 own=" $(echo spec_{files,privacy,cfg}{,_err} spec_{closures,drop,macros,traits}_err) crates crates_err procmac cargo upstream "
 for d in tests/*/; do d=${d%/}; [[ $own = *" ${d#tests/} "* ]] || printf '%s\n' "${all[@]}" "${bad[@]}" | grep -q "^$d/" || { echo "$d is run by nobody"; touch $T/bad; }; done
-need rejects 2409 "${bad[@]}"; need tests 792 "${here[@]}"; need wasm 778 "${wasm[@]}"; need cuts 611 "${cuts[@]}"
+need rejects 2409 "${bad[@]}"; need tests 795 "${here[@]}"; need wasm 781 "${wasm[@]}"; need cuts 611 "${cuts[@]}"
 # One after the other, each on several cores: at most $JOBS programs at once, none with more than 20 s of CPU time (HANDOVER, "Keeping the machine alive").
 export JOBS=${JOBS:-4}; ulimit -t 20
 tests/target.sh $D $host "${here[@]}" || touch $T/bad
 tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad
+# Without any optimisation, and with all of them.
+for f in "-C opt=-all" -O; do echo "with $f:"; FLAGS=$f tests/target.sh $D $host "${here[@]}" || touch $T/bad; FLAGS=$f tests/target.sh $D wasm32-wasip1 "${wasm[@]}" || touch $T/bad; done
 for t in $($D --print target-list); do python3 tools/hashes.py $D -t $t "${all[@]}" "${big[@]}" >> $T/h || touch $T/bad; done; cat $T/h # one by one: all would pass the limit of 20 s
 tests/chunks.sh $D "${cuts[@]}" > $T/c; grep -v '^ok' $T/c; n=$(grep -c '^ok' $T/c); echo "cut in other places: $n ok"; [ $n = ${#cuts[@]} ] || touch $T/bad
 tests/reject.sh $D "${bad[@]}" > $T/r; grep -v '^ok' $T/r; n=$(grep -c '^ok' $T/r); echo "rejected: $n ok"; [ $n = ${#bad[@]} ] || touch $T/bad

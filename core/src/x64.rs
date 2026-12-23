@@ -3,7 +3,7 @@
 //! rax and r11 are operand scratch, as x16 and x17 are on arm64. r8-r10 hold temporaries; r8 and r9 are also arguments 4 and 5, so
 //! arguments are placed with a parallel move. Division and shifts by a variable borrow rdx and rcx. Relocations and
 //! patched jumps point at a 32-bit field that counts from its own end.
-use crate::{cg::*, glob::*, ir::*};
+use crate::{cg::*, glob::*, ir::*, opt::{magic, smagic}};
 
 pub struct X64;
 const RAX: u32 = 0; const RCX: u32 = 1; const RDX: u32 = 2; const RSP: u32 = 4; const RSI: u32 = 6; const RDI: u32 = 7;
@@ -223,7 +223,52 @@ impl Cg<X64> {
     fn used(&self, r: u32) -> bool { if self.leaf { self.busy >> r & 1 != 0 } else { self.free >> r & 1 == 0 } }
     fn push(&mut self, r: u32) { if r > 7 { self.e((0x5041 | (r & 7) << 8) as u64, 2) } else { self.e((0x50 | r) as u64, 1) } }
     fn pop(&mut self, r: u32) { if r > 7 { self.e((0x5841 | (r & 7) << 8) as u64, 2) } else { self.e((0x58 | r) as u64, 1) } }
-    fn div(&mut self, b: &Ir, i: usize, k: u8) {
+    /// Shifts the whole register: 4 left, 5 right, 7 right with the sign.
+    fn sh(&mut self, o: u32, r: u32, n: u32) { if n != 0 { self.rr(W, 0xc1, o, r); self.e(n as u64, 1); } }
+    /// Divides by the constant `v`, without a division if it can: works on 64 bits, in rax and r11.
+    fn div_by(&mut self, b: &Ir, i: usize, k: u8, v: i64) -> bool {
+        let (ins, bits, sg) = (b.insts[i], 8u32 << (k & 3), k & 4 != 0);
+        let (rem, d) = (ins.op == op::REM, if sg { v.unsigned_abs() } else { v as u64 & u64::MAX >> (64 - bits) });
+        if d < 2 || rem && bits == 64 && d > i32::MAX as u64 { return false; }
+        let m = if d.is_power_of_two() { if !sg { return false; } None } else if sg { let (m, s) = smagic(d, bits.max(32)); Some((m as u128, s)) } else { let m = magic(d, bits); if m.is_none() { return false; } m };
+        let x = self.reg(b, ins.a, A);
+        if bits == 64 { self.mov(B, x); } else if sg { self.rr(W, 0x63, B, x); } else { self.rr(0, 0x89, x, B); }
+        let n = if sg { bits.max(32) } else { bits };
+        match m {
+            None => { let p = d.trailing_zeros(); self.mov(A, B); self.sh(7, A, 63); self.sh(5, A, 64 - p); self.alu(0, KPTR, false, A, Src::R(B)); self.sh(7, A, p); }
+            Some((m, s)) => {
+                let (low, more) = ((m & ((1 << n) - 1)) as u64, m >> n != 0);
+                if n == 64 {
+                    let save = self.used(RDX);
+                    if save { self.push(RDX); }
+                    self.movi(A, low as i64); self.rr(W, 0xf7, if sg { 5 } else { 4 }, B); self.mov(A, RDX);
+                    if save { self.pop(RDX); }
+                    // As a signed factor it is less by 2^64.
+                    if sg && low >> 63 != 0 { self.alu(0, KPTR, false, A, Src::R(B)); }
+                } else if low >> 31 == 0 { self.rr(W, 0x69, A, B); self.e(low, 4); } else { self.movi(A, low as i64); self.rr(W, IMUL, A, B); }
+                if more {
+                    // (x - h) / 2 + h, since the sum of x and h may have a bit too many.
+                    if n < 64 { self.sh(5, A, n); }
+                    let keep = rem && (x == A || x == RDX);
+                    if keep { self.push(B); }
+                    self.alu(5, KPTR, false, B, Src::R(A)); self.sh(5, B, 1); self.alu(0, KPTR, false, A, Src::R(B)); self.sh(5, A, s - 1);
+                    if keep { self.pop(B); } else if rem { self.mov(B, x); }
+                } else { self.sh(if sg { 7 } else { 5 }, A, if n < 64 { n + s } else { s }); }
+                if sg { self.rr(W, 0xba0f, 4, B); self.e(63, 1); self.rr(W, 0x83, 2, A); self.e(0, 1); } // bt r11, 63; adc rax, 0
+            }
+        }
+        let small = k & 3 < 3;
+        if rem {
+            if m.is_none() { self.sh(4, A, d.trailing_zeros()); } else { self.rr(if small { 0 } else { W }, 0x69, A, A); self.e(d as u32 as u64, 4); }
+            self.alu(5, KPTR, false, B, Src::R(A));
+        } else if v < 0 && sg { self.rr(W, 0xf7, 3, A); }
+        let r = if rem { B } else { A };
+        let d = self.dst(b, i);
+        if small { self.rr(0, 0x89, r, d); } else { self.mov(d, r); }
+        self.fin(b, i, d);
+        true
+    }
+    fn div(&mut self, b: &Ir, i: usize, k: u8, fast: bool) {
         let ins = b.insts[i];
         let (x, y, rem, sg, s) = (ins.a, ins.b, ins.op == op::REM, k & 4 != 0, wd(k));
         let cy = b.cval(y);
@@ -234,6 +279,7 @@ impl Cg<X64> {
             if rem { self.three(4, k, false, d, n, Src::I((v - 1) as i32)); } else { self.mov(d, n); if v != 1 { self.rr(s, 0xc1, 5, d); self.e(v.trailing_zeros() as u64, 1); } }
             return self.fin(b, i, d);
         } }
+        if let (Some(v), true) = (cy, fast) { if self.div_by(b, i, k, v) { return; } }
         let n = self.reg(b, x, A);
         let mut m = self.reg(b, y, B);
         if cy.is_none() || cy == Some(0) { self.rr(s, 0x85, m, m); self.trap_if(EQ); }
@@ -374,7 +420,7 @@ impl Emit for Cg<X64> {
         if x == RDX { self.mov(A, x); self.mov(RDX, y); } else { self.mov(RDX, y); self.mov(A, x); }
     }
     fn value(&mut self, g: &G, b: &Ir, i: usize) {
-        let ins = b.insts[i];
+        let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         let k = match ins.op {
             op::PADD | op::FIELD => { let off = if ins.op == op::PADD { y as i32 } else { g.field_off(res(g, b.ltres, ins.ty), y) as i32 }; return self.address(b, i, x, off); }
@@ -400,6 +446,8 @@ impl Emit for Cg<X64> {
         }
         let small = k & 3 < 2;
         let sg = k & 4 != 0;
+        let nochk = g.opt.has(crate::opt::WRAP);
+        if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let (n, off) = self.base(b, x, A); let d = self.dst(b, i); self.mem(false, k, d, n, off + y as i32); self.fin(b, i, d); }
             op::CAST => {
@@ -413,6 +461,7 @@ impl Emit for Cg<X64> {
                 self.fin(b, i, d);
             }
             op::EQ..=op::GE => { self.cmp(b, k, x, y); let d = self.dst(b, i); self.rr(0, 0x900f | Self::cc(ins.op, k) << 8, 0, A); self.rr(0, MOVZX, d, A); self.fin(b, i, d); }
+            op::WNEG => { let n = self.reg(b, x, A); let d = self.dst(b, i); self.mov(d, n); self.rr(wd(k), 0xf7, 3, d); if small { self.ext(d, d, k); } self.fin(b, i, d); }
             op::NEG | op::NOT => {
                 let n = self.reg(b, x, A); let d = self.dst(b, i);
                 self.mov(d, n);
@@ -523,17 +572,18 @@ impl Emit for Cg<X64> {
                 if small { self.ext(d, d, k); }
                 self.fin(b, i, d);
             }
-            op::DIV | op::REM => self.div(b, i, k),
+            op::DIV | op::REM => self.div(b, i, k, g.opt.has(crate::opt::DIV)),
             op::SHL | op::SHR => {
                 let bits = 8u32 << (k & 3);
                 let o = if ins.op == op::SHL { 4 } else if sg { 7 } else { 5 };
                 let n = self.reg(b, x, A);
-                match b.cval(y) {
+                match b.cval(y).map(|v| if nochk { v & (bits as i64 - 1) } else { v }) {
                     Some(v) if (0..bits as i64).contains(&v) => { let d = self.dst(b, i); self.mov(d, n); if v != 0 { self.rr(wd(k), 0xc1, o, d); self.e(v as u64, 1); } if small && o == 4 { self.ext(d, d, k); } self.fin(b, i, d); }
                     _ => {
                         let m = self.reg(b, y, B);
                         // Negative amounts are huge when viewed unsigned at the register width of canonical small values.
-                        self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS);
+                        // Without the check the shift itself takes the amount modulo 32 or 64.
+                        let m = if !nochk { self.alu(7, KPTR, false, m, Src::I(bits as i32)); self.trap_if(HS); m } else if small { self.mov(B, m); self.alu(4, KPTR, false, B, Src::I(bits as i32 - 1)); B } else { m };
                         self.mov(A, n); self.by_cl(o, k, m);
                         if small && o == 4 { self.ext(A, A, k); }
                         let d = self.dst(b, i); self.mov(d, A);

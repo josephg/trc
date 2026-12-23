@@ -1,0 +1,51 @@
+//! What makes programs faster and can be switched on and off, and the numbers for divisions by a constant.
+
+/// Name; is it on without `-O`?
+const TABLE: &[(&str, bool)] = &[("floats", true), ("div", false)];
+/// Temporaries that wait across jumps and calls stay in float registers if they are floats.
+pub const FLOATS: u32 = 1;
+/// Division by a constant without a division.
+pub const DIV: u32 = 2;
+/// Without the checks for overflow; not in the table, since it changes what a program does.
+pub const WRAP: u32 = 1 << 31;
+
+#[derive(Clone, Copy)]
+pub struct Opt { pub on: u32 }
+impl Opt {
+    #[inline(always)]
+    pub fn has(self, x: u32) -> bool { self.on & x != 0 }
+    pub fn level(o: bool) -> Opt { Opt { on: TABLE.iter().enumerate().map(|(i, x)| ((x.1 || o) as u32) << i).sum() } }
+    /// `+div,-floats`, one after the other; `+all` and `-all` for every one.
+    pub fn change(&mut self, l: &str) -> Result<(), String> {
+        for x in l.split(',').filter(|x| !x.is_empty()) {
+            let n = x.trim_start_matches(['+', '-']);
+            let m = match TABLE.iter().position(|t| t.0 == n) { Some(i) => 1 << i, None if n == "all" => (1 << TABLE.len()) - 1, None => return Err(format!("unknown optimisation `{n}`; known: all, {}", TABLE.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))) };
+            if x.starts_with('-') { self.on &= !m; } else { self.on |= m; }
+        }
+        Ok(())
+    }
+}
+
+/// `x / d` is `x * m >> n + s` for `x` of `n` bits, where `d` is no power of two; `m` may have one bit more than `n` (Granlund and Montgomery 1994).
+pub fn magic(d: u64, n: u32) -> Option<(u128, u32)> {
+    let mut s = 64 - (d - 1).leading_zeros();
+    if s == 64 { return None; }
+    let (mut lo, mut hi) = ((1u128 << (n + s)) / d as u128, ((1u128 << (n + s)) + (1 << s)) / d as u128);
+    while s > 0 && lo >> 1 < hi >> 1 { lo >>= 1; hi >>= 1; s -= 1; }
+    Some((hi, s))
+}
+/// The same for signed `x` and the absolute value `d`: `(x * m >> n + s) + (x < 0)`, where `m` has at most `n` bits.
+pub fn smagic(d: u64, n: u32) -> (u64, u32) { let l = 64 - (d - 1).leading_zeros(); (((1u128 << (n + l - 1)) / d as u128 + 1) as u64, l - 1) }
+
+#[test]
+fn magic_divides() {
+    let ds: Vec<u64> = (3..300).chain((4..64).flat_map(|i| [(1u64 << i) - 1, (1 << i) + 1, (1 << i) + (1 << (i / 2))])).chain([10, 1000, 1_000_000_007, 641, 6_700_417, u64::MAX / 3, u64::MAX / 5 * 2]).filter(|d| !d.is_power_of_two()).collect();
+    for n in [8, 16, 32, 64] { for &d in ds.iter().filter(|d| n == 64 || **d >> n == 0) {
+        let max = u64::MAX >> (64 - n);
+        let xs = [0, 1, d - 1, d, d.wrapping_add(1), max, max - 1, max / d * d, (max / d * d).wrapping_sub(1), max / 2, max / 2 + 1, 12345678912345 & max];
+        if let Some((m, s)) = magic(d, n) { for x in xs { let x = x & max; let h = x as u128 * (m & max as u128) >> n; let q = if m >> n != 0 { (h + x as u128) >> s } else { h >> s }; assert_eq!(q as u64, x / d, "{x} / {d}, {n} bits"); } }
+        if d > max / 2 { continue; }
+        let (m, s) = smagic(d, n);
+        for x in xs { let x = ((x << (64 - n)) as i64 >> (64 - n)) as i128; assert_eq!((x * m as i128 >> (n + s)) + (x < 0) as i128, x / d as i128, "{x} / {d}, {n} bits"); }
+    } }
+}
