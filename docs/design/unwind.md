@@ -213,7 +213,8 @@ Each can be merged by itself; until 3 is done behind `-C panic=unwind`.
 2. **Nodes** from the body pass, `elab`, glue. *Done when* `order.rs` agrees and `dropfuzz --unwind` is quiet: each program counts its events and panics at event n, for all n, against rustc. The generator exists; that one switch tests everything here.
    Done on arm64 macOS and x86-64.
 3. **Aborts and std's side**: `extern "C"`, panic in cleanup, hook, payloads, count. Default on. *Done when* the 21 files with `needs-unwind` in tests/ui/panics and the 11 in tests/ui/drop pass or have another reason.
-   Built; not the default yet, and those files have not been run.
+   Built; not the default yet. tools/upstream.py gives `-C panic=unwind` to tests with `needs-unwind`: on macOS 55 of 219 pass, 67 are not for us, 75 want something else that is missing, mostly threads. Not passed because of unwinding:
+   `drop/dynamic-drop-async` (step 4); `panics/panic-main` with abort, where we end with 101 by decision. `drop/array-partial-move-drop-order` asks for the order of a rustc newer than 1.100.1, which fails it as we do.
 4. **Coroutines**: state 2, flags. `asyncfuzz --unwind`.
 5. **Real std** over it: threads and `join`. 245 files of tests/ui use `catch_unwind`, `resume_unwind`, `spawn` or the like; 161 have `needs-unwind`.
 6. **`-O`**: `reads` in the passes there are by then.

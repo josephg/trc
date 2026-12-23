@@ -883,6 +883,9 @@ pub mod panic {
         impl<T: ?Sized> !UnwindSafe for &mut T {}
         impl<T: RefUnwindSafe + ?Sized> UnwindSafe for &T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *const T {} impl<T: RefUnwindSafe + ?Sized> UnwindSafe for *mut T {} impl<T: RefUnwindSafe> UnwindSafe for NonNull<T> {}
         impl<T> UnwindSafe for AssertUnwindSafe<T> {}
+        // Of alloc and std, whose text comes without them.
+        impl<T: RefUnwindSafe + ?Sized, A: crate::alloc::Allocator + UnwindSafe + RefUnwindSafe> UnwindSafe for crate::rc::Rc<T, A> {} impl<T: RefUnwindSafe + ?Sized, A: crate::alloc::Allocator + RefUnwindSafe> RefUnwindSafe for crate::rc::Rc<T, A> {}
+        impl<T: RefUnwindSafe + ?Sized, A: crate::alloc::Allocator + UnwindSafe + RefUnwindSafe> UnwindSafe for crate::sync::Arc<T, A> {} impl UnwindSafe for crate::sync::Once {} impl RefUnwindSafe for crate::sync::Once {}
         impl<T> !RefUnwindSafe for UnsafeCell<T> {}
         impl<T> RefUnwindSafe for AssertUnwindSafe<T> {}
         impl<R, F: FnOnce() -> R> FnOnce<()> for AssertUnwindSafe<F> { type Output = R; extern "rust-call" fn call_once(self, _: ()) -> R { (self.0)() } }
