@@ -638,7 +638,7 @@ impl Wasm {
         self.free(p, I32);
     }
     fn value(&mut self, g: &G, b: &Ir, i: usize) {
-        let ins = b.insts[i];
+        let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
         match ins.op {
             op::PADD => return self.address(b, i, x, y as i32),
@@ -668,6 +668,8 @@ impl Wasm {
         let (ty, small, sg) = (wt(k), k & 3 < 2, k & 4 != 0);
         let u = !sg as u8;
         let bits = 8i64 << (k & 3);
+        let nochk = g.opt.has(crate::opt::WRAP);
+        if nochk { ins.op = wraps(ins.op); }
         match ins.op {
             op::LOAD => { let o = self.take(b, &[od(x, I32)]); self.mem(false, k, o + y as i32); }
             op::CAST => {
@@ -683,6 +685,7 @@ impl Wasm {
             op::NOT => {
                 if res(g, b.ltres, ins.ty) == t::BOOL { self.take1(b, x, ty); self.op(EQZ); } else { self.take1(b, x, ty); self.cons(ty, if small && !sg { (1 << bits) - 1 } else { -1 }); self.num(XOR, ty); }
             }
+            op::WNEG => { let l = self.dup(b, x, ty); self.cons(ty, 0); self.get(l); self.num(SUB, ty); if small { self.ext(k); } }
             op::NEG => {
                 let l = self.dup(b, x, ty);
                 self.get(l); self.cons(ty, -1 << (bits - 1)); self.num(EQ, ty); self.trap();
@@ -710,13 +713,14 @@ impl Wasm {
             }
             _ => {
                 let o = if ins.op == op::SHL { SHL } else { SHR + u };
-                match b.cval(y) {
+                match b.cval(y).map(|v| if nochk { v & (bits - 1) } else { v }) {
                     Some(v) if (0..bits).contains(&v) => { self.take1(b, x, ty); if v != 0 { self.cons(ty, v); self.num(o, ty); } }
                     _ => {
                         let yt = self.wty(b, y);
                         let m = self.dup(b, y, yt);
-                        self.get(m); self.cons(yt, bits); self.num(GE + 1, yt); self.trap();
+                        if !nochk { self.get(m); self.cons(yt, bits); self.num(GE + 1, yt); self.trap(); }
                         self.take1(b, x, ty); self.get(m);
+                        if nochk && small { self.cons(yt, bits - 1); self.num(AND, yt); }
                         match (yt, ty) { (I32, I64) => self.op(EXT_U), (I64, I32) => self.op(WRAP), _ => {} }
                         self.num(o, ty);
                     }
@@ -989,7 +993,7 @@ impl Wasm {
         if g.is_box(t) {
             if own == ST_DEAD { return; }
             let l = self.local(I32);
-            self.get(at.0); self.mem(false, g.pk, at.1); self.set(l);
+            self.get(at.0); self.mem(false, g.pk, at.1 + g.box_ptr(t)); self.set(l);
             self.rest(g, b, st, q + 1, g.boxed(t), (l, 0), u8::MAX);
             self.free(l, I32);
             if own != ST_LIVE { self.get(self.home[own as usize] as u32); self.op2(IF, 0x40); }

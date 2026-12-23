@@ -303,7 +303,7 @@ pub fn anon128(g: &G, p: u32, module: u32, self_ty: Ty, ty: Ty, one: bool) -> (i
     let g: &'static G = unsafe { &*(g as *const G) };
     let mut fx = evaluator(g);
     let mut p1 = p;
-    let v = twice(&mut fx, |fx| { fx.reset(); (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
+    let v = twice(&mut fx, |fx| { fx.reset(); if module < *g.root { fx.drops_on(); } (fx.p, fx.module, fx.self_ty, fx.cmode, fx.kctx) = (p, module, self_ty, true, true); let r = if one { fx.const_one(ty) } else { fx.const_init(ty) }; p1 = fx.p; r });
     fx.finish();
     let v = v.filter(|_| fx.b.insts.iter().all(|i| i.op == op::NOP)).map(|v| v as i128).unwrap_or_else(|| {
         fx.store_init(ty);
@@ -677,6 +677,15 @@ impl Vm<'_> {
             self.codes.insert((f, args), c.clone());
             return c;
         }
+        if f < NBF {
+            // The size or alignment of a type that ends in one without.
+            let mut fx = evaluator(g);
+            fx.with_meta(f, g.tuple_of(args)[0]);
+            let c = std::rc::Rc::new((Code::new(g, unsafe { *fx.b.keep(g) }), Box::default()));
+            POOL.with(|p| p.borrow_mut().push(fx));
+            self.codes.insert((f, args), c.clone());
+            return c;
+        }
         let fun = &g.fns[f as usize];
         if fun.body == 0 || !fun.konst && !g.in_core(fun.module) { self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name))); }
         let body = |wide: bool| { let known = g.cbodies.lock().unwrap().get(&(f, wide)).copied(); known.unwrap_or_else(|| {
@@ -684,6 +693,7 @@ impl Vm<'_> {
             let mut fx = evaluator(g);
             fx.wide = wide;
             crate::image::within(g, fun.module, || fx.func(f as usize));
+            fx.wide = false;
             if fx.opqs { self.bad("unsupported: `impl Trait` in the result of a fn that a constant calls"); }
             let k = fx.b.keep(g) as usize;
             fx.wide = false;
@@ -857,7 +867,7 @@ impl Vm<'_> {
                             _ => {}
                         }
                     }
-                    if f < NBF || f & CLOF == 0 && f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
+                    if f < NBF && !matches!(f, FSIZE | FALIGN) || f & CLOF == 0 && f as usize >= g.fns.len() { self.bad("calls of closures, fn pointers and `clone` are not allowed in constants"); }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
                     if f & CLOF != 0 && g.clos[(f & !CLOF) as usize].ncaps != 0 { l.push(own); }
