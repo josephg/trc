@@ -73,6 +73,9 @@ impl<'g> Fx<'g> {
         self.x.live = self.scope[*self.g.nsym];
         self.x.call(self.p)
     }
+    /// Is only a `;` left up to `end`, written in a macro of another crate?
+    #[cold]
+    fn far_semi(&self, end: u32) -> bool { self.t() == k::SEMI && self.p + 1 == end && !self.g.own(self.g.written(self.p)) }
     /// Reads the expansion of the call at the cursor with `f`.
     fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
@@ -81,8 +84,10 @@ impl<'g> Fx<'g> {
         self.x.depth += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.p = s;
+        if self.gone == q { self.gone = s; }
         let r = f(self);
-        if self.p != e { self.err(format!("the expansion of a macro has more than one {what}")); }
+        // `;` behind an expression is an error only in this crate: `semicolon_in_expressions_from_macros`.
+        if self.p != e && !(what == "expression" && self.far_semi(e)) { self.err(format!("the expansion of a macro has more than one {what}")); }
         self.nostruct = ns;
         self.x.depth -= 1;
         self.p = after;
@@ -224,7 +229,7 @@ impl<'g> Fx<'g> {
         if t & 63 != k::MACID && !((t == k::PATH || matches!(t & 63, k::IDENT | k::KW) && self.peek(1) == k::PATH) && self.at_mac_path()) { return 0; }
         if t == tok(k::MACID, s::MACRO_RULES) { self.local_mac(); return 1; }
         let outer = if up == 0 { None } else { self.up.last().copied() };
-        let Some((after, semi)) = self.stmt_call(end, outer) else { return 0 };
+        let Some((after, semi)) = self.stmt_call(end, outer) else { self.gone = self.p; return 0 };
         let last = !semi && outer.is_none_or(|f| f.last) && (after == end || matches!(self.g.tok(after) & 63, k::MACID | k::HASH) && self.vanishes(after, end, 0));
         let (a, b, _) = self.expand();
         self.x.depth += 1;
@@ -333,6 +338,6 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(super) fn range_out(&mut self, l: Vec<(u32, u32, bool)>) {
-        for (after, end, mac) in l.into_iter().rev() { if self.p != end { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
+        for (after, end, mac) in l.into_iter().rev() { if self.p != end && !self.far_semi(end) { self.err("the expansion of a macro has more than one expression"); } self.p = after; self.x.depth -= mac as u32; }
     }
 }

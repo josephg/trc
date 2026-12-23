@@ -1,6 +1,7 @@
 #!/bin/bash
 # cargo.sh COMPILER : `RUSTC=COMPILER cargo` for the workspace in tests/cargo: build, build again after a change, check, run; test; an error must be cargo's error.
-cc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cp -R "$(dirname "$0")/cargo" $T/ws; cd $T/ws; ulimit -t 20
+export RUSTUP_AUTO_INSTALL=0
+cc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); T=$(mktemp -d); cp -R "$(dirname "$0")/cargo" $T/ws; cd $T/ws || exit 1; ulimit -t 20
 export RUSTC=$cc CARGO_TARGET_DIR=$T/target CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never RUSTFLAGS= ; unset RUSTC_WRAPPER
 bad() { echo "BAD cargo: $1"; tail -20 $T/log; rm -rf "$T"; exit 1; }
 c() { perl -e 'alarm 60; exec @ARGV' cargo "$@" > $T/log 2>&1; }

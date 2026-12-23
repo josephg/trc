@@ -6,7 +6,7 @@
 cc=$(cd "$(dirname "$1")" && pwd)/${1##*/}; shift; cd "$(dirname "$0")/.."; ulimit -t 20; r=0
 M=$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/.." 2>/dev/null && pwd); export REMOTE ORACLE=${ORACLE:-${M:-$PWD}/target/oracle}
 if [ $# -gt 0 ]; then tests/target.sh "$cc" x86_64-unknown-freebsd "$@"; exit; fi
-l=(); for f in tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs; do case $f in tests/run_linux/*|tests/run_macros/q3.rs) ;; # q3 prints which system it is
+l=(); for f in tests/run*/*.rs tests/run_files/* tests/panic/*.rs tests/core/*.rs; do case $f in tests/run_linux/*|tests/run_macros/q3.rs|tests/run_surface/asm_arm64.rs|tests/run_surface/asm_x86_64.rs) ;; # what these print depends on the system or the processor
    *) l+=("$f");; esac; done
 tests/target.sh "$cc" x86_64-unknown-freebsd "${l[@]}" || r=1
 python3 tests/crates.py tests/crates --target x86_64-unknown-freebsd "$cc" || r=1

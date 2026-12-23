@@ -287,7 +287,8 @@ Attributes stand before items, fields, variants, statements, expressions, arms, 
 - `crate_name`: what `module_path!` begins with;
 - `repr`: `C`, `Rust`, `packed`, `packed(N)`, `align(N)` up to 128 (a frame with more than 16 is aligned at entry; what is there is reached from the stack pointer, parameters on the stack from the frame pointer), `transparent` on structs and enums (such a type is passed and returned as its only field with a size, in Rust fns and C fns; what else the docs of fn pointers promise to be compatible is too: `Box` and pointers, and `Option`, or an enum like it, around a reference, `Box`, `NonNull`, fn pointer or `NonZero`), integer types on enums. `C` keeps structs in declaration order.
   The tag of an enum has the integer type that `repr` names, with `C` at least the size of an `int`; fields follow the tag, with `C` all variants at one offset. Without either see 5. A reference to a field that may not be aligned is an error (E0793); `&raw const|mut place` is there for that.
-  "Unsupported": `simd`, larger alignment; in signatures of C fns, by value: `packed` and `align`; addresses of statics and fns at an unaligned place of a constant;
+  `simd` (needs `repr_simd`): a vector, one field that is an array of numbers or pointers; its size is that of the array, up to the next power of two (with `packed` as it is), its alignment the size, at most 128.
+  "Unsupported": larger alignment; in signatures of C fns, by value: `packed`, `align` and `simd`; addresses of statics and fns at an unaligned place of a constant;
 - all others that rustc knows: "unsupported". Those accepted without effect cannot change what a program does, as we have nothing that shows it.
 Not checked: whether an attribute fits the kind of item (but for `repr`), its arguments if it does nothing, feature gates but for those in `mac::FEATS`.
 `impl(crate) trait T` (`impl_restriction`) and `final fn` in traits (`final_associated_functions`) are read, but nobody checks who implements the trait or overrides the fn.
@@ -576,6 +577,7 @@ Each has a name and can be switched alone.
 |---|---|
 | `-O`, `-C opt-level=N` | `N` from 1 to 3, `s` or `z`: the whole set; 0: only what is on by default. The last one counts, as in rustc |
 | `-C opt=+NAME,-NAME,..` | on top of that, from left to right; `all` stands for every name. Without it, bodies of the library are made with the whole set, whatever `-O` says, as rustc's are; with it, it counts for them too |
+| `--std own\|real` | the library of a program: ours, or the real core, alloc and std from the component rust-src, unchanged but for core/src/lib/std.patch (docs/HANDOVER.md; experimental). On arm64 macOS, x86-64 Linux, wasm32-wasip1 and wasm32-unknown-unknown. On WASI below it is a small libc of ours, core/src/wasi/libc.rs, tested against wasi-libc: files, folders, the environment, arguments, stdio, clocks, `sleep`, random numbers; no sockets, no threads (`spawn` returns an error). Without WASI all that needs a system does what rustc's does there: `println!` prints nothing, a panic is `unreachable` |
 | `--no-precompiled` | code of the library that its image has ready is not used; the program must be the same, byte for byte (docs/design/precompiled.md). For tests |
 | `-Z crowd-items=N`, `-Z crowd-impls=N` | from how many entries on lists of trait items with one name, and lists of the impls of a trait for one kind of type, are searched sorted (crowd.rs); 64, 0 for all, 4000000000 for none. Programs and errors are the same. For tests and timings; every other `-Z` is read over |
 | `-C overflow-checks=on\|off` | `off`: `+`, `-`, `*` and unary `-` wrap, shifts take the amount modulo the width. Without it they are where the debug assertions are. The body of a constant, a static, a length and an inline `const` always has the checks; a const fn that it calls has those that are given. As with rustc the bodies of the library are without these checks whatever is given, and without debug assertions; only its fns with `#[rustc_inherit_overflow_checks]` (`x.add(y)`, `pow`, `abs`, `sum`, `count`, `enumerate`, ...) and what `intrinsics::overflow_checks()` decides follow the option. `/`, `%` and indices always panic. The value of a constant is always checked |
@@ -593,7 +595,8 @@ Each has a name and can be switched alone.
 | `values` | off | what is known at a place takes the place of what is read, computed or tested there. `cse` and `jumps` need it |
 | `cse` | off | what was computed, checked or loaded before and is still the same is not done again |
 | `jumps` | off | a jump that leads to another jump, or to a test whose outcome is known on that way, goes on at once |
-| `loops` | off | what is the same in every round of an innermost loop is loaded before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
+| `loops` | off | the test of a loop comes at its end; what is the same in every round of an innermost loop is loaded or computed before it; with `cse`, memory behind a parameter `&T` without cells is loaded once |
+| `modes` | on | an element of an array is read and written by base and index in one instruction, a constant is written without a register, temporaries use free registers of arguments and saved ones before the frame |
 
 ## 9. Conformance and differential testing
 
@@ -631,6 +634,8 @@ A Mini compiler may accept these although rustc rejects them. Programs in the te
 - Borrow rules and what lifetimes mean (that they are declared, and there where they cannot be left out, is checked, see `life.rs`, but not in macros in place of a type), use after move, `Copy`-ness, use before
   initialisation, mutability.
 - Reachability of patterns.
+- With the real std and without checks for overflow, a constant in which a fn of the library overflows that asks `intrinsics::overflow_checks()` (`20u8.pow(3)`): in a constant rustc answers that with `true`, as it
+  does `ub_checks()`, but the body was lowered with the answer for the program.
 - That a constant or `const fn` calls a type parameter only through a bound with `const` or `[const]`: it is asked if there is any such bound in the heads around the body. The rest shows when the call is evaluated.
 - Literals out of range are rejected unless the program names the lint `overflowing_literals` anywhere;
   atomic orderings that make a call panic (`invalid_atomic_ordering`) likewise, if the ordering is written as the name of the variant, in the calls that rustc looks at;
@@ -816,7 +821,8 @@ macros that define macros, and calls as expressions, statements, patterns, types
 - **Messages** (of `panic!`, `assert!`, ..): a string literal, whose `{}`, `{:?}`, `{name}`, .. are matched against the arguments. With `--no-panic-messages` arguments are checked and evaluated, but not formatted.
 - **Formatting**: 7.3.
 - **Proc macros** are programs that the compiler starts and asks over a pipe; `--extern m=FILE` takes one as it takes a library. Derives (with helper attributes), attributes and calls work on items, on items and statements in bodies, and calls also as expressions, patterns and types. derust cannot compile a macro crate itself yet: docs/design/proc-macros.md, "As built".
-- **Not there**: `format!`, `vec!`, `include!`, `asm!`.
+- **`asm!`** (not on wasm): `in`, `out`, `lateout`, `inout`, `inlateout` with classes and registers by name, `const` (also of generics), `sym` for fns and own statics (jumps, `adrp` with the `add` behind it, `lea` and `mov` from `rip`), `clobber_abi`, `options`, names, numbers and modifiers; `naked_asm!` with `#[unsafe(naked)]`. Our own assembler (core/src/asm*.rs) knows the instructions that crates use, those of vectors in part; another one is an error. "Unsupported": `label`, `att_syntax`, `may_unwind`; `global_asm!`. The patterns of the parameters of a naked fn are not checked. The errors of rustc for operands and options are there; that an operand is initialised or may be changed is for the borrow checker.
+- **Not there**: `format!`, `vec!`, `include!`.
 
 **Differences from rustc.** Accepted, though rustc rejects it:
 - errors inside the brackets of a fragment that is not used; `(1)` and the like as `ty` or `path`; `macro_rules! x {}` as an `expr` or `ty` fragment; a lifetime as `block`;
@@ -857,6 +863,7 @@ Design and reasons: docs/design/async.md. From edition 2018. `async { .. }`, `as
 | Borrow checking | A per-fn analysis on an IR that parallelises trivially. It will add time to a real compiler; benchmark conclusions should allow for that. |
 | Items in fn bodies, `const fn` | Each rare (≤ 2.4 per kLOC) or a small desugaring. |
 | Incremental builds, debug info | not there yet. Several crates: docs/design/crates.md. |
+| Checks for overflow per crate | A library gets those of the program that uses it, also in constants. With rustc its fns have those that it was itself compiled with. Cargo does that only with a profile per package (`[profile.dev.package.x]`). |
 | Very large fns | "function too large" on arm64 if a conditional jump goes further than 1 MB, on wasm from 7.6 MB of code or 50,000 locals on. Each exit of a fn drops all that is alive by itself, so 800 variables with destructors and a `?` after each are too many for arm64; rustc shares that code. |
 
 ## 13. Representativeness

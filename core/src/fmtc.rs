@@ -429,6 +429,8 @@ impl Fx<'_> {
             let e = self.reify(E::new(ty, V::Unit));
             self.push_arg(e);
             for a in args { let a = self.pre(*a); self.push_arg(a); }
+            // With WASI the arguments do not come this way.
+            if args.is_empty() { let z = self.imm(0); self.push_arg(E::new(t::ISIZE, S(z))); let z = self.imm(0); self.push_arg(E::new(g.ptr_to(g.ptr_to(t::U8, CPTR), CPTR), S(z))); }
             let z = self.imm(0); self.push_arg(E::new(t::U8, S(z)));
             let gv = self.fresh_on(g.fns[f].ret, 1);
             let e = self.call_end(di(l), base, ND, gv, NONE);
@@ -485,10 +487,15 @@ impl Fx<'_> {
         let f = g.lookup(di(m) as u32, g.syms.find(name)?, 1);
         (dk(f) == d::FN).then(|| di(f))
     }
+    /// Does the target have an instruction for this one of LLVM's?
+    #[cold]
+    pub(super) fn has_simd(&self, fun: &Func) -> bool { self.g.llvm_name(fun).is_some_and(|n| match self.g.target.arch { crate::target::Arch::Arm64 => crate::neon::knows(n), crate::target::Arch::X64 => crate::sse::knows(n), _ => false }) }
+    /// The vector instructions of x86-64 that this fn may use: 0 SSE2, 1 SSSE3, 2 SSE4.1, 3 SSE4.2, 4 AVX, 5 AVX2, and 8 more with FMA.
+    pub(super) fn level(&self) -> u32 { if self.g.target.arch == crate::target::Arch::X64 { self.g.level(self.cur) << LEVEL } else { 0 } }
     /// The call of an intrinsic that we do not have: in the real core that is an error only for a program that comes there.
     #[cold]
     pub(super) fn no_body(&mut self, fun: &Func, ret: Ty, base: usize) -> E {
-        let text = format!("unsupported: intrinsic `{}`", self.g.name(fun.name));
+        let text = format!("unsupported: intrinsic `{}`", self.g.llvm_name(fun).unwrap_or(self.g.name(fun.name)));
         if !crate::inside() || !self.g.in_core(self.module) { self.err(text); }
         self.args.truncate(base);
         if !self.dead { let a = self.g.obj(Obj { unset: vec![], bytes: text.into_bytes(), relocs: vec![], align: 1, cst: false, own: NONE, var: false, val: false }); self.raw(op::TRAP, 0, 0, a, 0); self.tell(pn::TEXT); self.dead = true; }

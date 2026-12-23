@@ -269,10 +269,10 @@ impl Fx<'_> {
     pub(super) fn reify(&mut self, e: E) -> E {
         let (_, p, r) = self.callable(e.ty()).unwrap();
         let mut l = self.elems(p); l.push(r);
-        if let Lt::FnDef(f, _) = self.lk_any(e.ty()) {
-            let f = &self.g.fns[f as usize];
+        if let Lt::FnDef(fi, _) = self.lk_any(e.ty()) {
+            let f = &self.g.fns[fi as usize];
             if f.intr != 0 && self.g.in_core(f.module) && !self.g.in_core(self.module) && (f.module == *self.g.intrm || f.intr == intr::TRANSMUTE) { self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name))); }
-            let n = l.len() + self.g.fn_marks(f); l.resize(n, t::CABI);
+            let n = l.len() + self.g.fn_marks(f) - if f.feat && self.g.has_features(fi, self.cur) { 2 } else { 0 }; l.resize(n, t::CABI);
         }
         let l = self.tuple(&l);
         E::new(self.mkfnptr(l), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
@@ -1225,8 +1225,9 @@ impl Fx<'_> {
             let (a, b) = (self.norm(a, true), self.norm(b, true));
             if a == b || (a | b) & LOCAL != 0 { continue; }
             let param = |t: Ty| t.wrapping_sub(t::PARAM0) < t::NPARAM;
-            let known = |t: Ty| self.conc(t) && !g.hasj(t) && !g.no_size(t);
-            if param(a) || param(b) || known(a) && known(b) && g.layout(a).size != g.layout(b).size { fail(tk, g.unlike(a, b)); }
+            // Of a pointer it is enough whether what it points to has a length.
+            let mut size = |t: Ty| if self.conc(t) && !g.hasj(t) && !g.no_size(t) { Some(g.layout(t).size as u64) } else if mods(t) == 0 { None } else { let p = g.deref(t).1; if self.unsized_(p) { Some(2 * g.pw as u64) } else if self.sizeless(p) { None } else { Some(g.pw as u64) } };
+            if param(a) || param(b) || matches!((size(a), size(b)), (Some(x), Some(y)) if x != y) { fail(tk, g.unlike(a, b)); }
         }
     }
     /// Publishes the closures of the fn, now that all types are known.

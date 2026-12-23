@@ -8,10 +8,12 @@ use crate::{cmp::Ordering as Order, intrinsics::{AtomicOrdering::{self, SeqCst},
 #[lang = "pattern_type"] #[derive(Clone, Copy)] #[repr(transparent)] pub struct Is<T, const LO: u128, const HI: u128>(T);
 
 /// Ends the program without a word.
-fn stop() -> ! { loop {} }
+pub fn stop() -> ! { loop {} }
 #[rustc_intrinsic] pub fn abort() -> ! { stop() }
 #[rustc_intrinsic] pub const unsafe fn unreachable() -> ! { stop() }
 #[rustc_intrinsic] pub fn breakpoint() { stop() }
+/// The code of `asm!`, and the block with what goes in and what comes out.
+#[rustc_intrinsic] pub unsafe fn asm_(block: *mut u8, code: *const u8);
 /// Is this a constant that is being computed?
 #[rustc_intrinsic] const fn in_const() -> bool;
 /// The discriminant of an enum with 64 bits, or 0.
@@ -22,13 +24,13 @@ fn stop() -> ! { loop {} }
 #[repr(C)] union Same<A, B> { a: MD<A>, b: MD<B> }
 /// The first bytes of a value as another one.
 #[inline] const unsafe fn cut<A, B>(a: &A) -> B { read_via_copy(a as *const A as *const B) }
-#[inline] const unsafe fn conv<A, B>(a: A) -> B { MD::into_inner(Same::<A, B> { a: MD::new(a) }.b) }
-#[rustc_intrinsic] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { conv(src) }
+use self::transmute as conv;
+#[rustc_intrinsic] pub const unsafe fn transmute<Src, Dst>(src: Src) -> Dst { MD::into_inner(Same::<Src, Dst> { a: MD::new(src) }.b) }
 #[rustc_intrinsic] pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst { conv(src) }
-#[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = MD::new(x); }
+#[rustc_intrinsic] pub const fn forget<T>(x: T) { let _ = unsafe { conv::<T, MD<T>>(x) }; }
 #[rustc_intrinsic] pub const fn black_box<T>(dummy: T) -> T { dummy }
 #[rustc_intrinsic] pub fn rustc_peek<T>(x: T) -> T { x }
-#[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = MD::new(value); }
+#[rustc_intrinsic] pub const unsafe fn write_via_move<T>(ptr: *mut T, value: T) { *(ptr as *mut MD<T>) = conv(value); }
 /// Of alloc: `B` is the box.
 #[rustc_intrinsic] pub const fn write_box_via_move<B, T>(b: B, x: T) -> B { unsafe { write_via_move(cut::<B, *mut T>(&b), x); } b }
 #[rustc_intrinsic] pub const unsafe fn volatile_load<T>(src: *const T) -> T { read_via_copy(src) }
@@ -98,7 +100,7 @@ impl<T: ?Sized> Points for &T { type To = T; } impl<T: ?Sized> Points for &mut T
 #[rustc_intrinsic] pub fn ptr_mask<T>(ptr: *const T, mask: usize) -> *const T { (ptr as usize & mask) as *const T }
 #[rustc_intrinsic] pub const unsafe fn ptr_offset_from<T>(ptr: *const T, base: *const T) -> isize { conv::<_, isize>(ptr).wrapping_sub(conv(base)) / size_of::<T>() as isize }
 #[rustc_intrinsic] pub const unsafe fn ptr_offset_from_unsigned<T>(ptr: *const T, base: *const T) -> usize { conv::<_, usize>(ptr).wrapping_sub(conv(base)) / size_of::<T>() }
-#[rustc_intrinsic] pub const fn ptr_metadata<P: Pointee<Metadata = M> + ?Sized, M>(ptr: *const P) -> M { unsafe { MD::into_inner(Same::<*const P, Fat<*const (), M>> { a: MD::new(ptr) }.b).m } }
+#[rustc_intrinsic] pub const fn ptr_metadata<P: Pointee<Metadata = M> + ?Sized, M>(ptr: *const P) -> M { unsafe { cut::<*const P, Fat<*const (), M>>(&ptr).m } }
 #[rustc_intrinsic] pub const fn aggregate_raw_ptr<P, D, M>(data: D, meta: M) -> P { unsafe { conv(Fat { d: data, m: meta }) } }
 #[rustc_intrinsic] pub unsafe fn vtable_size(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(1) }
 #[rustc_intrinsic] pub unsafe fn vtable_align(ptr: *const ()) -> usize { *(ptr as *const usize).wrapping_add(2) }
@@ -207,6 +209,21 @@ fn known(l: Place) -> &'static Location<'static> {
             BUSY.store(0, Release);
             let at = known(f.at);
             match fixed { Some(t) => panic_impl(&PanicInfo::new(&Arguments::from_str(t), at, true, false)), None => panic_impl(&PanicInfo::new(&crate::format_args!("{}", said), at, true, false)) }
+        }
+    }
+}
+
+/// The same for wasm, where the runtime of the program has made the text (wasmrt.rs). Without messages in the program `p` is null.
+#[cfg(target_family = "wasm")] mod said {
+    use super::*;
+    use crate::{panic::PanicInfo, fmt::Arguments};
+    unsafe extern "Rust" { fn panic_impl(pi: &PanicInfo<'_>) -> !; }
+    #[unsafe(no_mangle)] unsafe extern "C" fn __derust_said(at: *const Place, p: *const u8, n: usize, fixed: i32) -> ! {
+        unsafe {
+            if p.is_null() { panic_impl(&PanicInfo::new(&Arguments::from_str("explicit panic"), Location::caller(), true, false)) }
+            let (at, s) = (known(*at), conv::<Fat<*const u8, usize>, &'static str>(Fat { d: p, m: n }));
+            if fixed != 0 { panic_impl(&PanicInfo::new(&Arguments::from_str(s), at, true, false)) }
+            panic_impl(&PanicInfo::new(&crate::format_args!("{}", s), at, true, false))
         }
     }
 }

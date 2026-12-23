@@ -21,12 +21,17 @@ Items 1, 2, 5, 7 and 11 of docs/research/runtime.md in one pass over the finishe
   just before the jump, the branch is made here. Never over the start of a loop. A branch over a jump is turned around (`turn`).
 - **Loops** (`loops`): six free places are kept before each innermost loop. A load goes there if its address is there before the loop and does not change
   in it, and it may be made early: from memory behind a parameter `&T` where `T` has no cell (nobody may write there while the fn runs, and it is there
-  as long), or, if the loop writes nothing, from a local, or as long as nothing has happened in the loop yet, a check that may panic included. Never what may panic itself.
+  as long), or, if the loop writes nothing, from a local, or as long as nothing has happened in the loop yet, a check that may panic included. What may panic itself only in the way of the next point.
+- **Tests at the end** (`loops`): a loop that starts with a test leading out of it, which only computes, gets that test before it and at its end, where all
+  `continue` go; what is true in both places is noted at the start of the body, for the bounds checks there. So the body is run whenever the loop is, and
+  sums, differences, products and checks that are the same in each round go before it as well, as long as no other check or effect comes first.
 - References are never 0: a store of a value of type `&T` notes that. Copies of parts have the type `usize`, since a part of an `Option<&T>` may be 0.
 
 ## Who is taken in
-- The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. It takes in only fns that are before it in
-  an order by (length, place in the source). So no two wait for each other, and the result does not depend on the number of threads.
+- The finished body of a small fn (`callee`) is made once, by the thread that asks first, and kept in `g.done`. Nobody takes in a fn that calls itself, directly
+  or through other small ones; those circles are found by Tarjan's algorithm on the way down. So the result does not depend on who asks or on the number of threads.
+  A thread waits for another one only while it makes nothing itself, so no two wait for each other; otherwise both make the body, and the first one counts.
+  (Before, a fn took in only those before it in an order by length. That left calls where a short fn calls a longer one that is short when finished, as `next` of adapters does.)
 - Limit: 16 instructions after the pass (`-C opt=inline=N`), without labels, jumps, returns and stores into the result, which mostly go; 100 for closures, derived fns, fns of other crates and `#[inline]`. Not: `#[inline(never)]`,
   recursion, variadic and `extern "C"` fns, `read_volatile`/`write_volatile`, bodies with drops, the runtime module on wasm (found by name).
 - A callee may bring 256 bytes of locals in memory to the frame, all of them together 1,024: an array in a callee does not stay in the frame of its caller.
