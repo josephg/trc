@@ -50,12 +50,12 @@ impl From<D> for W { fn from(d: D) -> W { ch(87); W(d) } }
 fn res<T>(x: T, n: i32) -> Result<T, D> { if c() { Ok(x) } else { Err(mk(n)) } }
 fn opt<T>(x: T) -> Option<T> { if c() { Some(x) } else { None } }
 '''
-# With --macros: those of core around operands that move. What `W` holds is equal to all, what `N` holds to nothing.
-MAC_HEAD = '''struct W<T>(T); struct N<T>(T); struct Out;
-impl<T: Val, U: Val> PartialEq<W<U>> for W<T> { fn eq(&self, o: &W<U>) -> bool { look(&self.0); look(&o.0); true } }
-impl<T: Val, U: Val> PartialEq<N<U>> for N<T> { fn eq(&self, o: &N<U>) -> bool { look(&self.0); look(&o.0); false } }
-impl<T: Val> std::fmt::Debug for W<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.0.v()) } }
-impl<T: Val> std::fmt::Debug for N<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.0.v()) } }
+# With --macros: those of core around operands that move. What `Eq` holds is equal to all, what `Ne` holds to nothing.
+MAC_HEAD = '''struct Eq<T>(T); struct Ne<T>(T); struct Out;
+impl<T: Val, U: Val> PartialEq<Eq<U>> for Eq<T> { fn eq(&self, o: &Eq<U>) -> bool { look(&self.0); look(&o.0); true } }
+impl<T: Val, U: Val> PartialEq<Ne<U>> for Ne<T> { fn eq(&self, o: &Ne<U>) -> bool { look(&self.0); look(&o.0); false } }
+impl<T: Val> std::fmt::Debug for Eq<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.0.v()) } }
+impl<T: Val> std::fmt::Debug for Ne<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.0.v()) } }
 impl std::fmt::Write for Out { fn write_str(&mut self, s: &str) -> std::fmt::Result { for b in s.as_bytes() { ch(*b as i32); } Ok(()) } }
 '''
 MACROS = False
@@ -253,12 +253,12 @@ class Gen:
         return '{ ' + ' '.join(out + ([f'let mut {b} = Box::new({e});', s.pick(['', '', f'look(&*{b});']), x] if e != 'return' else [] if out else ['return'])) + ' }'
     def macro(s, ty, d):
         e = lambda: s.expr(s.pick(TYPES), d - 1); k = s.r.randrange(10); x = lambda: s.expr(ty, d - 1)
-        if k < 3: a, b = e(), e(); return f'{{ assert_eq!(W({a}), W({b}){s.pick(["", ",", ", {}{}, 7, 8".replace("{}{}", chr(34) + "{}{}" + chr(34))])}); {x()} }}'
-        if k == 3: a, b = e(), e(); return f'{{ assert_ne!(N({a}), N({b})); {x()} }}'
-        if k == 4: a, b = e(), e(); return f'{{ assert!(W({a}) == W({b})); {x()} }}'
-        if k == 5: a, b = e(), e(); return f'{{ let s = format!("{{:?}},{{:?}}", W({a}), W({b})); for b in s.as_bytes() {{ ch(*b as i32); }} {x()} }}'
-        if k == 6: a, b = e(), e(); return f'{{ use std::fmt::Write; write!(Out, "{{:?}}{{0:?}}{{1:?}}", W({a}), W({b})).unwrap(); {x()} }}'
-        if k == 7: return f'dbg!(W({x()})).0'
+        if k < 3: a, b = e(), e(); return f'{{ assert_eq!(Eq({a}), Eq({b}){s.pick(["", ",", ", {}{}, 7, 8".replace("{}{}", chr(34) + "{}{}" + chr(34))])}); {x()} }}'
+        if k == 3: a, b = e(), e(); return f'{{ assert_ne!(Ne({a}), Ne({b})); {x()} }}'
+        if k == 4: a, b = e(), e(); return f'{{ assert!(Eq({a}) == Eq({b})); {x()} }}'
+        if k == 5: a, b = e(), e(); return f'{{ let s = format!("{{:?}},{{:?}}", Eq({a}), Eq({b})); for b in s.as_bytes() {{ ch(*b as i32); }} {x()} }}'
+        if k == 6: a, b = e(), e(); return f'{{ use std::fmt::Write; write!(Out, "{{:?}}{{0:?}}{{1:?}}", Eq({a}), Eq({b})).unwrap(); {x()} }}'
+        if k == 7: return f'dbg!(Eq({x()})).0'
         a = e(); n = f'm{s.fresh()}'; b, c = s.branches([x, x]); return f'(if matches!({a}, ref {n} if {n}.v() > 20) {{ {b} }} else {{ {c} }})'
     def expr(s, ty, d):
         s.fuel -= 1
