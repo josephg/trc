@@ -15,7 +15,7 @@ T, bad, js, files = ts, [], js.split(','), sorted(files)
 with tempfile.TemporaryDirectory() as d:
     def one(x):
         n, (t, f, j) = x; o = f'{d}/{n}'
-        try: r = subprocess.run([cc, *['-O'][:opt], '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else ''
+        try: r = subprocess.run([cc, *(['-O'] + ['-C', 'debug-assertions=on'] * ('/bench/' in f))[:3 * opt], '--target', t, '-j', j, f, '-o', o], capture_output=True, text=True, timeout=20); e = r.stderr if r.returncode else '' # n100 uses fns that are there only with debug assertions
         except subprocess.TimeoutExpired: r, e = None, 'hangs'
         if e or r.returncode: bad.append(f'{f} for {t} with -j {j}: {e[:300] or r.returncode}'); return ''
         h = hashlib.sha256(open(o, 'rb').read()).hexdigest(); os.unlink(o); return h
