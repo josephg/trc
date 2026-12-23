@@ -107,7 +107,7 @@ def sizes(m, f):
     return '' if re.search(r'\b(?:trait|type)\s', b) and d <= 0 else '?Sized'
 RULES = [
     ('files with documentation', r'\binclude!\(~+\);', ''),
-    ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', whole),
+    ('stdarch and portable-simd', r'\bmod\s+(?:core_arch|arch|core_simd|simd|std_float)\b\s*(?=[;{])', lambda m, f: None if f.path.endswith('/raw.rs') else whole(m, f)),
     ('lang items with another name here', attr('lang'), lambda m, f: next(('#[lang = "' + v + '"]' for k, v in dict(eq='partial_eq').items() if f'"{k}"' in f.text[m.start():m.end()]), None)),
     ('lang items that only our core has', r'\bpub\s+(?:const\s+)?(?:trait|enum)\s+(Debug|Default|Hash|Eq|Ord|IntoIterator|Result)\b', lambda m, f: f'#[lang = "{dict(IntoIterator="into_iterator", Eq="eq").get(m[1], m[1])}"] ' + m[0]),
     ('lang items that derust does not know', attr('lang'), lang),
